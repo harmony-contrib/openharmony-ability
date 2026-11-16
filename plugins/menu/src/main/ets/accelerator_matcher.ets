@@ -260,7 +260,11 @@ export class AcceleratorMatcher {
 
   /**
    * Returns true if the key event is a zoom hotkey (Ctrl+=/-/0, incl. KEYCODE_* forms).
-   * Used by onKeyPreIme to block native zoom when with_zoom_hotkeys(false).
+   * Used by the menu plugin's key port to consume the shortcuts when zoom
+   * hotkeys are disabled — ArkWeb's engine has no keyboard page-zoom
+   * (Chromium keeps those accelerators in the browser layer, which ArkWeb
+   * does not ship), so this only stops the keys from reaching the page, it
+   * does not block an existing zoom.
    * See ohos-webview-flag-zoom-hotkeys spec.
    */
   matchesZoomShortcut(event: KeyEvent): boolean {
