@@ -361,12 +361,15 @@ impl AppControlExt for OpenHarmonyApp {
 /// latest completion is readable via
 /// `openharmony_ability::take_color_mode_completion()` — `Some(false)` =
 /// failed, `Some(true)` = executed, `None` = nothing since the last take
-/// (issue #222 / C85). The consumer is a bounded poll in tao's event loop
-/// that turns `Some(false)` into a real `Err`; until that lands the visible
-/// failure surface today is the error log (ArkTS console.error + the ability
-/// crate's error!); the slot API is there for an embedder that wants
-/// programmatic access. The sync `Err` paths here only cover bridge/payload
-/// failures.
+/// (issue #222 / C85). The consumer is tao's event loop drain (tao PR#31,
+/// `apply_color_mode_completion`): the slot is consumed at the head of every
+/// MainEvent dispatch and `Some(false)` surfaces as an error log plus the
+/// theme-override rollback to follow-system — the JS caller still sees the
+/// bridge's accepted=true Ok, so the visible failure surface is that error
+/// log (ArkTS console.error + the ability crate's error!), not a real Err;
+/// an honest Err would need the call chain moved off the ArkTS main thread
+/// (worker migration, out of scope). The sync `Err` paths here only cover
+/// bridge/payload failures.
 pub trait ColorModeExt {
     /// Sets the system color mode (`0 = Dark`, `1 = Light`, `2 = NoSet`).
     ///
