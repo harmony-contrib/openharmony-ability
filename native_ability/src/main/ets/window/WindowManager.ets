@@ -3105,8 +3105,16 @@ export class WindowManager {
   ): void {
     // Record the WebView policy even for omitted flags. Preserve any policy
     // already configured by another WebView in this window.
-    setClipboardEnabled(windowId, clipboard ?? isClipboardEnabled(windowId, win), win);
-    setZoomHotkeysEnabled(windowId, zoomHotkeys ?? isZoomHotkeysEnabled(windowId, win), win);
+    const resolvedClipboard = clipboard ?? isClipboardEnabled(windowId, win);
+    const resolvedZoom = zoomHotkeys ?? isZoomHotkeysEnabled(windowId, win);
+    setClipboardEnabled(windowId, resolvedClipboard, win);
+    setZoomHotkeysEnabled(windowId, resolvedZoom, win);
+    // Mirror into the id-keyed maps too: the WebviewPlugin build-time zoomAccess
+    // gate only has the window id (no window object), so isZoomHotkeysEnabled(id)
+    // would otherwise miss the WeakMap entry and fall back to the permissive
+    // default true, making zoom_hotkeys=false a no-op for pinch zoom (#4).
+    setClipboardEnabled(windowId, resolvedClipboard);
+    setZoomHotkeysEnabled(windowId, resolvedZoom);
   }
 
   // Remove window: clean up all per-window state to prevent memory leaks.
