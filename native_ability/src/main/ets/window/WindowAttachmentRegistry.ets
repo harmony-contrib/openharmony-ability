@@ -86,6 +86,17 @@ export class WindowAttachmentRegistry {
     return this.webviewControllers.get(windowId);
   }
 
+  // Owner-checked removal counterpart of registerWebviewController (#C3): a webview
+  // remove/dispose clears the window entry it registered, but a sibling in the same
+  // window may have re-registered after it — only delete when the registered
+  // controller IS the caller's. No-op when the entry is absent or held by a newer
+  // sibling (window teardown still clears everything through clearWindow).
+  unregisterWebviewController(windowId: number, controller: web_webview.WebviewController): void {
+    if (this.webviewControllers.get(Number(windowId)) === controller) {
+      this.webviewControllers.delete(Number(windowId));
+    }
+  }
+
   // ─── UIContext / component root ───
 
   // Register UIContext (main window calls in aboutToAppear, sub-window calls after loadContent)

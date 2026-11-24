@@ -316,6 +316,25 @@ export class WindowManager {
     trackWindow: boolean = true,
   ): void {
     const wid = Number(windowId);
+    // D4b overwrite guard (design.md D4b, openspec multi-uiability-windows, risk R4):
+    // a plain-relaunch duplicate EntryAbility under launchType "standard" resolves
+    // to id 0 and would blind-overwrite the live primary's stage entry here —
+    // device-proven corrosion (input/render then route to the dead stage).
+    // Re-registration from the SAME context (warm re-create paths) is allowed;
+    // a different context on an occupied id is refused. The refusal is loud by
+    // design: a broken window is diagnosable, silent corrosion is not. The
+    // NativeAbility onCreate D4b guard prevents reaching this state; this is
+    // defense-in-depth for any future caller.
+    const existingContext = this.uiAbilityContexts.get(wid);
+    if (existingContext !== undefined && existingContext !== context) {
+      hilog.error(
+        DOMAIN,
+        "WindowManager",
+        "registerUIAbilityStage REFUSED: id %{public}d already registered by another instance (D4b corrosion guard)",
+        wid,
+      );
+      return;
+    }
     this.uiAbilityStages.set(wid, windowStage);
     this.uiAbilityContexts.set(wid, context);
     this.windowKinds.set(wid, WindowKind.UIAbility);
@@ -573,6 +592,24 @@ export class WindowManager {
     return result;
   }
 
+  // Public tracked-serialization entry for the window bridge path (#2): the
+  // WindowPlugin windowCommand arms (minimize/maximize/restore/recover) run their
+  // raw window mutations through the SAME per-window serial queue as the
+  // ArkTS-internal callers (predefined menu, Esc, SubWindowPage buttons,
+  // setFullscreen), instead of forming a second disjoint serial domain that
+  // could interleave with a queued fullscreen-exit (recover) — the exact race
+  // serializeOp exists to prevent. serializeOp on this branch already returns
+  // the op's own result (tracked semantics by default; its queue tail is the
+  // failure-neutralized continuation), so awaiting it gives the bridge the
+  // original rejection without a separate variant.
+  runSerializedWindowOp(
+    windowId: number,
+    op: () => Promise<void>,
+    win: window.Window | undefined = this.getWindow(windowId),
+  ): Promise<void> {
+    return this.serializeOp(windowId, op, win);
+  }
+
   // Apply transparent background + container color to a UIAbility main window.
   // Called by DefaultXComponent.aboutToAppear (window fully ready there).
   // Active is transparent; inactive uses the opaque theme background required by API 20.
@@ -630,6 +667,17 @@ export class WindowManager {
             error.code,
           );
         }
+      } else {
+        // setWindowContainerColor is API 20+; below that the container layer
+        // stays opaque, so the transparent window background has no visible
+        // effect. Non-fatal.
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "applyTransparentBackground: windowId=%{public}d transparent container requires API20+, current %{public}d; container stays opaque",
+          wid,
+          deviceInfo.sdkApiVersion,
+        );
       }
     } catch (e) {
       hilog.warn(
@@ -2954,6 +3002,13 @@ export class WindowManager {
   // any not-yet-attached sub-window — caller falls back to executor.controller.
   getWebviewController(windowId: number): web_webview.WebviewController | undefined {
     return this.attachments.getWebviewController(windowId);
+  }
+
+  // Owner-checked removal counterpart of registerWebviewController (#C3): drops
+  // the per-window attached controller only when it is still the caller's, so a
+  // sibling webview's later registration is never cleared by an earlier remove.
+  unregisterWebviewController(windowId: number, controller: web_webview.WebviewController): void {
+    this.attachments.unregisterWebviewController(windowId, controller);
   }
 
   // Register UIContext (main window calls in aboutToAppear, sub-window calls after loadContent)
