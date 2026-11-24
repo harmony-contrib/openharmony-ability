@@ -105,6 +105,12 @@ export function newWindowDialogBuilder(params: NewWindowDialogParams) {
     // own controller and navigates to the target URL, giving the OHOS equivalent of
     // "open in a new in-page window" (Allow). multiWindowAccess is disabled to
     // prevent infinite nesting.
+    //
+    // Known gap (disclosure only): this dialog Web wires no onFullScreenEnter /
+    // onScaleChange hooks, so a page's requestFullscreen() inside the popup never
+    // drives window fullscreen and scale changes are not reported for it — only
+    // the main-chain Web builds (WebviewPlugin.ets) carry those hooks. Same
+    // family: the demo TransparencyTest.ets Web instances.
     Web({ src: params.url, controller: params.controller })
       .width("100%")
       .layoutWeight(1)
