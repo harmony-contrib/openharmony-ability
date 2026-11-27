@@ -809,9 +809,11 @@ pub struct WebviewTitleChangeEvent {
 /// Page-zoom notification delivered directly through a named N-API callback.
 ///
 /// ArkWeb's `Web` component fires `onScaleChange` for every real zoom change
-/// source (programmatic `zoom()`, pinch; ArkWeb has no keyboard page-zoom) and
-/// exposes no getter, so this event is the only way to observe the actual zoom
-/// level.
+/// source (programmatic `zoom()`, pinch, engine-native Ctrl+=/- when the
+/// `zoom_hotkeys` policy lets the keys through, and Ctrl+mouse-wheel — a
+/// default ArkWeb zoom source; whether the wheel path fires this event on
+/// the reference device is unverified) and exposes no getter, so this
+/// event is the only way to observe the actual zoom level.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewScaleChangeEvent {
@@ -1311,10 +1313,12 @@ impl WebviewClient {
 }
 
 /// Snapshot and page-output actions run a 10s-capped ArkWeb capture (up to 3 retries)
-/// plus, for `capture-webview`, PNG packing of a potentially multi-MB image; `print`/
-/// `create-pdf` render the whole page to PDF with no ArkTS-side duration cap at all.
-/// Give these heavy actions a wider budget than the 15s bridge default (aligned with
-/// the plugin-files/plugin-permission precedent of 60s for heavy actions).
+/// plus, for `capture-webview`, PNG packing of a potentially multi-MB image. The two
+/// page-output paths differ: `create-pdf` renders the full page ArkTS-side
+/// (`controller.createPdf`, no built-in duration cap), while `print` only calls the
+/// framework's `print.print()` and reports via PrintTask events. Give these heavy
+/// actions a wider budget than the 15s bridge default (aligned with the
+/// plugin-files/plugin-permission precedent of 60s for heavy actions).
 fn snapshot_call_options() -> BridgeCallOptions {
     BridgeCallOptions::default().with_timeout_ms(60_000)
 }
@@ -2040,11 +2044,15 @@ impl WebviewHandle {
 
     /// Prints a previously generated PDF file at `path` using `@ohos.print`.
     ///
-    /// Uses the heavy-action 60s budget (see [`snapshot_call_options`]): the ArkTS
-    /// print flow runs the `@ohos.print` spooler pipeline with no duration cap,
-    /// and the 15s default has been observed to bite successful slow actions on
-    /// this stack. (`PRINT` itself is `system_grant` - no runtime dialog - so the
-    /// budget is for the print pipeline, not a permission round-trip.)
+    /// `print` does not render anything: it calls the framework's `print.print()`
+    /// to bring up the system preview / create the print task and then report
+    /// via PrintTask events — the ArkTS side returns as soon as it has the
+    /// `PrintTask` object, and the spooler runs asynchronously after that (the
+    /// two-path split is documented on [`snapshot_call_options`]). The call
+    /// uses the heavy-action 60s budget; the 15s default has been observed to
+    /// bite successful slow actions on this stack. (`PRINT` itself is
+    /// `system_grant` - no runtime dialog - so the budget is for the bring-up
+    /// round-trip, not a permission round-trip.)
     pub async fn print(&self, path: impl Into<String>) -> Result<()> {
         self.client
             .call_with_options::<_, WebviewAcknowledgement>(
