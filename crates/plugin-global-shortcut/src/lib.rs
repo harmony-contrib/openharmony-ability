@@ -4,7 +4,11 @@
 //! The ArkTS side uses `inputConsumer.on('hotkeyChange', ...)` to interact with the system
 //! shortcut manager. Triggered shortcuts are pushed back to Rust via `invokeNativeSync` as
 //! `on-shortcut-triggered` main-thread events, decoded here and forwarded through a crossbeam
-//! channel for consumer consumption.
+//! channel (`SHORTCUT_EVENT_CHANNEL`). Rust consumers do not touch that channel (or any
+//! NAPI export) directly — they poll this facade's Rust API
+//! [`GlobalShortcutClient::event_receiver`] (via the `GlobalShortcutExt::global_shortcut()`
+//! accessor), which is how the plugins-workspace global-shortcut backend drains triggered
+//! shortcuts.
 //!
 //! Version guard: `inputConsumer` hotkey registration requires API 14+. On lower API levels,
 //! `register` silently returns `Ok(())`.

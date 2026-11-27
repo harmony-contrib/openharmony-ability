@@ -200,8 +200,10 @@ impl WebviewCallbacksBuilder {
 
     /// Receives page zoom updates (`onScaleChange`: oldScale/newScale) on the active N-API
     /// callback and should return promptly. Fires for every real ArkWeb zoom change source —
-    /// programmatic `zoom()` and pinch. (ArkWeb has no keyboard page-zoom; the zoom-hotkeys
-    /// flag only controls whether the ArkTS accelerator matcher consumes those keys.)
+    /// programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when the zoom-hotkeys
+    /// policy lets the keys through), and Ctrl+mouse-wheel (a default ArkWeb zoom
+    /// source; whether the wheel path fires this event on the reference device is
+    /// unverified).
     /// This is the only read path for the current zoom level (ArkWeb exposes no getter).
     pub fn on_scale_change<F>(mut self, callback: F) -> Self
     where

@@ -48,8 +48,10 @@ export function clearClipboardEnabled(windowId: number, win?: window.Window): vo
 // explicit value and its attribute defaults to false. Set by
 // WindowManager.setWebviewFlags (from WebviewPlugin.create's
 // payload.zoomHotkeys); read by the menu plugin's key port to decide whether
-// to consume the shortcuts before the page. "Enabled" does not create
-// keyboard zoom: ArkWeb's engine has no page-zoom accelerator.
+// to consume the shortcuts before the page. "Enabled" needs no synthesis of
+// its own: Ctrl+=/- page zoom is ArkWeb-ENGINE-native and on by default
+// (M27-08), so an unconsumed key zooms the engine directly; Ctrl+0 has no
+// native binding.
 // See ohos-webview-flag-zoom-hotkeys spec.
 const zoomHotkeysEnabledMap: Map<number, boolean> = new Map();
 
