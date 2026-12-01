@@ -77,9 +77,8 @@ impl BridgePlugin for WebviewBridgePlugin {
                 Self::on_callback_decision_event(&event)
             }
             "drag-enter" | "drag-over" | "drag-drop" | "drag-leave" | "page-begin" | "page-end"
-            | "download-end" | "title-change" | "print-state" => {
-                Self::on_callback_ack_event(&event)
-            }
+            | "download-end" | "title-change" | "print-state" | "scale-change"
+            | "fullscreen-change" => Self::on_callback_ack_event(&event),
             _ => Err(unsupported_main_thread_event(&event)),
         }
     }
@@ -245,6 +244,16 @@ impl WebviewBridgePlugin {
             "title-change" => {
                 let notification = event.decode::<WebviewTitleChangeEvent>()?;
                 callbacks::dispatch_title_change(notification)?;
+                event.respond(WebviewEventAcknowledgement { accepted: true })
+            }
+            "scale-change" => {
+                let notification = event.decode::<WebviewScaleChangeEvent>()?;
+                callbacks::dispatch_scale_change(notification)?;
+                event.respond(WebviewEventAcknowledgement { accepted: true })
+            }
+            "fullscreen-change" => {
+                let notification = event.decode::<WebviewFullScreenChangeEvent>()?;
+                callbacks::dispatch_fullscreen_change(notification)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             "print-state" => {
@@ -424,6 +433,8 @@ pub struct WebviewCallbackOptions {
     pub download_end: bool,
     /// A title-change callback is registered.
     pub title_change: bool,
+    /// A scale-change (`onScaleChange`) callback is registered.
+    pub scale_change: bool,
     /// True when any drag callback (enter/over/drop/leave) is registered.
     pub drag_drop: bool,
     /// True when a new-window callback is registered.
@@ -432,6 +443,8 @@ pub struct WebviewCallbackOptions {
     pub page_begin: bool,
     /// True when a page-end callback is registered.
     pub page_end: bool,
+    /// True when a fullscreen-change (`onFullScreenEnter`/`onFullScreenExit`) callback is registered.
+    pub full_screen_change: bool,
 }
 
 /// A document-start script and the URL rules for pages where ArkWeb may inject it.
@@ -482,7 +495,19 @@ pub struct WebviewCreateRequest {
     /// Enable ArkWeb native clipboard (Ctrl+C/V/X/A/Z/Y). Defaults to true (ArkWeb default).
     /// false disables native clipboard so accelerator_matcher can intercept clipboard shortcuts.
     pub clipboard: Option<bool>,
-    /// Enable zoom hotkeys (Ctrl+/-/0). Defaults to false.
+    /// Zoom-hotkey policy (Ctrl+/-/0), keyboard ONLY. The Rust caller (wry's
+    /// `zoom_hotkeys_enabled` attribute) always sends an explicit value,
+    /// defaulting to FALSE — the ArkTS accelerator matcher then consumes the
+    /// shortcuts before the page. `true` only makes the matcher stop blocking:
+    /// Ctrl+=/- page zoom is ArkWeb-ENGINE-native (M27-08 device probe —
+    /// Chromium ships those accelerators inside the web engine, which ArkWeb
+    /// DOES include), so unblocked keys zoom the engine directly; Ctrl+0 has
+    /// no native engine binding and reaches the page as a plain key event.
+    /// This flag does NOT control gesture (pinch) or programmatic zoom:
+    /// ArkWeb `zoomAccess` is pinned `true` at webview build (8e32424d, the
+    /// 1125 M36-36/42/45 regression fix), so those are always enabled.
+    /// See the ETS side (`isZoomHotkeysEnabled`) for the absent-field
+    /// (map-miss) default.
     pub zoom_hotkeys: Option<bool>,
     /// Use a transparent Stack overlay to receive drag events (instead of binding directly on the
     /// Web component). Defaults to false. Use when ArkWeb drag events are unreliable.
@@ -781,8 +806,52 @@ pub struct WebviewTitleChangeEvent {
     pub title: String,
 }
 
+/// Page-zoom notification delivered directly through a named N-API callback.
+///
+/// ArkWeb's `Web` component fires `onScaleChange` for every real zoom change
+/// source (programmatic `zoom()`, pinch, engine-native Ctrl+=/- when the
+/// `zoom_hotkeys` policy lets the keys through, and Ctrl+mouse-wheel — a
+/// default ArkWeb zoom source; whether the wheel path fires this event on
+/// the reference device is unverified) and exposes no getter, so this
+/// event is the only way to observe the actual zoom level.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WebviewScaleChangeEvent {
+    /// Module-local WebView id whose page zoom changed.
+    pub id: String,
+    /// Process-unique controller generation used to reject callbacks from a replaced WebView.
+    pub native_tag: String,
+    /// Scale before the change (percent units as reported by ArkWeb: 100 = 1×).
+    pub old_scale: f64,
+    /// Scale after the change (percent units as reported by ArkWeb: 100 = 1×).
+    pub new_scale: f64,
+}
+
+/// Element-fullscreen notification delivered directly through a named N-API callback.
+///
+/// The page requested `requestFullscreen()` (ArkWeb `onFullScreenEnter`/
+/// `onFullScreenExit`); the runtime uses it to drive window fullscreen with the
+/// same automatic chain as the Windows backend
+/// (`ContainsFullScreenElementChanged` → window set_fullscreen).
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WebviewFullScreenChangeEvent {
+    /// Module-local WebView id whose page entered/exited element fullscreen.
+    pub id: String,
+    /// Process-unique controller generation used to reject callbacks from a replaced WebView.
+    pub native_tag: String,
+    /// `true` on enter (ArkWeb `onFullScreenEnter`), `false` on exit
+    /// (ArkWeb `onFullScreenExit`).
+    pub entering: bool,
+}
+
 impl_bridge_napi_type!(WebviewDownloadEndEvent, "ohos.webview.DownloadEndEvent");
 impl_bridge_napi_type!(WebviewTitleChangeEvent, "ohos.webview.TitleChangeEvent");
+impl_bridge_napi_type!(WebviewScaleChangeEvent, "ohos.webview.ScaleChangeEvent");
+impl_bridge_napi_type!(
+    WebviewFullScreenChangeEvent,
+    "ohos.webview.FullScreenChangeEvent"
+);
 
 /// Response used by one-way named N-API notifications sent directly from ArkTS.
 #[napi(object)]
@@ -1243,10 +1312,13 @@ impl WebviewClient {
     }
 }
 
-/// Snapshot actions run a 10s-capped ArkWeb capture (up to 3 retries) plus, for
-/// `capture-webview`, PNG packing of a potentially multi-MB image; give them a wider
-/// budget than the 15s bridge default (aligned with the plugin-files/plugin-permission
-/// precedent of 60s for heavy actions).
+/// Snapshot and page-output actions run a 10s-capped ArkWeb capture (up to 3 retries)
+/// plus, for `capture-webview`, PNG packing of a potentially multi-MB image. The two
+/// page-output paths differ: `create-pdf` renders the full page ArkTS-side
+/// (`controller.createPdf`, no built-in duration cap), while `print` only calls the
+/// framework's `print.print()` and reports via PrintTask events. Give these heavy
+/// actions a wider budget than the 15s bridge default (aligned with the
+/// plugin-files/plugin-permission precedent of 60s for heavy actions).
 fn snapshot_call_options() -> BridgeCallOptions {
     BridgeCallOptions::default().with_timeout_ms(60_000)
 }
@@ -1971,15 +2043,26 @@ impl WebviewHandle {
     }
 
     /// Prints a previously generated PDF file at `path` using `@ohos.print`.
+    ///
+    /// `print` does not render anything: it calls the framework's `print.print()`
+    /// to bring up the system preview / create the print task and then report
+    /// via PrintTask events — the ArkTS side returns as soon as it has the
+    /// `PrintTask` object, and the spooler runs asynchronously after that (the
+    /// two-path split is documented on [`snapshot_call_options`]). The call
+    /// uses the heavy-action 60s budget; the 15s default has been observed to
+    /// bite successful slow actions on this stack. (`PRINT` itself is
+    /// `system_grant` - no runtime dialog - so the budget is for the bring-up
+    /// round-trip, not a permission round-trip.)
     pub async fn print(&self, path: impl Into<String>) -> Result<()> {
         self.client
-            .call::<_, WebviewAcknowledgement>(
+            .call_with_options::<_, WebviewAcknowledgement>(
                 "print",
                 WebviewPrintRequest {
                     id: self.id.clone(),
                     path: path.into(),
                     pdf_config: None,
                 },
+                snapshot_call_options(),
             )
             .await?
             .ensure()
@@ -2011,6 +2094,10 @@ impl WebviewHandle {
     /// The ArkTS side guards `createPdf()` with an API 14+ version check; on older
     /// devices it returns `success: false`. Callers should invoke this after
     /// `page-end` to ensure the page is fully loaded.
+    ///
+    /// Uses the heavy-action 60s budget (see [`snapshot_call_options`]): the ArkTS
+    /// `createPdf` renders the whole page with no duration cap, so a long page on a
+    /// slow device can legitimately exceed the 15s bridge default.
     pub async fn create_pdf(
         &self,
         path: impl Into<String>,
@@ -2018,13 +2105,14 @@ impl WebviewHandle {
     ) -> Result<()> {
         let response = self
             .client
-            .call::<_, WebviewPrintResponse>(
+            .call_with_options::<_, WebviewPrintResponse>(
                 "create-pdf",
                 WebviewPrintRequest {
                     id: self.id.clone(),
                     path: path.into(),
                     pdf_config,
                 },
+                snapshot_call_options(),
             )
             .await?;
         if response.success {
@@ -2453,6 +2541,14 @@ mod tests {
         assert_eq!(
             <WebviewTitleChangeEvent as BridgeNapiType>::TYPE_NAME,
             "ohos.webview.TitleChangeEvent"
+        );
+        assert_eq!(
+            <WebviewScaleChangeEvent as BridgeNapiType>::TYPE_NAME,
+            "ohos.webview.ScaleChangeEvent"
+        );
+        assert_eq!(
+            <WebviewFullScreenChangeEvent as BridgeNapiType>::TYPE_NAME,
+            "ohos.webview.FullScreenChangeEvent"
         );
         assert_eq!(
             <WebviewEventAcknowledgement as BridgeNapiType>::TYPE_NAME,

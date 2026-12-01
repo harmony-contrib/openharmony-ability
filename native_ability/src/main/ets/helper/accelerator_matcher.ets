@@ -238,7 +238,12 @@ export class AcceleratorMatcher {
       } catch (e) {
         // Parameter rejection / API variance across builds: treat as
         // "cannot ask" — the tracked set above stays authoritative.
-        hilog.debug(DOMAIN, TAG, "%{public}s", `[Accelerator] getModifierKeyState(${modifier}) rejected: ${e}`);
+        hilog.debug(
+          DOMAIN,
+          TAG,
+          "%{public}s",
+          `[Accelerator] getModifierKeyState(${modifier}) rejected: ${e}`,
+        );
       }
     }
     return false;
@@ -274,7 +279,12 @@ export class AcceleratorMatcher {
 
   /**
    * Returns true if the key event is a zoom hotkey (Ctrl+=/-/0, incl. KEYCODE_* forms).
-   * Used by onKeyPreIme to block native zoom when with_zoom_hotkeys(false).
+   * Used by onKeyPreIme to consume the shortcuts when zoom hotkeys are disabled:
+   * consuming Ctrl+=/- suppresses the ArkWeb-ENGINE-native keyboard page zoom
+   * (M27-08 device probe — those accelerators ship inside the web engine and
+   * are on by default); Ctrl+0 has no native engine binding, so consuming it
+   * only stops the key from reaching the page. Pinch and Ctrl+wheel zoom are
+   * not controlled by this flag (zoomAccess is pinned true, 8e32424d).
    * See ohos-webview-flag-zoom-hotkeys spec.
    */
   matchesZoomShortcut(event: KeyEvent): boolean {
@@ -341,9 +351,15 @@ export function clearClipboardEnabled(windowId: number): void {
   clipboardEnabledMap.delete(windowId);
 }
 
-// Per-window zoom-hotkeys flag: windowId -> enabled (default true = ArkWeb native zoom).
-// Set by WindowManager.setWebviewFlags (from WebviewPlugin.create's payload.zoomHotkeys); read
-// by onKeyPreIme to decide whether to block zoom hotkeys. See ohos-webview-flag-zoom-hotkeys spec.
+// Per-window zoom-hotkeys flag: windowId -> enabled. Map-miss default true
+// (matcher does not block) — but wry, the only Rust caller, always sends an
+// explicit value and its attribute defaults to false. Set by
+// WindowManager.setWebviewFlags (from WebviewPlugin.create's
+// payload.zoomHotkeys); read by onKeyPreIme to decide whether to consume the
+// shortcuts before the page. "Enabled" needs no synthesis of its own:
+// Ctrl+=/- page zoom is ArkWeb-ENGINE-native and on by default (M27-08), so
+// an unconsumed key zooms the engine directly; Ctrl+0 has no native binding.
+// See ohos-webview-flag-zoom-hotkeys spec.
 const zoomHotkeysEnabledMap: Map<number, boolean> = new Map();
 
 export function setZoomHotkeysEnabled(windowId: number, enabled: boolean): void {
@@ -351,7 +367,8 @@ export function setZoomHotkeysEnabled(windowId: number, enabled: boolean): void 
 }
 
 export function isZoomHotkeysEnabled(windowId: number): boolean {
-  // Default true (ArkWeb native zoom) when not explicitly set.
+  // Default true (matcher does not block) when not explicitly set; wry, the
+  // only Rust caller, always sets it — false by attribute default.
   return zoomHotkeysEnabledMap.get(windowId) ?? true;
 }
 

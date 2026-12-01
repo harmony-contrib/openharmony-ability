@@ -189,7 +189,7 @@ pub fn create_lifecycle_handle<'a>(
 
     let on_window_stage_create_app = app.clone();
     let on_window_stage_create =
-        env.create_function_from_closure("on_ability_create", move |ctx| {
+        env.create_function_from_closure("on_window_stage_create", move |ctx| {
             let window_id = window_id_arg(&ctx, 0);
             let _ = on_window_stage_create_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageCreated { window_id });
@@ -435,6 +435,35 @@ fn make_on_configuration_updated<'a>(
             mcc,
             mnc,
         };
+        // S1-061 fix-wave probe: log every callback invocation BEFORE the
+        // primary gate -- a device round can then tell "NAPI callback never
+        // arrived" (no line at the switch moment) from "arrived but only a
+        // non-primary instance saw it" (line with non-zero window_id) from
+        // "arrived and dispatched" (line with window_id=0, followed by the
+        // event_loop ConfigChanged probe line).
+        //
+        // Probe-reading caveats (four):
+        // (a) The line only exists when the `log` feature is enabled
+        //     (otherwise `crate::debug!` expands to a no-op) AND the host app
+        //     has installed a `log` backend (e.g. hilog init) — this crate
+        //     ships none.
+        // (b) "No probe line" is not total silence: a property-read failure
+        //     in this closure propagates back to the ArkTS forEachLifecycle
+        //     catch, which logs error-level "Lifecycle callback error"
+        //     (NativeAbility.ets). Only a reading protocol that trusts the
+        //     probe line alone can misread that as "callback never arrived".
+        // (c) The ArkTS side dispatches this callback through
+        //     enqueueLifecycleOperation ("configuration-updated"), so the
+        //     line can land a queued tick after the actual switch moment.
+        // (d) forEachLifecycle invokes the NAPI callback once per loaded
+        //     module, so line count = instances x modules — "every instance's
+        //     callback" means once per instance per module, not once per
+        //     instance.
+        crate::debug!(
+            "onConfigurationUpdate: window_id={}, font_size_scale={}",
+            window_id,
+            font_size_scale
+        );
         // The cached configuration and the app-level Event::ConfigChanged stay
         // primary-instance-driven (R10: app-level dispatch keeps WindowId(0));
         // OHOS notifies every live instance, so the primary's copy suffices.

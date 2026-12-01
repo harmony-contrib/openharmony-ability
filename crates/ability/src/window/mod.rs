@@ -11,7 +11,7 @@ use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi_ohos::Env;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -57,18 +57,6 @@ impl Default for WindowCreateParams {
             background_color: None,
         }
     }
-}
-
-/// Generates a unique window ID for use when creating sub-windows
-/// outside of `create_os_window` (e.g., from `handleWindowNew` when
-/// `window_kind == "window"`). Uses the same `NEXT_WINDOW_ID` counter to
-/// ensure no collision with Rust-created windows.
-///
-/// Currently unused — reserved for future when `OnWindowNewResult` carries
-/// a pre-generated window ID for ArkTS-side sub-window creation.
-#[allow(dead_code)]
-pub fn generate_window_id() -> i64 {
-    NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst)
 }
 
 /// Creates a new OS-level window on OpenHarmony.
@@ -458,7 +446,7 @@ pub fn notify_ui_ability_start_failed(window_id: i64) {
     crate::waker::wake_installed_app();
 }
 
-// ─── setColorMode deferred failure trace (issue Eulogizethesun/tauri#222) ────
+// ─── setColorMode deferred completion trace (issue Eulogizethesun/tauri#222) ─
 //
 // set-color-mode is a MainThreadSync bridge action whose actual setColorMode
 // call runs on a deferred tick (setTimeout(0) — ohos-constraints 4.3 deadlock
@@ -466,49 +454,76 @@ pub fn notify_ui_ability_start_failed(window_id: i64) {
 // accepted=true ("queued") before execution. An execution failure (e.g.
 // 16000011 "The context does not exist" teardown race) used to be swallowed
 // by an empty ArkTS catch — the caller's `!accepted` leg could never fire.
-// The AppControlPlugin now reports it through notify_set_color_mode_failed.
+// The AppControlPlugin now reports BOTH outcomes through
+// notify_set_color_mode_failed / notify_set_color_mode_succeeded.
 //
-// Unlike the spawn-rejection trace there is nothing to roll back (no registry
-// or queue is mutated by set-color-mode), so this is a single-slot diagnostic:
-// the latest failure is the one a caller diagnosing "theme didn't change"
-// needs. Keyed by nothing — the app has exactly one application context.
+// Unlike the spawn-rejection trace there is nothing to roll back in this
+// queue (no registry or queue is mutated by set-color-mode; the failure
+// correction is consumer-side — see take_color_mode_completion below), so
+// this is a diagnostic FIFO: every completion (success AND failure) is
+// queued, one per notification, and consumed in arrival order — matching
+// tao#31's THEME_RECEIPTS one-receipt-per-completion semantics so two
+// concurrent set-color-mode calls each surface their own verdict instead of
+// one overwriting the other. Keyed by nothing — the app has exactly one
+// application context.
+//
+// Wire compatibility: notify_set_color_mode_failed keeps its napi name and
+// (code, message) signature so older ArkTS callers keep working, but the
+// queue records a bool completion instead of a failure payload. The old
+// take_color_mode_failure / note_color_mode_failed pair (Mutex<Option<(i32,
+// String)>>) had zero consumers — verified by grep across the workspace — and
+// was removed; the failure payload lives on in the error log emitted by
+// notify_set_color_mode_failed.
 
-static COLOR_MODE_FAILURE: Mutex<Option<(i32, String)>> = Mutex::new(None);
+static COLOR_MODE_COMPLETION: Mutex<VecDeque<bool>> = Mutex::new(VecDeque::new());
 
-fn color_mode_failure() -> std::sync::MutexGuard<'static, Option<(i32, String)>> {
+fn color_mode_completion() -> std::sync::MutexGuard<'static, VecDeque<bool>> {
     // Poisoned lock: same policy as the pending registry — keep serving, the
     // trace is diagnostic only.
-    COLOR_MODE_FAILURE
+    COLOR_MODE_COMPLETION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Records the latest deferred setColorMode failure reported by the ArkTS
-/// side (AppControlPlugin.ets deferred catch). Overwrites any earlier failure:
-/// the slot holds "most recent", not a history.
-pub fn note_color_mode_failed(code: i32, message: &str) {
-    *color_mode_failure() = Some((code, message.to_string()));
+/// Queues a deferred setColorMode completion reported by the ArkTS side:
+/// `false` = execution failed (deferred catch), `true` = the deferred tick
+/// executed setColorMode without throwing. FIFO — each notification is
+/// queued (never merged or overwritten); `take_color_mode_completion` pops
+/// the oldest.
+fn note_color_mode_completion(ok: bool) {
+    color_mode_completion().push_back(ok);
 }
 
-/// Takes the latest recorded setColorMode failure. Consuming keeps the slot
-/// bounded and makes "none since last check" a meaningful answer. No caller
-/// is wired in this workspace yet — the failure surface today is the error
-/// log (ArkTS console.error + this crate's error!); the slot is the polling
-/// API for an embedder that wants programmatic access.
-pub fn take_color_mode_failure() -> Option<(i32, String)> {
-    color_mode_failure().take()
+/// Takes the OLDEST unconsumed setColorMode completion (FIFO): `Some(true)` =
+/// a deferred tick executed setColorMode, `Some(false)` = one failed,
+/// `None` = nothing reported since the last take. One completion per take:
+/// every recorded completion is eventually surfaced — concurrent calls are
+/// NOT merged into "latest wins". The consumer is tao's event loop drain
+/// (tao PR#31, `apply_color_mode_completion`): every MainEvent dispatch
+/// takes one entry from the queue head (both notify legs wake the loop) —
+/// a dispatch-head take, not a poller and not a bulk drain, so one
+/// dispatch surfaces one completion — and each `false` verdict feeds tao's
+/// FIFO theme-receipt channel
+/// (`set_theme_with_receipt`), which tauri's `set_app_theme` command turns
+/// into a JS Err — no worker migration is needed for that honest-Err leg;
+/// the bridge response itself stays accepted=true ("queued"), and the
+/// sync-failure/timeout residue is tracked in #264. This crate only builds
+/// the channel.
+pub fn take_color_mode_completion() -> Option<bool> {
+    color_mode_completion().pop_front()
 }
 
 /// NAPI: Called by the ArkTS `set-color-mode` handler's deferred catch
-/// (AppControlPlugin.ets) when setColorMode fails on the deferred tick. No
-/// rollback applies (see the section note above) — this records the failure
-/// and logs it. No consumer reads the slot yet (a tao event-loop drain was
-/// the deferred optional enhancement); the loop wake is kept so such a
-/// consumer, once wired, reads it promptly instead of waiting for an
-/// unrelated event.
+/// (AppControlPlugin.ets) when setColorMode fails on the deferred tick. The
+/// napi name and signature are wire-compatible with the pre-#222 channel;
+/// the queue records completion=false (the old (code, message) payload had
+/// no consumer and lives on in this error log). No rollback applies (see the
+/// section note above) — this records the completion and wakes the
+/// embedding runtime's event loop so the dispatch-head consumer takes it
+/// promptly.
 #[napi]
 pub fn notify_set_color_mode_failed(code: i32, message: String) {
-    note_color_mode_failed(code, &message);
+    note_color_mode_completion(false);
     crate::error!(
         "notify_set_color_mode_failed: code={} message={}",
         code,
@@ -517,28 +532,47 @@ pub fn notify_set_color_mode_failed(code: i32, message: String) {
     crate::waker::wake_installed_app();
 }
 
+/// NAPI: Called by the ArkTS `set-color-mode` handler's deferred tick
+/// (AppControlPlugin.ets) when setColorMode executes without throwing —
+/// closes the completion loop so the dispatch-head consumer of
+/// take_color_mode_completion can distinguish "failed" from "nothing
+/// reported yet". Same typeof-probed optional export semantics as the
+/// failure path on the ArkTS side: a stale .so/HAR without the notify simply
+/// never records a success (pre-#222 silent-success semantics).
+#[napi]
+pub fn notify_set_color_mode_succeeded() {
+    note_color_mode_completion(true);
+    crate::info!("notify_set_color_mode_succeeded: deferred setColorMode executed");
+    crate::waker::wake_installed_app();
+}
+
 #[cfg(test)]
-mod color_mode_failure_tests {
+mod color_mode_completion_tests {
     use super::*;
 
     #[test]
-    fn note_overwrites_and_take_consumes() {
-        // Only this test touches the slot, so the cold-start state is empty.
-        assert!(take_color_mode_failure().is_none());
-        note_color_mode_failed(16000011, "context does not exist");
-        assert_eq!(
-            take_color_mode_failure(),
-            Some((16000011, "context does not exist".to_string()))
-        );
-        // Consuming clears the slot — "none since last check" is meaningful.
-        assert!(take_color_mode_failure().is_none());
-        // The slot holds the LATEST failure, not a history.
-        note_color_mode_failed(401, "parameter error");
-        note_color_mode_failed(16000011, "context does not exist");
-        assert_eq!(
-            take_color_mode_failure(),
-            Some((16000011, "context does not exist".to_string()))
-        );
+    fn fifo_one_verdict_per_completion() {
+        // Only this test touches the queue, so the cold-start state is empty.
+        assert!(take_color_mode_completion().is_none());
+        notify_set_color_mode_failed(16000011, "context does not exist".to_string());
+        assert_eq!(take_color_mode_completion(), Some(false));
+        assert!(take_color_mode_completion().is_none());
+        // FIFO: every completion is queued and taken in arrival order — a
+        // failure followed by successes surfaces ALL verdicts, in order,
+        // instead of the last one overwriting the rest (matches tao#31's
+        // one-receipt-per-completion THEME_RECEIPTS semantics; concurrent
+        // set-color-mode calls each get their own verdict). (Both notify fns
+        // also wake the installed app's event loop — a no-op here because
+        // lifecycle setup has not run in this test process.)
+        notify_set_color_mode_failed(401, "parameter error".to_string());
+        notify_set_color_mode_succeeded();
+        notify_set_color_mode_succeeded();
+        notify_set_color_mode_failed(16000011, "context does not exist".to_string());
+        assert_eq!(take_color_mode_completion(), Some(false)); // 401 failure
+        assert_eq!(take_color_mode_completion(), Some(true)); // first success
+        assert_eq!(take_color_mode_completion(), Some(true)); // second success
+        assert_eq!(take_color_mode_completion(), Some(false)); // 16000011 failure
+        assert!(take_color_mode_completion().is_none());
     }
 }
 
@@ -1008,7 +1042,7 @@ pub fn set_cursor_grab(
 // below API 15 do not export this symbol, so symbol presence doubles as the
 // version guard.
 //
-// Requires ohos.permission.PRIVACY_WINDOW (normal / system_grant, API 11+).
+// Requires ohos.permission.PRIVACY_WINDOW (normal / system_grant, API 9+).
 // HAR module.json5 declarations do not merge into the final HAP — the
 // permission must be declared in the app's entry module.json5 (tauri-cli
 // open-harmony templates).

@@ -375,12 +375,20 @@ impl AppControlExt for OpenHarmonyApp {
 /// failure (e.g. 16000011 teardown race) can no longer reach the synchronous
 /// `!accepted` leg — it is surfaced through the notify channel instead, where
 /// the ArkTS deferred catch calls `notify_set_color_mode_failed` and the
-/// latest failure is readable via
-/// `openharmony_ability::take_color_mode_failure()` (issue #222 / C85). No
-/// polling is wired in tao/tauri yet — the visible failure surface today is
-/// the error log (ArkTS console.error + the ability crate's error!); the slot
-/// API is there for an embedder that wants programmatic access. The sync
-/// `Err` paths here only cover bridge/payload failures.
+/// deferred tick calls `notify_set_color_mode_succeeded` on success; the
+/// completions are readable via
+/// `openharmony_ability::take_color_mode_completion()` — `Some(false)` =
+/// one failed, `Some(true)` = one executed, `None` = nothing since the last
+/// take, one verdict per take (FIFO, issue #222 / C85). The consumer is
+/// tao's event loop drain (tao PR#31, `apply_color_mode_completion`): every
+/// MainEvent dispatch takes one entry from the queue head (a dispatch-head
+/// take, not a poller and not a bulk drain) and each `Some(false)` verdict
+/// feeds tao's FIFO theme-receipt channel
+/// (`set_theme_with_receipt`), which tauri's `set_app_theme` command turns
+/// into a JS Err — no worker migration is needed for that leg. The bridge
+/// response itself stays accepted=true ("queued"); the sync-failure and
+/// timeout residue is tracked in #264. The sync `Err` paths here only
+/// cover bridge/payload failures.
 pub trait ColorModeExt {
     /// Sets the system color mode (`0 = Dark`, `1 = Light`, `2 = NoSet`).
     ///

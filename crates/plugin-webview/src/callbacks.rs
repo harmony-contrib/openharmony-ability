@@ -13,9 +13,10 @@ use napi_ohos::{Error, Result};
 
 use super::{
     controller, WebviewCallbackOptions, WebviewDownloadEndEvent, WebviewDownloadStartRequest,
-    WebviewDownloadStartResponse, WebviewDragEvent, WebviewDropEvent, WebviewHttpsInterceptRequest,
-    WebviewHttpsInterceptResponse, WebviewNavigationRequest, WebviewNavigationResponse,
-    WebviewNewWindowRequest, WebviewNewWindowResponse, WebviewPageEvent, WebviewTitleChangeEvent,
+    WebviewDownloadStartResponse, WebviewDragEvent, WebviewDropEvent, WebviewFullScreenChangeEvent,
+    WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse, WebviewNavigationRequest,
+    WebviewNavigationResponse, WebviewNewWindowRequest, WebviewNewWindowResponse, WebviewPageEvent,
+    WebviewScaleChangeEvent, WebviewTitleChangeEvent,
 };
 
 type NavigationCallback = Arc<dyn Fn(WebviewNavigationRequest) -> bool + Send + Sync + 'static>;
@@ -24,6 +25,8 @@ type DownloadStartCallback = Arc<
 >;
 type DownloadEndCallback = Arc<dyn Fn(WebviewDownloadEndEvent) + Send + Sync + 'static>;
 type TitleChangeCallback = Arc<dyn Fn(WebviewTitleChangeEvent) + Send + Sync + 'static>;
+type ScaleChangeCallback = Arc<dyn Fn(WebviewScaleChangeEvent) + Send + Sync + 'static>;
+type FullscreenChangeCallback = Arc<dyn Fn(WebviewFullScreenChangeEvent) + Send + Sync + 'static>;
 type DragEnterCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type DragOverCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type DragDropCallback = Arc<dyn Fn(WebviewDropEvent) + Send + Sync + 'static>;
@@ -45,6 +48,8 @@ struct WebviewCallbacks {
     download_start: Option<DownloadStartCallback>,
     download_end: Option<DownloadEndCallback>,
     title_change: Option<TitleChangeCallback>,
+    scale_change: Option<ScaleChangeCallback>,
+    fullscreen_change: Option<FullscreenChangeCallback>,
     drag_enter: Option<DragEnterCallback>,
     drag_over: Option<DragOverCallback>,
     drag_drop: Option<DragDropCallback>,
@@ -63,6 +68,8 @@ impl WebviewCallbacks {
             download_start: self.download_start.is_some(),
             download_end: self.download_end.is_some(),
             title_change: self.title_change.is_some(),
+            scale_change: self.scale_change.is_some(),
+            full_screen_change: self.fullscreen_change.is_some(),
             drag_drop: self.drag_enter.is_some()
                 || self.drag_over.is_some()
                 || self.drag_drop.is_some()
@@ -78,6 +85,8 @@ impl WebviewCallbacks {
             && self.download_start.is_none()
             && self.download_end.is_none()
             && self.title_change.is_none()
+            && self.scale_change.is_none()
+            && self.fullscreen_change.is_none()
             && self.drag_enter.is_none()
             && self.drag_over.is_none()
             && self.drag_drop.is_none()
@@ -148,6 +157,33 @@ impl WebviewCallbacksBuilder {
         F: Fn(WebviewTitleChangeEvent) + Send + Sync + 'static,
     {
         self.callbacks.title_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Receives page zoom updates (`onScaleChange`: oldScale/newScale) on the active N-API
+    /// callback and should return promptly. Fires for every real ArkWeb zoom change source —
+    /// programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when the zoom-hotkeys
+    /// policy lets the keys through), and Ctrl+mouse-wheel (a default ArkWeb zoom
+    /// source; whether the wheel path fires this event on the reference device is
+    /// unverified).
+    /// This is the only read path for the current zoom level (ArkWeb exposes no getter).
+    pub fn on_scale_change<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewScaleChangeEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.scale_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Receives element-fullscreen notifications (`onFullScreenEnter`/`onFullScreenExit`) on
+    /// the active N-API callback and should return promptly. `entering` is `true` on enter,
+    /// `false` on exit. The runtime forwards this as an automatic window-fullscreen drive
+    /// (Windows `ContainsFullScreenElementChanged` parity).
+    pub fn on_fullscreen_change<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewFullScreenChangeEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.fullscreen_change = Some(Arc::new(callback));
         self
     }
 
@@ -522,6 +558,38 @@ pub(crate) fn dispatch_title_change(event: WebviewTitleChangeEvent) -> Result<()
     Ok(())
 }
 
+pub(crate) fn dispatch_scale_change(event: WebviewScaleChangeEvent) -> Result<()> {
+    if !controller::is_current(&event.id, &event.native_tag)? {
+        return Ok(());
+    }
+    let callback = CALLBACKS
+        .read()
+        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
+        .get(&event.id)
+        .and_then(|callbacks| callbacks.scale_change.as_ref())
+        .cloned();
+    if let Some(callback) = callback {
+        callback(event);
+    }
+    Ok(())
+}
+
+pub(crate) fn dispatch_fullscreen_change(event: WebviewFullScreenChangeEvent) -> Result<()> {
+    if !controller::is_current(&event.id, &event.native_tag)? {
+        return Ok(());
+    }
+    let callback = CALLBACKS
+        .read()
+        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
+        .get(&event.id)
+        .and_then(|callbacks| callbacks.fullscreen_change.as_ref())
+        .cloned();
+    if let Some(callback) = callback {
+        callback(event);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -631,6 +699,10 @@ mod tests {
         assert!(!empty_opts.new_window);
         assert!(!empty_opts.page_begin);
         assert!(!empty_opts.page_end);
+        assert!(!empty_opts.title_change);
+        assert!(!empty_opts.download_end);
+        assert!(!empty_opts.scale_change);
+        assert!(!empty_opts.full_screen_change);
 
         let full = WebviewCallbacks {
             navigation: Some(Arc::new(|_| true)),
@@ -642,6 +714,8 @@ mod tests {
             page_begin: Some(Arc::new(|_| ())),
             page_end: Some(Arc::new(|_| ())),
             title_change: Some(Arc::new(|_| ())),
+            scale_change: Some(Arc::new(|_| ())),
+            fullscreen_change: Some(Arc::new(|_| ())),
             download_end: Some(Arc::new(|_| ())),
             close_window: Some(Arc::new(|| ())),
             https_intercept: Some(Arc::new(|_| {
@@ -657,6 +731,10 @@ mod tests {
         assert!(opts.new_window);
         assert!(opts.page_begin);
         assert!(opts.page_end);
+        assert!(opts.title_change);
+        assert!(opts.download_end);
+        assert!(opts.scale_change);
+        assert!(opts.full_screen_change);
     }
 
     #[test]

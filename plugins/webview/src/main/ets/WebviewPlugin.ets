@@ -40,6 +40,8 @@ const DOWNLOAD_START_REQUEST_TYPE = "ohos.webview.DownloadStartRequest";
 const DOWNLOAD_START_RESPONSE_TYPE = "ohos.webview.DownloadStartResponse";
 const DOWNLOAD_END_EVENT_TYPE = "ohos.webview.DownloadEndEvent";
 const TITLE_CHANGE_EVENT_TYPE = "ohos.webview.TitleChangeEvent";
+const SCALE_CHANGE_EVENT_TYPE = "ohos.webview.ScaleChangeEvent";
+const FULLSCREEN_CHANGE_EVENT_TYPE = "ohos.webview.FullScreenChangeEvent";
 const ENGINE_LIFECYCLE_EVENT_TYPE = "ohos.webview.EngineLifecycleEvent";
 const ENGINE_LIFECYCLE_RESPONSE_TYPE = "ohos.webview.EngineLifecycleResponse";
 const CONTROLLER_EVENT_TYPE = "ohos.webview.ControllerEvent";
@@ -69,6 +71,13 @@ const SET_COOKIE_REQUEST_TYPE = "ohos.webview.SetCookieRequest";
 /** Shape of the Web component onInterceptRequest callback event. */
 interface WebInterceptRequestEvent {
   request: WebResourceRequest;
+}
+
+/** Shape of the Web component onFullScreenEnter callback event. Only the exit
+ *  handler is consumed (videoWidth/videoHeight ignored); declared locally to
+ *  preserve the API-12 package baseline (WebInterceptRequestEvent precedent). */
+interface WebFullScreenEnterEvent {
+  handler?: FullScreenExitHandler | null;
 }
 
 /** Optional static ArkWeb API resolved dynamically to preserve the API-12 package baseline. */
@@ -171,10 +180,12 @@ interface WebviewEventOptions {
   downloadStart?: boolean | null;
   downloadEnd?: boolean | null;
   titleChange?: boolean | null;
+  scaleChange?: boolean | null;
   dragDrop?: boolean | null;
   newWindow?: boolean | null;
   pageBegin?: boolean | null;
   pageEnd?: boolean | null;
+  fullScreenChange?: boolean | null;
 }
 
 interface WebviewCreatePayload {
@@ -200,7 +211,18 @@ interface WebviewCreatePayload {
   transparent?: boolean | null;
   /** Enable ArkWeb native clipboard (Ctrl+C/V/X/A/Z/Y). Defaults to true. */
   clipboard?: boolean | null;
-  /** Enable zoom hotkeys (Ctrl+/-/0). Defaults to false. */
+  /** Zoom-hotkey policy (Ctrl+/-/0), keyboard ONLY. The only Rust caller (wry's
+   *  `zoom_hotkeys_enabled` attribute) always sends an explicit value,
+   *  defaulting to FALSE — the ArkTS accelerator matcher then consumes the
+   *  shortcuts, suppressing the engine zoom. `true` makes the matcher stop
+   *  consuming: Ctrl+=/- page zoom is ArkWeb-ENGINE-native (M27-08 device
+   *  probe; on by default), so unblocked keys zoom the engine directly; Ctrl+0
+   *  has no native engine binding and reaches the page as a plain key event.
+   *  Keyboard-only flag: `zoomAccess` is pinned `true` at webview build
+   *  (8e32424d, the 1125 M36-36/42/45 regression fix) and is unrelated;
+   *  pinch/Ctrl+wheel zoom are not controlled by this flag. The absent-field
+   *  (map-miss) default lives in the matcher-side flag store
+   *  (accelerator_matcher's per-window map; no package-level re-export). */
   zoomHotkeys?: boolean | null;
   /** Use a transparent Stack overlay to receive drag events. Defaults to false. */
   dragDropOverlay?: boolean | null;
@@ -244,6 +266,12 @@ interface ManagedWebview extends WebviewCreatePayload {
   onNavigationRequest: (url: string) => boolean;
   onCloseWindow?: () => void;
   onTitleChange: (title: string) => void;
+  /** Page-zoom notification (ArkWeb `onScaleChange`): every real zoom change
+   *  fires it — programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when
+   *  the zoom-hotkeys policy lets the keys through), and Ctrl+mouse-wheel
+   *  (a default ArkWeb zoom source; whether the wheel path fires this event
+   *  on the reference device is unverified). */
+  onScaleChange: (oldScale: number, newScale: number) => void;
   onDownloadStart: (url: string, tempPath: string | null) => WebviewDownloadStartResponse;
   onDownloadEnd: (url: string, tempPath: string | null, success: boolean) => void;
   onDragEnter: (x: number, y: number) => void;
@@ -252,6 +280,20 @@ interface ManagedWebview extends WebviewCreatePayload {
   onDragLeave: (x: number, y: number) => void;
   onPageBegin: (url: string) => void;
   onPageEnd: (url: string) => void;
+  /** Element-fullscreen notification (ArkWeb `onFullScreenEnter`/`onFullScreenExit`):
+   *  the page requested `requestFullscreen()` (courseware play, video, ...).
+   *  Reports entering=true/false so the runtime can drive window fullscreen
+   *  (Windows ContainsFullScreenElementChanged parity). */
+  onFullScreenChange: (entering: boolean) => void;
+  /** Diagnostic storage for ArkWeb's `onFullScreenEnter` exit handler.
+   *  Written on `onFullScreenEnter`, cleared on `onFullScreenExit`, and read
+   *  only by the "web fullscreen enter: ... handler=yes/no" info log (the
+   *  device-side anchor for verifying element-fullscreen capture). No
+   *  controller action calls `exitFullScreen()` yet — this plugin has no
+   *  host-initiated element-fullscreen exit channel; if one is added later,
+   *  this stored handler is what it would invoke (ArkWeb stays in fullscreen
+   *  mode otherwise and stops firing the callbacks). */
+  fullScreenExitHandler?: FullScreenExitHandler | null;
   onNewWindow: (targetUrl: string, isAlert: boolean, isUserTrigger: boolean) => boolean;
   /**
    * In-page popup shown by the `.onWindowNew` Allow branch. ArkWeb's own popup is
@@ -593,6 +635,32 @@ class WebviewTitleChangeEvent {
     this.id = id;
     this.nativeTag = nativeTag;
     this.title = title;
+  }
+}
+
+class WebviewScaleChangeEvent {
+  readonly id: string;
+  readonly nativeTag: string;
+  readonly oldScale: number;
+  readonly newScale: number;
+
+  constructor(id: string, nativeTag: string, oldScale: number, newScale: number) {
+    this.id = id;
+    this.nativeTag = nativeTag;
+    this.oldScale = oldScale;
+    this.newScale = newScale;
+  }
+}
+
+class WebviewFullScreenChangeEvent {
+  readonly id: string;
+  readonly nativeTag: string;
+  readonly entering: boolean;
+
+  constructor(id: string, nativeTag: string, entering: boolean) {
+    this.id = id;
+    this.nativeTag = nativeTag;
+    this.entering = entering;
   }
 }
 
@@ -1010,10 +1078,15 @@ function normalizeEventOptions(
     downloadStart: optionalEventFlag(options?.downloadStart, "WebView eventOptions.downloadStart"),
     downloadEnd: optionalEventFlag(options?.downloadEnd, "WebView eventOptions.downloadEnd"),
     titleChange: optionalEventFlag(options?.titleChange, "WebView eventOptions.titleChange"),
+    scaleChange: optionalEventFlag(options?.scaleChange, "WebView eventOptions.scaleChange"),
     dragDrop: optionalEventFlag(options?.dragDrop, "WebView eventOptions.dragDrop"),
     newWindow: optionalEventFlag(options?.newWindow, "WebView eventOptions.newWindow"),
     pageBegin: optionalEventFlag(options?.pageBegin, "WebView eventOptions.pageBegin"),
     pageEnd: optionalEventFlag(options?.pageEnd, "WebView eventOptions.pageEnd"),
+    fullScreenChange: optionalEventFlag(
+      options?.fullScreenChange,
+      "WebView eventOptions.fullScreenChange",
+    ),
   };
 }
 
@@ -1123,7 +1196,7 @@ function navigationDecision(
     }
     return response.intercept;
   } catch (error) {
-    console.error("WebView navigation decision failed: " + String(error));
+    console.error(`WebView navigation decision failed for webview '${id}': ${String(error)}`);
     // Navigation interception must fail open so a temporarily unavailable Rust handler cannot
     // strand the user on a page.
     return false;
@@ -1156,7 +1229,7 @@ function downloadStartDecision(
     }
     return response;
   } catch (error) {
-    console.error("WebView download decision failed: " + String(error));
+    console.error(`WebView download decision failed for webview '${id}': ${String(error)}`);
     // A download callback explicitly requested a synchronous admission decision. Failing closed
     // avoids writing to an unintended path when native state is no longer available.
     return { allow: false };
@@ -1198,7 +1271,7 @@ function notifyPrintState(
     // Best-effort: the bridge session may be disposed before the print dialog
     // closes (webview navigated/destroyed). Drop silently — the terminal state
     // is informational, not part of the printPdf call contract.
-    console.error("WebView print-state notification failed: " + String(e));
+    console.error(`WebView print-state notification failed for webview '${id}': ${String(e)}`);
   }
 }
 
@@ -1543,6 +1616,17 @@ function BuildWebview(data: ManagedWebview) {
         .javaScriptAccess(data.javascriptEnabled ?? true)
         .domStorageAccess(true)
         .mediaPlayGestureAccess(data.autoplay === true ? false : true)
+        // ArkWeb's zoomAccess is a master switch over BOTH gesture zoom and
+        // the programmatic WebviewController.zoom()/zoomIn/zoomOut APIs —
+        // gating it on zoom_hotkeys (a keyboard-only concern on other
+        // platforms) wrongly rejects programmatic zoom with "Function not
+        // enabled" (1125 regression, M36-36/42/45). Pinned true, always.
+        // Keyboard Ctrl+=/- page zoom is ArkWeb-ENGINE-native and not gated
+        // by this switch (M27-08 device probe: a JS-free page with no host
+        // synthesis still zoomed, vvs 1.2); zoom_hotkeys controls it solely
+        // through the accelerator matcher consuming the shortcuts
+        // (MainPage/SubWindowPage). Ctrl+0 has no native engine binding.
+        .zoomAccess(true)
         .javaScriptOnDocumentStart(keySynthesisScripts(data))
         .multiWindowAccess(data.eventOptions.newWindow === true)
         .allowWindowOpenMethod(data.eventOptions.newWindow === true)
@@ -1584,14 +1668,27 @@ function BuildWebview(data: ManagedWebview) {
           return handleWebviewInterceptRequest(data, event as WebInterceptRequestEvent, "");
         })
         .onTitleReceive((event) => data.onTitleChange(event.title))
+        .onScaleChange((event) => data.onScaleChange(event.oldScale, event.newScale))
         .onPageBegin((e) => {
           handleWebviewPageBegin(data, e.url);
         })
         .onPageEnd((e) => {
           handleWebviewPageEnd(data, e.url);
         })
+        .onFullScreenEnter((event) => {
+          handleWebviewFullScreenEnter(data, event);
+        })
+        .onFullScreenExit(() => {
+          handleWebviewFullScreenExit(data);
+        })
         .onWindowNew((e) => {
           handleWebviewWindowNew(data, e);
+        })
+        // Web-standard `window.close()`: routes through the same notify-only
+        // close chain as the close-window.invalid intercept (see
+        // handleWebviewWindowExit) — never a direct destroyWindow.
+        .onWindowExit(() => {
+          handleWebviewWindowExit(data);
         })
       Stack()
         .width("100%")
@@ -1684,6 +1781,17 @@ function BuildWebview(data: ManagedWebview) {
         .javaScriptAccess(data.javascriptEnabled ?? true)
         .domStorageAccess(true)
         .mediaPlayGestureAccess(data.autoplay === true ? false : true)
+        // ArkWeb's zoomAccess is a master switch over BOTH gesture zoom and
+        // the programmatic WebviewController.zoom()/zoomIn/zoomOut APIs —
+        // gating it on zoom_hotkeys (a keyboard-only concern on other
+        // platforms) wrongly rejects programmatic zoom with "Function not
+        // enabled" (1125 regression, M36-36/42/45). Pinned true, always.
+        // Keyboard Ctrl+=/- page zoom is ArkWeb-ENGINE-native and not gated
+        // by this switch (M27-08 device probe: a JS-free page with no host
+        // synthesis still zoomed, vvs 1.2); zoom_hotkeys controls it solely
+        // through the accelerator matcher consuming the shortcuts
+        // (MainPage/SubWindowPage). Ctrl+0 has no native engine binding.
+        .zoomAccess(true)
         .javaScriptOnDocumentStart(keySynthesisScripts(data))
         .multiWindowAccess(data.eventOptions.newWindow === true)
         .allowWindowOpenMethod(data.eventOptions.newWindow === true)
@@ -1724,11 +1832,18 @@ function BuildWebview(data: ManagedWebview) {
           );
         })
         .onTitleReceive((event) => data.onTitleChange(event.title))
+        .onScaleChange((event) => data.onScaleChange(event.oldScale, event.newScale))
         .onPageBegin((e) => {
           handleWebviewPageBegin(data, e.url);
         })
         .onPageEnd((e) => {
           handleWebviewPageEnd(data, e.url);
+        })
+        .onFullScreenEnter((event) => {
+          handleWebviewFullScreenEnter(data, event);
+        })
+        .onFullScreenExit(() => {
+          handleWebviewFullScreenExit(data);
         })
         .onDragEnter((dragEvent: DragEvent) => {
           dispatchWebviewDragEnter(data, dragEvent);
@@ -1744,6 +1859,12 @@ function BuildWebview(data: ManagedWebview) {
         })
         .onWindowNew((e) => {
           handleWebviewWindowNew(data, e);
+        })
+        // Web-standard `window.close()`: same notify-only close chain as the
+        // overlay branch (see handleWebviewWindowExit) — never a direct
+        // destroyWindow.
+        .onWindowExit(() => {
+          handleWebviewWindowExit(data);
         })
     }
     // Geometry carrier (same as the overlay branch, decision D1): the wrapper
@@ -1838,6 +1959,19 @@ export function unregisterLiveWebviewController(id: string): void {
 export function liveWebviewController(id: string): webview.WebviewController | undefined {
   return liveWebviewControllers.get(id);
 }
+
+// ── Per-window blur-refresh fan-out (window-keyed slot vs webview lifetime) ──
+// WindowManager's blurRefreshCallbacks registry is a single slot per window, but
+// the callbacks are per-webview: a second webview created in the same window
+// (tauri Window::add_child) used to overwrite the first one's refresh callback
+// (the first webview went deaf to set-blur), and any webview remove() used to
+// drop the window slot even while a sibling still lived. Track the live
+// per-webview callbacks here (windowId -> webview id -> callback) and register
+// one fan-out dispatcher per window instead: each create re-arms the dispatcher,
+// each remove drops only its own webview's entry, and the window slot is
+// unregistered when the last webview of that window goes away (window teardown
+// still clears the slot through clearWindowState -> attachments.clearWindow).
+const blurCallbacksByWindow = new Map<number, Map<string, (radius: number) => void>>();
 
 function handleControllerAttached(data: ManagedWebview): void {
   if (!data.beginControllerAttach()) {
@@ -1934,6 +2068,38 @@ function handleLoadIntercept(data: ManagedWebview, url: string): boolean {
     return true; // block navigation
   }
   return data.onNavigationRequest(url);
+}
+
+/**
+ * Web-standard `window.close()` (ArkWeb `onWindowExit`): routes through the same
+ * close chain as the close-window.invalid intercept — notify-only. The drained
+ * PENDING_WINDOW_CLOSES entry synthesizes CloseRequested (the runtime's veto
+ * point); the unvetoed leg drives the physical destroy itself (same contract as
+ * the onCloseWindow wiring in create()). Only windows WITH the close chain
+ * (windowId > 0 — sub-windows and spawned UIAbility instances) notify: the
+ * bootstrap main window (id 0) has no close chain (the destroy-window bridge
+ * refuses id 0, WindowStage-hosted UIAbility windows are not destroyable), so
+ * its JS window.close() stays a no-op — tauri documents exactly that
+ * (webview_window.rs close() OpenHarmony note).
+ */
+function handleWebviewWindowExit(data: ManagedWebview): void {
+  hilog.info(
+    0x1999,
+    "WebviewSurface",
+    "onWindowExit: web-initiated close id=%{public}s windowId=%{public}d",
+    data.id,
+    data.windowId ?? 0,
+  );
+  if (typeof data.onCloseWindow === "function") {
+    data.onCloseWindow();
+    return;
+  }
+  hilog.info(
+    0x1999,
+    "WebviewSurface",
+    "onWindowExit: no close chain for windowId=%{public}d (main window) — web window.close() is a no-op",
+    data.windowId ?? 0,
+  );
 }
 
 // ─── Shared Web-callback handlers (issue #87 major-6) ─────────────────────────
@@ -2043,6 +2209,36 @@ function handleWebviewPageBegin(data: ManagedWebview, url: string): void {
 function handleWebviewPageEnd(data: ManagedWebview, url: string): void {
   if (data.eventOptions.pageEnd === true) {
     data.onPageEnd(url);
+  }
+}
+
+/**
+ * onFullScreenEnter: the page requested element fullscreen (`requestFullscreen()`,
+ * courseware play, video, ...). Capture ArkWeb's exit handler as diagnostic
+ * state (nothing calls it yet — there is no host-initiated element-fullscreen
+ * exit channel; see the `fullScreenExitHandler` field doc), then report
+ * entering=true (gated) so the runtime can drive window fullscreen (Windows
+ * `ContainsFullScreenElementChanged` parity).
+ */
+function handleWebviewFullScreenEnter(data: ManagedWebview, event: WebFullScreenEnterEvent): void {
+  data.fullScreenExitHandler = event.handler ?? null;
+  hilog.info(
+    0x1999,
+    "WebviewSurface",
+    "web fullscreen enter: id=%{public}s handler=%{public}s",
+    data.id,
+    data.fullScreenExitHandler !== null ? "yes" : "no",
+  );
+  if (data.eventOptions.fullScreenChange === true) {
+    data.onFullScreenChange(true);
+  }
+}
+
+function handleWebviewFullScreenExit(data: ManagedWebview): void {
+  data.fullScreenExitHandler = null;
+  hilog.info(0x1999, "WebviewSurface", "web fullscreen exit: id=%{public}s", data.id);
+  if (data.eventOptions.fullScreenChange === true) {
+    data.onFullScreenChange(false);
   }
 }
 
@@ -2308,6 +2504,7 @@ class WebviewSurface {
       naturalLayout,
       geometryModifier: new WebviewGeometryModifier(),
       didInitialLoad: false,
+      fullScreenExitHandler: null,
       beginControllerAttach: (): boolean => false,
       notifyNativeControllerAttached: (): void => {},
       markControllerReady: (): void => {},
@@ -2330,7 +2527,26 @@ class WebviewSurface {
             new WebviewTitleChangeEvent(payload.id, nativeTag, title) as ESObject,
           );
         } catch (error) {
-          console.error("WebView title notification failed: " + String(error));
+          console.error(
+            `WebView title notification failed for webview '${payload.id}': ${String(error)}`,
+          );
+        }
+      },
+      onScaleChange: (oldScale: number, newScale: number): void => {
+        if (eventOptions.scaleChange !== true) {
+          return;
+        }
+        try {
+          notifyNative(
+            this.pluginContext,
+            "scale-change",
+            SCALE_CHANGE_EVENT_TYPE,
+            new WebviewScaleChangeEvent(payload.id, nativeTag, oldScale, newScale) as ESObject,
+          );
+        } catch (error) {
+          console.error(
+            `WebView scale notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onDownloadStart: (url: string, tempPath: string | null): WebviewDownloadStartResponse => {
@@ -2348,7 +2564,9 @@ class WebviewSurface {
             new WebviewDownloadEndEvent(payload.id, nativeTag, url, tempPath, success) as ESObject,
           );
         } catch (error) {
-          console.error("WebView download-end notification failed: " + String(error));
+          console.error(
+            `WebView download-end notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onDragEnter: (x: number, y: number): void => {
@@ -2360,7 +2578,9 @@ class WebviewSurface {
             new WebviewDragEventPayload(payload.id, nativeTag, x, y) as ESObject,
           );
         } catch (error) {
-          console.error("WebView drag-enter notification failed: " + String(error));
+          console.error(
+            `WebView drag-enter notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onDragMove: (x: number, y: number): void => {
@@ -2372,7 +2592,9 @@ class WebviewSurface {
             new WebviewDragEventPayload(payload.id, nativeTag, x, y) as ESObject,
           );
         } catch (error) {
-          console.error("WebView drag-over notification failed: " + String(error));
+          console.error(
+            `WebView drag-over notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onDrop: (x: number, y: number, paths: string[]): void => {
@@ -2384,7 +2606,9 @@ class WebviewSurface {
             new WebviewDropEventPayload(payload.id, nativeTag, x, y, paths) as ESObject,
           );
         } catch (error) {
-          console.error("WebView drag-drop notification failed: " + String(error));
+          console.error(
+            `WebView drag-drop notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onDragLeave: (x: number, y: number): void => {
@@ -2396,7 +2620,9 @@ class WebviewSurface {
             new WebviewDragEventPayload(payload.id, nativeTag, x, y) as ESObject,
           );
         } catch (error) {
-          console.error("WebView drag-leave notification failed: " + String(error));
+          console.error(
+            `WebView drag-leave notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onPageBegin: (url: string): void => {
@@ -2408,7 +2634,9 @@ class WebviewSurface {
             new WebviewPageEventPayload(payload.id, nativeTag, url) as ESObject,
           );
         } catch (error) {
-          console.error("WebView page-begin notification failed: " + String(error));
+          console.error(
+            `WebView page-begin notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onPageEnd: (url: string): void => {
@@ -2420,7 +2648,23 @@ class WebviewSurface {
             new WebviewPageEventPayload(payload.id, nativeTag, url) as ESObject,
           );
         } catch (error) {
-          console.error("WebView page-end notification failed: " + String(error));
+          console.error(
+            `WebView page-end notification failed for webview '${payload.id}': ${String(error)}`,
+          );
+        }
+      },
+      onFullScreenChange: (entering: boolean): void => {
+        try {
+          notifyNative(
+            this.pluginContext,
+            "fullscreen-change",
+            FULLSCREEN_CHANGE_EVENT_TYPE,
+            new WebviewFullScreenChangeEvent(payload.id, nativeTag, entering) as ESObject,
+          );
+        } catch (error) {
+          console.error(
+            `WebView fullscreen-change notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onNewWindow: (targetUrl: string, isAlert: boolean, isUserTrigger: boolean): boolean => {
@@ -2502,14 +2746,25 @@ class WebviewSurface {
     // Wire up close-window callback: when the webview navigates to close-window.invalid,
     // destroy the sub-window via WindowManager. Notify Rust FIRST (mirrors menu.ets
     // closeWindow and the SubWindowPage close button) so the tauri manager drains PENDING_WINDOW_CLOSES
-    // and removes its registry entry — otherwise getByLabel returns a zombie handle and the
-    // same-label window can never be rebuilt (manual_tests §二十八 close lifecycle defect).
+    // and synthesizes CloseRequested. This callback must NOT destroy the window
+    // itself: the drained CloseRequested is the runtime's veto point
+    // (prevent_close). Destroying here unconditionally would kill the window
+    // before the veto decision lands — a vetoed close would leave a
+    // "registry-alive dead window" (getByLabel returns a zombie handle and the
+    // same-label window can never be rebuilt, exactly the manual_tests §二十八
+    // close lifecycle defect) and re-synthesize a CloseRequested from
+    // aboutToDisappear that gets vetoed again, fixating the zombie. The unvetoed
+    // path drives the physical destroy itself (tao Window::close ->
+    // destroy-window bridge action -> WindowManager.destroyWindow), and its Ok
+    // resolve enqueues the destruction confirmation that removes the registry
+    // entry and fires Destroyed — so the registry entry can never outlive the
+    // physical window on either arm.
     if (windowId > 0) {
       data.onCloseWindow = (): void => {
         hilog.info(
           0x1999,
           "WebviewSurface",
-          "onCloseWindow: destroying windowId=%{public}d",
+          "onCloseWindow: notifying Rust close for windowId=%{public}d",
           windowId,
         );
         try {
@@ -2526,7 +2781,6 @@ class WebviewSurface {
             String(e),
           );
         }
-        WindowManager.getInstance().destroyWindow(windowId);
       };
     }
     data.beginControllerAttach = (): boolean => entry.beginControllerAttach();
@@ -2589,8 +2843,11 @@ class WebviewSurface {
     }
     // Register runtime blur refresh callback so later set-blur commands update this
     // webview's backdropBlur live (build-time pendingBlur only applies at create).
+    // The window-keyed registry slot holds one fan-out dispatcher that serves
+    // every live webview of the window — a sibling create must not overwrite this
+    // webview's callback out of the slot (see blurCallbacksByWindow above).
     if (windowId > 0) {
-      WindowManager.getInstance().registerBlurRefreshCallback(windowId, (radius: number): void => {
+      const refreshCb = (radius: number): void => {
         entry.data.style.blurRadius = radius > 0 ? radius : null;
         entry.node.update(entry.data);
         hilog.info(
@@ -2601,6 +2858,36 @@ class WebviewSurface {
           windowId,
           radius,
         );
+      };
+      let liveCallbacks = blurCallbacksByWindow.get(windowId);
+      if (!liveCallbacks) {
+        liveCallbacks = new Map<string, (radius: number) => void>();
+        blurCallbacksByWindow.set(windowId, liveCallbacks);
+      }
+      liveCallbacks.set(payload.id, refreshCb);
+      // Re-arm the dispatcher on every create: idempotent for siblings, and it
+      // self-heals the slot if a window teardown cleared it while entries here
+      // remained.
+      WindowManager.getInstance().registerBlurRefreshCallback(windowId, (radius: number): void => {
+        const live = blurCallbacksByWindow.get(windowId);
+        if (!live) {
+          return;
+        }
+        live.forEach((cb: (radius: number) => void) => {
+          // Per-callback guard mirrors WindowAttachmentRegistry.fireBlurRefresh:
+          // one failing webview must not starve its siblings of the update.
+          try {
+            cb(radius);
+          } catch (e) {
+            hilog.warn(
+              0x1999,
+              "WebviewSurface",
+              "blur refresh dispatch failed for windowId=%{public}d: %{public}s",
+              windowId,
+              String(e),
+            );
+          }
+        });
       });
     }
   }
@@ -2744,10 +3031,57 @@ class WebviewSurface {
     // #192: drop the sync-bridge controller index entry too (dispose() funnels
     // through here, so this covers both teardown paths).
     unregisterLiveWebviewController(id);
-    // Unregister runtime blur refresh callback (sub-window webviews only).
+    // C5/R3 #23: drop any PrintTask still held for THIS webview — the entry
+    // must not outlive the webview (an unterminated task would otherwise pin
+    // its framework callbacks for the process lifetime and keep tripping the
+    // printPdf pending check for a webview that no longer exists). Terminal
+    // events for an in-flight print stay best-effort by contract (see
+    // notifyPrintState); the 120s safety net inside printPdf still cleans the
+    // temp PDF.
+    activePrintTasks.delete(id);
+    // Drop THIS webview's blur-refresh callback (sub-window webviews only). The
+    // window-keyed slot is only unregistered when the last webview of the window
+    // goes away — a sibling in the same window keeps receiving set-blur pushes
+    // (see blurCallbacksByWindow above).
     const wid = entry.data.windowId ?? 0;
     if (wid > 0) {
-      WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
+      const liveCallbacks = blurCallbacksByWindow.get(wid);
+      if (liveCallbacks) {
+        liveCallbacks.delete(id);
+        if (liveCallbacks.size === 0) {
+          blurCallbacksByWindow.delete(wid);
+          WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
+        }
+      }
+      // Window-keyed attached-controller cleanup: handleControllerAttached
+      // registers data.controller under the WINDOW id, but only window teardown
+      // (clearWindowState / DefaultXComponent aboutToDisappear) used to clear it
+      // — a webview removed while its window lives left a disposed controller
+      // behind for menu.getTargetController (Tray Copy/Cut) to resolve. Drop the
+      // entry when THIS webview owns it, re-pointing at the first-CREATED
+      // surviving sibling of the same window (Map insertion order; note this
+      // tie-break intentionally differs from fresh registration, where a later
+      // attach overwrites — last-attached-wins); a window with no live
+      // webview left returns to the documented not-yet-attached fallback in
+      // getTargetController.
+      const registered = WindowManager.getInstance().getWebviewController(wid);
+      if (
+        registered !== undefined &&
+        registered === (entry.data.controller as webview.WebviewController)
+      ) {
+        let sibling: webview.WebviewController | undefined = undefined;
+        for (const candidate of this.entries.values()) {
+          if (candidate !== entry && (candidate.data.windowId ?? 0) === wid) {
+            sibling = candidate.data.controller as webview.WebviewController;
+            break;
+          }
+        }
+        if (sibling !== undefined) {
+          WindowManager.getInstance().registerWebviewController(wid, sibling);
+        } else {
+          WindowManager.getInstance().unregisterWebviewController(wid, registered);
+        }
+      }
     }
     entry.failController(`WebView '${id}' was removed before its controller attached`);
     if (detachNode) {
@@ -2774,7 +3108,9 @@ class WebviewSurface {
         new WebviewControllerEvent(id, entry.data.nativeTag) as ESObject,
       );
     } catch (error) {
-      console.error("WebView controller-removed notification failed: " + String(error));
+      console.error(
+        `WebView controller-removed notification failed for webview '${id}': ${String(error)}`,
+      );
     }
     return true;
   }
@@ -3178,8 +3514,28 @@ class WebviewSurface {
       cleanup();
       return false;
     }
+    // C5/R3 #23 pending check: a second concurrent printPdf on the same webview
+    // would overwrite this webview's activePrintTasks entry — the only strong
+    // reference to the first PrintTask — so the framework would unregister the
+    // first task's callbacks and its terminal event (and print-state
+    // notification) would never arrive. One in-flight print per webview; the
+    // entry clears on the first terminal state (or on webview removal).
+    if (activePrintTasks.has(id)) {
+      hilog.warn(
+        PRINT_LOG_DOMAIN,
+        PRINT_LOG_TAG,
+        "printPdf: a print task is already pending for webview %{public}s; refusing concurrent print",
+        id,
+      );
+      cleanup();
+      return false;
+    }
     try {
-      // 1) Dynamically request PRINT permission (user_grant; undgranted → print fails).
+      // 1) Dynamically request PRINT permission. PRINT is system_grant
+      // (normal, since API 10) — granted at install, so requestPermissionsFromUser
+      // returns immediately with no runtime dialog (this step is a defensive
+      // guard, effectively a no-op on current SDKs). The grant check below is
+      // still honored: undgranted → print fails.
       const atManager = abilityAccessCtrl.createAtManager();
       const permResult = await atManager.requestPermissionsFromUser(ctx, ["ohos.permission.PRINT"]);
       const granted =
@@ -3231,7 +3587,13 @@ class WebviewSurface {
           task.on("succeed", () => {
             hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'succeed': job submitted");
             notifyPrintState(this.pluginContext, id, "succeed");
-            activePrintTasks.delete(id);
+            // Owner-checked removal: a concurrently-rejected task's listeners
+            // stay registered (see the overlap note below), and ITS terminal
+            // event must never clear the slot held by the task that WON the
+            // overlap — only the current holder deletes.
+            if (activePrintTasks.get(id) === task) {
+              activePrintTasks.delete(id);
+            }
             // The spooler reads the temp PDF asynchronously after job submission; deleting
             // immediately would abort the print. Delay cleanup so the file survives the read.
             setTimeout(cleanup, 10000);
@@ -3258,7 +3620,10 @@ class WebviewSurface {
               "fail",
               String(err?.message ?? err) || undefined,
             );
-            activePrintTasks.delete(id);
+            // Owner-checked removal — see the 'succeed' handler note.
+            if (activePrintTasks.get(id) === task) {
+              activePrintTasks.delete(id);
+            }
             cleanup();
           });
         } catch (e) {
@@ -3273,7 +3638,10 @@ class WebviewSurface {
           task.on("cancel", () => {
             hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'cancel': user cancelled");
             notifyPrintState(this.pluginContext, id, "cancel");
-            activePrintTasks.delete(id);
+            // Owner-checked removal — see the 'succeed' handler note.
+            if (activePrintTasks.get(id) === task) {
+              activePrintTasks.delete(id);
+            }
             cleanup();
           });
         } catch (e) {
@@ -3297,12 +3665,28 @@ class WebviewSurface {
             String(e),
           );
         }
-        activePrintTasks.set(id, task);
-        hilog.info(
-          PRINT_LOG_DOMAIN,
-          PRINT_LOG_TAG,
-          "PrintTask listeners registered (succeed/fail/cancel/block), task held",
-        );
+        if (activePrintTasks.has(id)) {
+          // Narrow racy overlap: a concurrent printPdf for the same webview
+          // passed the pending check above and set its task while this call was
+          // still awaiting print(). Keep the first entry (its terminal events
+          // stay deliverable — this task's listeners are still registered, but
+          // their owner-checked removal can never clear the first task's slot);
+          // this task's strong ref is dropped here, so its terminal events may
+          // never fire — attributed in the log.
+          hilog.warn(
+            PRINT_LOG_DOMAIN,
+            PRINT_LOG_TAG,
+            "printPdf: concurrent print task already held for webview %{public}s; keeping the first task, this job's terminal events may be lost",
+            id,
+          );
+        } else {
+          activePrintTasks.set(id, task);
+          hilog.info(
+            PRINT_LOG_DOMAIN,
+            PRINT_LOG_TAG,
+            "PrintTask listeners registered (succeed/fail/cancel/block), task held",
+          );
+        }
       } else {
         hilog.warn(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PrintTask has no .on method");
       }
@@ -3310,9 +3694,17 @@ class WebviewSurface {
       // 5) PrintTask obtained → framework will raise the dialog; no longer unconditionally true.
       // Safety-net cleanup: terminal states (cancel/fail/succeed) should fire and clean up, but
       // some dialog-dismiss paths on OHOS have been observed to not deliver any terminal event,
-      // leaking the temp PDF. A 120s unconditional cleanup guards against that without racing the
-      // spooler (succeed's 10s delay is shorter and runs first; idempotent unlink is safe twice).
-      setTimeout(cleanup, 120000);
+      // leaking the temp PDF AND leaving the pending slot set — which would make printPdf reject
+      // every later print for this webview (issue #23 regression). The 120s unconditional net
+      // clears BOTH (the slot removal is owner-checked: this timer belongs to the task that
+      // armed it, so it can never clear a concurrent winner's slot) without racing the spooler
+      // (succeed's 10s delay is shorter and runs first; idempotent unlink is safe twice).
+      setTimeout(() => {
+        if (activePrintTasks.get(id) === task) {
+          activePrintTasks.delete(id);
+        }
+        cleanup();
+      }, 120000);
       hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PrintTask created, dialog pending");
       return true;
     } catch (error) {
