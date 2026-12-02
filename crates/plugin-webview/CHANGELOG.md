@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.7...openharmony-ability-plugin-webview-v1.0.0-beta.8) - 2026-12-02
+
+### Added
+- add underlay hit-test hole-punching and mobile ohos.navigation plugin ([#132](https://github.com/harmony-contrib/openharmony-ability/pull/132))
+
 ## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.6...openharmony-ability-plugin-webview-v1.0.0-beta.7) - 2026-11-23
 
 ### Added

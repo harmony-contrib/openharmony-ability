@@ -17,9 +17,9 @@ openharmony-ability-plugin-clipboard = { version = "1.0.0-beta.5", path = "crate
 openharmony-ability-plugin-files = { version = "1.0.0-beta.6", path = "crates/plugin-files" }
 openharmony-ability-plugin-permission = { version = "1.0.0-beta.5", path = "crates/plugin-permission" }
 openharmony-ability-plugin-resource = { version = "1.0.0-beta.5", path = "crates/plugin-resource" }
-openharmony-ability-plugin-screenshot = { version = "1.0.0-beta.7", path = "crates/plugin-screenshot" }
+openharmony-ability-plugin-screenshot = { version = "1.0.0-beta.8", path = "crates/plugin-screenshot" }
 openharmony-ability-plugin-url = { version = "1.0.0-beta.5", path = "crates/plugin-url" }
-openharmony-ability-plugin-webview = { version = "1.0.0-beta.7", path = "crates/plugin-webview" }
+openharmony-ability-plugin-webview = { version = "1.0.0-beta.8", path = "crates/plugin-webview" }
 openharmony-ability-plugin-window = { version = "1.0.0-beta.7", path = "crates/plugin-window" }
 openharmony-ability-plugin-statusbar = { version = "1.0.0-beta.5", path = "crates/plugin-statusbar" }
 openharmony-ability-plugin-menu = { version = "1.0.0-beta.5", path = "crates/plugin-menu" }
