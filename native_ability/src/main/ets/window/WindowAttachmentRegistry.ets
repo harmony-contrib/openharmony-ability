@@ -2,6 +2,7 @@ import { UIContext } from "@kit.ArkUI";
 import { FrameNode } from "@ohos.arkui.node";
 import web_webview from "@ohos.web.webview";
 import { hilog } from "@kit.PerformanceAnalysisKit";
+import { BridgeSurfaceRegion } from "../ability/type";
 import { DOMAIN } from "../helper/constants";
 
 /**
@@ -28,6 +29,12 @@ export class WindowAttachmentRegistry {
   // sub-window mode (no moduleName, windowId > 0) creates a root FrameNode and registers
   // it here so WebviewSurface.create can mount webviews into the correct window.
   private componentRoots: Map<number, FrameNode> = new Map();
+  // Per-window underlay component root FrameNode (rendered behind native XComponent ContentSlot).
+  private underlayComponentRoots: Map<number, FrameNode> = new Map();
+  // Per-window surface hit-test exclusion rectangles keyed by mountKey.
+  private surfaceHitExclusions: Map<number, Map<string, BridgeSurfaceRegion[]>> = new Map();
+  private surfaceHitExclusionCallbacks: Map<number, Set<(regions: BridgeSurfaceRegion[]) => void>> =
+    new Map();
   // Persistent per-window blur radius (set by applyWindowBlur, read by WebviewPlugin BuildWebview).
   private windowBlurRadii: Map<number, number> = new Map();
   // Runtime blur refresh callbacks registered by WebviewPlugin (one per windowId). When
@@ -116,6 +123,101 @@ export class WindowAttachmentRegistry {
       root !== undefined ? "true" : "false",
     );
     return root;
+  }
+
+  registerUnderlayComponentRoot(windowId: number, root: FrameNode): void {
+    this.underlayComponentRoots.set(Number(windowId), root);
+  }
+
+  unregisterUnderlayComponentRoot(windowId: number): void {
+    this.underlayComponentRoots.delete(Number(windowId));
+  }
+
+  getUnderlayComponentRoot(windowId: number): FrameNode | undefined {
+    return this.underlayComponentRoots.get(Number(windowId));
+  }
+
+  registerSurfaceHitExclusionCallback(
+    windowId: number,
+    cb: (regions: BridgeSurfaceRegion[]) => void,
+  ): () => void {
+    const wid = Number(windowId);
+    let callbacks = this.surfaceHitExclusionCallbacks.get(wid);
+    if (!callbacks) {
+      callbacks = new Set();
+      this.surfaceHitExclusionCallbacks.set(wid, callbacks);
+    }
+    const owned = callbacks;
+    owned.add(cb);
+    cb(this.collectSurfaceHitExclusions(wid));
+    return (): void => {
+      owned.delete(cb);
+      if (owned.size === 0 && this.surfaceHitExclusionCallbacks.get(wid) === owned) {
+        this.surfaceHitExclusionCallbacks.delete(wid);
+      }
+    };
+  }
+
+  setSurfaceHitExclusions(windowId: number, key: string, regions: BridgeSurfaceRegion[]): void {
+    const wid = Number(windowId);
+    let map = this.surfaceHitExclusions.get(wid);
+    if (regions.length === 0) {
+      if (!map || !map.has(key)) {
+        return;
+      }
+      map.delete(key);
+      if (map.size === 0) {
+        this.surfaceHitExclusions.delete(wid);
+      }
+    } else {
+      if (!map) {
+        map = new Map();
+        this.surfaceHitExclusions.set(wid, map);
+      }
+      map.set(key, regions.slice());
+    }
+    this.fireSurfaceHitExclusions(wid);
+  }
+
+  clearSurfaceHitExclusions(windowId: number, key: string): void {
+    this.setSurfaceHitExclusions(windowId, key, []);
+  }
+
+  private collectSurfaceHitExclusions(wid: number): BridgeSurfaceRegion[] {
+    const map = this.surfaceHitExclusions.get(wid);
+    if (!map || map.size === 0) {
+      return [];
+    }
+    const combined: BridgeSurfaceRegion[] = [];
+    for (const list of map.values()) {
+      for (const r of list) {
+        combined.push(r);
+      }
+    }
+    return combined;
+  }
+
+  private fireSurfaceHitExclusions(wid: number): void {
+    const callbacks = this.surfaceHitExclusionCallbacks.get(wid);
+    if (!callbacks) {
+      return;
+    }
+    const regions = this.collectSurfaceHitExclusions(wid);
+    for (const cb of Array.from(callbacks)) {
+      if (!callbacks.has(cb)) {
+        continue;
+      }
+      try {
+        cb(regions);
+      } catch (error) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Surface hit-exclusion callback failed: %{public}s",
+          String(error),
+        );
+      }
+    }
   }
 
   private flushPendingComponentRootCallbacks(windowId: number): void {
@@ -237,6 +339,7 @@ export class WindowAttachmentRegistry {
     this.webviewControllers.delete(wid);
     this.uiContexts.delete(wid);
     this.componentRoots.delete(wid);
+    this.underlayComponentRoots.delete(wid);
   }
 
   // Drop ALL per-window attachment state. Called from WindowManager.clearWindowState
@@ -246,6 +349,9 @@ export class WindowAttachmentRegistry {
     this.webviewControllers.delete(wid);
     this.uiContexts.delete(wid);
     this.componentRoots.delete(wid);
+    this.underlayComponentRoots.delete(wid);
+    this.surfaceHitExclusions.delete(wid);
+    this.surfaceHitExclusionCallbacks.delete(wid);
     this.windowBlurRadii.delete(wid);
     this.blurRefreshCallbacks.delete(wid);
     this.surfaceBlurCallbacks.delete(wid);

@@ -1,0 +1,25 @@
+{
+  "author": {
+    "name": "richerfu",
+    "email": "southorange0929@foxmail.com",
+  },
+  "dependencies": {
+    "@ohos-rs/ability": "workspace:*",
+  },
+  "description": "Mobile navigation (tabs and stack bar) capability plugin for @ohos-rs/ability",
+  "keywords": [
+    "ohos-rs",
+    "NAPI",
+    "Rust",
+    "node-addon",
+    "openharmony",
+    "harmonynext",
+    "navigation",
+    "tabs",
+  ],
+  "license": "MIT OR Apache-2.0",
+  "main": "index.ets",
+  "name": "@ohos-rs/ability-plugin-navigation",
+  "repository": "https://github.com/harmony-contrib/openharmony-ability.git",
+  "version": "1.0.0-beta.7",
+}

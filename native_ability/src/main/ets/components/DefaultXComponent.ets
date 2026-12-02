@@ -3,7 +3,7 @@ import window from "@ohos.window";
 import { FrameNode, NodeController } from "@ohos.arkui.node";
 import { UIContext } from "@ohos.arkui.UIContext";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { Module } from "../ability/type";
+import { BridgeSurfaceRegion, Module } from "../ability/type";
 import { BridgeHostRegistry } from "../bridge/BridgeHost";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { WindowManager } from "../window/WindowManager";
@@ -94,13 +94,19 @@ export struct DefaultXComponent {
 
   private rootSlot = new NodeContent();
   private nodeController = new BridgeRootNodeController();
+  private underlayNodeController = new BridgeRootNodeController();
   @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
   @StorageProp("loadMode") loadMode: "async" | "sync" = "async";
   @State private blurRadius: number = 0;
+  private surfaceHitExclusions: BridgeSurfaceRegion[] = [];
+  private surfaceWidth: number = 0;
+  private surfaceHeight: number = 0;
   private appearanceGeneration: number = 0;
   private attachment?: ComponentAttachment;
   private releasePromise?: Promise<void>;
   private releaseSurfaceBlur?: () => void;
+  private releaseSurfaceHitExclusions?: () => void;
+  private hasNativeResponseRegions: boolean = false;
 
   async aboutToAppear(): Promise<void> {
     const generation = ++this.appearanceGeneration;
@@ -120,10 +126,12 @@ export struct DefaultXComponent {
     );
 
     // Sub-window mode: no moduleName, but windowId > 0.
-    // Create a root FrameNode for webviews to mount into, register with WindowManager.
+    // Create root FrameNodes for webviews to mount into, register with WindowManager.
     // No bridge host / NativeModule needed — the webview plugin handles rendering.
     if (!moduleName && this.windowId > 0) {
       const root = this.nodeController.makeNode(this.getUIContext());
+      const underlayRoot = this.underlayNodeController.makeNode(this.getUIContext());
+      WindowManager.getInstance().registerUnderlayComponentRoot(this.windowId, underlayRoot);
       WindowManager.getInstance().registerComponentRoot(this.windowId, root);
       hilog.info(
         0xa01999,
@@ -154,6 +162,21 @@ export struct DefaultXComponent {
         nativeModule.disposeRender(renderOwner);
         return;
       }
+      const root = this.nodeController.makeNode(this.getUIContext());
+      const underlayRoot = this.underlayNodeController.makeNode(this.getUIContext());
+      const wm = WindowManager.getInstance();
+      wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
+      wm.registerComponentRoot(this.windowId, root);
+      this.releaseSurfaceHitExclusions?.();
+      this.releaseSurfaceHitExclusions = wm.registerSurfaceHitExclusionCallback(
+        this.windowId,
+        (regions: BridgeSurfaceRegion[]): void => {
+          if (generation === this.appearanceGeneration) {
+            this.surfaceHitExclusions = regions.slice();
+            this.syncNativeSurfaceResponseRegions();
+          }
+        },
+      );
       this.attachment = {
         sessionId: this.bridgeSessionId,
         moduleName,
@@ -162,6 +185,7 @@ export struct DefaultXComponent {
         nativeSubWindow: true,
         componentWindow,
       };
+      this.syncNativeSurfaceResponseRegions();
       this.attachSurfaceBlur(generation);
       return;
     }
@@ -222,17 +246,26 @@ export struct DefaultXComponent {
       // before `ui-context-ready`. Keep it inside the render transaction: FrameNode construction
       // failure must release the native RootNode/render owner as well.
       const root = this.nodeController.makeNode(this.getUIContext());
+      const underlayRoot = this.underlayNodeController.makeNode(this.getUIContext());
       await BridgeHostRegistry.attachComponent(
         sessionId,
         moduleName,
         renderOwner,
         this.getUIContext(),
         root,
+        underlayRoot,
+        (regions: BridgeSurfaceRegion[]): void => {
+          if (generation === this.appearanceGeneration) {
+            this.surfaceHitExclusions = regions.slice();
+            this.syncNativeSurfaceResponseRegions();
+          }
+        },
       );
       if (generation !== this.appearanceGeneration) {
         await this.releasePromise;
         return;
       }
+      this.syncNativeSurfaceResponseRegions();
       this.attachSurfaceBlur(generation);
     } catch (error) {
       if (generation !== this.appearanceGeneration) {
@@ -250,10 +283,16 @@ export struct DefaultXComponent {
     this.appearanceGeneration += 1;
     this.releaseSurfaceBlur?.();
     this.releaseSurfaceBlur = undefined;
-    // Sub-window mode cleanup: unregister component root and dispose FrameNode
+    this.releaseSurfaceHitExclusions?.();
+    this.releaseSurfaceHitExclusions = undefined;
+    this.surfaceHitExclusions = [];
+    this.hasNativeResponseRegions = false;
+    // Sub-window mode cleanup: unregister component roots and dispose FrameNodes
     if (!this.moduleName.trim() && this.windowId > 0) {
       WindowManager.getInstance().unregisterComponentRoot(this.windowId);
+      WindowManager.getInstance().unregisterUnderlayComponentRoot(this.windowId);
       this.nodeController.disposeRoot();
+      this.underlayNodeController.disposeRoot();
       return;
     }
     this.releasePromise = this.releaseAttachment(this.attachment);
@@ -265,17 +304,25 @@ export struct DefaultXComponent {
     }
     this.releaseSurfaceBlur?.();
     this.releaseSurfaceBlur = undefined;
+    this.releaseSurfaceHitExclusions?.();
+    this.releaseSurfaceHitExclusions = undefined;
+    this.surfaceHitExclusions = [];
+    this.hasNativeResponseRegions = false;
     const attachment = expected ?? this.attachment;
     this.attachment = undefined;
     if (attachment === undefined) {
       this.nodeController.disposeRoot();
+      this.underlayNodeController.disposeRoot();
       return Promise.resolve();
     }
     // RootNode owns the ContentSlot handle and must be dropped synchronously while this component
     // still owns a live NodeContent. Host/plugin cleanup may continue asynchronously afterwards.
     attachment.nativeModule.disposeRender(attachment.renderOwner);
     if (attachment.nativeSubWindow) {
+      WindowManager.getInstance().unregisterComponentRoot(this.windowId);
+      WindowManager.getInstance().unregisterUnderlayComponentRoot(this.windowId);
       this.nodeController.disposeRoot();
+      this.underlayNodeController.disposeRoot();
       return Promise.resolve();
     }
     return BridgeHostRegistry.detachComponent(
@@ -286,6 +333,7 @@ export struct DefaultXComponent {
       .catch(() => {})
       .finally(() => {
         this.nodeController.disposeRoot();
+        this.underlayNodeController.disposeRoot();
       });
   }
 
@@ -322,6 +370,38 @@ export struct DefaultXComponent {
     }
   }
 
+  private syncNativeSurfaceResponseRegions(): void {
+    const attachment = this.attachment;
+    if (
+      attachment === undefined ||
+      attachment.nativeModule.setSurfaceResponseRegions === undefined
+    ) {
+      return;
+    }
+    if (this.surfaceHitExclusions.length === 0) {
+      if (this.hasNativeResponseRegions) {
+        attachment.nativeModule.setSurfaceResponseRegions(this.windowId, 0, 0, []);
+        this.hasNativeResponseRegions = false;
+      }
+      return;
+    }
+    if (this.surfaceWidth <= 0 || this.surfaceHeight <= 0) {
+      return;
+    }
+    const regions = computeSubtractedSurfaceRegions(
+      this.surfaceWidth,
+      this.surfaceHeight,
+      this.surfaceHitExclusions,
+    );
+    attachment.nativeModule.setSurfaceResponseRegions(
+      this.windowId,
+      this.surfaceWidth,
+      this.surfaceHeight,
+      regions,
+    );
+    this.hasNativeResponseRegions = true;
+  }
+
   build() {
     Stack() {
       // Blur the pixels behind this window before the transparent GPUI surface is composed.
@@ -331,8 +411,14 @@ export struct DefaultXComponent {
         .hitTestBehavior(HitTestMode.None)
         .backgroundColor(Color.Transparent)
         .backdropBlur(this.blurRadius)
-      // ContentSlot is the GPUI input surface. These full-window layout nodes must not take
-      // touches from it. Interactive plugin content blocks the lower layer at its own bounds.
+      // Underlay plugin content (for example embedded WebViews rendered behind native UI
+      // with transparent hole-punching). Empty and hit-test-transparent unless a plugin
+      // explicitly mounts an underlay child.
+      NodeContainer(this.underlayNodeController)
+        .width("100%")
+        .height("100%")
+        .hitTestBehavior(HitTestMode.None)
+        .backgroundColor(Color.Transparent)
       ContentSlot(this.rootSlot)
       Row() {
         Column() {
@@ -350,8 +436,74 @@ export struct DefaultXComponent {
       .backgroundColor(Color.Transparent)
     }
     .backgroundColor(Color.Transparent)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const w = typeof newArea.width === "number" ? newArea.width : 0;
+      const h = typeof newArea.height === "number" ? newArea.height : 0;
+      if (w !== this.surfaceWidth || h !== this.surfaceHeight) {
+        this.surfaceWidth = w;
+        this.surfaceHeight = h;
+        this.syncNativeSurfaceResponseRegions();
+      }
+    })
     .onTouch((event: TouchEvent) => this.dispatchTouch(event));
   }
+}
+
+function computeSubtractedSurfaceRegions(
+  width: number,
+  height: number,
+  exclusions: BridgeSurfaceRegion[],
+): BridgeSurfaceRegion[] {
+  let regions: BridgeSurfaceRegion[] = [{ x: 0, y: 0, width, height }];
+  for (const raw of exclusions) {
+    if (
+      !Number.isFinite(raw.x) ||
+      !Number.isFinite(raw.y) ||
+      !Number.isFinite(raw.width) ||
+      !Number.isFinite(raw.height) ||
+      raw.width <= 0 ||
+      raw.height <= 0
+    ) {
+      continue;
+    }
+    const next: BridgeSurfaceRegion[] = [];
+    for (const r of regions) {
+      const ix = Math.max(r.x, raw.x);
+      const iy = Math.max(r.y, raw.y);
+      const ix2 = Math.min(r.x + r.width, raw.x + raw.width);
+      const iy2 = Math.min(r.y + r.height, raw.y + raw.height);
+      const iw = ix2 - ix;
+      const ih = iy2 - iy;
+      if (iw <= 0 || ih <= 0) {
+        next.push(r);
+        continue;
+      }
+      // Top strip
+      if (iy > r.y) {
+        next.push({ x: r.x, y: r.y, width: r.width, height: iy - r.y });
+      }
+      // Bottom strip
+      if (iy2 < r.y + r.height) {
+        next.push({ x: r.x, y: iy2, width: r.width, height: r.y + r.height - iy2 });
+      }
+      // Left strip
+      if (ix > r.x) {
+        next.push({ x: r.x, y: iy, width: ix - r.x, height: ih });
+      }
+      // Right strip
+      if (ix2 < r.x + r.width) {
+        next.push({ x: ix2, y: iy, width: r.x + r.width - ix2, height: ih });
+      }
+    }
+    regions = next;
+    if (regions.length === 0) {
+      break;
+    }
+    if (regions.length > 256) {
+      break;
+    }
+  }
+  return regions;
 }
 
 /**

@@ -19,6 +19,7 @@ import {
 import web_webview from "@ohos.web.webview";
 import { RectThrottle, WindowRectEventWrap, WindowSizeEventWrap } from "./RectThrottle";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
+import { BridgeSurfaceRegion } from "../ability/type";
 
 // Event payload types moved to RectThrottle (issue #87 major-5); re-exported here so
 // existing importers (`import {...} from "../window/WindowManager"`) keep working.
@@ -2438,6 +2439,37 @@ export class WindowManager {
   // Get component root for a sub-window (called by WebviewSurface.create)
   getComponentRoot(windowId: number): FrameNode | undefined {
     return this.attachments.getComponentRoot(windowId);
+  }
+
+  registerUnderlayComponentRoot(windowId: number, root: FrameNode): void {
+    this.attachments.registerUnderlayComponentRoot(windowId, root);
+  }
+
+  unregisterUnderlayComponentRoot(windowId: number): void {
+    this.attachments.unregisterUnderlayComponentRoot(windowId);
+  }
+
+  getUnderlayComponentRoot(windowId: number): FrameNode | undefined {
+    return this.attachments.getUnderlayComponentRoot(windowId);
+  }
+
+  registerSurfaceHitExclusionCallback(
+    windowId: number,
+    cb: (regions: BridgeSurfaceRegion[]) => void,
+  ): () => void {
+    return this.attachments.registerSurfaceHitExclusionCallback(windowId, cb);
+  }
+
+  setWindowSurfaceHitExclusions(
+    windowId: number,
+    key: string,
+    regions: BridgeSurfaceRegion[],
+  ): void {
+    this.attachments.setSurfaceHitExclusions(windowId, key, regions);
+  }
+
+  clearWindowSurfaceHitExclusions(windowId: number, key: string): void {
+    this.attachments.clearSurfaceHitExclusions(windowId, key);
   }
 
   // Clean up controller and UIContext only (used by DefaultXComponent aboutToDisappear)

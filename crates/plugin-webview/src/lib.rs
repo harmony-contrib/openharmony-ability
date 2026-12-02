@@ -524,6 +524,15 @@ pub struct WebviewCreateRequest {
     /// Use a transparent Stack overlay to receive drag events (instead of binding directly on the
     /// Web component). Defaults to false. Use when ArkWeb drag events are unreliable.
     pub drag_drop_overlay: Option<bool>,
+    /// Mounts the WebView into the component underlay root (behind the native XComponent surface)
+    /// and reports hit-test exclusions to `DefaultXComponent`. Defaults to false (overlay).
+    ///
+    /// Visual alpha-blending and pointer hole-punching require a host module backed by a
+    /// `TEXTURE`-mode XComponent (`ARKUI_NODE_XCOMPONENT_TEXTURE`, API 18+) that exports
+    /// `setSurfaceResponseRegions` (for example `openharmony-ability-c` with
+    /// `OHAbility_SetSurfaceTexture(true)`). Standard `SURFACE`-mode XComponents (including the
+    /// current Rust `openharmony-ability` default) render opaquely over underlay content.
+    pub underlay: Option<bool>,
     /// https-scheme protocols to intercept at create time. Seeds the ArkTS
     /// `httpsInterceptProtocols` Set before the first `loadUrl`, fixing the
     /// create-vs-register race that left the Set empty and caused `onInterceptRequest`
@@ -576,11 +585,20 @@ impl WebviewCreateRequest {
             clipboard: None,
             zoom_hotkeys: None,
             drag_drop_overlay: None,
+            underlay: None,
             https_intercept_protocol_list: None,
             incognito: None,
             native_keyboard: None,
             event_options: WebviewCallbackOptions::default(),
         }
+    }
+
+    /// Mounts the WebView into the underlay layer behind the native XComponent surface,
+    /// allowing native UI transparent hole-punching and overlay composition when the host
+    /// renders on a `TEXTURE`-mode XComponent and exports `setSurfaceResponseRegions`.
+    pub fn underlay(mut self, underlay: bool) -> Self {
+        self.underlay = Some(underlay);
+        self
     }
 
     /// Mounts the WebView FrameNode under the given `ohos.node` container handle instead of the
@@ -2678,7 +2696,9 @@ mod tests {
         assert!(request.clipboard.is_none());
         assert!(request.zoom_hotkeys.is_none());
         assert!(request.drag_drop_overlay.is_none());
-        // The fields exist and default to None in new().
+        assert!(request.underlay.is_none());
+        let underlay = request.underlay(true);
+        assert_eq!(underlay.underlay, Some(true));
     }
 
     #[test]

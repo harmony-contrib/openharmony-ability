@@ -20,6 +20,7 @@ export type {
   BridgeLifecycleEvent,
   BridgeLifecycleKind,
   BridgeLifecyclePayload,
+  BridgeSurfaceRegion,
   BridgeTypedValue,
   BridgePlugin,
   BridgePluginContext,
@@ -55,6 +56,25 @@ export type {
   MenuBarSlotBuilder,
   MenuBarPort,
 } from "./src/main/ets/components/MenuBarSlot";
+
+// ─── Mobile navigation extension seam (consumed by the navigation plugin) ────
+// The native top navigation bar and bottom tab bar live in plugins/navigation
+// (@ohos-rs/ability-plugin-navigation, mirroring crates/plugin-navigation).
+// Core pages compose them through these slots without importing the plugin.
+export {
+  navKeyForWindow,
+  registerWindowNavigation,
+  getNavigationTopBuilder,
+  getNavigationBottomBuilder,
+  getNavigationPort,
+  NavigationTopSlotHost,
+  NavigationBottomSlotHost,
+} from "./src/main/ets/components/NavigationSlot";
+export type {
+  NavigationSlotProps,
+  NavigationSlotBuilder,
+  NavigationPort,
+} from "./src/main/ets/components/NavigationSlot";
 
 // ─── Per-window webview feature flags (set by WindowManager, read by the
 // menu plugin's key port) ────────────────────────────────────────────────────

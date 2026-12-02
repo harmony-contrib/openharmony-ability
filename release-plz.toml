@@ -117,6 +117,10 @@ name = "openharmony-ability-plugin-menu"
 changelog_path = "crates/plugin-menu/CHANGELOG.md"
 
 [[package]]
+name = "openharmony-ability-plugin-navigation"
+changelog_path = "crates/plugin-navigation/CHANGELOG.md"
+
+[[package]]
 name = "openharmony-ability-plugin-notification"
 changelog_path = "crates/plugin-notification/CHANGELOG.md"
 
