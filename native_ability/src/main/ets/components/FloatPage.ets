@@ -2,6 +2,12 @@ import { DefaultXComponent } from "./DefaultXComponent";
 import { WINDOW_TITLE_BAR_HEIGHT, WindowTitleBar } from "./WindowTitleBar";
 import { Module } from "../ability/type";
 import { getMenuBarPort, MenuBarSlotHost } from "./MenuBarSlot";
+import {
+  getNavigationPort,
+  NavigationBottomSlotHost,
+  NavigationTopSlotHost,
+} from "./NavigationSlot";
+import { invokeNativeBackPressInterceptor } from "../runtime/BackPress";
 import { pointer } from "@kit.InputKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
@@ -78,6 +84,20 @@ struct FloatPage {
     } catch (error) {
       hilog.warn(DOMAIN, "FloatPage", "Detach window focus listener: %{public}s", String(error));
     }
+  }
+
+  onBackPress(): boolean {
+    try {
+      const win = this.windowClass ?? arkWindow.findWindow(this.getUIContext().getWindowName());
+      const navPort = getNavigationPort(win);
+      if (navPort?.onBackPress?.(this.windowId) === true) {
+        return true;
+      }
+    } catch {}
+    if (this.nativeModuleName.length > 0) {
+      return invokeNativeBackPressInterceptor(this.nativeModuleName);
+    }
+    return false;
   }
 
   aboutToDisappear(): void {
@@ -356,6 +376,7 @@ struct FloatPage {
         if (this.nativeModuleName.length > 0 || (this.isDesktop && this.decorations)) {
           MenuBarSlotHost({ windowId: this.windowId });
         }
+        NavigationTopSlotHost({ windowId: this.windowId })
         Stack() {
           DefaultXComponent({ moduleName: this.nativeModuleName, windowId: this.windowId })
             .width("100%")
@@ -363,6 +384,7 @@ struct FloatPage {
         }
         .layoutWeight(1)
         .width("100%")
+        NavigationBottomSlotHost({ windowId: this.windowId })
       }
       .width("100%")
       .height("100%")

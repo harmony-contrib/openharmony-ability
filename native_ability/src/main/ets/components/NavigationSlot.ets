@@ -4,15 +4,16 @@ import { window } from "@kit.ArkUI";
  * Core-side extension seam for the mobile navigation plugin (`ohos.navigation`).
  *
  * rs<->ets correspondence: `crates/plugin-navigation` (Rust facade) ↔
- * `plugins/navigation` (ArkTS HAR). The native top navigation bar and bottom
- * tab bar live in the navigation plugin package; core pages never import it.
- * Instead `MainPage` composes them through registered builder slots and routes
- * hardware/gesture back presses to `NavigationPort.onBackPress` before native
- * fallback.
+ * `plugins/navigation` (ArkTS HAR). Mirrors `MenuBarSlot.ets`: the native top
+ * navigation bar, bottom tab bar, and business-facing `handleNavigationBackPress`
+ * helper live in `@ohos-rs/ability-plugin-navigation`; core pages never import
+ * the plugin package. Instead `MainPage` and `FloatPage` compose them through
+ * per-window registered builder slots and route hardware/gesture back presses
+ * to that window's `NavigationPort.onBackPress` before native fallback.
  *
- * When no navigation plugin is installed, both slot hosts render nothing (zero
- * ArkUI nodes) and `getNavigationPort` returns null — preserving desktop
- * multi-window, GPUI, and Tauri layouts unchanged.
+ * When no navigation plugin is installed for a window, both slot hosts render
+ * nothing (zero ArkUI nodes) and `getNavigationPort(win)` returns null —
+ * preserving desktop multi-window, GPUI, and Tauri layouts unchanged.
  */
 
 export interface NavigationSlotProps {
@@ -76,40 +77,27 @@ export function registerWindowNavigation(
 }
 
 export function getNavigationTopBuilder(win?: window.Window): NavigationSlotBuilder | null {
-  if (win) {
-    return windowNavigations.get(navKeyForWindow(win))?.topBuilder ?? null;
+  if (!win) {
+    return null;
   }
-  for (const reg of windowNavigations.values()) {
-    if (reg.topBuilder !== null) {
-      return reg.topBuilder;
-    }
-  }
-  return null;
+  return windowNavigations.get(navKeyForWindow(win))?.topBuilder ?? null;
 }
 
 export function getNavigationBottomBuilder(win?: window.Window): NavigationSlotBuilder | null {
-  if (win) {
-    return windowNavigations.get(navKeyForWindow(win))?.bottomBuilder ?? null;
+  if (!win) {
+    return null;
   }
-  for (const reg of windowNavigations.values()) {
-    if (reg.bottomBuilder !== null) {
-      return reg.bottomBuilder;
-    }
-  }
-  return null;
+  return windowNavigations.get(navKeyForWindow(win))?.bottomBuilder ?? null;
 }
 
 export function getNavigationPort(win?: window.Window): NavigationPort | null {
-  if (win) {
-    return windowNavigations.get(navKeyForWindow(win))?.port ?? null;
+  if (!win) {
+    return null;
   }
-  for (const reg of windowNavigations.values()) {
-    return reg.port;
-  }
-  return null;
+  return windowNavigations.get(navKeyForWindow(win))?.port ?? null;
 }
 
-/** Renders the registered top navigation bar slot (empty until navigation plugin installs). */
+/** Renders the registered top navigation bar slot (internal to MainPage / FloatPage). */
 @Component
 export struct NavigationTopSlotHost {
   @Prop windowId: number = 0;
@@ -121,21 +109,34 @@ export struct NavigationTopSlotHost {
   private hostWindow?: window.Window;
 
   aboutToAppear(): void {
-    this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+    try {
+      this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+    } catch {
+      this.hostWindow = undefined;
+    }
     this.onSlotRegistered();
   }
 
   onSlotRegistered(): void {
     const win = this.hostWindow;
     if (!win) {
+      this.slot = null;
       return;
     }
-    this.navKey = navKeyForWindow(win);
-    this.slot = getNavigationTopBuilder(win);
+    try {
+      this.navKey = navKeyForWindow(win);
+      this.slot = getNavigationTopBuilder(win);
+    } catch {
+      this.slot = null;
+    }
   }
 
   aboutToDisappear(): void {
-    windowNavigations.get(this.navKey)?.port.onHostDisappear?.();
+    const reg = this.navKey ? windowNavigations.get(this.navKey) : undefined;
+    if (reg !== undefined && reg.topBuilder === this.slot) {
+      reg.port.onHostDisappear?.();
+    }
+    this.slot = null;
     this.hostWindow = undefined;
   }
 
@@ -146,7 +147,7 @@ export struct NavigationTopSlotHost {
   }
 }
 
-/** Renders the registered bottom tab bar slot (empty until navigation plugin installs). */
+/** Renders the registered bottom tab bar slot (internal to MainPage / FloatPage). */
 @Component
 export struct NavigationBottomSlotHost {
   @Prop windowId: number = 0;
@@ -158,20 +159,30 @@ export struct NavigationBottomSlotHost {
   private hostWindow?: window.Window;
 
   aboutToAppear(): void {
-    this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+    try {
+      this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+    } catch {
+      this.hostWindow = undefined;
+    }
     this.onSlotRegistered();
   }
 
   onSlotRegistered(): void {
     const win = this.hostWindow;
     if (!win) {
+      this.slot = null;
       return;
     }
-    this.navKey = navKeyForWindow(win);
-    this.slot = getNavigationBottomBuilder(win);
+    try {
+      this.navKey = navKeyForWindow(win);
+      this.slot = getNavigationBottomBuilder(win);
+    } catch {
+      this.slot = null;
+    }
   }
 
   aboutToDisappear(): void {
+    this.slot = null;
     this.hostWindow = undefined;
   }
 

@@ -58,17 +58,18 @@ export type {
 } from "./src/main/ets/components/MenuBarSlot";
 
 // ─── Mobile navigation extension seam (consumed by the navigation plugin) ────
-// The native top navigation bar and bottom tab bar live in plugins/navigation
+// The native top navigation bar, bottom tab bar, and page back-press helper
+// (`NavigationTopBarComponent`, `NavigationBottomTabBarComponent`,
+// `handleNavigationBackPress`) live in plugins/navigation
 // (@ohos-rs/ability-plugin-navigation, mirroring crates/plugin-navigation).
-// Core pages compose them through these slots without importing the plugin.
+// Core pages (`MainPage`, `FloatPage`) compose them through internal slot hosts
+// without importing the plugin package.
 export {
   navKeyForWindow,
   registerWindowNavigation,
   getNavigationTopBuilder,
   getNavigationBottomBuilder,
   getNavigationPort,
-  NavigationTopSlotHost,
-  NavigationBottomSlotHost,
 } from "./src/main/ets/components/NavigationSlot";
 export type {
   NavigationSlotProps,

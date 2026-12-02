@@ -397,6 +397,25 @@ export class NavigationWindowStore {
     };
   }
 
+  ownsLogicalWindow(windowId: number): boolean {
+    if (this.hostWindowId === windowId) {
+      return true;
+    }
+    for (const tab of this.tabs) {
+      if (tab.windowId === windowId) {
+        return true;
+      }
+    }
+    for (const stack of this.pushedByRoot.values()) {
+      for (const entry of stack) {
+        if (entry.childWindowId === windowId) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   dispose(): void {
     for (const tab of this.tabs) {
       releasePixelMap(tab.iconPixelMap);
@@ -456,15 +475,26 @@ export class NavigationWindowStore {
   }
 }
 
+export const NAVIGATION_STORE_VERSION_KEY = "__ohos_navigation_store_version__";
+
 const storesByKey: Map<string, NavigationWindowStore> = new Map();
+
+function notifyNavigationStoreChanged(): void {
+  AppStorage.setOrCreate<number>(
+    NAVIGATION_STORE_VERSION_KEY,
+    (AppStorage.get<number>(NAVIGATION_STORE_VERSION_KEY) ?? 0) + 1,
+  );
+}
 
 export function registerNavigationStore(navKey: string, store: NavigationWindowStore): void {
   storesByKey.set(navKey, store);
+  notifyNavigationStoreChanged();
 }
 
 export function unregisterNavigationStore(navKey: string, store: NavigationWindowStore): void {
   if (storesByKey.get(navKey) === store) {
     storesByKey.delete(navKey);
+    notifyNavigationStoreChanged();
   }
 }
 
