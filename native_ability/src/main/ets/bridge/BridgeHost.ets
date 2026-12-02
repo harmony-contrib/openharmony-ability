@@ -15,6 +15,7 @@ import {
   BridgeContextRequirement,
   BridgeEmptyLifecyclePayload,
   BridgeLifecycleEvent,
+  BridgeSurfaceRegion,
   BridgeTypedValue,
   AsyncBridgePlugin,
   MainThreadSyncBridgePlugin,
@@ -70,7 +71,11 @@ interface HostComponentState {
   owner: string;
   uiContext?: UIContext;
   rootFrameNode?: FrameNode;
+  underlayRootFrameNode?: FrameNode;
   mountedChildren: Map<string, MountedChild>;
+  mountedUnderlayChildren: Map<string, MountedChild>;
+  surfaceHitExclusions: Map<string, BridgeSurfaceRegion[]>;
+  onSurfaceHitExclusions?: (regions: BridgeSurfaceRegion[]) => void;
   nodeHandles: Map<number, FrameNode>;
   nodeParents: Map<number, FrameNode>;
   nextNodeHandle: number;
@@ -380,7 +385,13 @@ class BridgeHost {
   }
 
   /** Registers this native module's single DefaultXComponent root. */
-  attachComponent(componentOwner: string, uiContext: UIContext, root: FrameNode): Promise<void> {
+  attachComponent(
+    componentOwner: string,
+    uiContext: UIContext,
+    root: FrameNode,
+    underlayRoot?: FrameNode,
+    onSurfaceHitExclusions?: (regions: BridgeSurfaceRegion[]) => void,
+  ): Promise<void> {
     this.assertActive();
     if (!componentOwner) {
       throw new Error("DefaultXComponent render owner must not be empty");
@@ -395,7 +406,11 @@ class BridgeHost {
         owner: componentOwner,
         uiContext,
         rootFrameNode: root,
+        underlayRootFrameNode: underlayRoot,
         mountedChildren: new Map(),
+        mountedUnderlayChildren: new Map(),
+        surfaceHitExclusions: new Map(),
+        onSurfaceHitExclusions,
         nodeHandles: new Map(),
         nodeParents: new Map(),
         nextNodeHandle: 1,
@@ -547,6 +562,14 @@ class BridgeHost {
     const root = state.rootFrameNode;
     if (root === undefined) {
       throw new Error(`Bridge root FrameNode is not attached for '${this.moduleName}'`);
+    }
+    return root;
+  }
+
+  private requireUnderlayRootFrameNode(state: HostComponentState): FrameNode {
+    const root = state.underlayRootFrameNode;
+    if (root === undefined) {
+      throw new Error(`Bridge underlay root FrameNode is not attached for '${this.moduleName}'`);
     }
     return root;
   }
@@ -753,8 +776,106 @@ class BridgeHost {
     } catch {}
   }
 
+  /** Plugin-context underlay mount: appends a FrameNode behind the native XComponent surface. */
+  appendUnderlayChild(key: string, node: FrameNode, cleanup?: () => void): void {
+    this.assertActive();
+    if (!isBridgeIdentifier(key)) {
+      throw new Error(
+        "Bridge underlay node mount key must contain only letters, digits, '.', '_' or '-'",
+      );
+    }
+    this.removeUnderlayChild(key);
+    try {
+      const state = this.requireComponent();
+      this.appendFrameNode(
+        this.requireUnderlayRootFrameNode(state),
+        node,
+        `mount underlay '${key}' into module underlay root`,
+      );
+      state.mountedUnderlayChildren.set(key, { node, cleanup });
+    } catch (error) {
+      try {
+        cleanup?.();
+      } catch {}
+      throw new Error(String(error));
+    }
+  }
+
+  /** Plugin-context underlay unmount: removes the underlay node under `key` and runs its cleanup. */
+  removeUnderlayChild(key: string): void {
+    const state = this.component;
+    if (state === undefined) {
+      return;
+    }
+    const mounted = state.mountedUnderlayChildren.get(key);
+    if (!mounted) {
+      return;
+    }
+    state.mountedUnderlayChildren.delete(key);
+    try {
+      state.underlayRootFrameNode?.removeChild(mounted.node);
+    } catch {}
+    try {
+      mounted.cleanup?.();
+    } catch {}
+  }
+
+  /** Updates hit-test hole rectangles punched through this component's native XComponent surface. */
+  setSurfaceHitExclusions(key: string, regions: BridgeSurfaceRegion[]): void {
+    const state = this.component;
+    if (state === undefined) {
+      return;
+    }
+    if (!isBridgeIdentifier(key)) {
+      throw new Error(
+        "Bridge surface hit-exclusion key must contain only letters, digits, '.', '_' or '-'",
+      );
+    }
+    if (regions.length === 0) {
+      if (!state.surfaceHitExclusions.has(key)) {
+        return;
+      }
+      state.surfaceHitExclusions.delete(key);
+    } else {
+      state.surfaceHitExclusions.set(key, regions.slice());
+    }
+    this.notifySurfaceHitExclusions(state);
+  }
+
+  /** Clears hit-test hole rectangles previously registered under `key`. */
+  clearSurfaceHitExclusions(key: string): void {
+    const state = this.component;
+    if (state === undefined) {
+      return;
+    }
+    if (!state.surfaceHitExclusions.delete(key)) {
+      return;
+    }
+    this.notifySurfaceHitExclusions(state);
+  }
+
+  private notifySurfaceHitExclusions(state: HostComponentState): void {
+    const listener = state.onSurfaceHitExclusions;
+    if (listener === undefined) {
+      return;
+    }
+    const combined: BridgeSurfaceRegion[] = [];
+    for (const list of state.surfaceHitExclusions.values()) {
+      for (const region of list) {
+        combined.push(region);
+      }
+    }
+    try {
+      listener(combined);
+    } catch {}
+  }
+
   private disposeComponentState(state: HostComponentState): void {
     this.detachComponentWindow(state);
+    if (state.surfaceHitExclusions.size > 0) {
+      state.surfaceHitExclusions.clear();
+      this.notifySurfaceHitExclusions(state);
+    }
     const mountedKeys = Array.from(state.mountedChildren.keys());
     for (const key of mountedKeys) {
       const mounted = state.mountedChildren.get(key);
@@ -764,6 +885,20 @@ class BridgeHost {
       state.mountedChildren.delete(key);
       try {
         state.rootFrameNode?.removeChild(mounted.node);
+      } catch {}
+      try {
+        mounted.cleanup?.();
+      } catch {}
+    }
+    const underlayKeys = Array.from(state.mountedUnderlayChildren.keys());
+    for (const key of underlayKeys) {
+      const mounted = state.mountedUnderlayChildren.get(key);
+      if (mounted === undefined) {
+        continue;
+      }
+      state.mountedUnderlayChildren.delete(key);
+      try {
+        state.underlayRootFrameNode?.removeChild(mounted.node);
       } catch {}
       try {
         mounted.cleanup?.();
@@ -1375,9 +1510,17 @@ class BridgeHost {
       getWindow: (): window.Window => this.requireComponentWindow(this.requireComponent()),
       getUIContext: (): UIContext => this.requireUiContext(this.requireComponent()),
       getRootFrameNode: (): FrameNode => this.requireRootFrameNode(this.requireComponent()),
+      getUnderlayFrameNode: (): FrameNode =>
+        this.requireUnderlayRootFrameNode(this.requireComponent()),
       appendChild: (key: string, node: FrameNode, cleanup?: () => void): void =>
         this.appendChild(key, node, cleanup),
       removeChild: (key: string): void => this.removeChild(key),
+      appendUnderlayChild: (key: string, node: FrameNode, cleanup?: () => void): void =>
+        this.appendUnderlayChild(key, node, cleanup),
+      removeUnderlayChild: (key: string): void => this.removeUnderlayChild(key),
+      setSurfaceHitExclusions: (key: string, regions: BridgeSurfaceRegion[]): void =>
+        this.setSurfaceHitExclusions(key, regions),
+      clearSurfaceHitExclusions: (key: string): void => this.clearSurfaceHitExclusions(key),
       getFrameNode: (handle: number): FrameNode =>
         this.lookupNodeHandle(this.requireComponent(), handle, "context"),
       invokeNativeSync: (
@@ -1447,9 +1590,16 @@ class BridgeHost {
       getWindow: (): window.Window => context.getWindow(),
       getUIContext: (): UIContext => context.getUIContext(),
       getRootFrameNode: (): FrameNode => context.getRootFrameNode(),
+      getUnderlayFrameNode: (): FrameNode => context.getUnderlayFrameNode(),
       appendChild: (key: string, node: FrameNode, cleanup?: () => void): void =>
         context.appendChild(key, node, cleanup),
       removeChild: (key: string): void => context.removeChild(key),
+      appendUnderlayChild: (key: string, node: FrameNode, cleanup?: () => void): void =>
+        context.appendUnderlayChild(key, node, cleanup),
+      removeUnderlayChild: (key: string): void => context.removeUnderlayChild(key),
+      setSurfaceHitExclusions: (key: string, regions: BridgeSurfaceRegion[]): void =>
+        context.setSurfaceHitExclusions(key, regions),
+      clearSurfaceHitExclusions: (key: string): void => context.clearSurfaceHitExclusions(key),
       getFrameNode: (handle: number): FrameNode => context.getFrameNode(handle),
       invokeNativeSync: (
         event: string,
@@ -1493,9 +1643,16 @@ class BridgeHost {
       getWindow: (): window.Window => base.getWindow(),
       getUIContext: (): UIContext => base.getUIContext(),
       getRootFrameNode: (): FrameNode => base.getRootFrameNode(),
+      getUnderlayFrameNode: (): FrameNode => base.getUnderlayFrameNode(),
       appendChild: (key: string, node: FrameNode, cleanup?: () => void): void =>
         base.appendChild(key, node, cleanup),
       removeChild: (key: string): void => base.removeChild(key),
+      appendUnderlayChild: (key: string, node: FrameNode, cleanup?: () => void): void =>
+        base.appendUnderlayChild(key, node, cleanup),
+      removeUnderlayChild: (key: string): void => base.removeUnderlayChild(key),
+      setSurfaceHitExclusions: (key: string, regions: BridgeSurfaceRegion[]): void =>
+        base.setSurfaceHitExclusions(key, regions),
+      clearSurfaceHitExclusions: (key: string): void => base.clearSurfaceHitExclusions(key),
       getFrameNode: (handle: number): FrameNode => base.getFrameNode(handle),
       invokeNativeSync: (
         event: string,
@@ -2102,11 +2259,15 @@ export class BridgeHostRegistry {
     componentOwner: string,
     uiContext: UIContext,
     root: FrameNode,
+    underlayRoot?: FrameNode,
+    onSurfaceHitExclusions?: (regions: BridgeSurfaceRegion[]) => void,
   ): Promise<void> {
     await BridgeHostRegistry.host(sessionId, moduleName).attachComponent(
       componentOwner,
       uiContext,
       root,
+      underlayRoot,
+      onSurfaceHitExclusions,
     );
   }
 

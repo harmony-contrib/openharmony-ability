@@ -193,6 +193,17 @@ export interface Module {
   disposeRender: (renderOwner: string) => void;
   /** Releases the remaining render tree when the WindowStage is torn down. */
   disposeAllRenders: () => void;
+  /**
+   * Optional: updates the native XComponent node's ArkUI hit-test response regions directly
+   * when underlay hit-test exclusions are active. Passing surfaceWidth <= 0 or surfaceHeight <= 0
+   * resets the node to its default full-surface hit region.
+   */
+  setSurfaceResponseRegions?: (
+    windowId: number,
+    surfaceWidth: number,
+    surfaceHeight: number,
+    regions: BridgeSurfaceRegion[],
+  ) => void;
   /** Synchronous page-back decision exported by the native module, when it has one. */
   onBackPressIntercept?: () => boolean;
   /** Legacy N-API spelling retained for modules built before camel-case code generation. */
@@ -342,6 +353,13 @@ export interface BridgeLifecycleEvent {
  * use a caller-chosen key as the plugin's own cleanup credential; handle-based composition
  * (`getFrameNode`) is the Rust-facing surface of the built-in `ohos.node` plugin.
  */
+export interface BridgeSurfaceRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface BridgePluginContext {
   pluginId: string;
   sessionId: string;
@@ -358,6 +376,12 @@ export interface BridgePluginContext {
    */
   getRootFrameNode: () => FrameNode;
   /**
+   * Returns this module's underlay root FrameNode, rendered behind the native XComponent
+   * ContentSlot (and above backdropBlur). Used by plugins that compose embedded surfaces
+   * behind native UI with transparent hole-punching.
+   */
+  getUnderlayFrameNode: () => FrameNode;
+  /**
    * Appends a FrameNode to this module's component root. `key` must be unique per plugin
    * (normally prefixed by the plugin id) and is the cleanup credential for `removeChild`. An
    * optional `cleanup` runs when
@@ -366,6 +390,20 @@ export interface BridgePluginContext {
   appendChild: (key: string, node: FrameNode, cleanup?: () => void) => void;
   /** Removes the node previously appended under `key` and runs its cleanup. */
   removeChild: (key: string) => void;
+  /**
+   * Appends a FrameNode to this module's underlay root (rendered behind the native XComponent
+   * surface). `key` is the cleanup credential for `removeUnderlayChild`.
+   */
+  appendUnderlayChild: (key: string, node: FrameNode, cleanup?: () => void) => void;
+  /** Removes the underlay node previously appended under `key` and runs its cleanup. */
+  removeUnderlayChild: (key: string) => void;
+  /**
+   * Declares window-coordinate rectangles punched out of the native XComponent surface's
+   * hit-test response region so touch and pointer events fall through to underlay nodes.
+   */
+  setSurfaceHitExclusions: (key: string, regions: BridgeSurfaceRegion[]) => void;
+  /** Clears hit-test exclusion rectangles previously registered under `key`. */
+  clearSurfaceHitExclusions: (key: string) => void;
   /**
    * Resolves an opaque node handle issued by the built-in `ohos.node` plugin (for example a
    * container created from Rust) into its ArkTS FrameNode.

@@ -2,6 +2,11 @@ import { DefaultXComponent } from "./DefaultXComponent";
 import { window } from "@kit.ArkUI";
 import { Module } from "../ability/type";
 import { getMenuBarPort, MenuBarSlotHost } from "./MenuBarSlot";
+import {
+  getNavigationPort,
+  NavigationBottomSlotHost,
+  NavigationTopSlotHost,
+} from "./NavigationSlot";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { synthesizeDomKeyEvent } from "../helper/key_synthesis";
@@ -42,6 +47,12 @@ struct MainPage {
   }
 
   onBackPress(): boolean {
+    try {
+      const navPort = getNavigationPort(window.findWindow(this.getUIContext().getWindowName()));
+      if (navPort?.onBackPress?.(this.windowId) === true) {
+        return true;
+      }
+    } catch {}
     return invokeNativeBackPressInterceptor(this.resolvedModuleName);
   }
 
@@ -54,6 +65,9 @@ struct MainPage {
         // (ui-context requirement), so a construction-time snapshot would
         // never see the registration.
         MenuBarSlotHost({ windowId: this.windowId })
+        // Mobile top navigation bar slot (navigation plugin; NavigationSlot.ets seam).
+        // Renders nothing when the navigation plugin is not installed or no bar is active.
+        NavigationTopSlotHost({ windowId: this.windowId })
         Stack({ alignContent: Alignment.Center }) {
           if (this.resolvedModuleName !== "") {
             DefaultXComponent({ moduleName: this.resolvedModuleName, windowId: this.windowId })
@@ -67,6 +81,9 @@ struct MainPage {
         }
         .layoutWeight(1)
         .width("100%")
+        // Mobile bottom tab bar slot (navigation plugin; NavigationSlot.ets seam).
+        // Renders nothing when the navigation plugin is not installed or no tabs are active.
+        NavigationBottomSlotHost({ windowId: this.windowId })
       }
       .width("100%")
       .height("100%")
