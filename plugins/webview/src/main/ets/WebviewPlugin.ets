@@ -23,6 +23,7 @@ import {
   BridgeTypedValue,
   BridgePluginContext,
   BridgePluginHookContext,
+  BridgeSurfaceRegion,
   AsyncPluginBase,
   BridgeContextRequirement,
   BridgeLifecycleEvent,
@@ -282,6 +283,8 @@ interface WebviewCreatePayload {
   zoomHotkeys?: boolean | null;
   /** Use a transparent Stack overlay to receive drag events. Defaults to false. */
   dragDropOverlay?: boolean | null;
+  /** Mounts the WebView into the underlay layer behind the native XComponent surface. */
+  underlay?: boolean | null;
   /** https-scheme protocols to intercept at create time (seeds httpsInterceptProtocols
    *  before first loadUrl, fixing the create-vs-register race that left the set empty).
    *  Wire payload uses an array (napi object); ManagedWebview stores it as a Set. */
@@ -371,6 +374,8 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   onShowNewWindow?: (controller: webview.WebviewController, url: string) => void;
   /** How this WebView was mounted: a parent-handle container or the component root. */
   mountParentHandle: number | null;
+  /** True when mounted in the underlay root (behind the native XComponent surface). */
+  mountedUnderlay: boolean;
   /** Host-internal cleanup key; WebView IDs remain opaque business identifiers. */
   mountKey: string;
   /**
@@ -403,6 +408,7 @@ class WebviewEntry {
   readonly data: ManagedWebview;
   readonly node: BuilderNode<[ManagedWebview]>;
   readonly uiContext: UIContext;
+  containerNode: FrameNode | null = null;
   private attaching = false;
   private attached = false;
   private controllerFailure: Error | null = null;
@@ -1817,8 +1823,8 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   .width(data.viewport?.frame.width ?? "100%")
   .height(data.viewport?.frame.height ?? "100%")
   .position({
-    x: data.viewport?.frame.x ?? data.style.x ?? 0,
-    y: data.viewport?.frame.y ?? data.style.y ?? 0,
+    x: data.viewport !== undefined ? 0 : (data.style.x ?? 0),
+    y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
   })
   .clipShape(
     data.viewport === undefined
@@ -2523,7 +2529,9 @@ class WebviewSurface {
       ),
       id: payload.id,
       windowId: payload.windowId ?? null,
+      underlay: payload.underlay === true,
       mountParentHandle: parentHandle,
+      mountedUnderlay: false,
       nativeTarget,
       nativeSettings,
       nativeActive: true,
@@ -3091,30 +3099,71 @@ class WebviewSurface {
         // SDK build/mount may synchronously announce the controller. Only install
         // declarations after the ready callback has released the target's attach guard.
         entry.markNativeReady();
-      } else if (parentHandle !== null) {
-        this.pluginContext.getFrameNode(parentHandle).appendChild(frameNode);
-        hilog.info(
-          0x1999,
-          "WebviewSurface",
-          "create: mounted to parentHandle=%{public}s",
-          parentHandle,
-        );
-      } else if (isSubWindow && subRoot) {
-        // Mount into the Float sub-window's component root
-        subRoot.appendChild(frameNode);
-        hilog.info(
-          0x1999,
-          "WebviewSurface",
-          "create: mounted to subRoot for windowId=%{public}d",
-          windowId,
-        );
       } else {
-        this.pluginContext.appendChild(data.mountKey, frameNode, (): void => {
+        // Wrap the BuilderProxyNode in a modifiable FrameNode so setViewport can
+        // position and size the container itself (keeping BuilderProxyNode's own
+        // hit-test bounds aligned with the positioned Web without mutating @Builder).
+        const containerNode = new FrameNode(builderUiCtx);
+        containerNode.commonAttribute
+          .width("100%")
+          .height("100%")
+          .hitTestBehavior(HitTestMode.None)
+          .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible);
+        containerNode.appendChild(frameNode);
+        entry.containerNode = containerNode;
+        const disposeMounted = (): void => {
+          try {
+            containerNode.removeChild(frameNode);
+          } catch {}
           try {
             frameNode.dispose();
           } catch {}
-        });
-        hilog.info(0x1999, "WebviewSurface", "create: mounted to main window (pluginContext)");
+          try {
+            containerNode.dispose();
+          } catch {}
+        };
+        if (parentHandle !== null) {
+          this.pluginContext.getFrameNode(parentHandle).appendChild(containerNode);
+          hilog.info(
+            0x1999,
+            "WebviewSurface",
+            "create: mounted to parentHandle=%{public}s",
+            parentHandle,
+          );
+        } else if (isSubWindow && subRoot) {
+          const subUnderlay =
+            data.underlay === true ? wm?.getUnderlayComponentRoot(windowId) : undefined;
+          if (subUnderlay !== undefined) {
+            subUnderlay.appendChild(containerNode);
+            data.mountedUnderlay = true;
+            hilog.info(
+              0x1999,
+              "WebviewSurface",
+              "create: mounted to subUnderlay for windowId=%{public}d",
+              windowId,
+            );
+          } else {
+            // Mount into the Float sub-window's component root
+            subRoot.appendChild(containerNode);
+            hilog.info(
+              0x1999,
+              "WebviewSurface",
+              "create: mounted to subRoot for windowId=%{public}d",
+              windowId,
+            );
+          }
+        } else if (data.underlay === true) {
+          this.pluginContext.appendUnderlayChild(data.mountKey, containerNode, disposeMounted);
+          data.mountedUnderlay = true;
+          hilog.info(
+            0x1999,
+            "WebviewSurface",
+            "create: mounted to main window underlay (pluginContext)",
+          );
+        } else {
+          this.pluginContext.appendChild(data.mountKey, containerNode, disposeMounted);
+          hilog.info(0x1999, "WebviewSurface", "create: mounted to main window (pluginContext)");
+        }
       }
     } catch (error) {
       if (registered) {
@@ -3131,6 +3180,7 @@ class WebviewSurface {
       await this.removeEntry(payload.id, entry);
       throw new Error(`Unable to initialize WebView '${payload.id}': ${String(error)}`);
     }
+    this.syncSurfaceHitExclusions(entry);
     // Register runtime blur refresh callback so later set-blur commands update this
     // webview's backdropBlur live (build-time pendingBlur only applies at create).
     if (windowId > 0) {
@@ -3149,13 +3199,93 @@ class WebviewSurface {
     }
   }
 
+  private computeUnderlayExclusions(data: ManagedWebview): BridgeSurfaceRegion[] {
+    if (
+      data.mountedUnderlay !== true ||
+      data.nativeTarget !== null ||
+      data.mountParentHandle !== null ||
+      data.style.visible === false
+    ) {
+      return [];
+    }
+    if (data.viewport !== undefined) {
+      const fx = data.viewport.frame.x;
+      const fy = data.viewport.frame.y;
+      return data.viewport.inputRegions.map(
+        (r: WebviewRegion): BridgeSurfaceRegion => ({
+          x: fx + r.x,
+          y: fy + r.y,
+          width: r.width,
+          height: r.height,
+        }),
+      );
+    }
+    if (
+      typeof data.style.x === "number" &&
+      typeof data.style.y === "number" &&
+      typeof data.style.width === "number" &&
+      typeof data.style.height === "number" &&
+      data.style.width > 0 &&
+      data.style.height > 0
+    ) {
+      return [
+        {
+          x: data.style.x,
+          y: data.style.y,
+          width: data.style.width,
+          height: data.style.height,
+        },
+      ];
+    }
+    return [];
+  }
+
+  private syncSurfaceHitExclusions(entry: WebviewEntry): void {
+    if (entry.data.mountedUnderlay !== true) {
+      return;
+    }
+    const regions = this.computeUnderlayExclusions(entry.data);
+    const wid = entry.data.windowId ?? 0;
+    try {
+      if (wid > 0) {
+        WindowManager.getInstance().setWindowSurfaceHitExclusions(
+          wid,
+          entry.data.mountKey,
+          regions,
+        );
+      } else {
+        this.pluginContext.setSurfaceHitExclusions(entry.data.mountKey, regions);
+      }
+    } catch {}
+  }
+
+  private clearSurfaceHitExclusions(entry: WebviewEntry): void {
+    if (entry.data.mountedUnderlay !== true) {
+      return;
+    }
+    const wid = entry.data.windowId ?? 0;
+    try {
+      if (wid > 0) {
+        WindowManager.getInstance().clearWindowSurfaceHitExclusions(wid, entry.data.mountKey);
+      } else {
+        this.pluginContext.clearSurfaceHitExclusions(entry.data.mountKey);
+      }
+    } catch {}
+  }
+
   setVisible(id: string, visible: boolean): boolean {
     const entry = this.entries.get(id);
     if (!entry) {
       return false;
     }
     entry.data.style.visible = visible;
+    if (entry.containerNode !== null) {
+      entry.containerNode.commonAttribute.visibility(
+        visible ? Visibility.Visible : Visibility.Hidden,
+      );
+    }
     entry.node.update(entry.data);
+    this.syncSurfaceHitExclusions(entry);
     return true;
   }
 
@@ -3396,6 +3526,7 @@ class WebviewSurface {
     if (wid > 0) {
       WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
     }
+    this.clearSurfaceHitExclusions(entry);
     entry.failController(`WebView '${id}' was removed before its controller attached`);
     if (entry.data.nativeTarget !== null) {
       this.retireNativeEntry(entry, cleanup);
@@ -3409,16 +3540,42 @@ class WebviewSurface {
       failedNativeRetirements.delete(entry);
     } else if (detachNode) {
       const parentHandle = entry.data.mountParentHandle;
-      if (parentHandle !== null) {
-        const frameNode = entry.node.getFrameNode();
-        if (frameNode !== null) {
+      const frameNode = entry.node.getFrameNode();
+      const containerNode = entry.containerNode;
+      entry.containerNode = null;
+      const mountedNode = containerNode ?? frameNode;
+      const disposeNodes = (): void => {
+        if (containerNode !== null && frameNode !== null) {
           try {
-            this.pluginContext.getFrameNode(parentHandle).removeChild(frameNode);
-          } catch {}
-          try {
-            frameNode.dispose();
+            containerNode.removeChild(frameNode);
           } catch {}
         }
+        try {
+          frameNode?.dispose();
+        } catch {}
+        try {
+          containerNode?.dispose();
+        } catch {}
+      };
+      if (parentHandle !== null) {
+        if (mountedNode !== null) {
+          try {
+            this.pluginContext.getFrameNode(parentHandle).removeChild(mountedNode);
+          } catch {}
+          disposeNodes();
+        }
+      } else if (wid > 0) {
+        if (mountedNode !== null) {
+          const subParent = entry.data.mountedUnderlay
+            ? WindowManager.getInstance().getUnderlayComponentRoot(wid)
+            : WindowManager.getInstance().getComponentRoot(wid);
+          try {
+            subParent?.removeChild(mountedNode);
+          } catch {}
+          disposeNodes();
+        }
+      } else if (entry.data.mountedUnderlay) {
+        this.pluginContext.removeUnderlayChild(entry.data.mountKey);
       } else {
         this.pluginContext.removeChild(entry.data.mountKey);
       }
@@ -3816,7 +3973,14 @@ class WebviewSurface {
       return false;
     }
     entry.data.viewport = request;
+    if (entry.containerNode !== null) {
+      entry.containerNode.commonAttribute
+        .position({ x: request.frame.x, y: request.frame.y })
+        .width(request.frame.width)
+        .height(request.frame.height);
+    }
     entry.node.update(entry.data);
+    this.syncSurfaceHitExclusions(entry);
     return true;
   }
 
@@ -3831,6 +3995,7 @@ class WebviewSurface {
     entry.data.style.x = x;
     entry.data.style.y = y;
     entry.node.update(entry.data);
+    this.syncSurfaceHitExclusions(entry);
     return true;
   }
 
@@ -4537,6 +4702,7 @@ export class WebviewPlugin extends AsyncPluginBase {
     if (action === "set-viewport") {
       if (
         payload.typeName !== "ohos.webview.ViewportRequest" ||
+        payload.value === null ||
         typeof payload.value !== "object"
       ) {
         throw new Error("set-viewport requires ohos.webview.ViewportRequest");
