@@ -376,6 +376,12 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   mountParentHandle: number | null;
   /** True when mounted in the underlay root (behind the native XComponent surface). */
   mountedUnderlay: boolean;
+  /** True when positioned via an outer modifiable FrameNode container (component-root mounts). */
+  containerPositioned: boolean;
+  /** True once appended to pluginContext's root or underlay child map. */
+  mountedInPluginContext: boolean;
+  /** Latest explicit numeric bounds from setBounds, used for underlay hit exclusions when viewport is unset. */
+  underlayBounds?: WebviewRegion;
   /** Host-internal cleanup key; WebView IDs remain opaque business identifiers. */
   mountKey: string;
   /**
@@ -1823,8 +1829,18 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   .width(data.viewport?.frame.width ?? "100%")
   .height(data.viewport?.frame.height ?? "100%")
   .position({
-    x: data.viewport !== undefined ? 0 : (data.style.x ?? 0),
-    y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
+    x:
+      data.viewport !== undefined
+        ? data.containerPositioned
+          ? 0
+          : data.viewport.frame.x
+        : (data.style.x ?? 0),
+    y:
+      data.viewport !== undefined
+        ? data.containerPositioned
+          ? 0
+          : data.viewport.frame.y
+        : (data.style.y ?? 0),
   })
   .clipShape(
     data.viewport === undefined
@@ -2532,6 +2548,8 @@ class WebviewSurface {
       underlay: payload.underlay === true,
       mountParentHandle: parentHandle,
       mountedUnderlay: false,
+      containerPositioned: false,
+      mountedInPluginContext: false,
       nativeTarget,
       nativeSettings,
       nativeActive: true,
@@ -3099,6 +3117,14 @@ class WebviewSurface {
         // SDK build/mount may synchronously announce the controller. Only install
         // declarations after the ready callback has released the target's attach guard.
         entry.markNativeReady();
+      } else if (parentHandle !== null) {
+        this.pluginContext.getFrameNode(parentHandle).appendChild(frameNode);
+        hilog.info(
+          0x1999,
+          "WebviewSurface",
+          "create: mounted to parentHandle=%{public}s",
+          parentHandle,
+        );
       } else {
         // Wrap the BuilderProxyNode in a modifiable FrameNode so setViewport can
         // position and size the container itself (keeping BuilderProxyNode's own
@@ -3111,6 +3137,7 @@ class WebviewSurface {
           .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible);
         containerNode.appendChild(frameNode);
         entry.containerNode = containerNode;
+        data.containerPositioned = true;
         const disposeMounted = (): void => {
           try {
             containerNode.removeChild(frameNode);
@@ -3122,15 +3149,7 @@ class WebviewSurface {
             containerNode.dispose();
           } catch {}
         };
-        if (parentHandle !== null) {
-          this.pluginContext.getFrameNode(parentHandle).appendChild(containerNode);
-          hilog.info(
-            0x1999,
-            "WebviewSurface",
-            "create: mounted to parentHandle=%{public}s",
-            parentHandle,
-          );
-        } else if (isSubWindow && subRoot) {
+        if (isSubWindow && subRoot) {
           const subUnderlay =
             data.underlay === true ? wm?.getUnderlayComponentRoot(windowId) : undefined;
           if (subUnderlay !== undefined) {
@@ -3155,6 +3174,7 @@ class WebviewSurface {
         } else if (data.underlay === true) {
           this.pluginContext.appendUnderlayChild(data.mountKey, containerNode, disposeMounted);
           data.mountedUnderlay = true;
+          data.mountedInPluginContext = true;
           hilog.info(
             0x1999,
             "WebviewSurface",
@@ -3162,6 +3182,7 @@ class WebviewSurface {
           );
         } else {
           this.pluginContext.appendChild(data.mountKey, containerNode, disposeMounted);
+          data.mountedInPluginContext = true;
           hilog.info(0x1999, "WebviewSurface", "create: mounted to main window (pluginContext)");
         }
       }
@@ -3219,6 +3240,20 @@ class WebviewSurface {
           height: r.height,
         }),
       );
+    }
+    if (
+      data.underlayBounds !== undefined &&
+      data.underlayBounds.width > 0 &&
+      data.underlayBounds.height > 0
+    ) {
+      return [
+        {
+          x: data.underlayBounds.x,
+          y: data.underlayBounds.y,
+          width: data.underlayBounds.width,
+          height: data.underlayBounds.height,
+        },
+      ];
     }
     if (
       typeof data.style.x === "number" &&
@@ -3558,9 +3593,9 @@ class WebviewSurface {
         } catch {}
       };
       if (parentHandle !== null) {
-        if (mountedNode !== null) {
+        if (frameNode !== null) {
           try {
-            this.pluginContext.getFrameNode(parentHandle).removeChild(mountedNode);
+            this.pluginContext.getFrameNode(parentHandle).removeChild(frameNode);
           } catch {}
           disposeNodes();
         }
@@ -3574,10 +3609,15 @@ class WebviewSurface {
           } catch {}
           disposeNodes();
         }
-      } else if (entry.data.mountedUnderlay) {
-        this.pluginContext.removeUnderlayChild(entry.data.mountKey);
+      } else if (entry.data.mountedInPluginContext) {
+        entry.data.mountedInPluginContext = false;
+        if (entry.data.mountedUnderlay) {
+          this.pluginContext.removeUnderlayChild(entry.data.mountKey);
+        } else {
+          this.pluginContext.removeChild(entry.data.mountKey);
+        }
       } else {
-        this.pluginContext.removeChild(entry.data.mountKey);
+        disposeNodes();
       }
     }
     if (this.entries.get(id) === entry) {
@@ -3994,6 +4034,17 @@ class WebviewSurface {
     // Storing them as fixed px would pin the Web and break ArkWeb viewport tracking.
     entry.data.style.x = x;
     entry.data.style.y = y;
+    if (
+      entry.data.mountedUnderlay &&
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      Number.isFinite(width) &&
+      Number.isFinite(height) &&
+      width > 0 &&
+      height > 0
+    ) {
+      entry.data.underlayBounds = { x, y, width, height };
+    }
     entry.node.update(entry.data);
     this.syncSurfaceHitExclusions(entry);
     return true;

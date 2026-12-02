@@ -525,7 +525,13 @@ pub struct WebviewCreateRequest {
     /// Web component). Defaults to false. Use when ArkWeb drag events are unreliable.
     pub drag_drop_overlay: Option<bool>,
     /// Mounts the WebView into the component underlay root (behind the native XComponent surface)
-    /// and punches matching hit-test holes through the native surface. Defaults to false (overlay).
+    /// and reports hit-test exclusions to `DefaultXComponent`. Defaults to false (overlay).
+    ///
+    /// Visual alpha-blending and pointer hole-punching require a host module backed by a
+    /// `TEXTURE`-mode XComponent (`ARKUI_NODE_XCOMPONENT_TEXTURE`, API 18+) that exports
+    /// `setSurfaceResponseRegions` (for example `openharmony-ability-c` with
+    /// `OHAbility_SetSurfaceTexture(true)`). Standard `SURFACE`-mode XComponents (including the
+    /// current Rust `openharmony-ability` default) render opaquely over underlay content.
     pub underlay: Option<bool>,
     /// https-scheme protocols to intercept at create time. Seeds the ArkTS
     /// `httpsInterceptProtocols` Set before the first `loadUrl`, fixing the
@@ -588,7 +594,8 @@ impl WebviewCreateRequest {
     }
 
     /// Mounts the WebView into the underlay layer behind the native XComponent surface,
-    /// allowing native UI transparent hole-punching and overlay composition.
+    /// allowing native UI transparent hole-punching and overlay composition when the host
+    /// renders on a `TEXTURE`-mode XComponent and exports `setSurfaceResponseRegions`.
     pub fn underlay(mut self, underlay: bool) -> Self {
         self.underlay = Some(underlay);
         self

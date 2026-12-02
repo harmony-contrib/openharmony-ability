@@ -98,9 +98,9 @@ export struct DefaultXComponent {
   @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
   @StorageProp("loadMode") loadMode: "async" | "sync" = "async";
   @State private blurRadius: number = 0;
-  @State private surfaceHitExclusions: BridgeSurfaceRegion[] = [];
-  @State private surfaceWidth: number = 0;
-  @State private surfaceHeight: number = 0;
+  private surfaceHitExclusions: BridgeSurfaceRegion[] = [];
+  private surfaceWidth: number = 0;
+  private surfaceHeight: number = 0;
   private appearanceGeneration: number = 0;
   private attachment?: ComponentAttachment;
   private releasePromise?: Promise<void>;
@@ -402,31 +402,6 @@ export struct DefaultXComponent {
     this.hasNativeResponseRegions = true;
   }
 
-  private surfaceResponseRegions(): Rectangle[] {
-    if (this.surfaceHitExclusions.length === 0) {
-      return [{ x: 0, y: 0, width: "100%", height: "100%" }];
-    }
-    if (this.surfaceWidth <= 0 || this.surfaceHeight <= 0) {
-      return [{ x: 0, y: 0, width: "100%", height: "100%" }];
-    }
-    const regions = computeSubtractedSurfaceRegions(
-      this.surfaceWidth,
-      this.surfaceHeight,
-      this.surfaceHitExclusions,
-    );
-    if (regions.length === 0) {
-      return [{ x: 0, y: 0, width: 0, height: 0 }];
-    }
-    return regions.map(
-      (r: BridgeSurfaceRegion): Rectangle => ({
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-      }),
-    );
-  }
-
   build() {
     Stack() {
       // Blur the pixels behind this window before the transparent GPUI surface is composed.
@@ -444,27 +419,7 @@ export struct DefaultXComponent {
         .height("100%")
         .hitTestBehavior(HitTestMode.None)
         .backgroundColor(Color.Transparent)
-      // ContentSlot is the GPUI / native UI input surface. When underlay holes are active,
-      // responseRegion/mouseResponseRegion punch through those exact rectangles so touch
-      // and pointer events fall through to the underlay below while native UI above keeps
-      // receiving input everywhere else (including native popups covering part of a WebView).
-      Stack() {
-        ContentSlot(this.rootSlot)
-      }
-      .width("100%")
-      .height("100%")
-      .backgroundColor(Color.Transparent)
-      .onAreaChange((_oldArea: Area, newArea: Area) => {
-        const w = typeof newArea.width === "number" ? newArea.width : 0;
-        const h = typeof newArea.height === "number" ? newArea.height : 0;
-        if (w !== this.surfaceWidth || h !== this.surfaceHeight) {
-          this.surfaceWidth = w;
-          this.surfaceHeight = h;
-          this.syncNativeSurfaceResponseRegions();
-        }
-      })
-      .responseRegion(this.surfaceResponseRegions())
-      .mouseResponseRegion(this.surfaceResponseRegions())
+      ContentSlot(this.rootSlot)
       Row() {
         Column() {
           NodeContainer(this.nodeController)
@@ -481,6 +436,15 @@ export struct DefaultXComponent {
       .backgroundColor(Color.Transparent)
     }
     .backgroundColor(Color.Transparent)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const w = typeof newArea.width === "number" ? newArea.width : 0;
+      const h = typeof newArea.height === "number" ? newArea.height : 0;
+      if (w !== this.surfaceWidth || h !== this.surfaceHeight) {
+        this.surfaceWidth = w;
+        this.surfaceHeight = h;
+        this.syncNativeSurfaceResponseRegions();
+      }
+    })
     .onTouch((event: TouchEvent) => this.dispatchTouch(event));
   }
 }
