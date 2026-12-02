@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0-beta.7] - 2026-12-02
+
+- Introduce the `ohos.navigation` async facade (`NavigationBridgePlugin`, `NavigationClient`, `NavigationEvent`, `navigation_event_receiver`) for native HarmonyOS mobile navigation chrome (bottom tab bar, top navigation bar, router stacks, pushed windows, and bar items).
+- Communicate strictly through named N-API request/response and inbound main-thread event contracts (`ohos.navigation.*`), validating tab counts and non-negative indices on the Rust side.
+- Inherit Rust edition `2021`, license `MIT OR Apache-2.0`, and repository metadata from the Cargo workspace.
