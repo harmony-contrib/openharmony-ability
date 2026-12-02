@@ -23,6 +23,7 @@ openharmony-ability-plugin-webview = { version = "1.0.0-beta.7", path = "crates/
 openharmony-ability-plugin-window = { version = "1.0.0-beta.7", path = "crates/plugin-window" }
 openharmony-ability-plugin-statusbar = { version = "1.0.0-beta.5", path = "crates/plugin-statusbar" }
 openharmony-ability-plugin-menu = { version = "1.0.0-beta.5", path = "crates/plugin-menu" }
+openharmony-ability-plugin-navigation = { version = "1.0.0-beta.5", path = "crates/plugin-navigation" }
 openharmony-ability-plugin-notification = { version = "1.0.0-beta.7", path = "crates/plugin-notification" }
 openharmony-ability-plugin-global-shortcut = { version = "1.0.0-beta.5", path = "crates/plugin-global-shortcut" }
 openharmony-ability-plugin-deep-link = { version = "1.0.0-beta.5", path = "crates/plugin-deep-link" }
