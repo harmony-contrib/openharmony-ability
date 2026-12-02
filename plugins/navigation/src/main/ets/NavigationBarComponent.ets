@@ -1,5 +1,5 @@
-import window from "@ohos.window";
-import { UIContext } from "@ohos.arkui.UIContext";
+import { window, UIContext } from "@kit.ArkUI";
+import { navKeyForWindow } from "@ohos-rs/ability";
 import {
   BottomBarSnapshot,
   DecodedBarItem,
@@ -29,7 +29,10 @@ function readBottomInsetVp(win: window.Window, uiContext: UIContext): number {
 @Component
 export struct NavigationTopBarComponent {
   @Prop windowId: number = 0;
-  @Prop navKey: string = "";
+  @Prop @Watch("onStoreRegistryChanged") navKey: string = "";
+  @StorageLink("__ohos_navigation_store_version__")
+  @Watch("onStoreRegistryChanged")
+  storeVersion: number = 0;
 
   @State private visible: boolean = false;
   @State private title: string = "";
@@ -38,12 +41,39 @@ export struct NavigationTopBarComponent {
   @State private barItems: DecodedBarItem[] = [];
   @State private topInsetVp: number = 0;
 
+  private hostNavKey: string = "";
   private store?: NavigationWindowStore;
   private unsubscribeStore?: () => void;
   private hostWindow?: window.Window;
   private avoidAreaListener?: (options: window.AvoidAreaOptions) => void;
+  private rectChangeListener?: (options: window.RectChangeOptions) => void;
   private rawTopInsetVp: number = 0;
   private barTopGlobalYVp?: number;
+
+  private resolvedNavKey(): string {
+    return this.navKey || this.hostNavKey;
+  }
+
+  private onStoreRegistryChanged(): void {
+    this.rebindStore();
+  }
+
+  private rebindStore(): void {
+    const key = this.resolvedNavKey();
+    const nextStore = key.length > 0 ? getNavigationStore(key) : undefined;
+    if (nextStore === this.store) {
+      return;
+    }
+    this.unsubscribeStore?.();
+    this.unsubscribeStore = undefined;
+    this.store = nextStore;
+    if (this.store !== undefined) {
+      this.unsubscribeStore = this.store.subscribe((): void => {
+        this.syncFromStore();
+      });
+    }
+    this.syncFromStore();
+  }
 
   private recomputeTopInset(): void {
     if (this.barTopGlobalYVp === undefined) {
@@ -56,17 +86,11 @@ export struct NavigationTopBarComponent {
   }
 
   aboutToAppear(): void {
-    this.store = getNavigationStore(this.navKey);
-    if (this.store !== undefined) {
-      this.syncFromStore();
-      this.unsubscribeStore = this.store.subscribe((): void => {
-        this.syncFromStore();
-      });
-    }
     try {
       const uiCtx = this.getUIContext();
       const win = window.findWindow(uiCtx.getWindowName());
       this.hostWindow = win;
+      this.hostNavKey = navKeyForWindow(win);
       this.rawTopInsetVp = readTopInsetVp(win, uiCtx);
       const listener = (options: window.AvoidAreaOptions): void => {
         if (options.type === window.AvoidAreaType.TYPE_SYSTEM) {
@@ -76,7 +100,16 @@ export struct NavigationTopBarComponent {
       };
       this.avoidAreaListener = listener;
       win.on("avoidAreaChange", listener);
+      const rectListener = (_options: window.RectChangeOptions): void => {
+        this.rawTopInsetVp = readTopInsetVp(win, uiCtx);
+        this.recomputeTopInset();
+      };
+      this.rectChangeListener = rectListener;
+      try {
+        win.on("windowRectChange", rectListener);
+      } catch {}
     } catch {}
+    this.rebindStore();
   }
 
   aboutToDisappear(): void {
@@ -87,8 +120,15 @@ export struct NavigationTopBarComponent {
         this.hostWindow.off("avoidAreaChange", this.avoidAreaListener);
       } catch {}
     }
+    if (this.hostWindow !== undefined && this.rectChangeListener !== undefined) {
+      try {
+        this.hostWindow.off("windowRectChange", this.rectChangeListener);
+      } catch {}
+    }
     this.avoidAreaListener = undefined;
+    this.rectChangeListener = undefined;
     this.hostWindow = undefined;
+    this.hostNavKey = "";
     this.store = undefined;
   }
 
@@ -194,19 +234,49 @@ export struct NavigationTopBarComponent {
 @Component
 export struct NavigationBottomTabBarComponent {
   @Prop windowId: number = 0;
-  @Prop navKey: string = "";
+  @Prop @Watch("onStoreRegistryChanged") navKey: string = "";
+  @StorageLink("__ohos_navigation_store_version__")
+  @Watch("onStoreRegistryChanged")
+  storeVersion: number = 0;
 
   @State private visible: boolean = false;
   @State private tabs: DecodedTabItem[] = [];
   @State private selected: number = 0;
   @State private bottomInsetVp: number = 0;
 
+  private hostNavKey: string = "";
   private store?: NavigationWindowStore;
   private unsubscribeStore?: () => void;
   private hostWindow?: window.Window;
   private avoidAreaListener?: (options: window.AvoidAreaOptions) => void;
+  private rectChangeListener?: (options: window.RectChangeOptions) => void;
   private rawBottomInsetVp: number = 0;
   private barBottomGlobalYVp?: number;
+
+  private resolvedNavKey(): string {
+    return this.navKey || this.hostNavKey;
+  }
+
+  private onStoreRegistryChanged(): void {
+    this.rebindStore();
+  }
+
+  private rebindStore(): void {
+    const key = this.resolvedNavKey();
+    const nextStore = key.length > 0 ? getNavigationStore(key) : undefined;
+    if (nextStore === this.store) {
+      return;
+    }
+    this.unsubscribeStore?.();
+    this.unsubscribeStore = undefined;
+    this.store = nextStore;
+    if (this.store !== undefined) {
+      this.unsubscribeStore = this.store.subscribe((): void => {
+        this.syncFromStore();
+      });
+    }
+    this.syncFromStore();
+  }
 
   private recomputeBottomInset(): void {
     if (this.barBottomGlobalYVp === undefined || this.hostWindow === undefined) {
@@ -227,17 +297,11 @@ export struct NavigationBottomTabBarComponent {
   }
 
   aboutToAppear(): void {
-    this.store = getNavigationStore(this.navKey);
-    if (this.store !== undefined) {
-      this.syncFromStore();
-      this.unsubscribeStore = this.store.subscribe((): void => {
-        this.syncFromStore();
-      });
-    }
     try {
       const uiCtx = this.getUIContext();
       const win = window.findWindow(uiCtx.getWindowName());
       this.hostWindow = win;
+      this.hostNavKey = navKeyForWindow(win);
       this.rawBottomInsetVp = readBottomInsetVp(win, uiCtx);
       const listener = (options: window.AvoidAreaOptions): void => {
         if (options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
@@ -247,7 +311,16 @@ export struct NavigationBottomTabBarComponent {
       };
       this.avoidAreaListener = listener;
       win.on("avoidAreaChange", listener);
+      const rectListener = (_options: window.RectChangeOptions): void => {
+        this.rawBottomInsetVp = readBottomInsetVp(win, uiCtx);
+        this.recomputeBottomInset();
+      };
+      this.rectChangeListener = rectListener;
+      try {
+        win.on("windowRectChange", rectListener);
+      } catch {}
     } catch {}
+    this.rebindStore();
   }
 
   aboutToDisappear(): void {
@@ -258,8 +331,15 @@ export struct NavigationBottomTabBarComponent {
         this.hostWindow.off("avoidAreaChange", this.avoidAreaListener);
       } catch {}
     }
+    if (this.hostWindow !== undefined && this.rectChangeListener !== undefined) {
+      try {
+        this.hostWindow.off("windowRectChange", this.rectChangeListener);
+      } catch {}
+    }
     this.avoidAreaListener = undefined;
+    this.rectChangeListener = undefined;
     this.hostWindow = undefined;
+    this.hostNavKey = "";
     this.store = undefined;
   }
 

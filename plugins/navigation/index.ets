@@ -1,4 +1,4 @@
-export { NavigationPlugin } from "./src/main/ets/NavigationPlugin";
+export { NavigationPlugin, handleNavigationBackPress } from "./src/main/ets/NavigationPlugin";
 export {
   NavigationTopBarComponent,
   NavigationBottomTabBarComponent,

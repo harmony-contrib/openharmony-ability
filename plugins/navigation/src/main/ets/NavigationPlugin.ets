@@ -1,15 +1,20 @@
 import { hilog } from "@kit.PerformanceAnalysisKit";
+import { UIContext, window } from "@kit.ArkUI";
 import {
   AsyncPluginBase,
   BridgeAcknowledgement,
   BridgeCallContext,
   BridgeContextRequirement,
+  BridgeLifecycleEvent,
+  BridgePluginContext,
   BridgePluginHookContext,
   BridgeTypedValue,
   DOMAIN,
   expectBridgeRequestType,
+  getNavigationPort,
   navKeyForWindow,
   registerWindowNavigation,
+  WindowManager,
   type NavigationPort,
   type NavigationSlotProps,
 } from "@ohos-rs/ability";
@@ -18,7 +23,9 @@ import {
   NavigationTopBarComponent,
 } from "./NavigationBarComponent";
 import {
+  getNavigationStore,
   NavigationBarItemPayload,
+  NavigationEventSink,
   NavigationStackScreenPayload,
   NavigationTabItemPayload,
   NavigationWindowStore,
@@ -148,20 +155,65 @@ function navigationBottomTabBarBuilder(props: NavigationSlotProps) {
   });
 }
 
+interface WindowNavigationBinding {
+  key: string;
+  windowId: number;
+  window: window.Window;
+  store: NavigationWindowStore;
+  port: NavigationPort;
+  releaseSlot: () => boolean;
+}
+
+/**
+ * Handles a system back press for the ArkUI window owning `uiContext`.
+ * Pops the topmost pushed window or router stack screen registered for that
+ * window, returning `true` when consumed so the page does not fall through.
+ */
+export function handleNavigationBackPress(uiContext: UIContext, windowId: number = 0): boolean {
+  try {
+    const win = window.findWindow(uiContext.getWindowName());
+    const store = getNavigationStore(navKeyForWindow(win));
+    if (store !== undefined) {
+      return store.handleBackAction();
+    }
+    const port = getNavigationPort(win);
+    return port?.onBackPress?.(windowId) === true;
+  } catch {
+    return false;
+  }
+}
+
 export class NavigationPlugin extends AsyncPluginBase {
   readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ui-context"];
 
-  private store?: NavigationWindowStore;
-  private navKey: string = "";
-  private unregisterSlot?: () => boolean;
+  private readonly bindings: Map<string, WindowNavigationBinding> = new Map();
+  private ownerContext?: BridgePluginContext;
 
   override onInstall(context: BridgePluginHookContext): void {
-    const hostWindow = context.getWindow();
-    const key = navKeyForWindow(hostWindow);
-    this.navKey = key;
+    this.ownerContext = context;
+    this.bindWindow(0, context.getWindow());
+  }
 
-    const store = new NavigationWindowStore(0, {
+  override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
+    if (event.kind === "ui-context-destroy" || event.kind === "window-stage-destroy") {
+      this.onDispose(context);
+    } else if (event.kind === "ui-context-ready") {
+      this.ownerContext = context;
+      this.bindWindow(0, context.getWindow());
+    }
+  }
+
+  override onDispose(_context: BridgePluginHookContext): void {
+    for (const binding of Array.from(this.bindings.values())) {
+      this.releaseBinding(binding);
+    }
+    this.bindings.clear();
+    this.ownerContext = undefined;
+  }
+
+  private makeEventSink(): NavigationEventSink {
+    return {
       onTabSelected: (windowId: number, index: number): void => {
         this.emitNativeEvent(
           "tab-selected",
@@ -190,44 +242,112 @@ export class NavigationPlugin extends AsyncPluginBase {
           new BarItemClickedEventPayload(windowId, itemId),
         );
       },
-    });
-    this.store = store;
+    };
+  }
+
+  private releaseBinding(binding: WindowNavigationBinding): void {
+    binding.releaseSlot();
+    unregisterNavigationStore(binding.key, binding.store);
+    binding.store.dispose();
+    if (this.bindings.get(binding.key) === binding) {
+      this.bindings.delete(binding.key);
+    }
+  }
+
+  private tryGetManagedWindow(windowId: number): window.Window | undefined {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0) {
+      return undefined;
+    }
+    try {
+      return WindowManager.getInstance().getWindow(windowId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private pruneClosedSubWindows(): void {
+    for (const binding of Array.from(this.bindings.values())) {
+      if (binding.windowId <= 0) {
+        continue;
+      }
+      const current = this.tryGetManagedWindow(binding.windowId);
+      if (current !== binding.window) {
+        this.releaseBinding(binding);
+      }
+    }
+  }
+
+  private bindWindow(windowId: number, targetWindow: window.Window): WindowNavigationBinding {
+    const key = navKeyForWindow(targetWindow);
+    const existing = this.bindings.get(key);
+    if (
+      existing !== undefined &&
+      existing.window === targetWindow &&
+      getNavigationPort(targetWindow) === existing.port
+    ) {
+      return existing;
+    }
+    if (existing !== undefined) {
+      this.releaseBinding(existing);
+    }
+
+    const store = new NavigationWindowStore(windowId, this.makeEventSink());
     registerNavigationStore(key, store);
 
     const port: NavigationPort = {
       onBackPress: (_windowId: number): boolean => store.handleBackAction(),
-      onHostDisappear: (): void => {},
     };
-    this.unregisterSlot = registerWindowNavigation(
-      hostWindow,
+    const releaseSlot = registerWindowNavigation(
+      targetWindow,
       wrapBuilder(navigationTopBarBuilder),
       wrapBuilder(navigationBottomTabBarBuilder),
       port,
-      0,
+      windowId,
     );
+    const binding: WindowNavigationBinding = {
+      key,
+      windowId,
+      window: targetWindow,
+      store,
+      port,
+      releaseSlot,
+    };
+    port.onHostDisappear = (): void => {
+      this.releaseBinding(binding);
+    };
+    this.bindings.set(key, binding);
+    return binding;
   }
 
-  override onDispose(_context: BridgePluginHookContext): void {
-    this.unregisterSlot?.();
-    this.unregisterSlot = undefined;
-    const store = this.store;
-    this.store = undefined;
-    if (store !== undefined) {
-      unregisterNavigationStore(this.navKey, store);
-      store.dispose();
+  private bindingForWindow(
+    windowId: number,
+    context: BridgePluginContext,
+  ): WindowNavigationBinding {
+    this.pruneClosedSubWindows();
+    const mainWindow = context.getWindow();
+    if (Number.isSafeInteger(windowId) && windowId > 0) {
+      const subWindow = this.tryGetManagedWindow(windowId);
+      if (subWindow !== undefined && subWindow !== mainWindow) {
+        return this.bindWindow(windowId, subWindow);
+      }
+      for (const binding of this.bindings.values()) {
+        if (binding.store.ownsLogicalWindow(windowId)) {
+          return binding;
+        }
+      }
     }
-    this.navKey = "";
+    return this.bindWindow(0, mainWindow);
   }
 
   async invokeAsync(
     action: string,
     request: BridgeTypedValue,
-    _context: BridgeCallContext,
+    context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
-    const store = this.store;
-    if (store === undefined) {
-      throw new Error("NavigationPlugin is not installed");
+    if (!context.isActive()) {
+      throw new Error("Navigation bridge session is no longer active");
     }
+    const pluginContext: BridgePluginContext = this.ownerContext ?? context;
 
     if (action === "set-tabs") {
       const payload = expectBridgeRequestType(
@@ -239,7 +359,8 @@ export class NavigationPlugin extends AsyncPluginBase {
       if (!Array.isArray(payload.tabs) || payload.tabs.length === 0) {
         throw new Error("ohos.navigation.set-tabs requires a non-empty tabs array");
       }
-      await store.setTabs(payload.tabs, payload.selected ?? 0);
+      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      await binding.store.setTabs(payload.tabs, payload.selected ?? 0);
       return this.ack(true);
     }
 
@@ -250,7 +371,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SELECT_TAB_REQUEST_TYPE,
       ) as SelectTabRequestPayload;
-      return this.ack(store.selectTab(payload.index, false));
+      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      return this.ack(binding.store.selectTab(payload.index, false));
     }
 
     if (action === "set-tab-badge") {
@@ -260,7 +382,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_TAB_BADGE_REQUEST_TYPE,
       ) as SetTabBadgeRequestPayload;
-      return this.ack(store.setTabBadge(payload.index, payload.badge ?? ""));
+      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      return this.ack(binding.store.setTabBadge(payload.index, payload.badge ?? ""));
     }
 
     if (action === "set-tab-title") {
@@ -270,7 +393,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_TAB_TITLE_REQUEST_TYPE,
       ) as SetTabTitleRequestPayload;
-      return this.ack(store.setTabTitle(payload.index, payload.title ?? ""));
+      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      return this.ack(binding.store.setTabTitle(payload.index, payload.title ?? ""));
     }
 
     if (action === "close-tabs") {
@@ -283,7 +407,8 @@ export class NavigationPlugin extends AsyncPluginBase {
       if (typeof payload.windowId !== "number") {
         throw new Error("ohos.navigation.close-tabs requires numeric windowId");
       }
-      store.closeTabs();
+      const binding = this.bindingForWindow(payload.windowId, pluginContext);
+      binding.store.closeTabs();
       return this.ack(true);
     }
 
@@ -294,7 +419,11 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_BAR_ITEMS_REQUEST_TYPE,
       ) as SetBarItemsRequestPayload;
-      await store.setBarItems(payload.windowId, Array.isArray(payload.items) ? payload.items : []);
+      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      await binding.store.setBarItems(
+        payload.windowId,
+        Array.isArray(payload.items) ? payload.items : [],
+      );
       return this.ack(true);
     }
 
@@ -305,7 +434,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_STACK_REQUEST_TYPE,
       ) as SetStackRequestPayload;
-      store.setStack(
+      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      binding.store.setStack(
         payload.windowId,
         Array.isArray(payload.screens) ? payload.screens : [],
         payload.showRootBar === true,
@@ -320,7 +450,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         PUSH_WINDOW_REQUEST_TYPE,
       ) as PushWindowRequestPayload;
-      store.pushWindow(payload.parentWindowId, payload.childWindowId, payload.title ?? "");
+      const binding = this.bindingForWindow(payload.parentWindowId ?? 0, pluginContext);
+      binding.store.pushWindow(payload.parentWindowId, payload.childWindowId, payload.title ?? "");
       return this.ack(true);
     }
 
@@ -331,7 +462,13 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         POP_WINDOW_REQUEST_TYPE,
       ) as PopWindowRequestPayload;
-      return this.ack(store.popWindow(payload.windowId));
+      this.pruneClosedSubWindows();
+      for (const binding of this.bindings.values()) {
+        if (binding.store.popWindow(payload.windowId)) {
+          return this.ack(true);
+        }
+      }
+      return this.ack(false);
     }
 
     throw new Error(`Unsupported ${PLUGIN_ID} action '${action}'`);
