@@ -54,6 +54,8 @@
 | `ohos.system-state` / `prevent-sleep`、`release-sleep` | `PreventSleepRequest` / `ReleaseSleepRequest` | `PreventSleepResponse` / `ReleaseSleepResponse` | API 23+ `BACKGROUND_USER_IDLE` 运行锁，需 `ohos.permission.RUNNING_LOCK` |
 | `ohos.system-state` / `request-suspend-delay`、`cancel-suspend-delay` | `SuspendDelayRequest` / `CancelSuspendDelayRequest` | `SuspendDelayResponse` / `CancelSuspendDelayResponse` | 后台短时任务；超时回调自动 `cancelSuspendDelay` 并发送 `suspend-delay-expired` |
 | `ohos.system-state` / `get-locale-region`、`set-app-preferred-language`、`get-package-info`、`get-network-status`、`get-power-status`、`set-now-playing` | 对应具名 Request | 对应具名 Response | 系统区域/语言/应用信息/网络/电源（`isBatteryPresent`）/媒体控制位掩码 |
+| `ohos.navigation` / `set-tabs`、`select-tab`、`set-tab-badge`、`set-tab-title`、`close-tabs`、`set-bar-items`、`set-stack`、`push-window`、`pop-window` | `ohos.navigation.*Request` | `ohos.navigation.Acknowledgement` | async / `ui-context`；移动端底部标签栏（PNG `PixelMap` + 角标）与顶部导航栏（返回键、压栈窗口、路由栈、右侧操作按钮），经 core `NavigationSlot` 挂载 |
+| `ohos.navigation` / 入站 `tab-selected`、`window-popped`、`stack-popped`、`bar-item-clicked` | `ohos.navigation.*Event` | `ohos.navigation.EventAcknowledgement` | scoped reverse event；用户切换标签、返回弹栈或点击顶部按钮时同步通知 Rust `navigation_event_receiver()` |
 
 所有新 action 均为 async；WebView 和窗口需要 ui-context，通知需要 ability。不新增全局回调缓存。
 
@@ -67,6 +69,7 @@
 | webview | `crates/plugin-webview/src/lib.rs` | `plugins/webview/src/main/ets/WebviewPlugin.ets` |
 | resource | `crates/plugin-resource/src/lib.rs` | `plugins/resource/src/main/ets/ResourcePlugin.ets` |
 | audio | `crates/plugin-audio/src/lib.rs` | `plugins/audio/src/main/ets/AudioPlugin.ets` |
+| navigation | `crates/plugin-navigation/src/lib.rs` | `plugins/navigation/src/main/ets/NavigationPlugin.ets` |
 | webview 自定义协议 | `crates/plugin-webview/src/protocol.rs` | —（纯 native，ArkTS 只触发 `before-engine-init`/`engine-initialized` 事件） |
 | webview JS proxy | `crates/plugin-webview/src/js_proxy.rs` | —（纯 native，依赖 `controller-attached` 事件） |
 

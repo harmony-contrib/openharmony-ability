@@ -3,6 +3,7 @@ name = "openharmony-ability-plugin-navigation"
 version = "1.0.0-beta.7"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Mobile navigation (tabs and stack bar) bridge plugin facade for openharmony-ability"
 
 [dependencies]
