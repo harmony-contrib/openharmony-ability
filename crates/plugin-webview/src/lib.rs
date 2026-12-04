@@ -2028,7 +2028,7 @@ impl WebviewClient {
     }
 
     /// Like [`call`] with an explicit per-call policy - heavy actions override the
-    /// 15s default timeout via [`snapshot_call_options`].
+    /// 15s default timeout via `snapshot_call_options`.
     async fn call_with_options<Request, Response>(
         &self,
         action: &str,
@@ -2831,7 +2831,7 @@ impl WebviewHandle {
     /// to bring up the system preview / create the print task and then report
     /// via PrintTask events — the ArkTS side returns as soon as it has the
     /// `PrintTask` object, and the spooler runs asynchronously after that (the
-    /// two-path split is documented on [`snapshot_call_options`]). The call
+    /// two-path split is documented on `snapshot_call_options`). The call
     /// uses the heavy-action 60s budget; the 15s default has been observed to
     /// bite successful slow actions on this stack. (`PRINT` itself is
     /// `system_grant` - no runtime dialog - so the budget is for the bring-up
@@ -2878,7 +2878,7 @@ impl WebviewHandle {
     /// devices it returns `success: false`. Callers should invoke this after
     /// `page-end` to ensure the page is fully loaded.
     ///
-    /// Uses the heavy-action 60s budget (see [`snapshot_call_options`]): the ArkTS
+    /// Uses the heavy-action 60s budget (see `snapshot_call_options`): the ArkTS
     /// `createPdf` renders the whole page with no duration cap, so a long page on a
     /// slow device can legitimately exceed the 15s bridge default.
     pub async fn create_pdf(

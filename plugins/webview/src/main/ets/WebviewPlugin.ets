@@ -506,7 +506,7 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
     headerNames?: string[],
     headerValues?: string[],
   ) => WebResourceResponse | null;
-  /** Trailing debounce timer for onAreaChange 鈫?resize dispatch. Prevents flooding
+  /** Trailing debounce timer for onAreaChange →resize dispatch. Prevents flooding
    *  ArkWeb with rapid JS dispatches during drag-resize. */
   resizeDebounceTimer: number;
   /**
@@ -710,7 +710,7 @@ class WebviewAcceptedResponse {
 class WebviewScriptResponse {
   // Optional: absent when the script produced no return value. The NAPI
   // bridge cannot decode a JS `null` into Rust `Option<String>` (treated
-  // as `String` 鈫?conversion error), so the field must be left unset
+  // as `String` →conversion error), so the field must be left unset
   // rather than set to null.
   readonly result?: string;
 
@@ -779,7 +779,7 @@ class WebviewDownloadStartRequest {
   readonly nativeTag: string;
   readonly url: string;
   // Optional: absent when ArkWeb reported no destination. Same NAPI `null`
-  // constraint as `WebviewPrintStateEvent.error` 鈥?the field must be left
+  // constraint as `WebviewPrintStateEvent.error` —the field must be left
   // unset rather than set to null.
   readonly tempPath?: string;
   readonly suggestedName?: string;
@@ -850,7 +850,7 @@ class WebviewPrintStateEvent {
   readonly id: string;
   readonly state: string;
   // Optional: absent when there is no error. The NAPI bridge cannot decode a
-  // JS `null` into Rust `Option<String>` (treated as `String` 鈫?conversion
+  // JS `null` into Rust `Option<String>` (treated as `String` →conversion
   // error), so the field must be left unset rather than set to null.
   readonly error?: string;
 
@@ -1770,14 +1770,14 @@ function notifyPrintState(
     );
   } catch (e) {
     // Best-effort: the bridge session may be disposed before the print dialog
-    // closes (webview navigated/destroyed). Drop silently 鈥?the terminal state
+    // closes (webview navigated/destroyed). Drop silently —the terminal state
     // is informational, not part of the printPdf call contract.
     console.error(`WebView print-state notification failed for webview '${id}': ${String(e)}`);
   }
 }
 
 // Strong references to live PrintTask objects, keyed by webview id. The task
-// returned by print.print() must outlive printPdf() 鈥?it is a local proxy
+// returned by print.print() must outlive printPdf() —it is a local proxy
 // holding the framework's event callback; once GC'd the framework unregisters
 // the task callback ("UnregisterPrintTaskCallback: The job is not completed")
 // and no terminal event (succeed/fail/cancel) is ever delivered to the app.
@@ -1840,7 +1840,7 @@ function handleHttpsIntercept(
   hilog.info(
     0x1999,
     "WebviewSurface",
-    "[https-intercept] handleHttpsIntercept match: id=%{public}s url=%{public}s protocol=%{public}s 鈥?dispatching to bridge",
+    "[https-intercept] handleHttpsIntercept match: id=%{public}s url=%{public}s protocol=%{public}s —dispatching to bridge",
     String(data.id),
     url,
     protocol,
@@ -2135,7 +2135,7 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   // vibrancy/blur stays visible. The old form (transparent ? Color.Transparent
   // : style.backgroundColor) short-circuited runtime set_background_color into
   // a visual no-op on transparent windows (tao skips the window layer for them)
-  // 鈥?ours' precedence flip kept (D-batch graft).
+  // —ours' precedence flip kept (D-batch graft).
   .backgroundColor(
     data.style.backgroundColor ?? (data.transparent === true ? Color.Transparent : undefined),
   )
@@ -2144,7 +2144,7 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   // Works on opaque containers (Float sub-windows where setWindowContainerColor returns 1300004).
   // The blur radius is read from WindowManager.getPendingBlur() at webview creation time.
   .backdropBlur(data.style.blurRadius ?? 0)
-  // Debounce resize JS dispatch (handleWebviewAreaChange 鈥?shared with the
+  // Debounce resize JS dispatch (handleWebviewAreaChange —shared with the
   // overlay branch, issue #87 major-6).
   .onAreaChange((oldArea: Area, newArea: Area) => {
     handleWebviewAreaChange(data, oldArea, newArea);
@@ -2181,14 +2181,14 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   .onTouch((event: TouchEvent) => data.pointerEvents.touch(event))
   .onScaleChange((event) => data.onScaleChange(event.oldScale, event.newScale))
   // Web focus tracking (issue Eulogizethesun/tauri#109): gates the
-  // MainPage.onKeyPreIme 鈫?Rust key forward. Web focused 鈬?NDK XComponent key
-  // path structurally silent 鈬?forward is exclusive; unfocused 鈬?gate closed.
+  // MainPage.onKeyPreIme →Rust key forward. Web focused ⇒NDK XComponent key
+  // path structurally silent ⇒forward is exclusive; unfocused ⇒gate closed.
   // focusOnTouch covers the touch-screen path, onFocus/onBlur the
   // Tab-navigation path (device-verified 2026-09-21: mouse clicks focus
   // ArkWeb's INTERNAL secure_field node, so component-level onFocus never
-  // fires for them 鈥?the mouse path rides the wrapper Stack's onMouse in
+  // fires for them —the mouse path rides the wrapper Stack's onMouse in
   // BuildWebview). HIS's nativeNotify focus/blur bridge events kept flowing
-  // alongside ours' gate (D-batch union 鈥?neither subsumes the other).
+  // alongside ours' gate (D-batch union —neither subsumes the other).
   .focusOnTouch(true)
   .onFocus(() => {
     hilog.info(
@@ -2414,7 +2414,7 @@ function BuildWebview(data: ManagedWebview) {
     .attributeModifier(data.geometryModifier)
     // Mouse-driven focus gate (issue Eulogizethesun/tauri#109): the Web's own
     // onMouse never fires (ArkWeb consumes mouse events at the component level),
-    // but they bubble to ancestors 鈥?this Stack wraps only the web area, so its
+    // but they bubble to ancestors —this Stack wraps only the web area, so its
     // onMouse sees exactly the presses that should open the Rust key-forward
     // gate (menubar presses hit-test outside).
     .onMouse((event: MouseEvent) => {
@@ -2437,7 +2437,7 @@ function BuildWebview(data: ManagedWebview) {
     // onMouse never fires (ArkWeb's pattern consumes mouse events at the
     // component level), but they DO bubble to ancestors (MainPage.onMouse
     // relies on the same behavior), so the wrapper sees presses over the web
-    // area 鈥?and only those: menubar presses hit-test outside this Stack.
+    // area —and only those: menubar presses hit-test outside this Stack.
     // (D-batch: HIS extracted the inline Web tree into BuildDirectWebview; ours'
     // semantics ride in the managedWebviewAttributes grafts + this carrier.)
     Stack() {
@@ -2493,11 +2493,11 @@ function keySynthesisScripts(data: ManagedWebview): WebviewInitializationScript[
   if (!data.forwardKeys) {
     return base;
   }
-  // scriptRules are ArkWeb URL match patterns 鈥?an EMPTY array matches no
+  // scriptRules are ArkWeb URL match patterns —an EMPTY array matches no
   // document (the shim silently never runs; observed 2026-08-28 as unsuppressed
   // native key events). "*" alone does not match custom protocols
   // (tauri://localhost), so reuse the UNION of the app's own init-script
-  // rules 鈥?the shim must run exactly wherever those run. No init scripts 鈫?"*".
+  // rules —the shim must run exactly wherever those run. No init scripts →"*".
   const rules: Set<string> = new Set();
   for (const item of base) {
     for (const rule of item.scriptRules) {
@@ -2588,7 +2588,7 @@ function handleControllerAttached(data: ManagedWebview): void {
     }
 
     // === 搂14 fix: register non-main-window controller for menu.getTargetController ===
-    // Non-main windows only (windowId > 0 鈥?sub-window or spawned UIAbility
+    // Non-main windows only (windowId > 0 —sub-window or spawned UIAbility
     // instance): main window keeps the one-shot path above.
     // data.controller is the live attached controller at this point (onControllerAttached
     // just fired), so runJavaScript/getSelection work when Tray Copy later resolves it.
@@ -2684,7 +2684,8 @@ function handleLoadIntercept(data: ManagedWebview, url: string): boolean {
 
 // ─── Shared Web-callback handlers (issue #87 major-6) ─────────────────────────
 // BuildWebview's overlay and direct branches used to duplicate these closures
-// verbatim (with drifting comments/casts). Only the pure-JS logic is shared 鈥?// the Web(...) attribute chains stay duplicated per branch: ArkUI @Builder
+// verbatim (with drifting comments/casts). Only the pure-JS logic is shared —
+// the Web(...) attribute chains stay duplicated per branch: ArkUI @Builder
 // attributes must complete at the call site (DSL limitation).
 
 /**
@@ -2864,7 +2865,7 @@ function handleWebviewFullScreenExit(data: ManagedWebview): void {
  *   controller would permanently block the UI thread).
  * - Allow (manual button only): still cancel ArkWeb's own popup, and instead
  *   show an in-page NewWindowDialog whose `Web` loads the target URL directly
- *   鈥?the OHOS equivalent of "open in a new in-page window". The dialog's
+ *   —the OHOS equivalent of "open in a new in-page window". The dialog's
  *   controller is independent of `e.handler`, so there is no deadlock.
  *   `data.onNewWindow` already ran the synchronous `invokeNativeSync(
  *   "new-window-request")` round-trip and Rust emitted the
@@ -3020,7 +3021,7 @@ class WebviewSurface {
       style.blurRadius = pendingBlur;
     }
     // Apply per-window clipboard / zoom-hotkey intercept flags from the create payload.
-    // payload values are boolean|null; null 鈫?undefined 鈫?keep default (true = ArkWeb native).
+    // payload values are boolean|null; null →undefined →keep default (true = ArkWeb native).
     // See ohos-webview-flag-clipboard / ohos-webview-flag-zoom-hotkeys specs.
     if (nativeTarget === null) {
       WindowManager.getInstance().setWebviewFlags(
@@ -3628,7 +3629,7 @@ class WebviewSurface {
         // Allow-branch popup: `.onWindowNew` cancelled ArkWeb's own popup
         // (`setWebController(null)`) and routed here. The dialog's `Web` loads
         // targetUrl directly (NewWindowDialog builder `src=params.url`), so the
-        // popup shows the target page as an in-page window 鈥?OHOS Allow=dialog.
+        // popup shows the target page as an in-page window —OHOS Allow=dialog.
         try {
           openNewWindowDialog(newWindowUiCtx, controller, targetUrl);
         } catch (err) {
@@ -3657,7 +3658,7 @@ class WebviewSurface {
     const wm = isNonMainWindow ? WindowManager.getInstance() : null;
 
     // Timing guard: if the non-main window's componentRoot is not yet registered
-    // (SubWindowPage 鈥?or the spawned window's page 鈥?hasn't aboutToAppear),
+    // (SubWindowPage —or the spawned window's page —hasn't aboutToAppear),
     // defer the entire create until registerComponentRoot fires.
     if (isNonMainWindow && wm !== null && wm.getComponentRoot(windowId) === undefined) {
       hilog.info(
@@ -4608,7 +4609,7 @@ class WebviewSurface {
     try {
       const info = pixelMap.getImageInfoSync();
       const byteCount = pixelMap.getPixelBytesNumber();
-      // Only return dimensions + byte count 鈥?transferring the full RGBA
+      // Only return dimensions + byte count —transferring the full RGBA
       // buffer across NAPI would be extremely slow (1.9MB for 800脳600).
       return new WebviewSnapshotResponse(true, info.size.width, info.size.height, byteCount);
     } catch (e) {
@@ -4635,7 +4636,7 @@ class WebviewSurface {
         if (!arrayBuffer || arrayBuffer.byteLength === 0) {
           throw new Error("ImagePacker produced empty PNG buffer");
         }
-        // base64 (not raw bytes) 鈥?a Vec<u8> in a napi object would cross the bridge as
+        // base64 (not raw bytes) —a Vec<u8> in a napi object would cross the bridge as
         // Array<number>, inflating a multi-hundred-KB PNG ~8x in memory.
         const pngBase64 = buffer.from(arrayBuffer).toString("base64");
         return new WebviewCaptureResponse(pngBase64, info.size.width, info.size.height);
@@ -4751,7 +4752,7 @@ class WebviewSurface {
               }
               if (settled) {
                 // A late success racing the 10s timeout: nobody will consume this
-                // PixelMap 鈥?release it instead of leaking it.
+                // PixelMap —release it instead of leaking it.
                 this.releasePixelMap(result.imagePixelMap);
                 return;
               }
@@ -4990,7 +4991,7 @@ class WebviewSurface {
         return false;
       }
 
-      // 2) Bare sandbox path 鈫?file:// URI (print files overload requires a file URI array).
+      // 2) Bare sandbox path →file:// URI (print files overload requires a file URI array).
       const fileUriStr = fileUri.getUriFromPath(path);
       if (!fileUriStr) {
         hilog.error(
@@ -5005,7 +5006,8 @@ class WebviewSurface {
 
       // 3) Call the official API: print.print(files, context) returns Promise<PrintTask>.
       // Static named import from @kit.BasicServicesKit (API 12 / SDK 5.0.0, 2in1 supported).
-      // The prior dynamic import("@ohos.print") resolved printMod.print to a non-function 鈥?      // the kit-level named export `print` is the correct entrypoint per Huawei docs.
+      // The prior dynamic import("@ohos.print") resolved printMod.print to a non-function —
+      // the kit-level named export `print` is the correct entrypoint per Huawei docs.
       const task: print.PrintTask = await print.print([fileUriStr], ctx);
       if (!task) {
         hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: print() returned no PrintTask");
@@ -5016,9 +5018,9 @@ class WebviewSurface {
       // 4) Listen for PrintTask events. Each .on is individually try/caught so a missing
       // event on some SDK level doesn't prevent the confirmed ones (succeed/fail) from
       // registering. Official event set: succeed / fail / cancel / block ('block' means
-      // the printer is blocked 鈥?offline/out-of-paper 鈥?NOT "dialog shown", so it stays
+      // the printer is blocked —offline/out-of-paper —NOT "dialog shown", so it stays
       // silent in the normal flow). Each terminal state is also forwarded to Rust via
-      // the "print-state" bridge event (best-effort 鈥?see notifyPrintState), so the app
+      // the "print-state" bridge event (best-effort —see notifyPrintState), so the app
       // can observe the print outcome.
       // The task is kept in activePrintTasks: if the only reference were this local,
       // GC after printPdf returns would unregister the framework callback and no
@@ -5126,7 +5128,7 @@ class WebviewSurface {
         hilog.warn(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PrintTask has no .on method");
       }
 
-      // 5) PrintTask obtained 鈫?framework will raise the dialog; no longer unconditionally true.
+      // 5) PrintTask obtained →framework will raise the dialog; no longer unconditionally true.
       // Safety-net cleanup: terminal states (cancel/fail/succeed) should fire and clean up, but
       // some dialog-dismiss paths on OHOS have been observed to not deliver any terminal event,
       // leaking the temp PDF AND leaving the pending slot set — which would make printPdf reject
