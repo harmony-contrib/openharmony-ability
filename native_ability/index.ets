@@ -62,7 +62,7 @@ export type {
 // (`NavigationTopBarComponent`, `NavigationBottomTabBarComponent`,
 // `handleNavigationBackPress`) live in plugins/navigation
 // (@ohos-rs/ability-plugin-navigation, mirroring crates/plugin-navigation).
-// Core pages (`MainPage`, `FloatPage`) compose them through internal slot hosts
+// Core pages (`MainPage`, `SubWindowPage`) compose them through internal slot hosts
 // without importing the plugin package.
 export {
   navKeyForWindow,

@@ -379,10 +379,12 @@ impl WebviewBridgePlugin {
             }
             "render-exited" => {
                 let notification = event.decode::<WebviewRenderExitedEvent>()?;
+                callbacks::dispatch_render_exited(notification)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             "permission-request" => {
                 let notification = event.decode::<WebviewPermissionRequestEvent>()?;
+                callbacks::dispatch_permission_request(notification)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             "http-auth-request" => {

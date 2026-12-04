@@ -78,7 +78,11 @@ struct MainPage {
         NavigationTopSlotHost({ windowId: this.windowId })
         Stack({ alignContent: Alignment.Center }) {
           if (this.resolvedModuleName !== "") {
-            DefaultXComponent({ moduleName: this.resolvedModuleName, windowId: this.windowId, bridgeSessionId: this.bridgeSessionId })
+            DefaultXComponent({
+              moduleName: this.resolvedModuleName,
+              windowId: this.windowId,
+              bridgeSessionId: this.bridgeSessionId,
+            })
               .width("100%")
               .height("100%");
           } else {

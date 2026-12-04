@@ -7,7 +7,7 @@ import { window } from "@kit.ArkUI";
  * `plugins/navigation` (ArkTS HAR). Mirrors `MenuBarSlot.ets`: the native top
  * navigation bar, bottom tab bar, and business-facing `handleNavigationBackPress`
  * helper live in `@ohos-rs/ability-plugin-navigation`; core pages never import
- * the plugin package. Instead `MainPage` and `FloatPage` compose them through
+ * the plugin package. Instead `MainPage` and `SubWindowPage` compose them through
  * per-window registered builder slots and route hardware/gesture back presses
  * to that window's `NavigationPort.onBackPress` before native fallback.
  *
@@ -97,7 +97,7 @@ export function getNavigationPort(win?: window.Window): NavigationPort | null {
   return windowNavigations.get(navKeyForWindow(win))?.port ?? null;
 }
 
-/** Renders the registered top navigation bar slot (internal to MainPage / FloatPage). */
+/** Renders the registered top navigation bar slot (internal to MainPage / SubWindowPage). */
 @Component
 export struct NavigationTopSlotHost {
   @Prop windowId: number = 0;
@@ -147,7 +147,7 @@ export struct NavigationTopSlotHost {
   }
 }
 
-/** Renders the registered bottom tab bar slot (internal to MainPage / FloatPage). */
+/** Renders the registered bottom tab bar slot (internal to MainPage / SubWindowPage). */
 @Component
 export struct NavigationBottomSlotHost {
   @Prop windowId: number = 0;

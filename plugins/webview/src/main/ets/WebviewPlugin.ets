@@ -805,7 +805,6 @@ class WebviewDownloadStartRequest {
     if (tempPath !== null && tempPath !== undefined) {
       this.tempPath = tempPath;
     }
-    }
   }
 }
 
@@ -4923,7 +4922,6 @@ class WebviewSurface {
     );
     return true;
   }
-
 
   setCookie(url: string, value: string, incognito: boolean = false): boolean {
     try {
