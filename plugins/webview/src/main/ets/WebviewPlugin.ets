@@ -8,7 +8,7 @@ import { buffer } from "@kit.ArkTS";
 import { fileIo, fileUri } from "@kit.CoreFileKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo, print } from "@kit.BasicServicesKit";
-import { abilityAccessCtrl, common } from "@kit.AbilityKit";
+import { abilityAccessCtrl } from "@kit.AbilityKit";
 import { unifiedDataChannel, uniformTypeDescriptor, uniformDataStruct } from "@kit.ArkData";
 import { openNewWindowDialog } from "./NewWindowDialog";
 import {
@@ -34,7 +34,6 @@ import {
   expectBridgeRequestType,
   notifyPrimaryWebviewController,
   notifyKeySynthesisController,
-  KEY_SYNTHESIS_SHIM,
   setWebFocused,
 } from "@ohos-rs/ability";
 
@@ -163,13 +162,6 @@ interface WebviewSetCookieRequest {
 
 interface WebviewDefaultStorePayload {
   incognito?: boolean | null;
-}
-
-/** Shape of the Web component onFullScreenEnter callback event. Only the exit
- *  handler is consumed (videoWidth/videoHeight ignored); declared locally to
- *  preserve the API-12 package baseline (WebInterceptRequestEvent precedent). */
-interface WebFullScreenEnterEvent {
-  handler?: FullScreenExitHandler | null;
 }
 
 /** Optional static ArkWeb API resolved dynamically to preserve the API-12 package baseline. */
@@ -2227,11 +2219,6 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
       data.onAudioStateChanged(Boolean(event.playing));
     }
   })
-  .onWindowExit(() => {
-    if (data.eventOptions.windowExit === true && data.onWindowExit) {
-      data.onWindowExit();
-    }
-  })
   .onRenderExited((event) => {
     if (data.eventOptions.renderExited === true && data.onRenderExited) {
       data.onRenderExited(event.renderExitReason);
@@ -2268,7 +2255,7 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
     handleWebviewPageEnd(data, e.url);
   })
   .onFullScreenEnter((event) => {
-    handleWebviewFullScreenEnter(data, event);
+    handleWebviewFullScreenEnter(data, event.handler);
   })
   .onFullScreenExit(() => {
     handleWebviewFullScreenExit(data);
@@ -2276,10 +2263,15 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   .onWindowNew((e) => {
     handleWebviewWindowNew(data, e);
   })
-  // Web-standard `window.close()`: routes through the same notify-only close
-  // chain as the close-window.invalid intercept (see handleWebviewWindowExit) —
-  // never a direct destroyWindow.
+  // Web-standard `window.close()`: forward the upstream `on_window_exit`
+  // notification, then route through the same notify-only close chain as the
+  // close-window.invalid intercept (see handleWebviewWindowExit) — never a
+  // direct destroyWindow. One binding only: ArkUI's `onWindowExit` setter
+  // replaces a previous handler on the same Web chain.
   .onWindowExit(() => {
+    if (data.eventOptions.windowExit === true && data.onWindowExit) {
+      data.onWindowExit();
+    }
     handleWebviewWindowExit(data);
   });
 }
@@ -2586,7 +2578,7 @@ function handleControllerAttached(data: ManagedWebview): void {
       notifyPrimaryWebviewController(data.controller as ESObject, data.getHostWindow());
     }
 
-    // === 搂14 fix: register non-main-window controller for menu.getTargetController ===
+    // === §14 fix: register non-main-window controller for menu.getTargetController ===
     // Non-main windows only (windowId > 0 —sub-window or spawned UIAbility
     // instance): main window keeps the one-shot path above.
     // data.controller is the live attached controller at this point (onControllerAttached
@@ -2835,8 +2827,11 @@ function handleWebviewPageEnd(data: ManagedWebview, url: string): void {
  * entering=true (gated) so the runtime can drive window fullscreen (Windows
  * `ContainsFullScreenElementChanged` parity).
  */
-function handleWebviewFullScreenEnter(data: ManagedWebview, event: WebFullScreenEnterEvent): void {
-  data.fullScreenExitHandler = event.handler ?? null;
+function handleWebviewFullScreenEnter(
+  data: ManagedWebview,
+  handler: FullScreenExitHandler | null,
+): void {
+  data.fullScreenExitHandler = handler ?? null;
   hilog.info(
     0x1999,
     "WebviewSurface",
@@ -3827,7 +3822,7 @@ class WebviewSurface {
             containerNode.dispose();
           } catch {}
         };
-        if (isSubWindow && subRoot) {
+        if (isNonMainWindow && subRoot) {
           const subUnderlay =
             data.underlay === true ? wm?.getUnderlayComponentRoot(windowId) : undefined;
           if (subUnderlay !== undefined) {
@@ -4178,7 +4173,7 @@ class WebviewSurface {
     if (id) {
       const entry = await this.controllerEntry(id, callContext);
       if (incognitoOverride === undefined) {
-        incognito = entry.data.incognito === true;
+        incognito = entry.data.incognito === true || entry.data.style.incognito === true;
       }
     }
     const cookies = await webview.WebCookieManager.fetchAllCookies(incognito);
@@ -4216,7 +4211,7 @@ class WebviewSurface {
     if (id) {
       const entry = await this.controllerEntry(id, callContext);
       if (incognitoOverride === undefined) {
-        incognito = entry.data.incognito === true;
+        incognito = entry.data.incognito === true || entry.data.style.incognito === true;
       }
     }
     webview.WebCookieManager.clearAllCookiesSync(incognito);

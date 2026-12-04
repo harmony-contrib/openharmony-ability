@@ -1,7 +1,13 @@
 import { DefaultXComponent } from "./DefaultXComponent";
-import { WindowTitleBar } from "./WindowTitleBar";
+import { WINDOW_TITLE_BAR_HEIGHT, WindowTitleBar } from "./WindowTitleBar";
 import { Module } from "../ability/type";
 import { getMenuBarPort, MenuBarSlotHost } from "./MenuBarSlot";
+import {
+  getNavigationPort,
+  NavigationBottomSlotHost,
+  NavigationTopSlotHost,
+} from "./NavigationSlot";
+import { invokeNativeBackPressInterceptor } from "../runtime/BackPress";
 import { pointer } from "@kit.InputKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
@@ -121,6 +127,20 @@ struct SubWindowPage {
     }
   }
 
+  onBackPress(): boolean {
+    try {
+      const win = this.windowClass ?? arkWindow.findWindow(this.getUIContext().getWindowName());
+      const navPort = getNavigationPort(win);
+      if (navPort?.onBackPress?.(this.windowId) === true) {
+        return true;
+      }
+    } catch {}
+    if (this.nativeModuleName.length > 0) {
+      return invokeNativeBackPressInterceptor(this.nativeModuleName);
+    }
+    return false;
+  }
+
   aboutToDisappear(): void {
     this.detachWindowListeners();
     // When the OHOS system close button destroys the sub-window,
@@ -180,6 +200,19 @@ struct SubWindowPage {
     }
   }
 
+  private readInitialWindowRect(win: arkWindow.Window): arkWindow.Rect {
+    if (deviceInfo.sdkApiVersion >= 13 && typeof win.getGlobalRect === "function") {
+      try {
+        return win.getGlobalRect();
+      } catch (err) {
+        if ((err as BusinessError).code !== 801) {
+          throw err as Error;
+        }
+      }
+    }
+    return win.getWindowProperties().windowRect;
+  }
+
   aboutToAppear(): void {
     hilog.info(DOMAIN, "SubWindowPage", "=== SubWindowPage aboutToAppear START ===");
     hilog.info(DOMAIN, "SubWindowPage", "Received windowId: %{public}d", this.windowId);
@@ -201,7 +234,7 @@ struct SubWindowPage {
         this.windowClass = arkWindow.findWindow(winName);
         if (this.windowClass) {
           try {
-            const rect = this.windowClass.getGlobalRect();
+            const rect = this.readInitialWindowRect(this.windowClass);
             if (rect.width > 0) this.currentWidth = rect.width;
             if (rect.height > 0) this.currentHeight = rect.height;
             hilog.info(
@@ -419,6 +452,7 @@ struct SubWindowPage {
         if (this.nativeModuleName.length > 0 || (this.isDesktop && this.decorations)) {
           MenuBarSlotHost({ windowId: this.windowId });
         }
+        NavigationTopSlotHost({ windowId: this.windowId })
         Stack() {
           DefaultXComponent({ moduleName: this.nativeModuleName, windowId: this.windowId })
             .width("100%")
@@ -426,6 +460,7 @@ struct SubWindowPage {
         }
         .layoutWeight(1)
         .width("100%")
+        NavigationBottomSlotHost({ windowId: this.windowId })
       }
       .width("100%")
       .height("100%")
@@ -433,48 +468,57 @@ struct SubWindowPage {
 
       // Desktop resize handles remain available without decorations in floating mode.
       if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
-        // Right edge resize handle
-        Row()
-          .width(10)
-          .height("100%")
-          .position({ right: 0 })
-          .backgroundColor(Color.Transparent)
-          .onHover((isHover: boolean) => {
-            if (isHover) {
-              this.cursorController?.setCursor(pointer.PointerStyle.WEST_EAST);
-            } else {
-              this.cursorController?.restoreDefault();
-            }
-          })
-          .gesture(
-            PanGesture({ direction: PanDirection.Horizontal })
-              .onActionStart(() => {
-                this.startWidth = this.currentWidth;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (!this.windowClass) return;
-                try {
-                  this.currentWidth = Math.round(
-                    Math.max(200, this.startWidth + event.offsetX * this.dpiScale),
-                  );
-                  this.windowClass.resize(this.currentWidth, this.currentHeight);
-                } catch (e) {
-                  hilog.error(
-                    DOMAIN,
-                    "SubWindowPage",
-                    "Right resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
-                    this.currentWidth,
-                    this.currentHeight,
-                    JSON.stringify(e),
-                  );
-                }
-              }),
-          );
+        // Right edge resize handle (offset below the title bar so it never
+        // overlaps the close button). This page always renders the title bar
+        // on desktop (decorated or transparent drag strip), so the offset is
+        // unconditional.
+        Column() {
+          Blank().height(WINDOW_TITLE_BAR_HEIGHT)
+          Row()
+            .width(6)
+            .layoutWeight(1)
+            .backgroundColor(Color.Transparent)
+            .onHover((isHover: boolean) => {
+              if (isHover) {
+                this.cursorController?.setCursor(pointer.PointerStyle.WEST_EAST);
+              } else {
+                this.cursorController?.restoreDefault();
+              }
+            })
+            .gesture(
+              PanGesture({ direction: PanDirection.Horizontal })
+                .onActionStart(() => {
+                  this.startWidth = this.currentWidth;
+                })
+                .onActionUpdate((event: GestureEvent) => {
+                  if (!this.windowClass) return;
+                  try {
+                    this.currentWidth = Math.round(
+                      Math.max(200, this.startWidth + event.offsetX * this.dpiScale),
+                    );
+                    this.windowClass.resize(this.currentWidth, this.currentHeight);
+                  } catch (e) {
+                    hilog.error(
+                      DOMAIN,
+                      "SubWindowPage",
+                      "Right resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
+                      this.currentWidth,
+                      this.currentHeight,
+                      JSON.stringify(e),
+                    );
+                  }
+                }),
+            )
+        }
+        .width(6)
+        .height("100%")
+        .position({ right: 0 })
+        .hitTestBehavior(HitTestMode.Transparent);
 
         // Bottom edge resize handle
         Row()
           .width("100%")
-          .height(10)
+          .height(6)
           .position({ bottom: 0 })
           .backgroundColor(Color.Transparent)
           .onHover((isHover: boolean) => {
@@ -511,8 +555,8 @@ struct SubWindowPage {
 
         // Bottom-right corner resize handle
         Row()
-          .width(15)
-          .height(15)
+          .width(12)
+          .height(12)
           .position({ right: 0, bottom: 0 })
           .backgroundColor(Color.Transparent)
           .onHover((isHover: boolean) => {

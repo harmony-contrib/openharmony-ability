@@ -96,12 +96,29 @@ impl BridgePlugin for WebviewBridgePlugin {
             "navigation-request" | "new-window-request" | "download-start" | "https-intercept" => {
                 Self::on_callback_decision_event(&event)
             }
-            "drag-enter" | "drag-over" | "drag-drop" | "drag-leave" | "page-begin" | "page-end"
-            | "download-end" | "title-change" | "print-state" | "scale-change"
+            "drag-enter"
+            | "drag-over"
+            | "drag-drop"
+            | "drag-leave"
+            | "page-begin"
+            | "page-end"
+            | "pointer-down"
+            | "download-end"
+            | "title-change"
+            | "print-state"
+            | "audio-state-changed"
+            | "window-exit"
+            | "render-exited"
+            | "permission-request"
+            | "http-auth-request"
+            | "ssl-error"
+            | "load-error"
+            | "scale-change"
             | "fullscreen-change" => Self::on_callback_ack_event(&event),
             "native-node-ready"
             | "native-node-retiring"
             | "native-event"
+            | "native-key-event"
             | "native-controller-attached"
             | "native-controller-removed" => self.on_native_tree_event(&event),
             _ => Err(unsupported_main_thread_event(&event)),
@@ -266,21 +283,6 @@ impl WebviewBridgePlugin {
                 let request = event.decode::<WebviewNewWindowRequest>()?;
                 event.respond(callbacks::new_window_decision(request)?)
             }
-            "pointer-down" => {
-                let pointer = event.decode::<WebviewPointerEvent>()?;
-                callbacks::dispatch_pointer_down(pointer)?;
-                event.respond(WebviewEventAcknowledgement { accepted: true })
-            }
-            "page-begin" => {
-                let page_event = event.decode::<WebviewPageEvent>()?;
-                callbacks::dispatch_page_begin(page_event)?;
-                event.respond(WebviewEventAcknowledgement { accepted: true })
-            }
-            "page-end" => {
-                let page_event = event.decode::<WebviewPageEvent>()?;
-                callbacks::dispatch_page_end(page_event)?;
-                event.respond(WebviewEventAcknowledgement { accepted: true })
-            }
             "download-start" => {
                 let request = event.decode::<WebviewDownloadStartRequest>()?;
                 event.respond(callbacks::download_start_decision(request)?)
@@ -338,6 +340,11 @@ impl WebviewBridgePlugin {
             "page-end" => {
                 let page_event = event.decode::<WebviewPageEvent>()?;
                 callbacks::dispatch_page_end(page_event)?;
+                event.respond(WebviewEventAcknowledgement { accepted: true })
+            }
+            "pointer-down" => {
+                let pointer = event.decode::<WebviewPointerEvent>()?;
+                callbacks::dispatch_pointer_down(pointer)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             "download-end" => {

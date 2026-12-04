@@ -18,12 +18,7 @@ import {
 } from "../helper/window_flags";
 import { unregisterKeySynthesisController, unregisterWebFocus } from "../helper/key_synthesis";
 import web_webview from "@ohos.web.webview";
-import {
-  RectThrottle,
-  WindowRectEventWrap,
-  WindowRectSnapshot,
-  WindowSizeEventWrap,
-} from "./RectThrottle";
+import { RectThrottle, WindowRectEventWrap, WindowRectSnapshot } from "./RectThrottle";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
 import { BridgeSurfaceRegion } from "../ability/type";
 
