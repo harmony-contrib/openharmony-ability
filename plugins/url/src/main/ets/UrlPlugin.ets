@@ -4,6 +4,7 @@ import {
   AsyncPluginBase,
   BridgeContextRequirement,
 } from "@ohos-rs/ability";
+import { BusinessError } from "@kit.BasicServicesKit";
 import Want from "@ohos.app.ability.Want";
 import { bundleManager, wantConstant } from "@kit.AbilityKit";
 
@@ -263,22 +264,44 @@ export class UrlPlugin extends AsyncPluginBase {
     if (action === "reveal-in-dir") {
       const request = parseRevealRequest(payload);
       // Map the real filesystem parent path to the file-manager virtual uri and
-      // start an EXPLICIT Want — the only form empirically verified to reach the
-      // 2in1 desktop file manager (com.huawei.hmos.filemanager / MainAbility /
-      // module "pc"). A generic viewData+file:// want only matches archive utd
-      // types and silently falls back to the notepad handler.
-      // Sandbox/unmappable-prefix paths throw before startAbility, so they can
-      // never fall through to a wrong handler.
+      // start an IMPLICIT Want (issue Eulogizethesun/tauri#223): action
+      // "ohos.want.action.viewData" + the parameter contract below, with NO
+      // bundle/ability/module triple. Vendor pinning is forbidden by the
+      // adaptation contract ("no Huawei file manager in code, not even as a
+      // fallback"): the earlier explicit vendor triple was removed — picking a
+      // bundle by name was the implementer's choice, not a system contract,
+      // and the pin broke outright on any environment or package rename that
+      // did not match the hard-coded triple.
       //
-      // ⚠️ Want parameter placement (2026-08-28 device experiment): FM MainAbility
-      // reads the target from `want.parameters.fileUri` + `want.parameters.external_storage_uuid`,
+      // Known boundary (2026-11-25 device round, after the 2026-11-24 system
+      // update): on that 2in1 image the system AppSelector intercepted
+      // multi-match viewData wants, so the implicit want may surface an
+      // application picker instead of going straight to the file manager — a
+      // picked non-file-manager handler does not reveal anything. This is
+      // disclosed as the platform's resolution behavior, not worked around by
+      // re-pinning a vendor package; an unmatched system fails LOUDLY below.
+      //
+      // Sandbox/unmappable-prefix paths throw before startAbility, so they can
+      // never fall through to a wrong handler. No fallback candidate list is
+      // attempted (issue #223: 查不到系统通用 reveal 能力 → 明确报不支持).
+      // The OHOS SDK (checked against 6.1.1 / API 24) exposes no system-generic
+      // "reveal in folder" API — the HMS filePreview kit is content preview only.
+      //
+      // ⚠️ Want parameter placement (2026-08-28 device experiment): FM reads the
+      // target from `want.parameters.fileUri` + `want.parameters.external_storage_uuid`,
       // NOT from `want.uri` (top-level `uri` is ignored → FM defaults to home).
       // `external_storage_uuid = "LOCAL"` is the local disk id (verified via FM
       // diskNameArray; cloud = "cloud").
+      //
+      // No `flags` are set: FLAG_AUTH_READ_URI_PERMISSION only grants read
+      // access to a `want.uri` carrier (removed in R1 #14 — it was inert here,
+      // since this want has NO uri field and the FM reads the target from
+      // `want.parameters.fileUri`, see above). Re-introduce the flag together
+      // with a want.uri-bearing variant, never standalone.
+      // Action uses the raw string literal: the wantConstant.Action constants
+      // are deprecated since API 9.
       const want: Want = {
-        bundleName: "com.huawei.hmos.filemanager",
-        abilityName: "MainAbility",
-        moduleName: "pc",
+        action: "ohos.want.action.viewData",
         parameters: {
           fileUri: mapToVirtualUri(request.path),
           external_storage_uuid: "LOCAL",
@@ -287,6 +310,28 @@ export class UrlPlugin extends AsyncPluginBase {
       try {
         await context.abilityContext.startAbility(want);
       } catch (error) {
+        // Error codes per UIAbilityContext.d.ts: 16000019 "No matching
+        // ability" and 16000001 "The specified ability does not exist" mean no
+        // handler on this system matches the implicit want — rethrow as an
+        // explicit unsupported error (the issue #223 no-fallback policy:
+        // 明确报不支持, never a silent wrong-handler open). 16000011 "The
+        // context does not exist" is a calling-context failure, surfaced as a
+        // context error, NOT as "unsupported". 16000003 is not in
+        // startAbility's error table (16300003 is a different "target
+        // application" case) and is deliberately not handled. Any other code
+        // keeps the generic translation.
+        const err = error as BusinessError;
+        if (err.code === 16000019 || err.code === 16000001) {
+          throw new Error(
+            "reveal-in-dir is unsupported on this system: no ability matches " +
+              `the implicit viewData Want (${err.code})`,
+          );
+        }
+        if (err.code === 16000011) {
+          throw new Error(
+            "reveal-in-dir failed: the calling ability context was destroyed " + "(16000011)",
+          );
+        }
         throw new Error(`reveal-in-dir startAbility failed: ${String(error)}`);
       }
       if (!context.isActive()) {

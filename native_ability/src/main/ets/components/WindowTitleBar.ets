@@ -92,6 +92,10 @@ struct WindowControlButton {
 @Component
 export struct WindowTitleBar {
   @Prop title: string = "";
+  // Wire-contract parity with the tauri runtime's window decorations option:
+  // undecorated windows keep only this bar's drag surface (transparent, no
+  // title text, no control buttons) so custom chrome stays click-through.
+  @Prop decorations: boolean = true;
   @Prop windowFocused: boolean = true;
   @Prop maximized: boolean = false;
   @Prop minimizable: boolean = true;
@@ -105,15 +109,17 @@ export struct WindowTitleBar {
   build() {
     Row() {
       Row() {
-        Text(this.title)
-          .fontSize($r("sys.float.Title_S"))
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r("sys.color.font_primary"))
-          .opacity(this.windowFocused ? 1 : $r("sys.float.interactive_disable"))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-          .focusable(false)
+        if (this.decorations) {
+          Text(this.title)
+            .fontSize($r("sys.float.Title_S"))
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r("sys.color.font_primary"))
+            .opacity(this.windowFocused ? 1 : $r("sys.float.interactive_disable"))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .focusable(false);
+        }
       }
       .layoutWeight(1)
       .height("100%")
@@ -128,45 +134,52 @@ export struct WindowTitleBar {
         }),
       )
       .focusable(false)
-      Row({ space: CONTROL_SPACING }) {
-        WindowControlButton({
-          icon: this.maximized ? $r("app.media.window_restore") : $r("app.media.window_maximize"),
-          label: this.maximized
-            ? $r("app.string.window_restore")
-            : $r("app.string.window_maximize"),
-          available: this.maximizable,
-          windowFocused: this.windowFocused,
-          onActivate: () => this.onMaximize(),
-        })
-        WindowControlButton({
-          icon: $r("app.media.window_minimize"),
-          label: $r("app.string.window_minimize"),
-          available: this.minimizable,
-          windowFocused: this.windowFocused,
-          onActivate: () => this.onMinimize(),
-        })
-        WindowControlButton({
-          icon: $r("app.media.window_close"),
-          label: $r("app.string.window_close"),
-          available: this.closable,
-          windowFocused: this.windowFocused,
-          closeButton: true,
-          onActivate: () => this.onClose(),
-        })
+      if (this.decorations) {
+        Row({ space: CONTROL_SPACING }) {
+          WindowControlButton({
+            icon: this.maximized ? $r("app.media.window_restore") : $r("app.media.window_maximize"),
+            label: this.maximized
+              ? $r("app.string.window_restore")
+              : $r("app.string.window_maximize"),
+            available: this.maximizable,
+            windowFocused: this.windowFocused,
+            onActivate: () => this.onMaximize(),
+          })
+          WindowControlButton({
+            icon: $r("app.media.window_minimize"),
+            label: $r("app.string.window_minimize"),
+            available: this.minimizable,
+            windowFocused: this.windowFocused,
+            onActivate: () => this.onMinimize(),
+          })
+          WindowControlButton({
+            icon: $r("app.media.window_close"),
+            label: $r("app.string.window_close"),
+            available: this.closable,
+            windowFocused: this.windowFocused,
+            closeButton: true,
+            onActivate: () => this.onClose(),
+          })
+        }
+        .height("100%")
+        .padding({ start: LengthMetrics.vp(12), end: LengthMetrics.vp(20) })
+        .focusable(false);
       }
-      .height("100%")
-      .padding({ start: LengthMetrics.vp(12), end: LengthMetrics.vp(20) })
-      .focusable(false)
     }
     .width("100%")
     .height(WINDOW_TITLE_BAR_HEIGHT)
     .alignItems(VerticalAlign.Center)
     .backgroundColor(
-      this.windowFocused
-        ? $r("sys.color.container_modal_background")
-        : $r("sys.color.container_modal_unfocus_background"),
+      this.decorations
+        ? this.windowFocused
+          ? $r("sys.color.container_modal_background")
+          : $r("sys.color.container_modal_unfocus_background")
+        : Color.Transparent,
     )
-    .border({ width: { bottom: "1px" }, color: $r("sys.color.comp_divider") })
+    .border({
+      width: { bottom: "1px" },
+      color: this.decorations ? $r("sys.color.comp_divider") : Color.Transparent,
+    })
     .focusable(false);
   }
 }

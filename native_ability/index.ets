@@ -62,7 +62,7 @@ export type {
 // (`NavigationTopBarComponent`, `NavigationBottomTabBarComponent`,
 // `handleNavigationBackPress`) live in plugins/navigation
 // (@ohos-rs/ability-plugin-navigation, mirroring crates/plugin-navigation).
-// Core pages (`MainPage`, `FloatPage`) compose them through internal slot hosts
+// Core pages (`MainPage`, `SubWindowPage`) compose them through internal slot hosts
 // without importing the plugin package.
 export {
   navKeyForWindow,
@@ -102,7 +102,20 @@ export {
   notifyKeySynthesisController,
   synthesizeDomKeyEvent,
   KEY_SYNTHESIS_SHIM,
+  setWebFocused,
+  isWebFocused,
 } from "./src/main/ets/helper/key_synthesis";
+
+// ─── Per-window webview flags (consumed by the menu plugin) ──────────────────
+// WindowManager.setWebviewFlags stores the create payload's clipboard and
+// zoomHotkeys policies in helper/window_flags.ets. The menu plugin's key port
+// (plugins/menu/src/main/ets/MenuPlugin.ets, CoreMenuBarPort.onKeyPreIme)
+// imports these helpers from this package barrel and uses them to decide
+// whether to consume Ctrl+=/- and clipboard shortcuts before the page. The
+// flags no longer gate ArkWeb `zoomAccess`: 8e32424d pinned zoomAccess(true)
+// at webview build because it is the master switch over gesture AND
+// programmatic zoom (1125 regression M36-36/42/45 — a false value rejects
+// WebviewController.zoom() with "Function not enabled").
 
 // ─── Shared bridge-plugin utilities (issue #87 minor-6) ──────────────────────
 // DOMAIN used to be re-declared in every plugin that logs via hilog; the

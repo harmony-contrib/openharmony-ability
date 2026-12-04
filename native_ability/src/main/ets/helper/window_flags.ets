@@ -43,9 +43,15 @@ export function clearClipboardEnabled(windowId: number, win?: window.Window): vo
   } else clipboardEnabledMap.delete(windowId);
 }
 
-// Per-window zoom-hotkeys flag: windowId -> enabled (default true = ArkWeb native).
-// Set by WindowManager.setWebviewFlags (from WebviewPlugin.create's payload.zoomHotkeys); read
-// by the menu plugin's key port to decide whether to block zoom hotkeys.
+// Per-window zoom-hotkeys flag: windowId -> enabled. Map-miss default true
+// (matcher does not block) — but wry, the only Rust caller, always sends an
+// explicit value and its attribute defaults to false. Set by
+// WindowManager.setWebviewFlags (from WebviewPlugin.create's
+// payload.zoomHotkeys); read by the menu plugin's key port to decide whether
+// to consume the shortcuts before the page. "Enabled" needs no synthesis of
+// its own: Ctrl+=/- page zoom is ArkWeb-ENGINE-native and on by default
+// (M27-08), so an unconsumed key zooms the engine directly; Ctrl+0 has no
+// native binding.
 // See ohos-webview-flag-zoom-hotkeys spec.
 const zoomHotkeysEnabledMap: Map<number, boolean> = new Map();
 
@@ -73,7 +79,8 @@ export function setZoomHotkeysEnabled(
 }
 
 export function isZoomHotkeysEnabled(windowId: number, win?: window.Window): boolean {
-  // Default true (ArkWeb native zoom) when not explicitly set.
+  // Default true (matcher does not block) when not explicitly set; wry, the
+  // only Rust caller, always sets it — false by attribute default.
   return (
     (win ? nativeWindowFlags.get(win)?.zoomHotkeys : zoomHotkeysEnabledMap.get(windowId)) ?? true
   );

@@ -1,5 +1,5 @@
 import { statusBarManager } from "@kit.DeskTopExtensionKit";
-import { BusinessError } from "@kit.BasicServicesKit";
+import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
   type AboutMetadataData,
@@ -122,6 +122,15 @@ export class StatusbarPlugin extends AsyncPluginBase {
     }
 
     if (action === "add" || action === "add-items") {
+      // addToStatusBar's AsyncCallback overload (awaited further below) is
+      // API 14+; on lower API levels the callback never fires and the awaited
+      // Promise never settles — the bridge call hangs forever. Fail fast with
+      // the unified version error instead of risking the hang.
+      if (deviceInfo.sdkApiVersion < 14) {
+        throw new Error(
+          `add requires API level 14+ on OpenHarmony (current: ${deviceInfo.sdkApiVersion})`,
+        );
+      }
       const request = expectBridgeRequestType(
         payload,
         "ohos.statusbar",
@@ -201,7 +210,12 @@ export class StatusbarPlugin extends AsyncPluginBase {
           try {
             statusBarGroupMenu = JSON.parse(menuJson) as statusBarManager.StatusBarGroupMenu[];
           } catch (e) {
-            hilog.warn(
+            // Same menuJson field as update-menu (which throws loudly): here the
+            // tray item payload is primary and the menu is auxiliary, so the add
+            // proceeds with an empty menu — but parse failure is a real defect in
+            // the caller's input, so it surfaces at error level (R1 #22) instead
+            // of warn, and the ack stays accepted=true by design.
+            hilog.error(
               DOMAIN,
               "StatusbarPlugin",
               "add: failed to parse menuJson: %{public}s",
@@ -285,6 +299,13 @@ export class StatusbarPlugin extends AsyncPluginBase {
 
     if (action === "remove") {
       expectBridgeRequestType(payload, this.id, action, REMOVE_REQUEST_TYPE);
+      // Same API 14+ guard as "add": the awaited AsyncCallback overload never
+      // settles below API 14, hanging the bridge call forever.
+      if (deviceInfo.sdkApiVersion < 14) {
+        throw new Error(
+          `remove requires API level 14+ on OpenHarmony (current: ${deviceInfo.sdkApiVersion})`,
+        );
+      }
       const abilityContext = context.abilityContext;
       try {
         // Await the AsyncCallback overload (API 14+): the tray backend issues

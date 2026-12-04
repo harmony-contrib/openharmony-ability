@@ -14,11 +14,12 @@ use napi_ohos::{Error, Result};
 use super::{
     controller, NativeWebviewKeyEvent, WebviewAudioStateEvent, WebviewCallbackOptions,
     WebviewControllerEvent, WebviewDownloadEndEvent, WebviewDownloadStartRequest,
-    WebviewDownloadStartResponse, WebviewDragEvent, WebviewDropEvent, WebviewHttpAuthRequestEvent,
-    WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse, WebviewLoadErrorEvent,
-    WebviewNavigationRequest, WebviewNavigationResponse, WebviewNewWindowRequest,
-    WebviewNewWindowResponse, WebviewPageEvent, WebviewPermissionRequestEvent, WebviewPointerEvent,
-    WebviewRenderExitedEvent, WebviewSslErrorEvent, WebviewTitleChangeEvent,
+    WebviewDownloadStartResponse, WebviewDragEvent, WebviewDropEvent, WebviewFullScreenChangeEvent,
+    WebviewHttpAuthRequestEvent, WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse,
+    WebviewLoadErrorEvent, WebviewNavigationRequest, WebviewNavigationResponse,
+    WebviewNewWindowRequest, WebviewNewWindowResponse, WebviewPageEvent,
+    WebviewPermissionRequestEvent, WebviewPointerEvent, WebviewRenderExitedEvent,
+    WebviewScaleChangeEvent, WebviewSslErrorEvent, WebviewTitleChangeEvent,
 };
 
 type NavigationCallback = Arc<dyn Fn(WebviewNavigationRequest) -> bool + Send + Sync + 'static>;
@@ -27,6 +28,8 @@ type DownloadStartCallback = Arc<
 >;
 type DownloadEndCallback = Arc<dyn Fn(WebviewDownloadEndEvent) + Send + Sync + 'static>;
 type TitleChangeCallback = Arc<dyn Fn(WebviewTitleChangeEvent) + Send + Sync + 'static>;
+type ScaleChangeCallback = Arc<dyn Fn(WebviewScaleChangeEvent) + Send + Sync + 'static>;
+type FullscreenChangeCallback = Arc<dyn Fn(WebviewFullScreenChangeEvent) + Send + Sync + 'static>;
 type DragEnterCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type DragOverCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type DragDropCallback = Arc<dyn Fn(WebviewDropEvent) + Send + Sync + 'static>;
@@ -57,6 +60,8 @@ struct WebviewCallbacks {
     download_start: Option<DownloadStartCallback>,
     download_end: Option<DownloadEndCallback>,
     title_change: Option<TitleChangeCallback>,
+    scale_change: Option<ScaleChangeCallback>,
+    fullscreen_change: Option<FullscreenChangeCallback>,
     drag_enter: Option<DragEnterCallback>,
     drag_over: Option<DragOverCallback>,
     drag_drop: Option<DragDropCallback>,
@@ -84,6 +89,8 @@ impl WebviewCallbacks {
             download_start: self.download_start.is_some(),
             download_end: self.download_end.is_some(),
             title_change: self.title_change.is_some(),
+            scale_change: self.scale_change.is_some(),
+            full_screen_change: self.fullscreen_change.is_some(),
             drag_drop: self.drag_enter.is_some()
                 || self.drag_over.is_some()
                 || self.drag_drop.is_some()
@@ -107,6 +114,8 @@ impl WebviewCallbacks {
             && self.download_start.is_none()
             && self.download_end.is_none()
             && self.title_change.is_none()
+            && self.scale_change.is_none()
+            && self.fullscreen_change.is_none()
             && self.drag_enter.is_none()
             && self.drag_over.is_none()
             && self.drag_drop.is_none()
@@ -142,6 +151,7 @@ pub struct WebviewCallbacksBuilder {
 }
 
 impl WebviewCallbacksBuilder {
+    /// Creates a callback builder scoped to the given module-local WebView id.
     pub fn new(webview_id: impl Into<String>) -> Self {
         Self {
             webview_id: webview_id.into(),
@@ -185,6 +195,33 @@ impl WebviewCallbacksBuilder {
         F: Fn(WebviewTitleChangeEvent) + Send + Sync + 'static,
     {
         self.callbacks.title_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Receives page zoom updates (`onScaleChange`: oldScale/newScale) on the active N-API
+    /// callback and should return promptly. Fires for every real ArkWeb zoom change source —
+    /// programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when the zoom-hotkeys
+    /// policy lets the keys through), and Ctrl+mouse-wheel (a default ArkWeb zoom
+    /// source; whether the wheel path fires this event on the reference device is
+    /// unverified).
+    /// This is the only read path for the current zoom level (ArkWeb exposes no getter).
+    pub fn on_scale_change<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewScaleChangeEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.scale_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Receives element-fullscreen notifications (`onFullScreenEnter`/`onFullScreenExit`) on
+    /// the active N-API callback and should return promptly. `entering` is `true` on enter,
+    /// `false` on exit. The runtime forwards this as an automatic window-fullscreen drive
+    /// (Windows `ContainsFullScreenElementChanged` parity).
+    pub fn on_fullscreen_change<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewFullScreenChangeEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.fullscreen_change = Some(Arc::new(callback));
         self
     }
 
@@ -353,6 +390,10 @@ impl WebviewCallbacksBuilder {
         self
     }
 
+    /// Registers all staged callbacks for this WebView id with the bridge.
+    ///
+    /// # Errors
+    /// Fails when the id is empty or no callback was staged.
     pub fn build(self) -> Result<()> {
         if self.webview_id.trim().is_empty() {
             return Err(Error::from_reason("WebView callback id must not be empty"));
@@ -631,6 +672,38 @@ pub(crate) fn dispatch_ssl_error(event: WebviewSslErrorEvent) -> Result<()> {
     dispatch_webview_event(&id, &tag, |c| c.ssl_error.as_ref(), event)
 }
 
+pub(crate) fn dispatch_scale_change(event: WebviewScaleChangeEvent) -> Result<()> {
+    if !controller::is_current(&event.id, &event.native_tag)? {
+        return Ok(());
+    }
+    let callback = CALLBACKS
+        .read()
+        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
+        .get(&event.id)
+        .and_then(|callbacks| callbacks.scale_change.as_ref())
+        .cloned();
+    if let Some(callback) = callback {
+        callback(event);
+    }
+    Ok(())
+}
+
+pub(crate) fn dispatch_fullscreen_change(event: WebviewFullScreenChangeEvent) -> Result<()> {
+    if !controller::is_current(&event.id, &event.native_tag)? {
+        return Ok(());
+    }
+    let callback = CALLBACKS
+        .read()
+        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
+        .get(&event.id)
+        .and_then(|callbacks| callbacks.fullscreen_change.as_ref())
+        .cloned();
+    if let Some(callback) = callback {
+        callback(event);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -775,6 +848,10 @@ mod tests {
         assert!(!empty_opts.new_window);
         assert!(!empty_opts.page_begin);
         assert!(!empty_opts.page_end);
+        assert!(!empty_opts.title_change);
+        assert!(!empty_opts.download_end);
+        assert!(!empty_opts.scale_change);
+        assert!(!empty_opts.full_screen_change);
 
         let full = WebviewCallbacks {
             navigation: Some(Arc::new(|_| true)),
@@ -786,6 +863,8 @@ mod tests {
             page_begin: Some(Arc::new(|_| ())),
             page_end: Some(Arc::new(|_| ())),
             title_change: Some(Arc::new(|_| ())),
+            scale_change: Some(Arc::new(|_| ())),
+            fullscreen_change: Some(Arc::new(|_| ())),
             download_end: Some(Arc::new(|_| ())),
             close_window: Some(Arc::new(|| ())),
             https_intercept: Some(Arc::new(|_| {
@@ -801,6 +880,10 @@ mod tests {
         assert!(opts.new_window);
         assert!(opts.page_begin);
         assert!(opts.page_end);
+        assert!(opts.title_change);
+        assert!(opts.download_end);
+        assert!(opts.scale_change);
+        assert!(opts.full_screen_change);
     }
 
     #[test]
@@ -819,6 +902,9 @@ mod tests {
             id: "https-decision-test".to_owned(),
             native_tag: "native-old".to_owned(),
             url: "https://stale.example".to_owned(),
+            method: None,
+            header_names: None,
+            header_values: None,
         })
         .unwrap();
         assert!(!stale.handled);
@@ -828,6 +914,9 @@ mod tests {
             id: "https-decision-test".to_owned(),
             native_tag: "native-h1".to_owned(),
             url: "https://current.example".to_owned(),
+            method: None,
+            header_names: None,
+            header_values: None,
         })
         .unwrap();
         assert!(!no_callback.handled);
@@ -846,6 +935,8 @@ mod tests {
                 status: 200,
                 mime_type: "text/html".to_owned(),
                 body: b"<html>".to_vec(),
+                header_names: None,
+                header_values: None,
             })
             .build()
             .unwrap();
@@ -855,6 +946,9 @@ mod tests {
             id: "https-handle-test".to_owned(),
             native_tag: "native-h2".to_owned(),
             url: "https://handled.example".to_owned(),
+            method: None,
+            header_names: None,
+            header_values: None,
         })
         .unwrap();
         assert!(handled.handled);
@@ -862,6 +956,35 @@ mod tests {
         assert_eq!(handled.mime_type, "text/html");
 
         controller::on_removed("https-handle-test", "native-h2").unwrap();
+    }
+
+    #[test]
+    fn https_intercept_response_wire_shape_keeps_headerless_default() {
+        // #186 (fix-variant M1): the response wire gained optional parallel
+        // header arrays. A headerless response keeps the pre-M1 shape
+        // (None/None) and passthrough stays handled=false with empty payload.
+        let pt = crate::WebviewHttpsInterceptResponse::passthrough();
+        assert!(!pt.handled);
+        assert_eq!(pt.status, 0);
+        assert!(pt.body.is_empty());
+        assert!(pt.header_names.is_none() && pt.header_values.is_none());
+
+        let explicit = crate::WebviewHttpsInterceptResponse {
+            handled: true,
+            status: 200,
+            mime_type: "text/html".to_owned(),
+            body: Vec::new(),
+            header_names: Some(vec!["Access-Control-Allow-Origin".to_owned()]),
+            header_values: Some(vec!["*".to_owned()]),
+        };
+        assert_eq!(
+            explicit.header_names.as_deref(),
+            Some(&["Access-Control-Allow-Origin".to_owned()][..])
+        );
+        assert_eq!(
+            explicit.header_values.as_deref(),
+            Some(&["*".to_owned()][..])
+        );
     }
 
     #[test]
