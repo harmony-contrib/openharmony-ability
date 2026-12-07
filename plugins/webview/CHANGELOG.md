@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Download start/end payloads may omit `tempPath` (the bridge encodes an absent
+  `Option<String>` as no property); the download decision accepts the omitted
+  form and fails closed.
+- Removing a WebView while its window lives drops or re-points the
+  window-attached controller instead of leaving a stale registration.
+
 
 
 

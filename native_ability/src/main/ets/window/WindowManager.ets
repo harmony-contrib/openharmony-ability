@@ -374,12 +374,12 @@ export class WindowManager {
       this.lastFocusedWindowId = -1;
       this.lastFocusedWindow = null;
     }
-    // Key-synthesis controllers are registered for ALL windows (incl. main) but
-    // this map has no other removal point. Skip wid 0: the primary's controller
-    // outlives its stage teardown (continuation-restore reuses it).
-    if (wid !== 0) {
-      unregisterKeySynthesisController(wid);
-    }
+    // Key-synthesis controllers are registered only for the legacy primary
+    // webview (`usesLegacyWebviewKeyboard` requires window id 0), but this map
+    // has no other removal point. The entry is dropped for window 0 as well:
+    // once its Web binding is gone the controller is a stale pointer, and the
+    // next attach re-registers it (notifyKeySynthesisController is idempotent).
+    unregisterKeySynthesisController(wid);
   }
 
   // Whether the given window is a UIAbility main window.

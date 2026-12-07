@@ -37,7 +37,7 @@ mod tests {
 
     /// Known stage event codes 1..=6 map to their variants.
     #[test]
-    fn ut_stage_event_try_from_known_values() {
+    fn test_stage_event_try_from_known_values() {
         let expected = [
             (1_i32, StageEventType::Shown),
             (2_i32, StageEventType::Active),
@@ -55,7 +55,7 @@ mod tests {
     /// Unknown stage event codes return `Err` carrying the value instead of
     /// panicking the bridge thread.
     #[test]
-    fn ut_stage_event_try_from_unknown_values() {
+    fn test_stage_event_try_from_unknown_values() {
         for code in [0_i32, 7_i32, -1_i32, 2147483647_i32] {
             assert_eq!(StageEventType::try_from(code), Err(code));
         }

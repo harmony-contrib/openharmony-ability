@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (behavioral):** `terminate` no longer calls the synchronous
+  `process.ProcessManager.exit(code)`, which appspawn treated as SIGABRT /
+  cppcrash. The action now returns `accepted` first and then requests
+  `terminateSelf()` on the next turn; the `code` is only logged and is no
+  longer delivered to the system. The action name and named N-API types are
+  unchanged.
+- `restart` rejects with a clear error below API 12 (where
+  `applicationContext.restartApp` does not exist), on both the Rust and the
+  ArkTS side.
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-app-control-v1.0.0-beta.5...openharmony-ability-plugin-app-control-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

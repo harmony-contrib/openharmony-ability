@@ -62,7 +62,8 @@ impl_bridge_napi_type!(UpdaterCheckRequest, "ohos.updater.CheckRequest");
 pub struct UpdaterCheckResponse {
     pub update_available: bool,
     pub current_version: String,
-    /// `None` when the device API level is below 20 (`versionName` unavailable).
+    /// `None` when the sender omits the field. The current HAR falls back to
+    /// the string `"unknown"`; older or external senders may omit it.
     pub version: Option<String>,
     pub body: Option<String>,
     pub date: Option<String>,
@@ -71,10 +72,11 @@ pub struct UpdaterCheckResponse {
 // Hand-rolled decode instead of `impl_bridge_napi_type!`: the
 // napi-derive-backend-ohos 1.2.0 object getter infers the item type from the
 // assignment target, so a derived `let body: Option<String> = obj.get("body")`
-// compiles as `obj.get::<String>` and explodes with `StringExpected` when ArkTS
-// sends an explicit `null` (the "No update available" response does exactly
-// that). The explicit turbofish + `flatten()` handles present-null, absent,
-// and undefined alike.
+// compiles as `obj.get::<String>` and explodes with `StringExpected` when a
+// sender writes an explicit `null`. The current HAR omits absent optional
+// properties instead, but a stale or external sender may still write `null`
+// (the OHOS IPC shape allows it); the explicit turbofish + `flatten()` accepts
+// present-null, absent and undefined alike.
 impl BridgeNapiType for UpdaterCheckResponse {
     const TYPE_NAME: &'static str = "ohos.updater.CheckResponse";
 
@@ -140,7 +142,8 @@ impl_bridge_napi_type!(
 #[serde(rename_all = "camelCase")]
 pub struct CheckResult {
     pub current_version: String,
-    /// `None` when the device API level is below 20 (`versionName` unavailable).
+    /// `None` when the sender omits the field. The current HAR falls back to
+    /// the string `"unknown"`; older or external senders may omit it.
     pub version: Option<String>,
     pub body: Option<String>,
     pub date: Option<String>,
@@ -280,7 +283,8 @@ mod tests {
 
     #[test]
     fn check_result_unknown_version_fallback() {
-        // Simulates SDK 12 where versionName is not available (ArkTS returns null)
+        // A sender that could not resolve a version omits it; serialization
+        // must still emit a well-formed payload (null version).
         let result = CheckResult {
             current_version: "1.0.0".into(),
             version: None,

@@ -55,7 +55,7 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 ## Runtime constraints
 
 - Both `enable` and `disable` open settings. Success means the page opened; it does not guarantee the setting changed.
-- The startup-management settings page is not available on phones. The ArkTS plugin declines `enable`/`disable` there; the Rust call surfaces the plugin's generic rejection error. Launching the page on a phone would background the app, and the resource scheduler would then freeze the process.
+- The startup-management settings page is only available on 2-in-1 / PC devices. On every other device type the ArkTS plugin declines `enable`/`disable`; the Rust call surfaces the plugin's generic rejection error. Launching the page on a phone would background the app, and the resource scheduler would then freeze the process.
 - Rust returns `false` below API 21. ArkTS also returns `false` when the capability is unsupported or a query fails, so the value cannot distinguish all unavailable states.
 - The current settings route is `pc_app_setup_settings`. Verify that this page is available on the target device.
 
