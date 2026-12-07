@@ -126,6 +126,11 @@ export class AppControlPlugin extends SyncPluginBase {
           "restart requires API level 12+ on OpenHarmony (restartApp is unavailable)",
         );
       }
+      // `ApplicationContext.restartApp` is a synchronous void call in the compat
+      // SDK: it throws a BusinessError for an invalid target, an Ability that is
+      // not on top of the UI (16000053) or a restart within 3 seconds
+      // (16000064), and that throw fails the bridge call. Once it returns, the
+      // system restarts and reclaims the process.
       applicationContext.restartApp(want);
       return { typeName: RESTART_RESPONSE_TYPE, value: new RestartResponse(true) };
     }
