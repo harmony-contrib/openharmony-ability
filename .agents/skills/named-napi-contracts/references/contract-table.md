@@ -85,6 +85,8 @@
 | `download-end` | `ohos.webview.DownloadEndEvent` → `ohos.webview.EventAcknowledgement` | ArkTS → Rust |
 | `title-change` | `ohos.webview.TitleChangeEvent` → `ohos.webview.EventAcknowledgement` | ArkTS → Rust |
 | `native-key-event` | `ohos.webview.NativeKeyEvent { id, nativeTag, targetId, ... }` → `ohos.webview.EventAcknowledgement` | ArkTS → Rust |
+| `scale-change` | `ohos.webview.ScaleChangeEvent` → `ohos.webview.EventAcknowledgement` | ArkTS → Rust |
+| `fullscreen-change` | `ohos.webview.FullScreenChangeEvent` → `ohos.webview.EventAcknowledgement` | ArkTS → Rust |
 | `load-error` / `audio-state-changed` / `window-exit` / `render-exited` / `permission-request` / `http-auth-request` / `ssl-error` | 对应具名 Event（均携带 `id` 与 `nativeTag`）→ `ohos.webview.EventAcknowledgement` | ArkTS → Rust |
 
 ## WebView 规则

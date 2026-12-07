@@ -39,6 +39,13 @@ pub fn set_main_thread_env(env: Env) {
 /// decisions: a heuristic that records "the thread that built the first
 /// webview" as main misclassifies direct-wry embedders that build their first
 /// webview on a worker thread (Eulogizethesun/tauri#145).
+///
+/// Deliberately parallel to, not replaced by, `BridgeRuntime::is_main_thread`:
+/// that check compares against the thread that built the bridge bindings and
+/// needs a live runtime, while the input path must classify a thread before (or
+/// without) a bridge session — the XComponent render entry is what proves the
+/// main thread for input dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainThreadStatus {
     /// The caller is the NAPI main thread: the XComponent render entry ran on
     /// this very thread and its `Env` is recorded in the thread-local.
@@ -76,4 +83,26 @@ pub fn main_thread_status() -> MainThreadStatus {
 #[doc(hidden)]
 pub fn get_main_thread_env() -> Rc<RefCell<Option<Env>>> {
     MAIN_THREAD_ENV.with(Rc::clone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Main` needs a real NAPI `Env`, which host tests cannot construct, so
+    /// cover the two states reachable without one: before any render entry
+    /// (`Uninitialized`) and on a thread that is not the render thread after
+    /// one has run (`Worker`). The flag is process-global, so keep both
+    /// assertions in one test and always restore it.
+    #[test]
+    fn status_tracks_the_render_entry_signal() {
+        MAIN_THREAD_ENV_INITIALIZED.store(false, Ordering::Release);
+        assert_eq!(main_thread_status(), MainThreadStatus::Uninitialized);
+
+        MAIN_THREAD_ENV_INITIALIZED.store(true, Ordering::Release);
+        let after_render_entry = main_thread_status();
+        MAIN_THREAD_ENV_INITIALIZED.store(false, Ordering::Release);
+
+        assert_eq!(after_render_entry, MainThreadStatus::Worker);
+    }
 }

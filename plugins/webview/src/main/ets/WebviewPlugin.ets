@@ -382,8 +382,7 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
    * True once the owning surface began closing. A late `onControllerAttached`
    * must not re-index the controller after `retireNative` cleared it.
    */
-  surfaceRetired: boolean;
-  style: WebviewStyle;
+  surfaceRetired: boolean;  style: WebviewStyle;
   eventOptions: WebviewEventOptions;
   didInitialLoad: boolean;
   beginControllerAttach: () => boolean;
@@ -1731,13 +1730,13 @@ function notifyPrintState(
   }
 }
 
-// Strong references to live PrintTask objects, keyed by webview id. The task
-// returned by print.print() must outlive printPdf() — it is a local proxy
-// holding the framework's event callback; once GC'd the framework unregisters
-// the task callback ("UnregisterPrintTaskCallback: The job is not completed")
-// and no terminal event (succeed/fail/cancel) is ever delivered to the app.
-// Entries are cleared on the first terminal state.
-const activePrintTasks = new Map<string, print.PrintTask>();
+// Strong references to live PrintTask objects live on WebviewSurface
+// (`activePrintTasks`): the task returned by print.print() must outlive
+// printPdf() — it is a local proxy holding the framework's event callback; once
+// GC'd the framework unregisters the task callback ("UnregisterPrintTaskCallback:
+// The job is not completed") and no terminal event (succeed/fail/cancel) is ever
+// delivered to the app. Entries are cleared on the first terminal state. The
+// table is instance-scoped so module instances cannot collide on webview IDs.
 
 /**
  * Synchronous https intercept handler for ArkWeb's `onInterceptRequest`.
@@ -2343,29 +2342,36 @@ function BuildDirectWebview(data: ManagedWebview) {
 }
 
 /**
- * Which webview currently holds keyboard focus per window. The key-forward
- * gate itself is per window (key_synthesis.setWebFocused), but the events
- * that open and close it originate from a single webview. Recording the owner
- * keeps a background webview's blur or removal from closing the gate for a
- * sibling webview that still has focus in the same window.
+ * Which webview currently holds keyboard focus per (session, window). The
+ * key-forward gate itself is per window (key_synthesis.setWebFocused), but the
+ * events that open and close it originate from a single webview. Recording the
+ * owner keeps a background webview's blur or removal from closing the gate for
+ * a sibling webview that still has focus in the same window.
+ *
+ * The key embeds the owning bridge session: a module-global registry keyed only
+ * by windowId would let a second session's webview (or a sibling module) claim
+ * or release the first session's gate.
  */
-const focusOwnerByWindow = new Map<number, string>();
+const focusOwnerBySessionWindow = new Map<string, string>();
+
+function sessionWindowKey(data: ManagedWebview): string {
+  return `${data.sessionId}:${data.windowId ?? 0}`;
+}
 
 function claimWebFocus(data: ManagedWebview): void {
-  const wid = data.windowId ?? 0;
-  focusOwnerByWindow.set(wid, data.id);
-  setWebFocused(wid, true);
+  focusOwnerBySessionWindow.set(sessionWindowKey(data), data.id);
+  setWebFocused(data.windowId ?? 0, true);
 }
 
 function releaseWebFocus(data: ManagedWebview): void {
-  const wid = data.windowId ?? 0;
+  const key = sessionWindowKey(data);
   // A sibling webview in this window took focus after ours (its claim ran
   // after this webview's last claim and before this release): leave open.
-  if (focusOwnerByWindow.get(wid) !== data.id) {
+  if (focusOwnerBySessionWindow.get(key) !== data.id) {
     return;
   }
-  focusOwnerByWindow.delete(wid);
-  setWebFocused(wid, false);
+  focusOwnerBySessionWindow.delete(key);
+  setWebFocused(data.windowId ?? 0, false);
 }
 
 @Builder
@@ -2397,16 +2403,29 @@ function BuildWebview(data: ManagedWebview) {
     // the requested size; a natural-layout webview (no explicit width/height at
     // create) keeps "100%" and follows its container. Runtime set_bounds
     // refreshes through the modifier -- BuilderNode.update re-runs the builder but
-    // does not refresh chained attributes.
-    .width(data.style.width ?? "100%")
-    .height(data.style.height ?? "100%")
-    .position({ x: data.style.x ?? 0, y: data.style.y ?? 0 })
+    // does not refresh chained attributes. A viewport webview is placed by its
+    // viewport (frame + container FrameNode), so the wrapper stays a pass-through
+    // 100% layer instead of re-applying style offsets on top of it.
+    .width(data.viewport !== undefined ? "100%" : (data.style.width ?? "100%"))
+    .height(data.viewport !== undefined ? "100%" : (data.style.height ?? "100%"))
+    .position({
+      x: data.viewport !== undefined ? 0 : (data.style.x ?? 0),
+      y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
+    })
     .attributeModifier(data.geometryModifier)
+    // Layout containers that only exist to carry geometry must not become hit
+    // targets (docs/plugin-development-standard.md §6): HitTestMode.None keeps
+    // presses outside the web (viewport holes, menubar) flowing to the layer
+    // below, while mouse events that DO hit the Web still bubble to this
+    // Stack's onMouse. Mirroring the Web's visibility keeps setVisible(false)
+    // hiding the whole wrapper when no container Node is in the mount path.
+    .hitTestBehavior(HitTestMode.None)
+    .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
     // Mouse-driven focus gate (issue Eulogizethesun/tauri#109): the Web's own
     // onMouse never fires (ArkWeb consumes mouse events at the component level),
     // but they bubble to ancestors — this Stack wraps only the web area, so its
     // onMouse sees exactly the presses that should open the Rust key-forward
-    // gate (menubar presses hit-test outside).
+    // gate (presses over holes/menubar hit-test outside).
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Press && event.button === MouseButton.Left) {
         hilog.info(
@@ -2433,15 +2452,23 @@ function BuildWebview(data: ManagedWebview) {
     }
     // Geometry carrier (same as the overlay branch): the wrapper takes the
     // requested bounds -- explicit bounds render at the requested size, a
-    // natural-layout webview keeps "100%" and follows its container -- and
-    // the mouse focus gate below covers exactly that area (presses over the web
-    // hit-test inside this Stack; menubar presses hit-test outside). Runtime
-    // set_bounds refreshes through the modifier (BuilderNode.update does not
-    // refresh chained attributes).
-    .width(data.style.width ?? "100%")
-    .height(data.style.height ?? "100%")
-    .position({ x: data.style.x ?? 0, y: data.style.y ?? 0 })
+    // natural-layout webview keeps "100%" and follows its container, and a
+    // viewport webview stays a pass-through 100% layer positioned by its
+    // viewport. Runtime set_bounds refreshes through the modifier
+    // (BuilderNode.update does not refresh chained attributes).
+    .width(data.viewport !== undefined ? "100%" : (data.style.width ?? "100%"))
+    .height(data.viewport !== undefined ? "100%" : (data.style.height ?? "100%"))
+    .position({
+      x: data.viewport !== undefined ? 0 : (data.style.x ?? 0),
+      y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
+    })
     .attributeModifier(data.geometryModifier)
+    // Never a hit target itself (docs/plugin-development-standard.md §6): the
+    // Web (HitTestMode.Block) is the only node that claims presses, so hits
+    // outside the web/viewport hole fall through to the layer below instead of
+    // being swallowed by this wrapper and misfiring the focus gate.
+    .hitTestBehavior(HitTestMode.None)
+    .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Press && event.button === MouseButton.Left) {
         hilog.info(
@@ -2560,18 +2587,33 @@ export function liveWebviewController(
   return liveWebviewControllers.get(liveControllerKey(sessionId, id));
 }
 
-// ── Per-window blur-refresh fan-out (window-keyed slot vs webview lifetime) ──
+// ── Per-(session, window) blur-refresh fan-out (window-keyed slot vs webview lifetime) ──
 // WindowManager's blurRefreshCallbacks registry is a single slot per window, but
 // the callbacks are per-webview: a second webview created in the same window
 // (tauri Window::add_child) used to overwrite the first one's refresh callback
 // (the first webview went deaf to set-blur), and any webview remove() used to
 // drop the window slot even while a sibling still lived. Track the live
-// per-webview callbacks here (windowId -> webview id -> callback) and register
-// one fan-out dispatcher per window instead: each create re-arms the dispatcher,
-// each remove drops only its own webview's entry, and the window slot is
-// unregistered when the last webview of that window goes away (window teardown
+// per-webview callbacks here (session+windowId -> webview id -> callback) and
+// register one fan-out dispatcher per window instead: each create re-arms the
+// dispatcher, each remove drops only its own webview's entry, and the window slot
+// is unregistered when the last webview of that window goes away (window teardown
 // still clears the slot through clearWindowState -> attachments.clearWindow).
-const blurCallbacksByWindow = new Map<number, Map<string, (radius: number) => void>>();
+//
+// The key embeds the owning bridge session: keying by bare windowId let a second
+// session's webview share (and corrupt) this module's fan-out table.
+const blurCallbacksBySessionWindow = new Map<string, Map<string, (radius: number) => void>>();
+
+/** True when another session still has live blur callbacks for this window. */
+function hasBlurCallbacksForWindow(windowId: number, exceptKey: string): boolean {
+  const suffix = `:${windowId}`;
+  let found = false;
+  blurCallbacksBySessionWindow.forEach((_callbacks, key) => {
+    if (key !== exceptKey && key.endsWith(suffix)) {
+      found = true;
+    }
+  });
+  return found;
+}
 
 function handleControllerAttached(data: ManagedWebview): void {
   // `retireNative` cleared every entry of this surface; a late attach callback
@@ -2894,6 +2936,12 @@ const failedNativeRetirements: Set<WebviewEntry> = new Set();
 class WebviewSurface {
   private readonly entries: Map<string, WebviewEntry> = new Map();
   private readonly nativeOperations: Map<string, Promise<void>> = new Map();
+  // Live PrintTask strong references (see the note above this class) and the
+  // reservations held while a printPdf is between its concurrency check and the
+  // PrintTask arriving (permission + print() awaits). Both are keyed by this
+  // instance's webview IDs.
+  private readonly activePrintTasks: Map<string, print.PrintTask> = new Map();
+  private readonly pendingPrintIds: Set<string> = new Set();
   private disposed = false;
   private nextMountKey = 1;
   private readonly pluginContext: BridgePluginContext;
@@ -3083,6 +3131,7 @@ class WebviewSurface {
       },
       mountKey: `ohos.webview.${instanceId}`,
       nativeTag,
+      sessionId: this.pluginContext.sessionId,
       httpsInterceptProtocols: new Set<string>(payload.httpsInterceptProtocolList ?? []),
       resizeDebounceTimer: 0,
       onHttpsInterceptRequest: (
@@ -3808,8 +3857,9 @@ class WebviewSurface {
     // webview's backdropBlur live (build-time pendingBlur only applies at create).
     // The window-keyed registry slot holds one fan-out dispatcher that serves
     // every live webview of the window — a sibling create must not overwrite this
-    // webview's callback out of the slot (see blurCallbacksByWindow above).
+    // webview's callback out of the slot (see blurCallbacksBySessionWindow above).
     if (windowId > 0) {
+      const windowKey = sessionWindowKey(data);
       const refreshCb = (radius: number): void => {
         entry.data.style.blurRadius = radius > 0 ? radius : null;
         entry.node.update(entry.data);
@@ -3822,17 +3872,17 @@ class WebviewSurface {
           radius,
         );
       };
-      let liveCallbacks = blurCallbacksByWindow.get(windowId);
+      let liveCallbacks = blurCallbacksBySessionWindow.get(windowKey);
       if (!liveCallbacks) {
         liveCallbacks = new Map<string, (radius: number) => void>();
-        blurCallbacksByWindow.set(windowId, liveCallbacks);
+        blurCallbacksBySessionWindow.set(windowKey, liveCallbacks);
       }
       liveCallbacks.set(payload.id, refreshCb);
       // Re-arm the dispatcher on every create: idempotent for siblings, and it
       // self-heals the slot if a window teardown cleared it while entries here
       // remained.
       WindowManager.getInstance().registerBlurRefreshCallback(windowId, (radius: number): void => {
-        const live = blurCallbacksByWindow.get(windowId);
+        const live = blurCallbacksBySessionWindow.get(windowKey);
         if (!live) {
           return;
         }
@@ -4174,23 +4224,29 @@ class WebviewSurface {
     // printPdf pending check for a webview that no longer exists). Terminal
     // events for an in-flight print stay best-effort (see notifyPrintState);
     // the 120s safety net inside printPdf still cleans the temp PDF.
-    activePrintTasks.delete(id);
+    this.activePrintTasks.delete(id);
+    this.pendingPrintIds.delete(id);
     // Drop THIS webview's blur-refresh callback (sub-window webviews only). The
     // window-keyed slot is only unregistered when the last webview of the window
     // goes away — a sibling in the same window keeps receiving set-blur pushes
-    // (see blurCallbacksByWindow above).
+    // (see blurCallbacksBySessionWindow above).
     const wid = entry.data.windowId ?? 0;
     // Release this webview's claim on the key-forward gate. A sibling webview
     // still focused in the same window keeps the gate open; once the last
     // focused webview of a window is gone, forwarding for it stops.
     releaseWebFocus(entry.data);
     if (wid > 0) {
-      const liveCallbacks = blurCallbacksByWindow.get(wid);
+      const windowKey = sessionWindowKey(entry.data);
+      const liveCallbacks = blurCallbacksBySessionWindow.get(windowKey);
       if (liveCallbacks) {
         liveCallbacks.delete(id);
         if (liveCallbacks.size === 0) {
-          blurCallbacksByWindow.delete(wid);
-          WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
+          blurCallbacksBySessionWindow.delete(windowKey);
+          // The WindowManager slot is process-wide; only release it when no
+          // other session still fans out to the same window.
+          if (!hasBlurCallbacksForWindow(wid, windowKey)) {
+            WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
+          }
         }
       }
       // Window-keyed attached-controller cleanup: handleControllerAttached
@@ -4452,7 +4508,8 @@ class WebviewSurface {
       // Forward the caller-supplied print scale into the system
       // PdfConfiguration -- it was declared on WebviewPdfConfig but silently
       // dropped here, so the rendered PDF always used the system default.
-      if (pdfConfig?.scale !== undefined) {
+      // Explicit `null` (the wire's "not set" form) must not reach the SDK.
+      if (pdfConfig?.scale !== undefined && pdfConfig.scale !== null) {
         cfg.scale = pdfConfig.scale;
       }
       const pdfData = await controller.createPdf(cfg);
@@ -4729,11 +4786,58 @@ class WebviewSurface {
     // fully-explicit geometry), so the resize arm can be relied on again
     // after a disable-then-enable; the ArkTS side performs no rate
     // re-derivation of its own.
+    // A viewport-managed webview is placed by its viewport: the Web is offset
+    // and sized from viewport.frame inside the wrapper, and component-root
+    // mounts carry the geometry on the container FrameNode (see setViewport).
+    // Applying style/set-bounds offsets to the wrapper as well would double the
+    // displacement. Route the bounds to that same carrier when it exists; a
+    // foreign-tree mount (parentHandle / nativeTarget) has no carrier of ours,
+    // so the bounds are rejected instead of corrupting the viewport layout.
+    if (entry.data.viewport !== undefined) {
+      const vpStyle = entry.data.style;
+      const vpApplyX = x !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(x);
+      const vpApplyY = y !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(y);
+      const vpApplyWidth = width !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(width);
+      const vpApplyHeight = height !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(height);
+      const vpX = vpApplyX ? x : typeof vpStyle.x === "number" ? vpStyle.x : 0;
+      const vpY = vpApplyY ? y : typeof vpStyle.y === "number" ? vpStyle.y : 0;
+      const vpWidth = vpApplyWidth ? width : (vpStyle.width ?? "100%");
+      const vpHeight = vpApplyHeight ? height : (vpStyle.height ?? "100%");
+      const viewportContainer = entry.containerNode;
+      if (viewportContainer === null) {
+        hilog.warn(
+          0x1999,
+          "WebviewSurface",
+          "setBounds ignored: webview %{public}s is viewport-managed on a foreign-tree mount",
+          id,
+        );
+        return false;
+      }
+      viewportContainer.commonAttribute
+        .position({ x: vpX, y: vpY })
+        .width(vpWidth)
+        .height(vpHeight);
+      hilog.info(
+        0x1999,
+        "WebviewSurface",
+        "setBounds (viewport carrier): id=%{public}s x=%{public}d y=%{public}d w=%{public}s h=%{public}s",
+        id,
+        vpX,
+        vpY,
+        String(vpWidth),
+        String(vpHeight),
+      );
+      return true;
+    }
     const style = entry.data.style;
-    const applyX = x !== WEBVIEW_BOUNDS_SENTINEL;
-    const applyY = y !== WEBVIEW_BOUNDS_SENTINEL;
-    const applyWidth = width !== WEBVIEW_BOUNDS_SENTINEL;
-    const applyHeight = height !== WEBVIEW_BOUNDS_SENTINEL;
+    // Sentinel components mean "keep"; non-finite numbers (NaN / Infinity
+    // pass the invoke layer's typeof check) are treated the same way instead
+    // of being written into layout, the geometry modifier or underlayBounds
+    // (Infinity > 0 would otherwise pass the size guard below).
+    const applyX = x !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(x);
+    const applyY = y !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(y);
+    const applyWidth = width !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(width);
+    const applyHeight = height !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(height);
     // Skipped-axis baseline asymmetry (disclosure only, no behavior change):
     // a skipped x/y falls back to 0 when the chained
     // style holds a string ("50%" collapses to 0), while a skipped
@@ -4778,7 +4882,14 @@ class WebviewSurface {
       const nextHeight = applyHeight
         ? height
         : (previous?.height ?? (typeof style.height === "number" ? style.height : 0));
-      if (nextWidth > 0 && nextHeight > 0) {
+      if (
+        nextWidth > 0 &&
+        nextHeight > 0 &&
+        Number.isFinite(nextX) &&
+        Number.isFinite(nextY) &&
+        Number.isFinite(nextWidth) &&
+        Number.isFinite(nextHeight)
+      ) {
         entry.data.underlayBounds = {
           x: nextX,
           y: nextY,
@@ -4827,13 +4938,22 @@ class WebviewSurface {
       cleanup();
       return false;
     }
+    const entry = this.entries.get(id);
+    if (!entry) {
+      hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: webview %{public}s not found", id);
+      cleanup();
+      return false;
+    }
     // Concurrency guard: a second concurrent printPdf on the same webview
     // would overwrite this webview's activePrintTasks entry — the only strong
     // reference to the first PrintTask — so the framework would unregister the
     // first task's callbacks and its terminal event (and print-state
     // notification) would never arrive. One in-flight print per webview; the
     // entry clears on the first terminal state (or on webview removal).
-    if (activePrintTasks.has(id)) {
+    // The reservation MUST be taken before the first await: two calls started
+    // back-to-back would otherwise both pass this check while the permission /
+    // print() promises are pending and raise two dialogs.
+    if (this.activePrintTasks.has(id) || this.pendingPrintIds.has(id)) {
       hilog.warn(
         PRINT_LOG_DOMAIN,
         PRINT_LOG_TAG,
@@ -4843,12 +4963,13 @@ class WebviewSurface {
       cleanup();
       return false;
     }
+    this.pendingPrintIds.add(id);
     try {
       // 1) Dynamically request PRINT permission. PRINT is system_grant
       // (normal, since API 10) — granted at install, so requestPermissionsFromUser
       // returns immediately with no runtime dialog (this step is a defensive
       // guard, effectively a no-op on current SDKs). The grant check below is
-      // still honored: undgranted → print fails.
+      // still honored: un-granted → print fails.
       const atManager = abilityAccessCtrl.createAtManager();
       const permResult = await atManager.requestPermissionsFromUser(ctx, ["ohos.permission.PRINT"]);
       const granted =
@@ -4857,6 +4978,7 @@ class WebviewSurface {
         permResult.authResults[0] === 0;
       if (!granted) {
         hilog.warn(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PRINT permission denied");
+        this.pendingPrintIds.delete(id);
         cleanup();
         return false;
       }
@@ -4870,6 +4992,7 @@ class WebviewSurface {
           "printPdf: getUriFromPath returned empty for %{public}s",
           path,
         );
+        this.pendingPrintIds.delete(id);
         cleanup();
         return false;
       }
@@ -4879,6 +5002,11 @@ class WebviewSurface {
       // The prior dynamic import("@ohos.print") resolved printMod.print to a non-function —
       // the kit-level named export `print` is the correct entrypoint per Huawei docs.
       const task: print.PrintTask = await print.print([fileUriStr], ctx);
+      // The print request outlives the webview: re-check liveness AFTER the
+      // awaits so a webview removed meanwhile never parks a dead task in the
+      // pending table (the old code kept such a task for 120 seconds).
+      const stillAlive = !this.disposed && this.entries.get(id) === entry;
+      this.pendingPrintIds.delete(id);
       if (!task) {
         hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: print() returned no PrintTask");
         cleanup();
@@ -4900,12 +5028,10 @@ class WebviewSurface {
           task.on("succeed", () => {
             hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'succeed': job submitted");
             notifyPrintState(this.pluginContext, id, "succeed");
-            // Owner-checked removal: a concurrently-rejected task's listeners
-            // stay registered (see the overlap note below), and ITS terminal
-            // event must never clear the slot held by the task that WON the
-            // overlap — only the current holder deletes.
-            if (activePrintTasks.get(id) === task) {
-              activePrintTasks.delete(id);
+            // Owner-checked removal: only the current holder deletes, so a
+            // later task's terminal event can never clear a newer slot.
+            if (this.activePrintTasks.get(id) === task) {
+              this.activePrintTasks.delete(id);
             }
             // The spooler reads the temp PDF asynchronously after job submission; deleting
             // immediately would abort the print. Delay cleanup so the file survives the read.
@@ -4928,8 +5054,8 @@ class WebviewSurface {
             hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'fail': print job failed");
             notifyPrintState(this.pluginContext, id, "fail");
             // Owner-checked removal — see the 'succeed' handler note.
-            if (activePrintTasks.get(id) === task) {
-              activePrintTasks.delete(id);
+            if (this.activePrintTasks.get(id) === task) {
+              this.activePrintTasks.delete(id);
             }
             cleanup();
           });
@@ -4946,8 +5072,8 @@ class WebviewSurface {
             hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'cancel': user cancelled");
             notifyPrintState(this.pluginContext, id, "cancel");
             // Owner-checked removal — see the 'succeed' handler note.
-            if (activePrintTasks.get(id) === task) {
-              activePrintTasks.delete(id);
+            if (this.activePrintTasks.get(id) === task) {
+              this.activePrintTasks.delete(id);
             }
             cleanup();
           });
@@ -4972,22 +5098,19 @@ class WebviewSurface {
             String(e),
           );
         }
-        if (activePrintTasks.has(id)) {
-          // Narrow racy overlap: a concurrent printPdf for the same webview
-          // passed the pending check above and set its task while this call was
-          // still awaiting print(). Keep the first entry (its terminal events
-          // stay deliverable — this task's listeners are still registered, but
-          // their owner-checked removal can never clear the first task's slot);
-          // this task's strong ref is dropped here, so its terminal events may
-          // never fire — attributed in the log.
+        if (!stillAlive) {
+          // The webview was removed while the dialog request was in flight.
+          // Never occupy a slot for a webview that no longer exists; the
+          // listeners above and the 120s net below still clean the temp PDF,
+          // but only the task that actually owns the slot may clear it.
           hilog.warn(
             PRINT_LOG_DOMAIN,
             PRINT_LOG_TAG,
-            "printPdf: concurrent print task already held for webview %{public}s; keeping the first task, this job's terminal events may be lost",
+            "printPdf: webview %{public}s was removed while the print dialog was opening; task not tracked",
             id,
           );
         } else {
-          activePrintTasks.set(id, task);
+          this.activePrintTasks.set(id, task);
           hilog.info(
             PRINT_LOG_DOMAIN,
             PRINT_LOG_TAG,
@@ -5007,14 +5130,15 @@ class WebviewSurface {
       // armed it, so it can never clear a concurrent winner's slot) without racing the spooler
       // (succeed's 10s delay is shorter and runs first; idempotent unlink is safe twice).
       setTimeout(() => {
-        if (activePrintTasks.get(id) === task) {
-          activePrintTasks.delete(id);
+        if (this.activePrintTasks.get(id) === task) {
+          this.activePrintTasks.delete(id);
         }
         cleanup();
       }, 120000);
       hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PrintTask created, dialog pending");
       return true;
     } catch (error) {
+      this.pendingPrintIds.delete(id);
       hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf failed: %{public}s", String(error));
       cleanup();
       return false;

@@ -679,35 +679,15 @@ pub(crate) fn dispatch_ssl_error(event: WebviewSslErrorEvent) -> Result<()> {
 }
 
 pub(crate) fn dispatch_scale_change(event: WebviewScaleChangeEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.scale_change.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
+    let id = event.id.clone();
+    let tag = event.native_tag.clone();
+    dispatch_webview_event(&id, &tag, |c| c.scale_change.as_ref(), event)
 }
 
 pub(crate) fn dispatch_fullscreen_change(event: WebviewFullScreenChangeEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.fullscreen_change.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
+    let id = event.id.clone();
+    let tag = event.native_tag.clone();
+    dispatch_webview_event(&id, &tag, |c| c.fullscreen_change.as_ref(), event)
 }
 
 #[cfg(test)]
@@ -993,6 +973,72 @@ mod tests {
             explicit.header_values.as_deref(),
             Some(&["*".to_owned()][..])
         );
+    }
+
+    #[test]
+    fn scale_change_dispatch_routes_only_to_the_current_controller() {
+        use crate::WebviewScaleChangeEvent;
+        use std::sync::Mutex;
+
+        let seen = Arc::new(Mutex::new(Vec::<(f64, f64)>::new()));
+        let callback_seen = Arc::clone(&seen);
+        WebviewCallbacksBuilder::new("scale-dispatch-test")
+            .on_scale_change(move |event| {
+                assert_eq!(event.id, "scale-dispatch-test");
+                callback_seen
+                    .lock()
+                    .unwrap()
+                    .push((event.old_scale, event.new_scale));
+            })
+            .build()
+            .unwrap();
+        controller::on_attached("scale-dispatch-test", "native-s-new").unwrap();
+
+        super::dispatch_scale_change(WebviewScaleChangeEvent {
+            id: "scale-dispatch-test".to_owned(),
+            native_tag: "native-s-old".to_owned(),
+            old_scale: 100.0,
+            new_scale: 150.0,
+        })
+        .unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+
+        super::dispatch_scale_change(WebviewScaleChangeEvent {
+            id: "scale-dispatch-test".to_owned(),
+            native_tag: "native-s-new".to_owned(),
+            old_scale: 100.0,
+            new_scale: 125.0,
+        })
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![(100.0, 125.0)]);
+        controller::on_removed("scale-dispatch-test", "native-s-new").unwrap();
+    }
+
+    #[test]
+    fn fullscreen_change_dispatch_forwards_entering_flag() {
+        use crate::WebviewFullScreenChangeEvent;
+        use std::sync::Mutex;
+
+        let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let callback_seen = Arc::clone(&seen);
+        WebviewCallbacksBuilder::new("fullscreen-dispatch-test")
+            .on_fullscreen_change(move |event| {
+                callback_seen.lock().unwrap().push(event.entering);
+            })
+            .build()
+            .unwrap();
+        controller::on_attached("fullscreen-dispatch-test", "native-f").unwrap();
+
+        for entering in [true, false] {
+            super::dispatch_fullscreen_change(WebviewFullScreenChangeEvent {
+                id: "fullscreen-dispatch-test".to_owned(),
+                native_tag: "native-f".to_owned(),
+                entering,
+            })
+            .unwrap();
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+        controller::on_removed("fullscreen-dispatch-test", "native-f").unwrap();
     }
 
     #[test]

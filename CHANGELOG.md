@@ -28,6 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3 seconds fail with 16000064. The app-control README documents the `Result<i32>` →
   `Result<()>` migration and the removal of the `recoverable`/`enableAppRecovery` setup.
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
+- Add WebView `scale-change` and `fullscreen-change` events (page zoom and element fullscreen
+  requests) and document both named events in the contract table.
+- Query the ArkWeb engine version through `ohos-web-binding` 0.3.6 instead of a handwritten
+  `dlopen` probe. The query is opt-in behind the `api-20` / `api-23` crate features (the
+  evergreen suffix needs `api-23`) and still checks the device API level at runtime.
+- Clear native scheme handlers when a WebView controller is retired or removed, so a recycled
+  native tag cannot inherit another controller's protocols.
+- Route key events forwarded from ArkTS `onKeyPreIme` through the main-thread input queue: the
+  entry now requires the NAPI main thread and keeps queue ordering instead of re-entering the
+  event handler directly.
+- Add `Default` for `WebviewHttpsInterceptRequest` / `WebviewHttpsInterceptResponse` so the new
+  optional fields do not break downstream struct-literal construction.
+- Fix WebView layout and lifecycle edge cases: keep the builder wrapper hit-test-transparent and
+  visibility-synced, keep viewport-managed webviews positioned by their viewport, ignore
+  non-finite bounds, serialize `print-pdf` per webview and scope its task table plus the focus /
+  blur-refresh registries by bridge session.
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.
 - Fix the Float-window restore button for apps targeting API 12/13.

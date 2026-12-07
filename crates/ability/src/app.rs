@@ -24,9 +24,8 @@ use ohos_xcomponent_binding::{KeyEventData, RawWindow};
 use crate::{
     bridge::MainThreadBridgeEndpoint, AbilityInitConfiguration, AvoidArea, AvoidAreaType,
     BridgeMainThread, BridgeMainThreadEvent, BridgePlugin, BridgePluginDeclaration,
-    BridgePluginRegistry, BridgeRuntime, Configuration, Event, InputEvent, KeyboardInputDelivery,
+    BridgePluginRegistry, BridgeRuntime, Configuration, Event, KeyboardInputDelivery,
     MainThreadScheduler, OpenHarmonyWaker, PluginLifecycleEvent, Rect, TouchInputDelivery,
-    XComponentInputEvent,
 };
 
 static ID: AtomicI64 = AtomicI64::new(0);
@@ -1073,6 +1072,16 @@ impl OpenHarmonyApp {
         })
     }
 
+    /// Owner of the primary DefaultXComponent render surface, when one has
+    /// rendered. The ArkTS key-forward path uses it to find the input-queue
+    /// lifetime it must enqueue under.
+    pub(crate) fn main_render_owner(&self) -> Option<String> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|inner| inner.render_owner.clone())
+    }
+
     pub(crate) fn deactivate_render_surface(&self, owner: &str) -> bool {
         let window_id = self.render_window_id(owner);
         let deactivated = self
@@ -1672,21 +1681,23 @@ impl OpenHarmonyApp {
     /// (xcomponent.rs `on_key_event`), so tao's repeat detection, modifier
     /// tracking and keycode mapping all apply unchanged.
     pub fn dispatch_key_event(&self, data: KeyEventData) {
-        // The handler may reenter this path synchronously (for example through a
-        // nested key callback); drop the event instead of panicking on a second
-        // borrow. The next legitimate dispatch delivers the key again.
-        let Ok(mut slot) = self.event_loop.try_borrow_mut() else {
+        // ArkTS `onKeyPreIme` runs on the N-API/UI thread; anything else would
+        // touch the non-`Send` event loop and input-callback state, so refuse
+        // instead of risking UB through the `unsafe impl Send + Sync`.
+        if let Err(error) = self.ensure_input_main_thread() {
+            crate::warn!("Cannot dispatch ArkTS key event: {error}");
             return;
-        };
-        if let Some(h) = slot.as_mut() {
-            // MainPage.onKeyPreIme forwards pre-IME keys only for the main
-            // window -- sub-UIAbility instances are gated out upstream (no
-            // suppression shim -> double dispatch), so this dispatch is always
-            // the primary instance's render surface.
-            h(Event::Input(InputEvent::XComponent(
-                XComponentInputEvent::Key(data),
-            )));
         }
+        // Route through the same InputQueue the NDK key path uses instead of
+        // calling the handler directly: a nested key callback re-entering this
+        // path must not lose the event (direct dispatch hit
+        // `try_borrow_mut` and silently returned, potentially leaving tao's
+        // modifier set stuck), and queue order keeps KeyDown/KeyUp pairs from
+        // jumping ahead of other queued input. MainPage.onKeyPreIme forwards
+        // pre-IME keys only for the main window -- sub-UIAbility instances are
+        // gated out upstream (no suppression shim -> double dispatch) -- so the
+        // owner lookup always resolves to the primary instance's render surface.
+        crate::dispatch_key_input(self, data);
     }
 
     /// Register back press interceptor. Return `true` to intercept back action, `false` to pass through.

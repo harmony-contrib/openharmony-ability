@@ -15,7 +15,7 @@ use ohos_arkui_binding::{
     api::node_custom_event::IntOffset, common::node::ArkUINode, types::advanced::LengthMetricUnit,
 };
 use ohos_arkui_binding::{ArkUIHandle, RootNode, XComponent};
-use ohos_xcomponent_binding::{TouchPointTool, XComponentOffset, XComponentSize};
+use ohos_xcomponent_binding::{KeyEventData, TouchPointTool, XComponentOffset, XComponentSize};
 
 #[cfg(feature = "keyboard")]
 use crate::KeyboardEventData;
@@ -99,6 +99,23 @@ fn dispatch_input(app: &OpenHarmonyApp, owner: &str, event: InputEvent) {
     if let Some(callback) = app.input_callback(owner) {
         callback.send_on_ui_thread(app, event);
     }
+}
+
+/// Enqueue a key event forwarded from ArkTS `onKeyPreIme` under the primary
+/// render surface's input lifetime, so it takes the exact queue path as the
+/// NDK XComponent key callback (`on_key_event` above).
+pub(crate) fn dispatch_key_input(app: &OpenHarmonyApp, data: KeyEventData) {
+    let Some(owner) = app.main_render_owner() else {
+        // Nothing rendered yet: the NDK path would have no owner to deliver
+        // to either. Dropping is safe -- tao never saw the key.
+        crate::debug!("Cannot dispatch ArkTS key event before the main render surface exists");
+        return;
+    };
+    dispatch_input(
+        app,
+        &owner,
+        InputEvent::XComponent(XComponentInputEvent::Key(data)),
+    );
 }
 
 #[cfg(feature = "drag")]

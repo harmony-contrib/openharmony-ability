@@ -275,6 +275,7 @@ impl WebviewBridgePlugin {
             "controller-removed" => {
                 let controller = event.decode::<WebviewControllerEvent>()?;
                 let (webview_id, native_tag) = controller_identity(controller)?;
+                clear_native_scheme_handlers(&native_tag);
                 protocol::on_controller_removed(&webview_id, &native_tag)?;
                 js_proxy::on_controller_removed(&webview_id, &native_tag)?;
                 controller::on_removed(&webview_id, &native_tag)?;
@@ -456,6 +457,7 @@ fn clear_attached_webview_state() -> Result<()> {
 }
 
 fn retire_controller(id: &str, native_tag: &str) -> Result<()> {
+    clear_native_scheme_handlers(native_tag);
     [
         protocol::on_controller_removed(id, native_tag),
         js_proxy::on_controller_removed(id, native_tag),
@@ -464,6 +466,18 @@ fn retire_controller(id: &str, native_tag: &str) -> Result<()> {
     .into_iter()
     .find_map(Result::err)
     .map_or(Ok(()), Err)
+}
+
+/// Drops the custom-protocol scheme handlers ArkWeb still holds for this
+/// controller generation. ArkWeb keys them by web tag in a process-global
+/// table; the Rust-side registries release their own closures on controller
+/// removal, so the native table must be cleared alongside them or it keeps
+/// the last generation's handlers (and their captured state) resident for
+/// the process lifetime.
+fn clear_native_scheme_handlers(native_tag: &str) {
+    if let Err(error) = Web::new(native_tag.to_owned()).clear_scheme_handlers() {
+        log::debug!("[webview] clearSchemeHandlers failed for {native_tag}: {error}");
+    }
 }
 
 fn expect_engine_phase(event: &WebviewEngineLifecycleEvent, expected: &str) -> Result<()> {
@@ -534,7 +548,8 @@ pub struct WebviewStyle {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewEngineLifecycleEvent {
-    /// Lifecycle phase name (`"engine-started"` or `"engine-sealed"`).
+    /// Lifecycle phase name, one of the constants the ArkTS host sends:
+    /// `"seal-engine-schemes"`, `"before-engine-init"` or `"engine-initialized"`.
     pub phase: String,
     /// Process-global scheme set sealed before ArkWeb initialization. A module activated after
     /// the engine started may join only when every local declaration already exists in this set
@@ -993,6 +1008,22 @@ pub struct WebviewHttpsInterceptRequest {
     pub header_values: Option<Vec<String>>,
 }
 
+impl Default for WebviewHttpsInterceptRequest {
+    /// Empty placeholder (`id` / `native_tag` / `url` empty, no captured method or
+    /// headers). Use the named fields - or [`std::mem::take`] - instead of a
+    /// positional struct literal when future fields are added.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            native_tag: String::new(),
+            url: String::new(),
+            method: None,
+            header_names: None,
+            header_values: None,
+        }
+    }
+}
+
 impl_bridge_napi_type!(
     WebviewHttpsInterceptRequest,
     "ohos.webview.HttpsInterceptRequest"
@@ -1031,6 +1062,15 @@ impl_bridge_napi_type!(
 impl WebviewHttpsInterceptResponse {
     /// Returns the passthrough response: ArkWeb continues with its default network stack.
     pub fn passthrough() -> Self {
+        Self::default()
+    }
+}
+
+impl Default for WebviewHttpsInterceptResponse {
+    /// Passthrough defaults (`handled: false`, zero status, empty body, no
+    /// headers). Lets future response fields be added without breaking callers
+    /// that used positional struct literals.
+    fn default() -> Self {
         Self {
             handled: false,
             status: 0,
@@ -2090,89 +2130,26 @@ fn async_script_call_options(js_timeout_ms: u32) -> BridgeCallOptions {
 ///
 /// ArkWeb identifies its engine by kernel generation rather than a semantic
 /// version string - there is no `getWebVersion()`-style API; the public native
-/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+) from
-/// `libohweb.so`, resolved lazily via dlopen+dlsym (same pattern as the
-/// cursor-lock C API in the window module) so systems below API 20 degrade to
-/// an error instead of a load-time link failure. No ArkTS round-trip is
-/// involved: consumers may call this during app bootstrap, while the Rust
-/// main thread is still inside the NAPI `openharmony()` entry and the ArkTS
-/// loop cannot answer a bridge call.
+/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+), which
+/// `ohos-web-binding` wraps as `WebEngine::active_version` behind its `api-20`
+/// feature (enable through this crate's `api-20` / `api-23` features). The
+/// device level is re-checked through `sdk_api_version()` before the call, so
+/// a binary built for newer devices still degrades to an error on older
+/// hardware. No ArkTS round-trip is involved: consumers may call this during
+/// app bootstrap, while the Rust main thread is still inside the NAPI
+/// `openharmony()` entry and the ArkTS loop cannot answer a bridge call.
 pub fn arkweb_engine_version() -> Result<String> {
     arkweb_version_capi::engine_version().map_err(Error::from_reason)
 }
 
-/// `ArkWebEngineVersion` values from `native_interface_arkweb.h`.
 mod arkweb_version_capi {
-    use std::ffi::{c_char, c_int, c_void};
-    use std::sync::OnceLock;
+    #[cfg(feature = "api-20")]
+    use ohos_web_binding::WebEngine;
 
-    const ENGINE_VERSION_M114: i32 = 1;
-    const ENGINE_VERSION_M132: i32 = 2;
-    const ENGINE_VERSION_M144: i32 = 3;
-    const ENGINE_VERSION_EVERGREEN: i32 = 99999;
-
-    type GetActiveWebEngineVersionFn = unsafe extern "C" fn() -> i32;
-    type IsActiveWebEngineEvergreenFn = unsafe extern "C" fn() -> bool;
-
-    struct ArkWebVersionApi {
-        get_active_web_engine_version: GetActiveWebEngineVersionFn,
-        // API 23+; `None` on older systems (the flag is informational only).
-        is_active_web_engine_evergreen: Option<IsActiveWebEngineEvergreenFn>,
-    }
-
-    static ARKWEB_VERSION_API: OnceLock<Result<ArkWebVersionApi, &'static str>> = OnceLock::new();
-
-    extern "C" {
-        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-
-    /// Resolves the ArkWeb version C API once per process; `Err` carries the
-    /// specific reason (dlopen failure vs symbol not exported - the caller
-    /// surfaces it, the log warns once). The handle is intentionally never
-    /// closed - the library stays loaded for the process lifetime.
-    fn api() -> Result<&'static ArkWebVersionApi, &'static str> {
-        ARKWEB_VERSION_API
-            .get_or_init(|| unsafe {
-                // RTLD_NOW | RTLD_LOCAL = 2 on OHOS musl.
-                let handle = dlopen(c"libohweb.so".as_ptr(), 2);
-                if handle.is_null() {
-                    log::warn!("[webview] dlopen libohweb.so failed — ArkWeb version unavailable");
-                    return Err("dlopen libohweb.so failed (library missing or broken)");
-                }
-                let get_version = dlsym(
-                    handle,
-                    c"OH_NativeArkWeb_GetActiveWebEngineVersion".as_ptr(),
-                );
-                if get_version.is_null() {
-                    log::warn!(
-                        "[webview] OH_NativeArkWeb_GetActiveWebEngineVersion not exported \
-                         (API < 20) — ArkWeb version unavailable"
-                    );
-                    return Err(
-                        "libohweb.so does not export OH_NativeArkWeb_GetActiveWebEngineVersion \
-                         (device below API 20)",
-                    );
-                }
-                let is_evergreen = dlsym(
-                    handle,
-                    c"OH_NativeArkWeb_IsActiveWebEngineEvergreen".as_ptr(),
-                );
-                Ok(ArkWebVersionApi {
-                    get_active_web_engine_version: std::mem::transmute::<
-                        *mut c_void,
-                        GetActiveWebEngineVersionFn,
-                    >(get_version),
-                    is_active_web_engine_evergreen: (!is_evergreen.is_null()).then(|| {
-                        std::mem::transmute::<*mut c_void, IsActiveWebEngineEvergreenFn>(
-                            is_evergreen,
-                        )
-                    }),
-                })
-            })
-            .as_ref()
-            .map_err(|&reason| reason)
-    }
+    #[cfg(feature = "api-20")]
+    const VERSION_API_LEVEL: i32 = 20;
+    #[cfg(feature = "api-23")]
+    const EVERGREEN_API_LEVEL: i32 = 23;
 
     /// Maps an `ArkWebEngineVersion` enum value to its kernel-generation label.
     ///
@@ -2180,27 +2157,44 @@ mod arkweb_version_capi {
     /// 0 = SYSTEM_DEFAULT, 1 = ARKWEB_M114, 2 = ARKWEB_M132, 3 = ARKWEB_M144
     /// (API 26+), 99999 = ARKWEB_EVERGREEN; anything else is a future
     /// generation, reported losslessly as the raw enum number.
+    #[cfg_attr(not(feature = "api-20"), allow(dead_code))]
     pub(super) fn version_name(version: i32) -> String {
         match version {
-            ENGINE_VERSION_M114 => "M114".to_string(),
-            ENGINE_VERSION_M132 => "M132".to_string(),
-            ENGINE_VERSION_M144 => "M144".to_string(),
-            ENGINE_VERSION_EVERGREEN => "ARKWEB_EVERGREEN".to_string(),
+            1 => "M114".to_string(),
+            2 => "M132".to_string(),
+            3 => "M144".to_string(),
             // 0 (SYSTEM_DEFAULT): the app never pinned an engine, so the
             // system default applies (M132 on 6.0, M144 on 7.0).
             0 => "SYSTEM_DEFAULT".to_string(),
+            99999 => "ARKWEB_EVERGREEN".to_string(),
             other => format!("ArkWebEngineVersion({other})"),
         }
     }
 
+    #[cfg(not(feature = "api-20"))]
     pub fn engine_version() -> Result<String, String> {
-        let api = api()?;
-        let version = unsafe { (api.get_active_web_engine_version)() };
-        let mut name = version_name(version);
-        if let Some(is_evergreen) = api.is_active_web_engine_evergreen {
-            if unsafe { is_evergreen() } {
-                name.push_str(" (evergreen)");
-            }
+        Err(
+            "ArkWeb engine version requires API level 20+ and the `api-20` crate feature"
+                .to_string(),
+        )
+    }
+
+    #[cfg(feature = "api-20")]
+    pub fn engine_version() -> Result<String, String> {
+        let sdk = openharmony_ability::version::sdk_api_version();
+        if sdk < VERSION_API_LEVEL {
+            return Err(format!(
+                "ArkWeb engine version requires API level {VERSION_API_LEVEL}+ \
+                 (device reports {sdk})"
+            ));
+        }
+        let version = u32::from(WebEngine::active_version());
+        let mut name = version_name(version as i32);
+        #[cfg(feature = "api-23")]
+        if sdk >= EVERGREEN_API_LEVEL && WebEngine::is_evergreen() {
+            // The flag is informational: API 23+ only, and a false value just
+            // means the bundled (non-updatable) engine is pinned.
+            name.push_str(" (evergreen)");
         }
         Ok(name)
     }
@@ -3352,16 +3346,16 @@ mod tests {
     /// the set instead of widening the check to any formatted string (the
     /// fallback format is covered by `arkweb_version_name_*`). Runs via the
     /// ohos-rust-ut device harness (PACKAGE=
-    /// openharmony-ability-plugin-webview); on systems below API 20 the C API
-    /// is absent by design and this returns Err.
+    /// openharmony-ability-plugin-webview); on systems below API 20, or in a
+    /// build without the `api-20` feature, the query degrades to Err by design.
     #[test]
     fn arkweb_engine_version_returns_a_known_generation_label() {
         let Ok(version) = arkweb_engine_version() else {
-            // Below API 20: dlopen/dlsym degrades to Err (see api()). The
-            // error reason must still name the actual cause.
+            // Below API 20 / without the `api-20` feature the capability is
+            // absent by design. The error reason must still name the cause.
             let err = arkweb_engine_version().unwrap_err();
             assert!(
-                err.to_string().contains("libohweb.so"),
+                err.to_string().contains("API level 20"),
                 "unexpected error: {err}"
             );
             return;
