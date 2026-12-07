@@ -238,9 +238,13 @@ export class GlobalShortcutPlugin extends AsyncPluginBase {
   // sweep, so a re-registration dispatched after the sweep keeps its physical
   // registration.
   //
-  // Absent generation (`undefined`) is a legacy caller: every guard below is
-  // skipped for that request, which preserves the pre-generation behaviour for
-  // older Rust facades and older ArkTS HAR consumers.
+  // Absent generation (`undefined`) is a legacy caller: the per-id guards and
+  // the floor advance are skipped for that request, which preserves the
+  // pre-generation behaviour for older Rust facades and older ArkTS HAR
+  // consumers. A legacy unregister-all still honours a floor raised by a newer
+  // sweep (see `unregisterAllHotkeys`): it cannot clear registrations that
+  // were dispatched after that sweep, because those postdate the sweep and are
+  // still live in the caller's view.
 
   // Highest unregister-all generation served. `-1` plus `generationFloorSet`
   // because `0` is a valid generation: a bare `floor === 0` cannot distinguish
@@ -674,6 +678,9 @@ export class GlobalShortcutPlugin extends AsyncPluginBase {
     }
 
     // Effective cut-off includes any floor raised by an earlier, newer sweep.
+    // A legacy sweep (no generation of its own) inherits this floor too: it
+    // unregisters everything except ids whose per-id watermark postdates the
+    // newest sweep, i.e. registrations this caller has no record of.
     const cutoff = this.generationFloorSet ? this.generationFloor : sweep;
     const ids = Array.from(this.registeredHotkeys.keys());
     for (const id of ids) {
