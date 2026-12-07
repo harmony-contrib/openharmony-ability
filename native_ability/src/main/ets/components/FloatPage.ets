@@ -14,6 +14,7 @@ import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { window as arkWindow, CursorController } from "@kit.ArkUI";
 import { display } from "@kit.ArkUI";
 import { WindowManager } from "../window/WindowManager";
+import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
 
 export const RouteName = "FloatWindow";
@@ -50,6 +51,8 @@ struct FloatPage {
 
   // Prevent double NAPI notification when window is closed via multiple paths
   private closeNotified: boolean = false;
+  // One-shot guard for the stale-HAR structured warn in onWindowEvent below.
+  private focusNotifyWarned: boolean = false;
 
   private onWindowStatusChange = (status: arkWindow.WindowStatusType): void => {
     // System/tao transitions drive the restore icon, including changes that did
@@ -70,6 +73,30 @@ struct FloatPage {
       this.windowFocused = true;
     } else if (event === arkWindow.WindowEventType.WINDOW_INACTIVE) {
       this.windowFocused = false;
+    }
+    // Sub-window focus transitions reach tao through the PENDING_WINDOW_FOCUS
+    // queue (notifyWindowFocus -> event-loop drain with edge dedup +
+    // paired-blur synthesis). The windowFocused state above drives the
+    // title-bar visuals; this notify drives the Rust-side Focused/Blurred
+    // events -- two consumers, one handler.
+    const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
+    if (nativeModule && typeof nativeModule.notifyWindowFocus === "function") {
+      if (event === arkWindow.WindowEventType.WINDOW_ACTIVE) {
+        nativeModule.notifyWindowFocus(this.windowId, true);
+      } else if (event === arkWindow.WindowEventType.WINDOW_INACTIVE) {
+        nativeModule.notifyWindowFocus(this.windowId, false);
+      }
+    } else if (!this.focusNotifyWarned) {
+      // A stale HAR (native module without notifyWindowFocus) used to silently
+      // drop focus transitions. One-time structured warn per FloatPage
+      // instance instead.
+      this.focusNotifyWarned = true;
+      hilog.warn(
+        DOMAIN,
+        "FloatPage",
+        "windowEvent dropped: native module notifyWindowFocus unavailable (stale HAR?): id=%{public}d",
+        this.windowId,
+      );
     }
   };
 
@@ -352,9 +379,14 @@ struct FloatPage {
       Column() {
         // The floating window draws its own title controls. Keep them above the
         // menubar, matching the main window's system title bar and menubar order.
-        if (this.windowClass && this.decorations) {
+        // The gate widens to `decorations || isDesktop`: WindowTitleBar gates its
+        // own title/buttons on decorations and keeps only the drag surface when
+        // they are off, which is the transparent drag-bar behavior for
+        // undecorated desktop float windows.
+        if (this.windowClass && (this.decorations || this.isDesktop)) {
           WindowTitleBar({
             title: this.title,
+            decorations: this.decorations,
             windowFocused: this.windowFocused,
             maximized: this.isMaximized,
             minimizable: this.minimizable,
@@ -392,11 +424,12 @@ struct FloatPage {
 
       // Desktop resize handles remain available without decorations in floating mode.
       if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
-        // Right edge resize handle (offset below the title bar so it never overlaps close button)
+        // Right edge resize handle (offset below the title bar so it never
+        // overlaps the close button). This page always renders the title bar
+        // on desktop (decorated or transparent drag strip), so the offset is
+        // unconditional.
         Column() {
-          if (this.decorations) {
-            Blank().height(WINDOW_TITLE_BAR_HEIGHT);
-          }
+          Blank().height(WINDOW_TITLE_BAR_HEIGHT)
           Row()
             .width(6)
             .layoutWeight(1)
@@ -549,6 +582,26 @@ struct FloatPage {
             String(e),
           );
         }
+      }
+    })
+    // ohos-cursor-passthrough: feed the process cursor snapshot from sub-windows
+    // too. This root-Stack onMouse sits at the same layer as onKeyPreIme/onTouch
+    // above; ArkUI onMouse bubbles from the whole subtree (WindowTitleBar +
+    // MenuBarSlotHost + DefaultXComponent/webview + resize handles) -- the same
+    // mechanism MainPage relies on in production ("NDK DispatchMouseEvent
+    // doesn't fire over the WebView, ArkTS onMouse bubbling works"). Without
+    // this, a cursor over a sub-window left the snapshot at the last main-
+    // window coordinate and the consumer's hit-test never matched (ignore
+    // stayed true -> the toolbar was unclickable). Move/Press guard mirrors
+    // MainPage (Release is never fed -- release-instant coordinates are noise).
+    .onMouse((event: MouseEvent) => {
+      if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
+        // AppStorage is safe here because ProcessInitializer seeds
+        // NATIVE_MODULE_STORAGE_KEY during process init, before any page feed
+        // point can fire. The helper deliberately takes the reference as a
+        // parameter -- it never reads AppStorage itself.
+        const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
+        feedCursorFromMouse(nativeModule, event);
       }
     });
   }

@@ -2,6 +2,7 @@ mod app;
 mod area;
 mod bridge;
 mod configuration;
+mod display;
 mod draw;
 mod error;
 mod event;
@@ -95,6 +96,7 @@ pub use app::*;
 pub use area::*;
 pub use bridge::*;
 pub use configuration::*;
+pub use display::*;
 pub use draw::*;
 pub use error::*;
 pub use event::*;
@@ -121,7 +123,9 @@ pub use napi_ohos::Either;
 pub use ohos_arkui_binding as arkui;
 pub use ohos_arkui_binding;
 pub use ohos_device_binding as device;
-pub use ohos_display_binding as display;
+// NOTE: `ohos_display_binding` is not re-exported as `display` here because
+// this crate defines its own `display` module (multi-display enumeration +
+// positions). The raw binding stays reachable through its own crate name.
 pub use ohos_ime_binding as ime;
 #[cfg(feature = "window")]
 pub use ohos_window_manager_binding as window_manager;

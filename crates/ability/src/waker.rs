@@ -93,3 +93,16 @@ impl OpenHarmonyWaker {
         }
     }
 }
+
+/// Wake the (single, NG4) app's event loop from a context with no
+/// `OpenHarmonyWaker` handle — NAPI free functions such as
+/// `notify_window_status` / `notify_window_focus` /
+/// `notify_set_color_mode_succeeded`. This tree resolves the endpoint from
+/// the process-level `WAKER` slot at wake time, so the no-handle wake is
+/// exactly `OpenHarmonyWaker::new().wake()`; the name mirrors ohdev's
+/// `INSTALLED_APP_WAKER` alias for those call sites. No-op when lifecycle
+/// setup has not run yet — the caller's event stays queued and is drained by
+/// a later wake.
+pub fn wake_installed_app() {
+    OpenHarmonyWaker::new().wake();
+}

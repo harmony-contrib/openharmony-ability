@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expose `BridgeRuntime::is_main_thread` so plugins can tell whether they already run on the
   N-API main thread before choosing between a direct native call and the main-thread scheduler
   (`BridgeRuntime::main_thread`), which would deadlock if awaited from the main thread itself.
+- Per-window focus, avoid-area and window-stage events: lifecycle events carry
+  the originating `window_id` (0 = primary), avoid areas are stored per
+  `(window_id, area_type)` and readable through `avoid_area_for`; `avoid_area`
+  still returns the primary window's area.
+- Native UIAbility window spawning: pending-instance tracking and wakers,
+  spawn-rejection reporting, label→window-id registry, color-mode completion
+  reporting, and `onPrepareToTerminate` (`Event::PrepareToTerminate`,
+  `TerminateAnswer`).
+- Per-window drawable rect (`set_window_rects` with an optional `drawable`
+  rect, read through `inner_rect_for`), replacing the latched decoration-height
+  heuristic with the system's own `drawableRect` snapshot.
+- Multi-display enumeration (`all_displays`, `default_display`) with position
+  overlay pushed from ArkTS as a typed `DisplayPosition` array
+  (`set_display_layout`), plus `virtual_pixel_ratio`.
+- Window privacy mode (`set_window_privacy_mode`, `WindowPrivacyError`).
 
 ### Changed
 
@@ -19,6 +34,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrecognized window-stage code now returns `Err(<code>)` and the lifecycle dispatcher
   logs and drops that event instead of panicking the bridge thread. Callers of
   `StageEventType::from(code)` must switch to `try_from(code)` and handle the error.
+- **Breaking:** `Event::WindowDestroy`, `Event::GainedFocus` and
+  `Event::LostFocus` are now struct variants carrying `window_id` (0 =
+  primary); update matches to bind the field (or use `..`). `Event` also gains
+  `PrepareToTerminate { answer }`.
+- **Breaking:** every `PluginLifecycleEvent` variant (`AbilityCreated`,
+  `AbilityDestroyed`, `WindowStageCreated`, `WindowStageDestroyed`,
+  `ConfigurationUpdated`, `MemoryLevel`, `WindowStageEvent`, `UiContextReady`,
+  `UiContextDestroyed`, ...) now carries `window_id`. Update matches to bind
+  the field (or use `..`).
+- **Breaking:** `PluginLifecycleEvent::from_arkts` now takes the originating
+  `window_id` alongside the kind string.
+- **Breaking:** `OpenHarmonyApp::cursor_position` returns
+  `Result<(f64, f64), CursorUntracked>`; callers must handle the untracked case
+  instead of receiving a default position.
+- **Breaking:** `OpenHarmonyApp::set_window_rect` is replaced by
+  `set_window_rects(window_id, outer, drawable)`.
+- **Breaking:** the crate's `display` module is now its own multi-display
+  module; `ohos_display_binding` is no longer re-exported as
+  `openharmony_ability::display` (use the binding crate directly for raw
+  display-manager calls).
+- `OpenHarmonyApp::{store_continuation, is_continuation_restore,
+  take_continuation_data}` delegate to the process-level continuation state
+  (continuation is launch-scoped and primary-instance only), so the app handle
+  and the `plugin-continuation` facade observe the same values.
+
+### Removed
+
+- **Breaking:** `OpenHarmonyApp::decor_height`, `decor_height_for`,
+  `register_decor_change_callback` and `remove_decor_change_callback` (replaced
+  by the per-window drawable rect).
+- **Breaking:** `generate_window_id` (unused; window ids come from the platform
+  or the N-API layer).
 
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.5...openharmony-ability-v1.0.0-beta.6) - 2026-12-08
 

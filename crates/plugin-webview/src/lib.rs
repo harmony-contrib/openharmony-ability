@@ -126,15 +126,6 @@ impl BridgePlugin for WebviewBridgePlugin {
         }
     }
 
-    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
-        if matches!(
-            event,
-            PluginLifecycleEvent::UiContextDestroyed | PluginLifecycleEvent::AbilityDestroyed
-        ) {
-            clear_attached_webview_state()?;
-        }
-        Ok(())
-    }
 }
 
 impl WebviewBridgePlugin {
@@ -414,6 +405,20 @@ impl WebviewBridgePlugin {
             }
             _ => Err(unsupported_main_thread_event(event)),
         }
+    }
+
+    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
+        // The attached-controller state is process-global and belongs to the
+        // primary instance; a spawned UIAbility instance's teardown must not
+        // clear it. Single-instance events all carry window_id 0.
+        if matches!(
+            event,
+            PluginLifecycleEvent::UiContextDestroyed { window_id: 0 }
+                | PluginLifecycleEvent::AbilityDestroyed { window_id: 0 }
+        ) {
+            clear_attached_webview_state()?;
+        }
+        Ok(())
     }
 }
 

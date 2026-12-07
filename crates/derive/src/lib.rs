@@ -239,8 +239,13 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
 
             /// ArkTS-only lifecycle transitions, currently UI-context readiness transitions.
             #[napi_derive_ohos::napi]
-            pub fn on_bridge_lifecycle(kind: String) -> napi_ohos::Result<()> {
-                let event = ::openharmony_ability::PluginLifecycleEvent::from_arkts(&kind)?;
+            pub fn on_bridge_lifecycle(kind: String, window_id: Option<i64>) -> napi_ohos::Result<()> {
+                // Option<i64>: an outdated HAR calling the pre-window_id
+                // signature degrades to the primary instance (id 0) instead of
+                // failing NAPI arg marshalling (mirrors lifecycle.rs's
+                // window_id_arg pattern).
+                let window_id = window_id.unwrap_or(0);
+                let event = ::openharmony_ability::PluginLifecycleEvent::from_arkts(&kind, window_id)?;
                 (*APP).dispatch_plugin_lifecycle(event)
             }
 
