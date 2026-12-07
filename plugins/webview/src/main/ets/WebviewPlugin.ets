@@ -952,9 +952,10 @@ class WebviewHttpsInterceptRequestPayload {
   // The intercepted request's method + headers, captured by the
   // onInterceptRequest handler (WebResourceRequest.getRequestMethod() /
   // getRequestHeader()). Header names and values travel as PARALLEL same-
-  // order arrays -- the NAPI wire has no nested-map form (the Rust side
-  // re-zips them; older Rust plugins that don't know the fields ignore
-  // them, and absent fields keep the GET/no-headers default shape).
+  // order arrays -- the NAPI wire has no nested-map form; the Rust side
+  // forwards both arrays to the consumer unchanged (no re-zip), and older
+  // Rust plugins that don't know the fields ignore them, keeping the
+  // GET/no-headers default shape.
   readonly method?: string;
   readonly headerNames?: string[];
   readonly headerValues?: string[];
@@ -2598,6 +2599,9 @@ export function liveWebviewController(
 // dispatcher, each remove drops only its own webview's entry, and the window slot
 // is unregistered when the last webview of that window goes away (window teardown
 // still clears the slot through clearWindowState -> attachments.clearWindow).
+// The registry slot is process-wide and keyed by window id only, so the
+// dispatcher fans out across every session's entries for that window - a
+// session-local dispatcher would go deaf once another session re-armed the slot.
 //
 // The key embeds the owning bridge session: keying by bare windowId let a second
 // session's webview share (and corrupt) this module's fan-out table.
@@ -2939,9 +2943,11 @@ class WebviewSurface {
   // Live PrintTask strong references (see the note above this class) and the
   // reservations held while a printPdf is between its concurrency check and the
   // PrintTask arriving (permission + print() awaits). Both are keyed by this
-  // instance's webview IDs.
+  // instance's webview IDs. Reservations carry a monotonically increasing token
+  // so a timeout net from an abandoned call cannot release a newer print's slot.
   private readonly activePrintTasks: Map<string, print.PrintTask> = new Map();
-  private readonly pendingPrintIds: Set<string> = new Set();
+  private readonly pendingPrintIds: Map<string, number> = new Map();
+  private printReservationSeq = 0;
   private disposed = false;
   private nextMountKey = 1;
   private readonly pluginContext: BridgePluginContext;
@@ -3188,10 +3194,11 @@ class WebviewSurface {
           webResponse.setResponseData(bodyBuffer);
           webResponse.setResponseMimeType(response.mimeType || "application/octet-stream");
           webResponse.setResponseCode(response.status || 200);
-          // Apply the protocol handler's response headers. Content-Type
-          // is excluded by the Rust extractor (carried via mimeType); parallel
-          // arrays must be present, non-empty, and length-matched -- anything
-          // else keeps the previous behavior.
+          // Apply the protocol handler's response headers as parallel
+          // same-order arrays. Both must be present, non-empty and
+          // length-matched; anything else keeps the previous behavior.
+          // Content-Type has its own setResponseMimeType() call, so handlers
+          // normally leave it out of this list -- it is not filtered here.
           const respHeaderNames = response.headerNames;
           const respHeaderValues = response.headerValues;
           if (
@@ -3880,27 +3887,35 @@ class WebviewSurface {
       liveCallbacks.set(payload.id, refreshCb);
       // Re-arm the dispatcher on every create: idempotent for siblings, and it
       // self-heals the slot if a window teardown cleared it while entries here
-      // remained.
+      // remained. The registry holds ONE slot per window id, so the dispatcher
+      // must fan out across EVERY session's live callbacks for that window —
+      // registering a session-local dispatcher would go deaf as soon as another
+      // session's create re-armed the slot (the earlier session's webviews
+      // stop receiving set-blur pushes).
       WindowManager.getInstance().registerBlurRefreshCallback(windowId, (radius: number): void => {
-        const live = blurCallbacksBySessionWindow.get(windowKey);
-        if (!live) {
-          return;
-        }
-        live.forEach((cb: (radius: number) => void) => {
-          // Per-callback guard mirrors WindowAttachmentRegistry.fireBlurRefresh:
-          // one failing webview must not starve its siblings of the update.
-          try {
-            cb(radius);
-          } catch (e) {
-            hilog.warn(
-              0x1999,
-              "WebviewSurface",
-              "blur refresh dispatch failed for windowId=%{public}d: %{public}s",
-              windowId,
-              String(e),
-            );
-          }
-        });
+        const suffix = `:${windowId}`;
+        blurCallbacksBySessionWindow.forEach(
+          (live: Map<string, (radius: number) => void>, key: string) => {
+            if (!key.endsWith(suffix)) {
+              return;
+            }
+            live.forEach((cb: (radius: number) => void) => {
+              // Per-callback guard mirrors WindowAttachmentRegistry.fireBlurRefresh:
+              // one failing webview must not starve its siblings of the update.
+              try {
+                cb(radius);
+              } catch (e) {
+                hilog.warn(
+                  0x1999,
+                  "WebviewSurface",
+                  "blur refresh dispatch failed for windowId=%{public}d: %{public}s",
+                  windowId,
+                  String(e),
+                );
+              }
+            });
+          },
+        );
       });
     }
   }
@@ -4794,15 +4809,10 @@ class WebviewSurface {
     // foreign-tree mount (parentHandle / nativeTarget) has no carrier of ours,
     // so the bounds are rejected instead of corrupting the viewport layout.
     if (entry.data.viewport !== undefined) {
-      const vpStyle = entry.data.style;
       const vpApplyX = x !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(x);
       const vpApplyY = y !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(y);
       const vpApplyWidth = width !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(width);
       const vpApplyHeight = height !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(height);
-      const vpX = vpApplyX ? x : typeof vpStyle.x === "number" ? vpStyle.x : 0;
-      const vpY = vpApplyY ? y : typeof vpStyle.y === "number" ? vpStyle.y : 0;
-      const vpWidth = vpApplyWidth ? width : (vpStyle.width ?? "100%");
-      const vpHeight = vpApplyHeight ? height : (vpStyle.height ?? "100%");
       const viewportContainer = entry.containerNode;
       if (viewportContainer === null) {
         hilog.warn(
@@ -4813,19 +4823,39 @@ class WebviewSurface {
         );
         return false;
       }
+      // Mutate the viewport itself (not the style): the wrapper builder,
+      // input-region fan-out and surface hit exclusions all read
+      // viewport.frame, so a style-only write would desync them from the
+      // rendered container. ArkTS has no object spread, so rebuild explicitly.
+      const currentViewport = entry.data.viewport;
+      const currentFrame = currentViewport.frame;
+      const nextFrame: WebviewRegion = {
+        x: vpApplyX ? x : currentFrame.x,
+        y: vpApplyY ? y : currentFrame.y,
+        width: vpApplyWidth ? width : currentFrame.width,
+        height: vpApplyHeight ? height : currentFrame.height,
+      };
+      entry.data.viewport = {
+        id: currentViewport.id,
+        frame: nextFrame,
+        clip: currentViewport.clip,
+        inputRegions: currentViewport.inputRegions,
+      };
       viewportContainer.commonAttribute
-        .position({ x: vpX, y: vpY })
-        .width(vpWidth)
-        .height(vpHeight);
+        .position({ x: nextFrame.x, y: nextFrame.y })
+        .width(nextFrame.width)
+        .height(nextFrame.height);
+      entry.node.update(entry.data);
+      this.syncSurfaceHitExclusions(entry);
       hilog.info(
         0x1999,
         "WebviewSurface",
-        "setBounds (viewport carrier): id=%{public}s x=%{public}d y=%{public}d w=%{public}s h=%{public}s",
+        "setBounds (viewport carrier): id=%{public}s x=%{public}d y=%{public}d w=%{public}d h=%{public}d",
         id,
-        vpX,
-        vpY,
-        String(vpWidth),
-        String(vpHeight),
+        nextFrame.x,
+        nextFrame.y,
+        nextFrame.width,
+        nextFrame.height,
       );
       return true;
     }
@@ -4963,7 +4993,20 @@ class WebviewSurface {
       cleanup();
       return false;
     }
-    this.pendingPrintIds.add(id);
+    const reservation = ++this.printReservationSeq;
+    this.pendingPrintIds.set(id, reservation);
+    // Owner-checked release used by every exit path: a stale release (timeout
+    // net or an abandoned call) can never clear a newer print's reservation.
+    const releaseReservation = (): void => {
+      if (this.pendingPrintIds.get(id) === reservation) {
+        this.pendingPrintIds.delete(id);
+      }
+    };
+    // print.print() normally resolves once the dialog is created, but a
+    // framework stall would otherwise hold the reservation forever and refuse
+    // every later print for this webview. Releases after the same 60s budget
+    // the Rust print call uses; the PrintTask safety net below is separate.
+    const reservationNet = setTimeout(releaseReservation, 60000);
     try {
       // 1) Dynamically request PRINT permission. PRINT is system_grant
       // (normal, since API 10) — granted at install, so requestPermissionsFromUser
@@ -4978,7 +5021,8 @@ class WebviewSurface {
         permResult.authResults[0] === 0;
       if (!granted) {
         hilog.warn(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PRINT permission denied");
-        this.pendingPrintIds.delete(id);
+        releaseReservation();
+        clearTimeout(reservationNet);
         cleanup();
         return false;
       }
@@ -4992,7 +5036,8 @@ class WebviewSurface {
           "printPdf: getUriFromPath returned empty for %{public}s",
           path,
         );
-        this.pendingPrintIds.delete(id);
+        releaseReservation();
+        clearTimeout(reservationNet);
         cleanup();
         return false;
       }
@@ -5006,7 +5051,8 @@ class WebviewSurface {
       // awaits so a webview removed meanwhile never parks a dead task in the
       // pending table (the old code kept such a task for 120 seconds).
       const stillAlive = !this.disposed && this.entries.get(id) === entry;
-      this.pendingPrintIds.delete(id);
+      releaseReservation();
+      clearTimeout(reservationNet);
       if (!task) {
         hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: print() returned no PrintTask");
         cleanup();
@@ -5138,7 +5184,8 @@ class WebviewSurface {
       hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PrintTask created, dialog pending");
       return true;
     } catch (error) {
-      this.pendingPrintIds.delete(id);
+      releaseReservation();
+      clearTimeout(reservationNet);
       hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf failed: %{public}s", String(error));
       cleanup();
       return false;

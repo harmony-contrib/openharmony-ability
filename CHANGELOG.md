@@ -30,16 +30,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
 - Add WebView `scale-change` and `fullscreen-change` events (page zoom and element fullscreen
   requests) and document both named events in the contract table.
-- Query the ArkWeb engine version through `ohos-web-binding` 0.3.6 instead of a handwritten
-  `dlopen` probe. The query is opt-in behind the `api-20` / `api-23` crate features (the
-  evergreen suffix needs `api-23`) and still checks the device API level at runtime.
+- Query the ArkWeb engine version through a lazily resolved `dlopen` probe of `libohweb.so`
+  (no new crate feature and no link-time dependency). Systems below API 20 degrade to an error,
+  and the API 23+ evergreen flag only appends an informational suffix.
 - Clear native scheme handlers when a WebView controller is retired or removed, so a recycled
   native tag cannot inherit another controller's protocols.
 - Route key events forwarded from ArkTS `onKeyPreIme` through the main-thread input queue: the
   entry now requires the NAPI main thread and keeps queue ordering instead of re-entering the
   event handler directly.
-- Add `Default` for `WebviewHttpsInterceptRequest` / `WebviewHttpsInterceptResponse` so the new
-  optional fields do not break downstream struct-literal construction.
+- **Breaking**: `WebviewHttpsInterceptRequest` / `WebviewHttpsInterceptResponse` gain optional
+  method/header fields and `WebviewCallbackOptions` gains `scale_change` / `full_screen_change`.
+  Struct literals that enumerate every field must add them; the `Default` impls only cover
+  `..Default::default()` construction.
 - Fix WebView layout and lifecycle edge cases: keep the builder wrapper hit-test-transparent and
   visibility-synced, keep viewport-managed webviews positioned by their viewport, ignore
   non-finite bounds, serialize `print-pdf` per webview and scope its task table plus the focus /

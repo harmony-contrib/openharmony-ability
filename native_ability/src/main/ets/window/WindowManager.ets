@@ -381,11 +381,10 @@ export class WindowManager {
     // next attach re-registers it (notifyKeySynthesisController is idempotent).
     unregisterKeySynthesisController(wid);
     // Web-focus entries are per-window state with no other removal point.
-    // Skip wid 0: the primary's stage teardown may be a continuation restore
-    // that reuses the same window, mirroring the controller registry policy.
-    if (wid !== 0) {
-      unregisterWebFocus(wid);
-    }
+    // Drop the entry for the main window too: a continuation restore rebuilds
+    // the Web, whose onFocus re-sets the flag as soon as it takes focus; a
+    // stale `true` here would keep the pre-IME forward gate open until then.
+    unregisterWebFocus(wid);
   }
 
   // Whether the given window is a UIAbility main window.

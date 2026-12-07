@@ -1046,9 +1046,10 @@ pub struct WebviewHttpsInterceptResponse {
     /// Issue #186: response header names the protocol handler attached, same
     /// order as [`Self::header_values`] (parallel-array wire form - the
     /// established request-side precedent; no nested-map wire exists in this
-    /// crate). Content-Type travels via [`Self::mime_type`] and is never
-    /// duplicated here. `None` when the handler set no other headers, which
-    /// keeps the wire identical to responses without headers.
+    /// crate). Content-Type has its own `mime_type` channel; handlers normally
+    /// leave it out of these arrays, but nothing filters it. `None` when the
+    /// handler set no other headers, which keeps the wire identical to
+    /// responses without headers.
     pub header_names: Option<Vec<String>>,
     /// Response header values, same order as [`Self::header_names`].
     pub header_values: Option<Vec<String>>,
@@ -1144,9 +1145,9 @@ pub struct WebviewScaleChangeEvent {
     pub id: String,
     /// Process-unique controller generation used to reject callbacks from a replaced WebView.
     pub native_tag: String,
-    /// Scale before the change (percent units as reported by ArkWeb: 100 = 1×).
+    /// Scale before the change, exactly as ArkWeb `onScaleChange` reports it.
     pub old_scale: f64,
-    /// Scale after the change (percent units as reported by ArkWeb: 100 = 1×).
+    /// Scale after the change, exactly as ArkWeb `onScaleChange` reports it.
     pub new_scale: f64,
 }
 
@@ -2130,26 +2131,79 @@ fn async_script_call_options(js_timeout_ms: u32) -> BridgeCallOptions {
 ///
 /// ArkWeb identifies its engine by kernel generation rather than a semantic
 /// version string - there is no `getWebVersion()`-style API; the public native
-/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+), which
-/// `ohos-web-binding` wraps as `WebEngine::active_version` behind its `api-20`
-/// feature (enable through this crate's `api-20` / `api-23` features). The
-/// device level is re-checked through `sdk_api_version()` before the call, so
-/// a binary built for newer devices still degrades to an error on older
-/// hardware. No ArkTS round-trip is involved: consumers may call this during
-/// app bootstrap, while the Rust main thread is still inside the NAPI
-/// `openharmony()` entry and the ArkTS loop cannot answer a bridge call.
+/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+) from
+/// `libohweb.so`, resolved lazily via dlopen+dlsym (same pattern as the
+/// cursor-lock C API in the window module) so systems below API 20 degrade to
+/// an error instead of a load-time link failure. No ArkTS round-trip is
+/// involved: consumers may call this during app bootstrap, while the Rust
+/// main thread is still inside the NAPI `openharmony()` entry and the ArkTS
+/// loop cannot answer a bridge call.
 pub fn arkweb_engine_version() -> Result<String> {
     arkweb_version_capi::engine_version().map_err(Error::from_reason)
 }
 
+/// `ArkWebEngineVersion` values from `native_interface_arkweb.h`.
 mod arkweb_version_capi {
-    #[cfg(feature = "api-20")]
-    use ohos_web_binding::WebEngine;
+    use std::ffi::{c_char, c_int, c_void};
+    use std::sync::OnceLock;
 
-    #[cfg(feature = "api-20")]
-    const VERSION_API_LEVEL: i32 = 20;
-    #[cfg(feature = "api-23")]
-    const EVERGREEN_API_LEVEL: i32 = 23;
+    type GetActiveWebEngineVersionFn = unsafe extern "C" fn() -> i32;
+    type IsActiveWebEngineEvergreenFn = unsafe extern "C" fn() -> bool;
+
+    struct ArkWebVersionApi {
+        get_active_web_engine_version: GetActiveWebEngineVersionFn,
+        // API 23+; `None` on older systems (the flag is informational only).
+        is_active_web_engine_evergreen: Option<IsActiveWebEngineEvergreenFn>,
+    }
+
+    static ARKWEB_VERSION_API: OnceLock<Option<ArkWebVersionApi>> = OnceLock::new();
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    /// Resolves the ArkWeb version C API once per process; `Err` when the
+    /// system does not provide it (below API 20). The handle is intentionally
+    /// never closed - the library stays loaded for the process lifetime.
+    fn api() -> Option<&'static ArkWebVersionApi> {
+        ARKWEB_VERSION_API
+            .get_or_init(|| unsafe {
+                // RTLD_NOW | RTLD_LOCAL = 2 on OHOS musl.
+                let handle = dlopen(c"libohweb.so".as_ptr(), 2);
+                if handle.is_null() {
+                    log::warn!("[webview] dlopen libohweb.so failed - ArkWeb version unavailable");
+                    return None;
+                }
+                let get_version = dlsym(
+                    handle,
+                    c"OH_NativeArkWeb_GetActiveWebEngineVersion".as_ptr(),
+                );
+                if get_version.is_null() {
+                    log::warn!(
+                        "[webview] OH_NativeArkWeb_GetActiveWebEngineVersion not exported \
+                         (API < 20) - ArkWeb version unavailable"
+                    );
+                    return None;
+                }
+                let is_evergreen = dlsym(
+                    handle,
+                    c"OH_NativeArkWeb_IsActiveWebEngineEvergreen".as_ptr(),
+                );
+                Some(ArkWebVersionApi {
+                    get_active_web_engine_version: std::mem::transmute::<
+                        *mut c_void,
+                        GetActiveWebEngineVersionFn,
+                    >(get_version),
+                    is_active_web_engine_evergreen: (!is_evergreen.is_null()).then(|| {
+                        std::mem::transmute::<*mut c_void, IsActiveWebEngineEvergreenFn>(
+                            is_evergreen,
+                        )
+                    }),
+                })
+            })
+            .as_ref()
+    }
 
     /// Maps an `ArkWebEngineVersion` enum value to its kernel-generation label.
     ///
@@ -2157,7 +2211,6 @@ mod arkweb_version_capi {
     /// 0 = SYSTEM_DEFAULT, 1 = ARKWEB_M114, 2 = ARKWEB_M132, 3 = ARKWEB_M144
     /// (API 26+), 99999 = ARKWEB_EVERGREEN; anything else is a future
     /// generation, reported losslessly as the raw enum number.
-    #[cfg_attr(not(feature = "api-20"), allow(dead_code))]
     pub(super) fn version_name(version: i32) -> String {
         match version {
             1 => "M114".to_string(),
@@ -2171,30 +2224,18 @@ mod arkweb_version_capi {
         }
     }
 
-    #[cfg(not(feature = "api-20"))]
     pub fn engine_version() -> Result<String, String> {
-        Err(
-            "ArkWeb engine version requires API level 20+ and the `api-20` crate feature"
+        let api = api().ok_or(
+            "libohweb.so does not export OH_NativeArkWeb_GetActiveWebEngineVersion \
+             (device below API 20)"
                 .to_string(),
-        )
-    }
-
-    #[cfg(feature = "api-20")]
-    pub fn engine_version() -> Result<String, String> {
-        let sdk = openharmony_ability::version::sdk_api_version();
-        if sdk < VERSION_API_LEVEL {
-            return Err(format!(
-                "ArkWeb engine version requires API level {VERSION_API_LEVEL}+ \
-                 (device reports {sdk})"
-            ));
-        }
-        let version = u32::from(WebEngine::active_version());
-        let mut name = version_name(version as i32);
-        #[cfg(feature = "api-23")]
-        if sdk >= EVERGREEN_API_LEVEL && WebEngine::is_evergreen() {
-            // The flag is informational: API 23+ only, and a false value just
-            // means the bundled (non-updatable) engine is pinned.
-            name.push_str(" (evergreen)");
+        )?;
+        let version = unsafe { (api.get_active_web_engine_version)() };
+        let mut name = version_name(version);
+        if let Some(is_evergreen) = api.is_active_web_engine_evergreen {
+            if unsafe { is_evergreen() } {
+                name.push_str(" (evergreen)");
+            }
         }
         Ok(name)
     }
@@ -3346,16 +3387,16 @@ mod tests {
     /// the set instead of widening the check to any formatted string (the
     /// fallback format is covered by `arkweb_version_name_*`). Runs via the
     /// ohos-rust-ut device harness (PACKAGE=
-    /// openharmony-ability-plugin-webview); on systems below API 20, or in a
-    /// build without the `api-20` feature, the query degrades to Err by design.
+    /// openharmony-ability-plugin-webview); on systems below API 20 the
+    /// dlopen probe finds no symbol and the query degrades to Err by design.
     #[test]
     fn arkweb_engine_version_returns_a_known_generation_label() {
         let Ok(version) = arkweb_engine_version() else {
-            // Below API 20 / without the `api-20` feature the capability is
-            // absent by design. The error reason must still name the cause.
+            // Below API 20 the capability is absent by design. The error
+            // reason must still name the cause.
             let err = arkweb_engine_version().unwrap_err();
             assert!(
-                err.to_string().contains("API level 20"),
+                err.to_string().contains("API 20"),
                 "unexpected error: {err}"
             );
             return;

@@ -16,12 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Forward ArkWeb `onScaleChange` / `onFullScreenChange` as
   `scale-change` / `fullscreen-change` events (including leaving element
   fullscreen via the system back gesture).
-- HTTPS intercept payloads now carry the request method and headers
-  (parallel same-order arrays) and can apply response headers.
-- Name the active ArkWeb engine version (`arkweb_engine_version`).
+- **Breaking**: HTTPS intercept payloads now carry the request method and
+  headers (parallel same-order arrays) and can apply response headers;
+  struct literals that enumerate every field must add the new fields.
+- **Breaking**: `WebviewCallbackOptions` gains `scale_change` /
+  `full_screen_change`; full struct literals must add them (the `Default`
+  impl only covers `..Default::default()` construction).
+- Name the active ArkWeb engine version (`arkweb_engine_version`), resolved
+  through a lazy `dlopen` probe of `libohweb.so` so systems below API 20
+  return an error instead of failing to link.
 - Fan out blur callbacks per window and track the focused webview per window
-  (`set_web_focused` / `is_web_focused`); explicit `Main` / `Worker` /
-  `Uninitialized` thread classification.
+  (`set_web_focused` / `is_web_focused`); synthetic key events are dropped
+  before they reach the input queue when the caller is not the main thread.
 
 ### Changed
 - `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies,

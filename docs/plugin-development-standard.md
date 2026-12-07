@@ -588,6 +588,12 @@ WebView 的 callback builder 必须在 `WebviewClient::create` 前按 facade-loc
 | `WebDownloadDelegate.onBeforeDownload` | `DownloadStartRequest` → `DownloadStartResponse` | 失败时取消下载，fail-closed；允许改写临时保存路径 |
 | `onDownloadFinish` / `onDownloadFailed` | `DownloadEndEvent` → `EventAcknowledgement` | 含 success 与可选 temp path；通知失败只记录 |
 | `onTitleReceive` | `TitleChangeEvent` → `EventAcknowledgement` | 通知失败只记录 |
+| `onScaleChange` | `ScaleChangeEvent { id, nativeTag, oldScale, newScale }` → `EventAcknowledgement` | 通知型（无 getter，唯一可观察实际缩放值的方式）；未声明 `scale_change` 回调时不转发，ArkTS 分发失败只记录 |
+| `onFullScreenEnter` / `onFullScreenExit` | `FullScreenChangeEvent { id, entering }` → `EventAcknowledgement` | 通知型；`entering=true` 进入元素全屏（含系统返回手势退出），运行时据此联动窗口全屏；未声明 `full_screen_change` 回调时不转发 |
+
+当前没有宿主主动退出元素全屏的通道：`onFullScreenEnter` 携带的 `FullScreenExitHandler` 只用于
+诊断日志，不保存；退出只能由页面自身或系统返回手势触发（`onFullScreenExit` 照常上报
+`entering=false`）。
 
 `transparent` 是 create 时的行为：当 `.transparent(true)` 且未显式指定 background color 时，ArkTS
 必须在创建根节点时使用透明色 `#00000000`；显式 background color 优先。不能把这一语义退化为
