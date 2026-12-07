@@ -9,7 +9,7 @@ import {
 } from "./NavigationSlot";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
-import { synthesizeDomKeyEvent } from "../helper/key_synthesis";
+import { synthesizeDomKeyEvent, isWebFocused } from "../helper/key_synthesis";
 import { WindowManager } from "../window/WindowManager";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { invokeNativeBackPressInterceptor } from "../runtime/BackPress";
@@ -118,6 +118,40 @@ struct MainPage {
         // synthetic + unsuppressed degenerate native). They keep the
         // pre-feature degradation, matching the ohos-platform-limitations spec.
         if (this.windowId === MAIN_WINDOW_ID) {
+          // Rust-side key forward (issue Eulogizethesun/tauri#109): the NDK
+          // XComponent key path never fires in webview apps (the render node
+          // is not in the ArkUI focus chain — no focusable, Web grabs focus
+          // on load and overlays it), so tao's WindowEvent::KeyboardInput was
+          // dead. onKeyPreIme sees every key the web sees — feed them to Rust
+          // through the same Event::Input dispatch the NDK path would have
+          // used. Gated on Web focus: focused ⇒ NDK structurally silent ⇒ no
+          // double dispatch; unfocused (menu bar / GL-style apps) ⇒ gate
+          // closed ⇒ NDK path stays exclusive (and webview-less apps are
+          // unchanged, per the key-synthesis spec). Same fall-through position
+          // as the DOM synthesis — keys consumed by the interceptors above
+          // are NOT forwarded (the shell already acted on them).
+          // Precise KeyType mapping: the NDK action domain is DOWN=0/UP=1
+          // (plus an UNKNOWN=-1 sentinel that is never a KeyType value), so
+          // only Down/Up are forwarded; any other KeyType value a future
+          // ArkUI adds (e.g. Cancel) has no NDK counterpart and must not be
+          // reported as a synthesized Up.
+          if (
+            isWebFocused(MAIN_WINDOW_ID) &&
+            typeof this.nativeModule?.notifyKeyEvent === "function" &&
+            (event.type === KeyType.Down || event.type === KeyType.Up)
+          ) {
+            try {
+              this.nativeModule.notifyKeyEvent(
+                event.keyCode,
+                event.type === KeyType.Down ? 0 : 1,
+                event.deviceId,
+              );
+            } catch (e) {
+              // Forwarding is best-effort; a bridge failure must not skip the
+              // DOM synthesis below or interrupt onKeyPreIme.
+              hilog.warn(DOMAIN, "MainPage", "notifyKeyEvent failed: %{public}s", String(e));
+            }
+          }
           synthesizeDomKeyEvent(event, this.windowId);
         }
         return false;

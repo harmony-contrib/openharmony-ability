@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** remove the `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies`
   and `default-clear-cookies` actions; the Rust facade serves cookie reads, writes and clears
   natively. Hosts that talk to these actions directly must drop them.
+- feat: forward scale/fullscreen events, apply set_bounds width/height with the
+  `i32::MIN` "keep current" sentinel, prefer an explicit background color, and
+  fan out blur callbacks per window with per-window web focus tracking
+- fix: bound print waits and make print task cleanup owner-checked; keep
+  `fullScreenExitHandler` out of per-webview state (logged only)
 
 ## [1.0.0-beta.8] - 2026-12-02
 

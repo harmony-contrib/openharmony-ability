@@ -8,10 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+### Added
 - add the `ohos.webview-sync` main-thread-sync facade
   (`WebviewSyncBridgePlugin` + `WebviewSyncExt::get_url_sync`)
 - add `fetch_cookies_sync`, a native synchronous cookie read through
   `ohos-web-binding`'s `CookieManager` (no ArkTS bridge round trip)
+- Forward ArkWeb `onScaleChange` / `onFullScreenChange` as
+  `scale-change` / `fullscreen-change` events (including leaving element
+  fullscreen via the system back gesture).
+- HTTPS intercept payloads now carry the request method and headers
+  (parallel same-order arrays) and can apply response headers.
+- Name the active ArkWeb engine version (`arkweb_engine_version`).
+- Fan out blur callbacks per window and track the focused webview per window
+  (`set_web_focused` / `is_web_focused`); explicit `Main` / `Worker` /
+  `Uninitialized` thread classification.
 
 ### Changed
 - `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies,
@@ -31,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ArkTS overload behavior below API 14.
 - `clear_all_browsing_data` keeps wiping cookies first (now natively); a native
   failure aborts before the ArkTS-side wipes.
+- `set_bounds` now applies width/height as well as x/y. A component equal to
+  the `i32::MIN` sentinel keeps the webview's current geometry, so
+  natural-layout webviews stay at `100%`.
+- An explicit webview background color wins over the transparent window
+  layer, so runtime `set_background_color` is no longer a visual no-op on a
+  transparent window.
+- `zoomAccess` is pinned `true`: the keyboard-only `zoom_hotkeys` policy no
+  longer gates programmatic zoom APIs.
+- Print / create-pdf bridge waits are bounded by explicit timeouts, and print
+  task removal is owner-checked so cleaning up one task cannot drop another.
 
 ### Removed
 - the `ohos.webview` bridge actions `cookies-with-url`, `set-cookie`,

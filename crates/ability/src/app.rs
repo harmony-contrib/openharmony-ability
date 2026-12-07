@@ -19,13 +19,14 @@ use ohos_display_binding::{
     default_display_width,
 };
 use ohos_ime_binding::{EnterKey, InputType, Rect as ImeCursorRect, TextState, IME};
-use ohos_xcomponent_binding::RawWindow;
+use ohos_xcomponent_binding::{KeyEventData, RawWindow};
 
 use crate::{
     bridge::MainThreadBridgeEndpoint, AbilityInitConfiguration, AvoidArea, AvoidAreaType,
     BridgeMainThread, BridgeMainThreadEvent, BridgePlugin, BridgePluginDeclaration,
-    BridgePluginRegistry, BridgeRuntime, Configuration, Event, KeyboardInputDelivery,
+    BridgePluginRegistry, BridgeRuntime, Configuration, Event, InputEvent, KeyboardInputDelivery,
     MainThreadScheduler, OpenHarmonyWaker, PluginLifecycleEvent, Rect, TouchInputDelivery,
+    XComponentInputEvent,
 };
 
 static ID: AtomicI64 = AtomicI64::new(0);
@@ -1656,6 +1657,36 @@ impl OpenHarmonyApp {
         let static_handler: Box<dyn FnMut(Event) + 'static> = Box::new(event_handle);
         self.event_loop.replace(Some(static_handler));
         HAS_EVENT.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Dispatch a key event into the tao event loop from the ArkTS pre-IME
+    /// handler (issue Eulogizethesun/tauri#109).
+    ///
+    /// The NDK XComponent key callback is structurally unreachable in webview
+    /// apps: the render node created by `render()` is never in the ArkUI focus
+    /// chain (no `focusable(true)` -- official NAPI XComponent samples require
+    /// it -- and the Web component grabs focus on load while overlaying the
+    /// render surface), so `WindowEvent::KeyboardInput` never fired. ArkTS
+    /// `onKeyPreIme` sees every key the web sees; this entry feeds them to
+    /// the exact same `Event::Input` dispatch the NDK path uses
+    /// (xcomponent.rs `on_key_event`), so tao's repeat detection, modifier
+    /// tracking and keycode mapping all apply unchanged.
+    pub fn dispatch_key_event(&self, data: KeyEventData) {
+        // The handler may reenter this path synchronously (for example through a
+        // nested key callback); drop the event instead of panicking on a second
+        // borrow. The next legitimate dispatch delivers the key again.
+        let Ok(mut slot) = self.event_loop.try_borrow_mut() else {
+            return;
+        };
+        if let Some(h) = slot.as_mut() {
+            // MainPage.onKeyPreIme forwards pre-IME keys only for the main
+            // window -- sub-UIAbility instances are gated out upstream (no
+            // suppression shim -> double dispatch), so this dispatch is always
+            // the primary instance's render surface.
+            h(Event::Input(InputEvent::XComponent(
+                XComponentInputEvent::Key(data),
+            )));
+        }
     }
 
     /// Register back press interceptor. Return `true` to intercept back action, `false` to pass through.

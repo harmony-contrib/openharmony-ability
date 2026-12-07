@@ -16,7 +16,7 @@ import {
   setClipboardEnabled,
   setZoomHotkeysEnabled,
 } from "../helper/window_flags";
-import { unregisterKeySynthesisController } from "../helper/key_synthesis";
+import { unregisterKeySynthesisController, unregisterWebFocus } from "../helper/key_synthesis";
 import web_webview from "@ohos.web.webview";
 import { RectThrottle, WindowRectEventWrap, WindowSizeEventWrap } from "./RectThrottle";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
@@ -380,6 +380,12 @@ export class WindowManager {
     // once its Web binding is gone the controller is a stale pointer, and the
     // next attach re-registers it (notifyKeySynthesisController is idempotent).
     unregisterKeySynthesisController(wid);
+    // Web-focus entries are per-window state with no other removal point.
+    // Skip wid 0: the primary's stage teardown may be a continuation restore
+    // that reuses the same window, mirroring the controller registry policy.
+    if (wid !== 0) {
+      unregisterWebFocus(wid);
+    }
   }
 
   // Whether the given window is a UIAbility main window.
