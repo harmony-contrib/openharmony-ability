@@ -216,6 +216,8 @@ pub enum Event<'a> {
     /// valid for the duration of the synchronous handler call — read it after
     /// `h(...)` returns.
     PrepareToTerminate {
+        /// Window that requested termination (`0` for the primary instance).
+        window_id: i64,
         /// Answer slot the handler records its prevention decision on.
         answer: &'a TerminateAnswer,
     },

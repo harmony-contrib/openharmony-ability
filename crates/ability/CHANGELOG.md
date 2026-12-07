@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `Event::WindowDestroy`, `Event::GainedFocus` and
   `Event::LostFocus` are now struct variants carrying `window_id` (0 =
   primary); update matches to bind the field (or use `..`). `Event` also gains
-  `PrepareToTerminate { answer }`.
+  `PrepareToTerminate { window_id, answer }`.
 - **Breaking:** every `PluginLifecycleEvent` variant (`AbilityCreated`,
   `AbilityDestroyed`, `WindowStageCreated`, `WindowStageDestroyed`,
   `ConfigurationUpdated`, `MemoryLevel`, `WindowStageEvent`, `UiContextReady`,
@@ -50,10 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of receiving a default position.
 - **Breaking:** `OpenHarmonyApp::set_window_rect` is replaced by
   `set_window_rects(window_id, outer, drawable)`.
-- **Breaking:** the crate's `display` module is now its own multi-display
-  module; `ohos_display_binding` is no longer re-exported as
-  `openharmony_ability::display` (use the binding crate directly for raw
-  display-manager calls).
+- New `display_layout` module (its items are re-exported at the crate root)
+  for multi-display enumeration and ArkTS-pushed positions.
+  `openharmony_ability::display` remains the re-exported
+  `ohos_display_binding` raw API, unchanged from previous releases.
 - `OpenHarmonyApp::{store_continuation, is_continuation_restore,
   take_continuation_data}` delegate to the process-level continuation state
   (continuation is launch-scoped and primary-instance only), so the app handle

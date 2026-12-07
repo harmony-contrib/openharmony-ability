@@ -1,10 +1,15 @@
 //! Application-control plugin facade: main-thread synchronous actions plus a
 //! worker-safe [`AppControlClient`] for `restart`.
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
 use napi_derive_ohos::napi;
+use napi_ohos::bindgen_prelude::Unknown;
 use napi_ohos::{Env, Error, Result};
 use openharmony_ability::{
-    impl_bridge_napi_type, version, BridgeContextRequirement, BridgePlugin, BridgeRuntime,
+    impl_bridge_napi_type, version, BridgeContextRequirement, BridgeMainThreadEvent, BridgePlugin,
+    BridgeRuntime,
     MainThreadSyncBridge, OpenHarmonyApp,
 };
 
@@ -19,7 +24,108 @@ impl BridgePlugin for AppControlBridgePlugin {
     const ID: &'static str = "ohos.app-control";
     const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] =
         &[BridgeContextRequirement::Ability];
+
+    /// ArkTS → Rust reverse events for work that completes after the bridge
+    /// response already returned (`startAbility`/`setColorMode` both run on a
+    /// deferred tick — see AppControlPlugin.ets). Routed through the sanctioned
+    /// `BridgeHostRegistry.invokeNativeSyncProcessWide` port instead of the
+    /// plugin reaching into the native module through AppStorage.
+    fn on_main_thread_event<'env>(
+        &self,
+        event: BridgeMainThreadEvent<'env>,
+    ) -> Result<Unknown<'env>> {
+        match event.name() {
+            "ui-ability-start-failed" => {
+                let failed: UiAbilityStartFailedEvent = event.decode()?;
+                // Restore a label the failed spawn had taken over before the
+                // pending-registry rollback removes the failed id's entries.
+                rollback_label(failed.window_id, failed.label.as_deref());
+                ::openharmony_ability::notify_ui_ability_start_failed(failed.window_id);
+                event.respond(true)
+            }
+            "set-color-mode-completed" => {
+                let completed: SetColorModeCompletedEvent = event.decode()?;
+                if completed.success {
+                    ::openharmony_ability::notify_set_color_mode_succeeded();
+                } else {
+                    ::openharmony_ability::notify_set_color_mode_failed(
+                        completed.code,
+                        completed.message,
+                    );
+                }
+                event.respond(true)
+            }
+            other => Err(Error::from_reason(format!(
+                "Unsupported ohos.app-control main-thread event '{other}'"
+            ))),
+        }
+    }
 }
+
+/// Label → id binding a failed spawn overwrote (the pre-existing binding, if
+/// any). Keyed by the failed window id; removed on success or rollback.
+///
+/// Background: `register_window_label` is a one-entry-per-label map. Spawning a
+/// window with an existing label overwrites the live window's binding, so a
+/// failure rollback that only removed the failed id would silently lose the
+/// still-alive window's label. The snapshot lets both the synchronous failure
+/// legs and the deferred ArkTS failure event restore it.
+static PENDING_LABEL_ROLLBACK: LazyLock<Mutex<HashMap<i64, (String, i64)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn pending_label_rollback() -> std::sync::MutexGuard<'static, HashMap<i64, (String, i64)>> {
+    PENDING_LABEL_ROLLBACK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Restores the binding a failed spawn displaced, then forgets the snapshot.
+/// `label` comes from the deferred event (the ArkTS side still has it); the
+/// snapshot is authoritative when present because it also records the id of the
+/// still-alive window.
+fn rollback_label(window_id: i64, _event_label: Option<&str>) {
+    // No displaced binding: the pending-registry rollback also scans the
+    // label map by id, so there is nothing extra to restore.
+    if let Some((label, previous_id)) = pending_label_rollback().remove(&window_id) {
+        ::openharmony_ability::unregister_window_label(window_id);
+        if previous_id != window_id {
+            ::openharmony_ability::register_window_label(&label, previous_id);
+        }
+    }
+}
+
+/// ArkTS → Rust event: `startAbility` was rejected after the bridge response
+/// already returned accepted=true.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct UiAbilityStartFailedEvent {
+    /// Pre-allocated window id whose spawn failed.
+    pub window_id: i64,
+    /// Window label carried by the request; `None` from an older ArkTS HAR.
+    pub label: Option<String>,
+}
+
+impl_bridge_napi_type!(
+    UiAbilityStartFailedEvent,
+    "ohos.app_control.UiAbilityStartFailedEvent"
+);
+
+/// ArkTS → Rust event: the deferred `setColorMode` tick finished.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct SetColorModeCompletedEvent {
+    /// `true` when `setColorMode` executed without throwing.
+    pub success: bool,
+    /// Error code when `success == false` (0 otherwise).
+    pub code: i32,
+    /// Error message when `success == false` (empty otherwise).
+    pub message: String,
+}
+
+impl_bridge_napi_type!(
+    SetColorModeCompletedEvent,
+    "ohos.app_control.SetColorModeCompletedEvent"
+);
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -106,7 +212,6 @@ impl_bridge_napi_type!(
     "ohos.app_control.SetColorModeResponse"
 );
 
-<<<<<<< HEAD
 /// Worker-safe handle for application control, obtained with
 /// [`AppControlExt::app_control`].
 ///
@@ -167,7 +272,7 @@ impl AppControlClient {
 #[derive(Clone, Debug)]
 pub struct StartUiAbilityRequest {
     /// Pre-allocated window id (`next_window_id()` on the tao side). Travelled
-    /// to the new instance via `want.parameters.tauri_window_id`.
+    /// to the new instance via the `openharmony.ability.windowId` want parameter.
     pub window_id: i64,
     /// Window label (tauri window registry key).
     pub label: String,
@@ -241,9 +346,34 @@ pub async fn start_ui_ability(
     inner_size: Option<(i32, i32)>,
     position: Option<(i32, i32)>,
 ) -> Result<()> {
+    // Rust-side validation (defense in depth — ArkTS validates the same
+    // payload, but a non-ArkTS/replacement host must not be able to register a
+    // nonsensical binding or spawn a garbage window id).
+    if window_id <= 0 {
+        return Err(Error::from_reason(
+            "start_ui_ability: window_id must be a positive integer",
+        ));
+    }
+    if label.trim().is_empty() {
+        return Err(Error::from_reason(
+            "start_ui_ability: label must be a non-empty string",
+        ));
+    }
+    if let Some((width, height)) = inner_size {
+        if width <= 0 || height <= 0 {
+            return Err(Error::from_reason(
+                "start_ui_ability: inner_size must be positive",
+            ));
+        }
+    }
     // Record the label→id pairing so deep-link's per-window resolution can map a
     // calling Window's label back to its instance's want-URI storage (design D9).
-    ::openharmony_ability::register_window_label(&label, window_id);
+    // The previous binding (if the label is already live) is snapshotted so a
+    // failure restores it instead of orphaning the still-alive window.
+    let previous_label_id = ::openharmony_ability::register_window_label(&label, window_id);
+    if let Some(previous) = previous_label_id.filter(|previous| *previous != window_id) {
+        pending_label_rollback().insert(window_id, (label.clone(), previous));
+    }
     let (width, height) = match inner_size {
         Some((w, h)) => (Some(w), Some(h)),
         None => (None, None),
@@ -259,7 +389,7 @@ pub async fn start_ui_ability(
                     "start-ui-ability",
                     StartUiAbilityRequest {
                         window_id,
-                        label,
+                        label: label.clone(),
                         url,
                         transparent,
                         width,
@@ -276,15 +406,20 @@ pub async fn start_ui_ability(
     // never completed must not keep resolving to a dead id — deep-link's
     // "never spawned → primary (id 0)" contract (D9) would silently break.
     match result {
-        Ok(response) if response.accepted => Ok(()),
+        Ok(response) if response.accepted => {
+            // Spawn accepted: the new binding is legitimate. The later
+            // AbilityDestroyed cleanup (D13) owns removing it.
+            pending_label_rollback().remove(&window_id);
+            Ok(())
+        }
         Ok(_) => {
-            ::openharmony_ability::unregister_window_label(window_id);
+            rollback_label(window_id, None);
             Err(Error::from_reason(
                 "App-control plugin rejected start-ui-ability",
             ))
         }
         Err(e) => {
-            ::openharmony_ability::unregister_window_label(window_id);
+            rollback_label(window_id, None);
             Err(e)
         }
     }

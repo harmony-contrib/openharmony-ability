@@ -87,8 +87,10 @@ export interface WindowStageEventCallback {
   // windowId inside (WindowFocusEventWrap/WindowAvoidAreaEventWrap).
   onWindowFocusChange: (arg: object) => void;
   // PC/2in1 pre-close probe (onPrepareToTerminateAsync). Return true to CANCEL
-  // this termination, false to allow it (normal destroy chain follows).
-  onPrepareToTerminate: () => boolean;
+  // this termination, false to allow it (normal destroy chain follows). The
+  // windowId identifies the instance routing the probe; implementations that
+  // do not need it keep the zero-arg shape (optional parameter).
+  onPrepareToTerminate: (windowId?: number) => boolean;
 }
 
 export interface WebViewComponentEventCallback {
@@ -165,10 +167,6 @@ export interface AbilityInitContext {
   /** HAP module name from `currentHapModuleInfo.name` (e.g. `entry_desktop`)
    * -- NOT the .so library name carried by `moduleName`. */
   hapModuleName?: string;
-  /** OpenHarmony SDK API level of the running device. */
-  sdkApiVersion?: number;
-  /** HarmonyOS distribution API version (`M*10000 + S*100 + F`). */
-  distributionOSApiVersion?: number;
   resourceManager?: resourceManager.ResourceManager;
   configuration?: NormalizedConfiguration;
 }
@@ -313,7 +311,9 @@ export interface Module {
   enableUiAbilityPendingTracking?: () => void;
   /**
    * Synchronous ArkTS platform callback -> Rust plugin decision. The value is a named N-API
-   * object and must be returned before the platform callback resumes.
+   * object and must be returned before the platform callback resumes. `windowId` identifies the
+   * emitting UIAbility instance so the Rust registry gates the event on THAT session's
+   * readiness; it is optional only for wire compatibility with an older native module.
    */
   onBridgeSyncEvent?: (
     pluginId: string,
@@ -321,6 +321,7 @@ export interface Module {
     requestTypeName: string,
     responseTypeName: string,
     value: ESObject,
+    windowId?: number,
   ) => ESObject;
   onBridgeLifecycle?: (kind: string, windowId: number) => void;
   /**

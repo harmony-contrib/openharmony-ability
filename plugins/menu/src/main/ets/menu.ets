@@ -420,8 +420,12 @@ export class PredefinedActionExecutor {
           // and the skipped snapshot made the later paired recoverWindow land in
           // the no-snapshot branch ([0,0] re-anchoring bug it exists to fix).
           // FOLLOW_APP_IMMERSIVE_SETTING semantics are preserved inside
-          // maximizeWindow (same presentation constant).
-          WindowManager.getInstance().maximizeWindow(resolvedWindowId);
+          // maximizeWindow (same presentation constant). The resolved window
+          // object is passed through (rather than re-looking it up by id) so
+          // tray-menu targets and the main-window fallback use the exact
+          // window getTargetWindow selected.
+          if (!win) throw new Error("Maximize target window is unavailable");
+          await WindowManager.getInstance().maximizeWindow(resolvedWindowId, { window: win });
           break;
         case "fullscreen": {
           // Delegate to WindowManager.setFullscreen so predefined fullscreen

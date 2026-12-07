@@ -10,7 +10,7 @@
 use std::{
     any::Any,
     cell::Cell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     marker::PhantomData,
     panic::{catch_unwind, AssertUnwindSafe},
     rc::Rc,
@@ -226,6 +226,10 @@ pub struct BridgeMainThreadEvent<'env> {
     name: String,
     request_type_name: String,
     response_type_name: String,
+    /// Originating UIAbility instance (`window_id` in the Rust registry). `None`
+    /// only for an outdated HAR that calls the pre-window-id N-API export;
+    /// such a host is single-instance, so it degrades to the primary session.
+    window_id: Option<i64>,
     value: Unknown<'env>,
     env: &'env Env,
     _not_send_or_sync: PhantomData<Rc<()>>,
@@ -239,6 +243,7 @@ impl<'env> BridgeMainThreadEvent<'env> {
         name: impl Into<String>,
         request_type_name: impl Into<String>,
         response_type_name: impl Into<String>,
+        window_id: Option<i64>,
         value: Unknown<'env>,
     ) -> Result<Self> {
         let plugin_id = plugin_id.into();
@@ -259,10 +264,18 @@ impl<'env> BridgeMainThreadEvent<'env> {
             name,
             request_type_name,
             response_type_name,
+            window_id,
             value,
             env,
             _not_send_or_sync: PhantomData,
         })
+    }
+
+    /// UIAbility instance that emitted this event (`window_id` in the Rust
+    /// registry). `None` only from a pre-window-id HAR; the caller degrades it
+    /// to the primary session (id 0).
+    pub fn window_id(&self) -> Option<i64> {
+        self.window_id
     }
 
     /// Target plugin identifier (validated wire identifier).
@@ -546,9 +559,13 @@ struct RegisteredPluginEntry {
     typed: Arc<dyn Any + Send + Sync>,
     required_contexts: &'static [BridgeContextRequirement],
     execution: BridgeExecution,
-    /// Once a plugin becomes ready in one Ability session it keeps receiving that session's
-    /// teardown events even after its required context has already disappeared.
-    activated: bool,
+    /// Ability sessions (window ids) in which this plugin has become ready. Once a
+    /// session activates the plugin it keeps receiving that session's teardown
+    /// events even after its required context has already disappeared — but only
+    /// that session's. Activation is per-session by design: a spawned UIAbility
+    /// instance whose ctx is not ready yet must not inherit the primary's
+    /// activation and receive lifecycle events for contexts it never observed.
+    activated_for: HashSet<i64>,
 }
 
 /// Lifecycle state for ONE UIAbility instance, keyed by its tauri window id
@@ -571,6 +588,53 @@ struct BridgePluginRegistryState {
     sessions: HashMap<i64, AbilitySessionState>,
     /// Bounded per-session lifecycle replay buffers, keyed like `sessions`.
     lifecycle_history: HashMap<i64, Vec<PluginLifecycleEvent>>,
+}
+
+/// Why a main-thread event was refused by [`main_thread_event_gate`].
+#[derive(Debug, PartialEq, Eq)]
+enum MainThreadEventRejection {
+    /// The originating instance is still live but its contexts are not ready yet.
+    OriginNotReady,
+    /// The originating instance is gone and no surviving session satisfies the event.
+    NoEligibleSession,
+}
+
+/// Context gate for one ArkTS-originated main-thread event, scoped to the
+/// UIAbility instance that emitted it (`window_id`).
+///
+/// When the origin session is live, only ITS readiness counts: a sibling
+/// instance that happens to be ready must not admit an event from an instance
+/// whose own contexts are not ready (D8). When the origin instance has already
+/// been destroyed (D12: its shared ArkTS host may keep serving a surviving
+/// joined instance), the event is admitted by any live session that satisfies
+/// the plugin's requirements.
+fn main_thread_event_gate(
+    sessions: &HashMap<i64, AbilitySessionState>,
+    window_id: i64,
+    requirements: &[BridgeContextRequirement],
+) -> std::result::Result<(), MainThreadEventRejection> {
+    match sessions
+        .get(&window_id)
+        .filter(|session| session.session_active)
+    {
+        Some(session) => {
+            if session.readiness.supports(requirements) {
+                Ok(())
+            } else {
+                Err(MainThreadEventRejection::OriginNotReady)
+            }
+        }
+        None => {
+            if sessions
+                .values()
+                .any(|session| session.session_active && session.readiness.supports(requirements))
+            {
+                Ok(())
+            } else {
+                Err(MainThreadEventRejection::NoEligibleSession)
+            }
+        }
+    }
 }
 
 /// Registration point for Rust facades that consume ArkTS plugin events and lifecycle changes.
@@ -618,7 +682,7 @@ impl BridgePluginRegistry {
             // puts it first). With a single instance this is exactly the old
             // global check; with spawned instances it keeps late registrations
             // usable while the primary session is alive.
-            let (activated, replay) = {
+            let (activating_id, replay) = {
                 let mut candidate_ids: Vec<i64> = state.sessions.keys().copied().collect();
                 candidate_ids.sort_unstable();
                 match candidate_ids.into_iter().find(|&id| {
@@ -627,14 +691,14 @@ impl BridgePluginRegistry {
                     })
                 }) {
                     Some(window_id) => (
-                        true,
+                        Some(window_id),
                         state
                             .lifecycle_history
                             .get(&window_id)
                             .cloned()
                             .unwrap_or_default(),
                     ),
-                    None => (false, Vec::new()),
+                    None => (None, Vec::new()),
                 }
             };
             state.plugins.insert(
@@ -644,7 +708,7 @@ impl BridgePluginRegistry {
                     typed,
                     required_contexts: P::REQUIRED_CONTEXTS,
                     execution: P::Mode::EXECUTION,
-                    activated,
+                    activated_for: activating_id.into_iter().collect(),
                 },
             );
             replay
@@ -723,28 +787,29 @@ impl BridgePluginRegistry {
                     event.plugin_id()
                 ))
             })?;
-            // Main-thread events carry no window id; they are accepted while ANY Ability
-            // session in the process is live (D8) and rejected once all have ended.
-            if !state
-                .sessions
-                .values()
-                .any(|session| session.session_active)
-            {
-                return Err(Error::from_reason(format!(
-                    "Bridge plugin '{}' received a main-thread event outside an active Ability session",
-                    event.plugin_id()
-                )));
-            }
+            // Main-thread events belong to the UIAbility instance that emitted them
+            // (the ArkTS sink forwards its own window id). `None` is a pre-window-id
+            // HAR; those hosts are single-instance, so it degrades to the primary
+            // session (id 0), mirroring `on_bridge_lifecycle`. See
+            // [`main_thread_event_gate`] for the per-instance readiness rule.
+            let window_id = event.window_id().unwrap_or(0);
             let event_requirements = entry
                 .plugin
                 .required_contexts_for_main_thread_event(event.name());
-            if !state.sessions.values().any(|session| {
-                session.session_active && session.readiness.supports(event_requirements)
-            }) {
-                return Err(Error::from_reason(format!(
-                    "Bridge plugin '{}' received a main-thread event before its required context was ready",
-                    event.plugin_id()
-                )));
+            match main_thread_event_gate(&state.sessions, window_id, event_requirements) {
+                Ok(()) => {}
+                Err(MainThreadEventRejection::OriginNotReady) => {
+                    return Err(Error::from_reason(format!(
+                        "Bridge plugin '{}' received a main-thread event before window {window_id} had its required context ready",
+                        event.plugin_id()
+                    )));
+                }
+                Err(MainThreadEventRejection::NoEligibleSession) => {
+                    return Err(Error::from_reason(format!(
+                        "Bridge plugin '{}' received a main-thread event outside an active Ability session (window {window_id})",
+                        event.plugin_id()
+                    )));
+                }
             }
             Arc::clone(&entry.plugin)
         };
@@ -777,16 +842,12 @@ impl BridgePluginRegistry {
             // coming online resets only ITS OWN session — the primary instance's readiness
             // mirror and history survive untouched (design.md D8).
             if matches!(event, PluginLifecycleEvent::AbilityCreated { .. }) {
-                // Process-wide plugins were already replayed once while any OTHER session is
-                // live; they only need this instance's incremental events from here on.
-                let other_session_active = state
-                    .sessions
-                    .iter()
-                    .any(|(id, session)| *id != window_id && session.session_active);
-                if !other_session_active {
-                    for entry in state.plugins.values_mut() {
-                        entry.activated = false;
-                    }
+                // Process-wide plugins may already be activated for OTHER live
+                // sessions; only this instance's activation is dropped. It is
+                // re-established below once the new session's contexts are ready
+                // (its history then replays from empty).
+                for entry in state.plugins.values_mut() {
+                    entry.activated_for.remove(&window_id);
                 }
                 let session = state.sessions.entry(window_id).or_default();
                 session.readiness = BridgeContextReadiness::default();
@@ -829,30 +890,25 @@ impl BridgePluginRegistry {
             }
             history.push(event.clone());
 
-            // A not-yet-activated plugin activates against whichever live session already
-            // satisfies its requirements, preferring the primary window (id 0 first — ids
-            // are non-negative, so ascending order prefers it).
-            let mut candidate_ids: Vec<i64> = state
-                .sessions
-                .iter()
-                .filter(|(_, session)| session.session_active)
-                .map(|(id, _)| *id)
-                .collect();
-            candidate_ids.sort_unstable();
+            // Activation is per session: a plugin that is already active for the
+            // primary does not inherit delivery for a spawned instance whose own
+            // contexts are not ready. Each session activates the plugin on its own
+            // readiness and then replays ITS bounded history.
             let mut deliveries = Vec::new();
             for entry in state.plugins.values_mut() {
-                let events = if entry.activated {
+                let events = if entry.activated_for.contains(&window_id) {
+                    // Sticky per-session activation: teardown still flows after the
+                    // required context has been observed to disappear.
                     vec![event.clone()]
-                } else if let Some(activating_id) = candidate_ids.iter().copied().find(|&id| {
-                    state
-                        .sessions
-                        .get(&id)
-                        .is_some_and(|session| session.readiness.supports(entry.required_contexts))
-                }) {
-                    entry.activated = true;
+                } else if state
+                    .sessions
+                    .get(&window_id)
+                    .is_some_and(|session| session.readiness.supports(entry.required_contexts))
+                {
+                    entry.activated_for.insert(window_id);
                     state
                         .lifecycle_history
-                        .get(&activating_id)
+                        .get(&window_id)
                         .cloned()
                         .unwrap_or_default()
                 } else {
@@ -866,16 +922,10 @@ impl BridgePluginRegistry {
             if matches!(event, PluginLifecycleEvent::AbilityDestroyed { .. }) {
                 state.sessions.remove(&window_id);
                 state.lifecycle_history.remove(&window_id);
-                // Drop the process-wide activation only when this was the last live session;
-                // a surviving sibling instance keeps receiving incremental events (D8).
-                if !state
-                    .sessions
-                    .values()
-                    .any(|session| session.session_active)
-                {
-                    for entry in state.plugins.values_mut() {
-                        entry.activated = false;
-                    }
+                // Drop this session's activation. A surviving sibling instance keeps
+                // its own activation and continues receiving incremental events (D8).
+                for entry in state.plugins.values_mut() {
+                    entry.activated_for.remove(&window_id);
                 }
                 // Post-teardown partition sizes, captured under the guard and
                 // logged after its release (lock discipline).
@@ -1613,16 +1663,19 @@ fn validate_identifier(label: &str, value: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+    use std::{
+        collections::HashMap,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        },
     };
 
     use super::{
-        validate_identifier, validate_wire_call, AsyncBridge, BridgeCallOptions,
-        BridgeContextReadiness, BridgeContextRequirement, BridgeExecution, BridgeNapiType,
-        BridgePlugin, BridgePluginRegistry, PluginLifecycleEvent, SyncFromWorkerRequest,
-        MAX_TIMEOUT_MS,
+        main_thread_event_gate, validate_identifier, validate_wire_call, AbilitySessionState,
+        AsyncBridge, BridgeCallOptions, BridgeContextReadiness, BridgeContextRequirement,
+        BridgeExecution, BridgeNapiType, BridgePlugin, BridgePluginRegistry,
+        MainThreadEventRejection, PluginLifecycleEvent, SyncFromWorkerRequest, MAX_TIMEOUT_MS,
     };
 
     struct TestPlugin;
@@ -1868,6 +1921,128 @@ mod tests {
                     restored_state: "second".to_owned(),
                 },
                 PluginLifecycleEvent::UiContextReady { window_id: 0 },
+            ]
+        );
+    }
+
+    fn ui_context_session() -> AbilitySessionState {
+        let mut readiness = BridgeContextReadiness::default();
+        for event in [
+            PluginLifecycleEvent::AbilityCreated {
+                window_id: 0,
+                restored_state: String::new(),
+            },
+            PluginLifecycleEvent::WindowStageCreated { window_id: 0 },
+            PluginLifecycleEvent::UiContextReady { window_id: 0 },
+        ] {
+            readiness.observe(&event);
+        }
+        AbilitySessionState {
+            readiness,
+            session_active: true,
+        }
+    }
+
+    fn ability_only_session() -> AbilitySessionState {
+        let mut readiness = BridgeContextReadiness::default();
+        readiness.observe(&PluginLifecycleEvent::AbilityCreated {
+            window_id: 0,
+            restored_state: String::new(),
+        });
+        AbilitySessionState {
+            readiness,
+            session_active: true,
+        }
+    }
+
+    #[test]
+    fn main_thread_event_gate_is_scoped_to_the_originating_session() {
+        let ui = [BridgeContextRequirement::UiContext];
+        let mut sessions = HashMap::new();
+        sessions.insert(0, ui_context_session());
+        sessions.insert(5, ability_only_session());
+
+        // A ready primary must not admit an event from a live sibling that is
+        // not ready yet.
+        assert_eq!(
+            main_thread_event_gate(&sessions, 5, &ui),
+            Err(MainThreadEventRejection::OriginNotReady)
+        );
+        // The sibling itself is ready for contexts it actually observes.
+        assert_eq!(main_thread_event_gate(&sessions, 5, &[]), Ok(()));
+        // An origin that has already been destroyed (D12 shared host) is
+        // admitted by a surviving session that satisfies the requirements.
+        sessions.remove(&5);
+        assert_eq!(main_thread_event_gate(&sessions, 5, &ui), Ok(()));
+
+        // The primary's own readiness still gates its own events.
+        let mut primary_only = HashMap::new();
+        primary_only.insert(0, ability_only_session());
+        assert_eq!(
+            main_thread_event_gate(&primary_only, 0, &ui),
+            Err(MainThreadEventRejection::OriginNotReady)
+        );
+        assert_eq!(main_thread_event_gate(&primary_only, 0, &[]), Ok(()));
+
+        // No session at all rejects even context-free events.
+        assert_eq!(
+            main_thread_event_gate(&HashMap::new(), 0, &[]),
+            Err(MainThreadEventRejection::NoEligibleSession)
+        );
+    }
+
+    #[test]
+    fn spawned_session_does_not_inherit_another_sessions_activation() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let registry = BridgePluginRegistry::default();
+        registry
+            .register(RecordingUiContextPlugin {
+                events: Arc::clone(&events),
+            })
+            .unwrap();
+
+        // Primary becomes fully ready and replays its history.
+        for event in [
+            PluginLifecycleEvent::AbilityCreated {
+                window_id: 0,
+                restored_state: String::new(),
+            },
+            PluginLifecycleEvent::WindowStageCreated { window_id: 0 },
+            PluginLifecycleEvent::UiContextReady { window_id: 0 },
+        ] {
+            registry.dispatch_lifecycle(event).unwrap();
+        }
+        assert_eq!(events.lock().unwrap().len(), 3);
+
+        // A spawned instance's early events must NOT be delivered just because
+        // the primary activated the plugin.
+        registry
+            .dispatch_lifecycle(PluginLifecycleEvent::AbilityCreated {
+                window_id: 5,
+                restored_state: String::new(),
+            })
+            .unwrap();
+        registry
+            .dispatch_lifecycle(PluginLifecycleEvent::WindowStageCreated { window_id: 5 })
+            .unwrap();
+        assert_eq!(events.lock().unwrap().len(), 3);
+
+        // Once the spawned instance is ready it activates on its own and
+        // replays only ITS history.
+        registry
+            .dispatch_lifecycle(PluginLifecycleEvent::UiContextReady { window_id: 5 })
+            .unwrap();
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 6);
+        assert_eq!(
+            events[3..],
+            [
+                PluginLifecycleEvent::AbilityCreated {
+                    window_id: 5,
+                    restored_state: String::new(),
+                },
+                PluginLifecycleEvent::WindowStageCreated { window_id: 5 },
+                PluginLifecycleEvent::UiContextReady { window_id: 5 },
             ]
         );
     }

@@ -1,7 +1,6 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { deviceInfo } from "@kit.BasicServicesKit";
 import {
   Module,
   AbilityInitContext,
@@ -93,10 +92,22 @@ export class ProcessInitializer {
   /**
    * Shared lifecycle bundles, read by a joined UIAbility instance whose own
    * moduleRuntimes is empty (D12). Returns the process-level Map; callers must
-   * not mutate it.
+   * not mutate it (use {@link forgetLifecycles}).
    */
   static getLifecycles(): Map<string, ApplicationLifecycle> {
     return ProcessInitializer.lifecycleByModule;
+  }
+
+  /**
+   * Drops the lifecycle bundles of modules whose creator-side owner tore its
+   * session down. Without this, a later joined instance would invoke NAPI
+   * callbacks of an already-released bridge owner. Joined instances must never
+   * call this — they never took ownership of the bundles.
+   */
+  static forgetLifecycles(moduleNames: string[]): void {
+    for (const name of moduleNames) {
+      ProcessInitializer.lifecycleByModule.delete(name);
+    }
   }
 
   static createInitContext(
@@ -111,8 +122,6 @@ export class ProcessInitializer {
       moduleName,
       hapModuleName: context?.currentHapModuleInfo?.name ?? "",
       resourceManager: context?.resourceManager,
-      sdkApiVersion: deviceInfo.sdkApiVersion,
-      distributionOSApiVersion: deviceInfo.distributionOSApiVersion,
       configuration,
     };
   }

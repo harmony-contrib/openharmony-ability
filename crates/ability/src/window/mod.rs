@@ -321,6 +321,19 @@ static PENDING_UI_ABILITIES: Mutex<Option<HashMap<i64, PendingAbility>>> = Mutex
 /// ships in the same HAR generation as the arming call).
 static UI_ABILITY_PENDING_TRACKING: AtomicBool = AtomicBool::new(false);
 
+/// Serializes tests that mutate the process-global pending-ability / float
+/// registries, so a test in this module cannot observe another test's entry
+/// (or its teardown) mid-run.
+#[cfg(test)]
+static WINDOW_REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn lock_window_registry_test() -> std::sync::MutexGuard<'static, ()> {
+    WINDOW_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn pending_ui_abilities() -> std::sync::MutexGuard<'static, Option<HashMap<i64, PendingAbility>>> {
     // A poisoned lock means some other thread panicked mid-handshake; the
     // registry contents are still consistent enough to keep serving.
@@ -384,9 +397,12 @@ pub fn set_ui_ability_waker(id: i64, waker: crate::OpenHarmonyWaker) {
         match map.as_mut().and_then(|m| m.get_mut(&id)) {
             Some(pending) if pending.stage_registered => immediate_wake = Some(waker),
             Some(pending) => pending.waker = Some(waker),
-            // Unknown id: never opened as a pending handshake — nothing to
-            // wait for, drop the waker.
-            None => {}
+            // Unknown id: never opened as a pending handshake. Such an id reads
+            // as READY everywhere else (`is_ui_ability_stage_ready` returns
+            // true for unknown ids), so the waker must fire immediately rather
+            // than being dropped — dropping it would leave the event loop
+            // asleep even though there is nothing left to wait for.
+            None => immediate_wake = Some(waker),
         }
     }
     // Wake outside the registry lock: the TSFN call is non-blocking, but the
@@ -458,14 +474,19 @@ pub fn register_ui_ability_stage(window_id: i64) {
 /// ops forever (G15).
 pub fn unregister_pending_ui_ability(id: i64) -> usize {
     let (waker, len) = {
-        let mut map = pending_ui_abilities();
-        match map.as_mut() {
-            Some(map) => {
-                let waker = map.remove(&id).and_then(|pending| pending.waker);
-                (waker, map.len())
-            }
-            None => (None, 0),
+        let mut guard = pending_ui_abilities();
+        let mut waker = None;
+        let mut len = 0;
+        if let Some(map) = guard.as_mut() {
+            waker = map.remove(&id).and_then(|pending| pending.waker);
+            len = map.len();
         }
+        // Drop the container once empty so a long-lived process does not hold
+        // an allocation whose only lifetime anchor is the registry.
+        if guard.is_some() && len == 0 {
+            *guard = None;
+        }
+        (waker, len)
     };
     // Wake outside the registry lock (uniform lock discipline: never call out
     // to ArkTS or wake under a lock).
@@ -541,6 +562,11 @@ pub fn notify_ui_ability_start_failed(window_id: i64) {
 
 static COLOR_MODE_COMPLETION: Mutex<VecDeque<bool>> = Mutex::new(VecDeque::new());
 
+/// Bound on the color-mode completion trace. Without an event loop draining
+/// it (non-Tauri consumers), failed/reported ticks would accumulate forever;
+/// the trace is diagnostic, so dropping the oldest verdicts is safe.
+const MAX_COLOR_MODE_COMPLETION: usize = 64;
+
 fn color_mode_completion() -> std::sync::MutexGuard<'static, VecDeque<bool>> {
     // Poisoned lock: same policy as the pending registry — keep serving, the
     // trace is diagnostic only.
@@ -553,9 +579,13 @@ fn color_mode_completion() -> std::sync::MutexGuard<'static, VecDeque<bool>> {
 /// `false` = execution failed (deferred catch), `true` = the deferred tick
 /// executed setColorMode without throwing. FIFO — each notification is
 /// queued (never merged or overwritten); `take_color_mode_completion` pops
-/// the oldest.
+/// the oldest. Bounded: once the trace is full the oldest verdict is dropped.
 fn note_color_mode_completion(ok: bool) {
-    color_mode_completion().push_back(ok);
+    let mut queue = color_mode_completion();
+    if queue.len() >= MAX_COLOR_MODE_COMPLETION {
+        queue.pop_front();
+    }
+    queue.push_back(ok);
 }
 
 /// Takes the OLDEST unconsumed setColorMode completion (FIFO): `Some(true)` =
@@ -659,6 +689,11 @@ mod color_mode_completion_tests {
 
 static UI_ABILITY_SPAWN_REJECTIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
+/// Bound on never-consumed rejection traces. Each entry is normally removed by
+/// `take_ui_ability_spawn_rejection`; a non-Tauri consumer that never asks
+/// would otherwise accumulate one entry per rejected spawn forever.
+const MAX_UI_ABILITY_SPAWN_REJECTIONS: usize = 64;
+
 fn ui_ability_spawn_rejections() -> std::sync::MutexGuard<'static, Option<HashMap<String, String>>>
 {
     // Poisoned lock: same policy as the pending registry — keep serving, the
@@ -674,9 +709,18 @@ fn ui_ability_spawn_rejections() -> std::sync::MutexGuard<'static, Option<HashMa
 /// trace is already here. Overwrites a stale entry for the same label (test
 /// labels are timestamp-unique, so in practice each entry is fresh).
 pub fn note_ui_ability_spawn_rejected(label: &str, reason: &str) {
-    ui_ability_spawn_rejections()
-        .get_or_insert_with(HashMap::new)
-        .insert(label.to_string(), reason.to_string());
+    {
+        let mut guard = ui_ability_spawn_rejections();
+        let map = guard.get_or_insert_with(HashMap::new);
+        if map.len() >= MAX_UI_ABILITY_SPAWN_REJECTIONS && !map.contains_key(label) {
+            // Evict one arbitrary stale trace; the registry is a diagnostic
+            // fallback and every entry is normally consumed by its take.
+            if let Some(victim) = map.keys().next().cloned() {
+                map.remove(&victim);
+            }
+        }
+        map.insert(label.to_string(), reason.to_string());
+    }
     crate::info!(
         "note_ui_ability_spawn_rejected: label={} reason={}",
         label,
@@ -886,6 +930,7 @@ mod float_pending_tests {
 
     #[test]
     fn register_gates_and_notify_settles() {
+        let _guard = lock_window_registry_test();
         register_pending_float(A);
         assert!(!is_float_window_ready(A));
         assert!(!is_window_ready(A));
@@ -896,6 +941,7 @@ mod float_pending_tests {
 
     #[test]
     fn notify_failure_also_settles() {
+        let _guard = lock_window_registry_test();
         register_pending_float(B);
         assert!(!is_window_ready(B));
         // Failure settles identically (remove + wake) — replayed ops then
@@ -906,6 +952,7 @@ mod float_pending_tests {
 
     #[test]
     fn unknown_ids_read_ready() {
+        let _guard = lock_window_registry_test();
         // Main window (0), UIAbility ids, zombie ids — never gated.
         assert!(is_window_ready(0));
         assert!(is_window_ready(9_000_004));
@@ -913,6 +960,7 @@ mod float_pending_tests {
 
     #[test]
     fn unregister_is_idempotent_and_settles() {
+        let _guard = lock_window_registry_test();
         register_pending_float(C);
         assert!(!is_window_ready(C));
         unregister_pending_float(C);
@@ -925,6 +973,7 @@ mod float_pending_tests {
 
     #[test]
     fn ui_ability_pending_also_blocks_combined_check() {
+        let _guard = lock_window_registry_test();
         // The combined check is an AND: a pending UIAbility handshake gates
         // is_window_ready through the other half.
         register_pending_ui_ability(9_000_005);
@@ -935,6 +984,7 @@ mod float_pending_tests {
 
     #[test]
     fn start_failed_rollback_clears_pending_and_label() {
+        let _guard = lock_window_registry_test();
         // An AMS rejection arriving after the bridge response returned
         // accepted ("dispatched" ≠ "created") must roll back the same
         // registries the synchronous Err leg does, or the id never becomes
@@ -963,11 +1013,10 @@ pub fn get_last_ui_ability_window_id() -> i64 {
 // ─── Group G: content protection (OH_WindowManager_SetWindowPrivacyMode, NDK C API 15+) ───
 //
 // A privacy-mode window's content is excluded from screenshots, screen
-// recording, and casting (tao `set_content_protection`, issue #115). Same FFI
-// shape as the cursor-grab module (see `window::cursor_grab`):
-// libnative_window_manager.so resolved lazily via dlopen+dlsym —
-// compatibleSdkVersion is API 12 and system images below API 15 do not export
-// this symbol, so symbol presence doubles as the version guard.
+// recording, and casting (tao `set_content_protection`, issue #115). The call
+// is forwarded to crates.io `ohos-window-manager-binding` 0.1.4
+// (`Window::from_id(..).set_privacy_mode(..)`, `api-15` feature, enabled by
+// this crate's `api-22` feature) instead of a hand-written dlopen/dlsym pair.
 //
 // Requires ohos.permission.PRIVACY_WINDOW (normal / system_grant, API 9+).
 // HAR module.json5 declarations do not merge into the final HAP — the
@@ -975,65 +1024,24 @@ pub fn get_last_ui_ability_window_id() -> i64 {
 // open-harmony templates).
 
 /// WindowManager C API error code for "capability not supported" (oh_window_comm.h).
-const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i32 = 801;
+const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
 
-extern "C" {
-    fn dlopen(filename: *const std::ffi::c_char, flags: std::ffi::c_int) -> *mut std::ffi::c_void;
-    fn dlsym(
-        handle: *mut std::ffi::c_void,
-        symbol: *const std::ffi::c_char,
-    ) -> *mut std::ffi::c_void;
-}
-
-type SetWindowPrivacyModeFn = unsafe extern "C" fn(window_id: i32, is_privacy: bool) -> i32;
-
-struct WindowPrivacyApi {
-    set_window_privacy_mode: SetWindowPrivacyModeFn,
-}
-
-static WINDOW_PRIVACY_API: OnceLock<Option<WindowPrivacyApi>> = OnceLock::new();
-
-/// Resolves the window privacy C API once per process; `None` when the system
-/// does not provide it (API < 15). Same lazy-load contract as the cursor-grab
-/// module — the handle is never closed.
-fn window_privacy_api() -> Option<&'static WindowPrivacyApi> {
-    WINDOW_PRIVACY_API
-        .get_or_init(|| unsafe {
-            // RTLD_NOW | RTLD_LOCAL = 2 on OHOS musl.
-            let handle = dlopen(c"libnative_window_manager.so".as_ptr(), 2);
-            if handle.is_null() {
-                crate::warn!("[ohos-window] dlopen libnative_window_manager.so failed (library missing/broken) — content protection unsupported");
-                return None;
-            }
-            let set_privacy = dlsym(
-                handle,
-                c"OH_WindowManager_SetWindowPrivacyMode".as_ptr(),
-            );
-            if set_privacy.is_null() {
-                crate::warn!("[ohos-window] OH_WindowManager_SetWindowPrivacyMode not exported — content protection unsupported");
-                return None;
-            }
-            Some(WindowPrivacyApi {
-                set_window_privacy_mode: std::mem::transmute::<
-                    *mut std::ffi::c_void,
-                    SetWindowPrivacyModeFn,
-                >(set_privacy),
-            })
-        })
-        .as_ref()
-}
+/// First API level with `OH_WindowManager_SetWindowPrivacyMode`.
+const MIN_PRIVACY_API_VERSION: i32 = 15;
 
 /// Typed error for `set_window_privacy_mode`. tao only logs these (the public
 /// `set_content_protection` returns `()`), so `Display` carries the detail.
 #[derive(Debug)]
 pub enum WindowPrivacyError {
-    /// System does not support window privacy mode: dlsym failed (API < 15)
-    /// or the FFI call returned 801 (DEVICE_NOT_SUPPORTED).
+    /// System does not support window privacy mode: API level below 15 or the
+    /// platform call returned 801 (DEVICE_NOT_SUPPORTED).
     NotSupported,
-    /// FFI error code: 201 (PRIVACY_WINDOW not declared in the entry module),
-    /// 1300002/1300003 (window state/service abnormal), or any other nonzero.
+    /// Platform error code: 201 (PRIVACY_WINDOW not declared in the entry
+    /// module), 1300002/1300003 (window state/service abnormal), or any other
+    /// nonzero.
     OsCode(i32),
-    /// Caller-provided real window id is invalid (≤ 0).
+    /// Caller-provided real window id is invalid (≤ 0) or the binding reported
+    /// a non-code failure (null pointer / interior NUL).
     Bridge(String),
 }
 
@@ -1058,8 +1066,8 @@ impl std::fmt::Display for WindowPrivacyError {
 /// the plugin-window bridge (`get-real-window-id` action) before calling —
 /// same D3.7 contract as [`set_cursor_grab`].
 ///
-/// Pure FFI — safe from any thread. Idempotent: setting an already-set (or
-/// already-cleared) window simply returns 0.
+/// Safe from any thread. Idempotent: setting an already-set (or
+/// already-cleared) window simply succeeds.
 pub fn set_window_privacy_mode(
     real_window_id: i32,
     is_privacy: bool,
@@ -1069,14 +1077,18 @@ pub fn set_window_privacy_mode(
             "invalid real window id {real_window_id}"
         )));
     }
-    let api = window_privacy_api().ok_or(WindowPrivacyError::NotSupported)?;
-    let code = unsafe { (api.set_window_privacy_mode)(real_window_id, is_privacy) };
-    match code {
-        0 => Ok(()),
-        WM_ERRORCODE_DEVICE_NOT_SUPPORTED => Err(WindowPrivacyError::NotSupported),
-        other => Err(WindowPrivacyError::OsCode(other)),
+    if crate::version::sdk_api_version() < MIN_PRIVACY_API_VERSION {
+        return Err(WindowPrivacyError::NotSupported);
     }
+    ohos_window_manager_binding::Window::from_id(real_window_id)
+        .set_privacy_mode(is_privacy)
+        .map_err(|error| match error.code() {
+            Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowPrivacyError::NotSupported,
+            Some(code) => WindowPrivacyError::OsCode(i32::try_from(code).unwrap_or(i32::MAX)),
+            None => WindowPrivacyError::Bridge(error.to_string()),
+        })
 }
+
 // ─── Cursor grab ─────────────────────────────────────────────────────────────
 // Cursor lock is pure NDK FFI (OH_WindowManager_LockCursor/UnlockCursor,
 // libnative_window_manager.so, API 22+) via the crates.io

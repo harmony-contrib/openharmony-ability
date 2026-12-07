@@ -33,6 +33,10 @@ struct FloatPage {
   @LocalStorageProp("resizable") resizable: boolean = true;
   // Window title (set by setWindowTitle → LocalStorage 'title')
   @LocalStorageProp("title") title: string = "";
+  // D12 join model: session id for the native render owner. A sub-window's
+  // LocalStorage does not carry it (createSubWindow is process-level); the
+  // DefaultXComponent falls back to AppStorage when this is empty.
+  @LocalStorageProp("bridgeSessionId") bridgeSessionId: string = "";
   @StorageProp("__openharmony_ability_is_desktop__") isDesktop: boolean = false;
   // Maximize toggle state (local UI state, not persisted)
   @State isMaximized: boolean = false;
@@ -304,7 +308,11 @@ struct FloatPage {
         // maximized Float window to its saved floating bounds.
         WindowManager.getInstance().recoverWindow(this.windowId);
       } else {
-        WindowManager.getInstance().maximizeWindow(this.windowId);
+        WindowManager.getInstance()
+          .maximizeWindow(this.windowId)
+          .catch((error: ESObject) => {
+            hilog.warn(DOMAIN, "FloatPage", "maximize failed: %{public}s", String(error));
+          });
       }
       // The system status callback updates the icon after the operation succeeds.
     } catch (error) {
@@ -379,11 +387,9 @@ struct FloatPage {
       Column() {
         // The floating window draws its own title controls. Keep them above the
         // menubar, matching the main window's system title bar and menubar order.
-        // The gate widens to `decorations || isDesktop`: WindowTitleBar gates its
-        // own title/buttons on decorations and keeps only the drag surface when
-        // they are off, which is the transparent drag-bar behavior for
-        // undecorated desktop float windows.
-        if (this.windowClass && (this.decorations || this.isDesktop)) {
+        // Gated on `decorations` alone: with decorations off the window is
+        // fully borderless, so no 37vp title/drag strip may occupy the top.
+        if (this.windowClass && this.decorations) {
           WindowTitleBar({
             title: this.title,
             decorations: this.decorations,
@@ -410,7 +416,11 @@ struct FloatPage {
         }
         NavigationTopSlotHost({ windowId: this.windowId })
         Stack() {
-          DefaultXComponent({ moduleName: this.nativeModuleName, windowId: this.windowId })
+          DefaultXComponent({
+            moduleName: this.nativeModuleName,
+            windowId: this.windowId,
+            bridgeSessionId: this.bridgeSessionId,
+          })
             .width("100%")
             .height("100%")
         }
@@ -424,12 +434,13 @@ struct FloatPage {
 
       // Desktop resize handles remain available without decorations in floating mode.
       if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
-        // Right edge resize handle (offset below the title bar so it never
-        // overlaps the close button). This page always renders the title bar
-        // on desktop (decorated or transparent drag strip), so the offset is
-        // unconditional.
+        // Right edge resize handle. The title bar (and its 37vp strip) is only
+        // rendered when decorations are on, so the offset below it is gated on
+        // the same flag; an undecorated window must be resizable from the top.
         Column() {
-          Blank().height(WINDOW_TITLE_BAR_HEIGHT)
+          if (this.decorations) {
+            Blank().height(WINDOW_TITLE_BAR_HEIGHT);
+          }
           Row()
             .width(6)
             .layoutWeight(1)

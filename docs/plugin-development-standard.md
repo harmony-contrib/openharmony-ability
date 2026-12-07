@@ -73,7 +73,7 @@ action/typeName（必要时使用新的插件 ID），不能在原 typeName 下�
 ```text
 异步：bridgeInvoke(pluginId, action, requestType, responseType, value, timeoutMs)
 同步：bridgeInvokeSync(pluginId, action, requestType, responseType, value)
-入站：onBridgeSyncEvent(pluginId, event, requestType, responseType, value)
+入站：onBridgeSyncEvent(pluginId, event, requestType, responseType, value[, windowId])
 ```
 
 其中 `value` 是当前 `napi_env` 中的真实 N-API value；`requestType` 与 `responseType` 是稳定 ABI 名。

@@ -172,7 +172,8 @@ export struct DefaultXComponent {
       if (!nativeModule.renderWindow) {
         throw new Error(`Native module '${moduleName}' does not support sub-window rendering`);
       }
-      const renderOwner = `${this.bridgeSessionId}:${moduleName}:${nextRenderOwnerId++}`;
+      const sessionId = this.resolveBridgeSessionId();
+      const renderOwner = `${sessionId}:${moduleName}:${nextRenderOwnerId++}`;
       const componentWindow = window.findWindow(this.getUIContext().getWindowName());
       const nativeWindowId = componentWindow.getWindowProperties().id;
       nativeModule.renderWindow(this.rootSlot, renderOwner, this.windowId, nativeWindowId);
@@ -196,7 +197,7 @@ export struct DefaultXComponent {
         },
       );
       this.attachment = {
-        sessionId: this.bridgeSessionId,
+        sessionId,
         moduleName,
         renderOwner,
         nativeModule,
@@ -232,7 +233,7 @@ export struct DefaultXComponent {
     );
     WindowManager.getInstance().applyTransparentBackground(this.windowId);
 
-    const sessionId = this.bridgeSessionId;
+    const sessionId = this.resolveBridgeSessionId();
     if (!sessionId) {
       throw new Error(
         "DefaultXComponent cannot render before NativeAbility finishes creating its bridge session",
@@ -305,25 +306,37 @@ export struct DefaultXComponent {
     this.releaseSurfaceHitExclusions = undefined;
     this.surfaceHitExclusions = [];
     this.hasNativeResponseRegions = false;
-    // Sub-window mode cleanup: unregister component roots and dispose FrameNodes
+    // Sub-window mode cleanup: unregister the component roots. The FrameNodes
+    // and (when present) the native render owner are released by
+    // releaseAttachment below — never return early here, or the underlay root
+    // and the spawned-instance render owner would leak.
     if (!this.moduleName.trim() && this.windowId > 0) {
       WindowManager.getInstance().unregisterComponentRoot(this.windowId);
       WindowManager.getInstance().unregisterUnderlayComponentRoot(this.windowId);
-      this.nodeController.disposeRoot();
-      this.underlayNodeController.disposeRoot();
-      return;
-    }
-    // Spawned UIAbility-instance mode cleanup (OQ3 multi-root): mirror the
-    // registration pair. removeControllerAndUIContext drops the componentRoot
-    // and UIContext entries (plus the webview-controller caches keyed by this
-    // id); unregisterUIAbilityStage covers the stage-side keys when the
-    // instance's window is torn down.
-    if (this.moduleName.trim() && this.windowId > 0) {
+    } else if (this.moduleName.trim() && this.windowId > 0) {
+      // Spawned UIAbility-instance mode cleanup (OQ3 multi-root): mirror the
+      // registration pair. removeControllerAndUIContext drops the componentRoot
+      // and UIContext entries (plus the webview-controller caches keyed by this
+      // id); releaseAttachment (nativeSubWindow=true) then disposes the render
+      // owner, re-unregisters the roots (idempotent) and disposes BOTH
+      // FrameNode roots.
       WindowManager.getInstance().removeControllerAndUIContext(this.windowId);
-      this.nodeController.disposeRoot();
-      return;
     }
     this.releasePromise = this.releaseAttachment(this.attachment);
+  }
+
+  /**
+   * The per-instance @Prop (design.md D6) wins; when a caller does not thread
+   * it (pre-D6 consumers, FloatPage's spawned-window path) fall back to the
+   * process-wide AppStorage value NativeAbility publishes only after the
+   * session is fully initialized. Never invents a value: an unknown session
+   * stays "" and the render paths report it.
+   */
+  private resolveBridgeSessionId(): string {
+    if (this.bridgeSessionId) {
+      return this.bridgeSessionId;
+    }
+    return AppStorage.get<string>("bridgeSessionId") ?? "";
   }
 
   private releaseAttachment(expected?: ComponentAttachment): Promise<void> {

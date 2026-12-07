@@ -1309,6 +1309,11 @@ class BridgeHost {
     this.lifecycleSink = undefined;
   }
 
+  /** True once beginClosing/dispose made this host reject new work. */
+  isClosing(): boolean {
+    return this.closing || this.disposed;
+  }
+
   beginClosing(): void {
     if (this.closing || this.disposed) {
       return;
@@ -2150,6 +2155,16 @@ export class BridgeHostRegistry {
   private static readonly sessions: Map<string, Map<string, BridgeHost>> = new Map();
   /** One loaded native module may belong to only one active Ability session. */
   private static readonly moduleOwners: Map<string, string> = new Map();
+  /**
+   * Live Ability instances per session (creator = 1, each D12 join adds one).
+   * The shared session must outlive every participant: the creator may be
+   * destroyed first (process backgrounded with spawned windows still open),
+   * in which case its teardown is deferred until the last joined instance
+   * leaves — otherwise the surviving windows would call into disposed bridges.
+   */
+  private static readonly sessionParticipants: Map<string, number> = new Map();
+  /** Creator teardowns waiting for the last joined participant (see above). */
+  private static readonly deferredOwnerTeardowns: Map<string, () => Promise<void>> = new Map();
   private static nextSession: number = 1;
 
   /**
@@ -2162,9 +2177,15 @@ export class BridgeHostRegistry {
     let owner: string | undefined = undefined;
     for (const moduleName of moduleNames) {
       const moduleOwner = BridgeHostRegistry.moduleOwners.get(moduleName);
-      // Unowned, or owned by a session that no longer exists (stale entry) —
-      // either way this is not a clean join.
-      if (moduleOwner === undefined || !BridgeHostRegistry.sessions.has(moduleOwner)) {
+      // Unowned, owned by a session that no longer exists (stale entry), or
+      // owned by a session already closing (its module bridges are being
+      // released — module.init cannot re-run until teardown completes) —
+      // none of these is a clean join.
+      if (
+        moduleOwner === undefined ||
+        !BridgeHostRegistry.sessions.has(moduleOwner) ||
+        BridgeHostRegistry.isSessionClosing(moduleOwner)
+      ) {
         return undefined;
       }
       if (owner === undefined) {
@@ -2174,6 +2195,56 @@ export class BridgeHostRegistry {
       }
     }
     return owner;
+  }
+
+  /** True when any host of the session is closing or disposed. */
+  private static isSessionClosing(sessionId: string): boolean {
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (hosts === undefined) {
+      return true;
+    }
+    for (const host of hosts.values()) {
+      if (host.isClosing()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Registers one more Ability instance using `sessionId` (the creator counts
+   * as one at creation time; every D12 join adds one).
+   */
+  static joinSession(sessionId: string): void {
+    const current = BridgeHostRegistry.sessionParticipants.get(sessionId) ?? 0;
+    BridgeHostRegistry.sessionParticipants.set(sessionId, current + 1);
+  }
+
+  /**
+   * Drops this instance's participation and returns how many remain. The
+   * session may only be torn down at zero.
+   */
+  static leaveSession(sessionId: string): number {
+    const current = BridgeHostRegistry.sessionParticipants.get(sessionId) ?? 1;
+    const remaining = Math.max(0, current - 1);
+    if (remaining === 0) {
+      BridgeHostRegistry.sessionParticipants.delete(sessionId);
+    } else {
+      BridgeHostRegistry.sessionParticipants.set(sessionId, remaining);
+    }
+    return remaining;
+  }
+
+  /** Stores the creator's teardown for the last joined participant to run. */
+  static deferOwnerTeardown(sessionId: string, teardown: () => Promise<void>): void {
+    BridgeHostRegistry.deferredOwnerTeardowns.set(sessionId, teardown);
+  }
+
+  /** Removes and returns a deferred creator teardown, if one is pending. */
+  static takeOwnerTeardown(sessionId: string): (() => Promise<void>) | undefined {
+    const teardown = BridgeHostRegistry.deferredOwnerTeardowns.get(sessionId);
+    BridgeHostRegistry.deferredOwnerTeardowns.delete(sessionId);
+    return teardown;
   }
 
   static prepare(
@@ -2207,6 +2278,7 @@ export class BridgeHostRegistry {
     // leave teardown ownership ambiguous.
     const existingSession = BridgeHostRegistry.activeSessionForModules(moduleNames);
     if (existingSession !== undefined) {
+      BridgeHostRegistry.joinSession(existingSession);
       return existingSession;
     }
     for (const moduleName of moduleNames) {
@@ -2229,6 +2301,7 @@ export class BridgeHostRegistry {
       throw new Error(String(error));
     }
     BridgeHostRegistry.sessions.set(sessionId, hosts);
+    BridgeHostRegistry.sessionParticipants.set(sessionId, 1);
     for (const moduleName of moduleNames) {
       BridgeHostRegistry.moduleOwners.set(moduleName, sessionId);
     }
@@ -2431,6 +2504,11 @@ export class BridgeHostRegistry {
     try {
       await BridgeHostRegistry.disposeHosts(hosts);
     } finally {
+      // A dispose only runs at the end of the session's life: drop the
+      // participant bookkeeping and any teardown that never got a chance to
+      // run (every participant is gone either way).
+      BridgeHostRegistry.sessionParticipants.delete(sessionId);
+      BridgeHostRegistry.deferredOwnerTeardowns.delete(sessionId);
       for (const moduleName of hosts.keys()) {
         if (BridgeHostRegistry.moduleOwners.get(moduleName) === sessionId) {
           BridgeHostRegistry.moduleOwners.delete(moduleName);

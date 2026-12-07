@@ -6,10 +6,20 @@ import {
   BridgeCallContext,
   BridgeTypedValue,
   BridgeContextRequirement,
+  BridgeHostRegistry,
   SyncPluginBase,
-  NATIVE_MODULE_STORAGE_KEY,
-  Module,
 } from "@ohos-rs/ability";
+
+// Want-parameter wire contract with native_ability's NativeAbility.onCreate.
+// AMS re-parses scalar values crossing the binder boundary, so every parameter
+// is an all-string value. The keys use the repo-wide "openharmony.ability.*"
+// namespace (the same prefix as WindowManager.INDEPENDENT_WINDOW_ID_PARAMETER)
+// instead of consumer-specific names; keep this list in sync with
+// native_ability/src/main/ets/ability/NativeAbility.ets.
+const WANT_WINDOW_ID_PARAM = "openharmony.ability.windowId";
+const WANT_WINDOW_LABEL_PARAM = "openharmony.ability.windowLabel";
+const WANT_WINDOW_URL_PARAM = "openharmony.ability.windowUrl";
+const WANT_TRANSPARENT_PARAM = "openharmony.ability.transparent";
 
 const TERMINATE_REQUEST_TYPE = "ohos.app_control.TerminateRequest";
 const TERMINATE_RESPONSE_TYPE = "ohos.app_control.TerminateResponse";
@@ -260,14 +270,13 @@ export class AppControlPlugin extends SyncPluginBase {
       const ctx = context.abilityContext;
       // All parameters must be strings: AMS re-parses scalar values when the
       // Want crosses the binder boundary, and non-string values silently lose
-      // their type. Stringifying keeps tauri_window_id intact for the new
-      // instance's onCreate (Number(...) read on the other side).
-      const params: Record<string, Object> = {
-        "tauri_window_id": String(request.windowId),
-        "tauri_window_label": request.label,
-        "tauri_window_url": request.url,
-        "tauri_transparent": String(request.transparent),
-      };
+      // their type. Stringifying keeps the values intact for the new instance's
+      // onCreate (Number(...) read on the other side).
+      const params: Record<string, Object> = {};
+      params[WANT_WINDOW_ID_PARAM] = String(request.windowId);
+      params[WANT_WINDOW_LABEL_PARAM] = request.label;
+      params[WANT_WINDOW_URL_PARAM] = request.url;
+      params[WANT_TRANSPARENT_PARAM] = String(request.transparent);
       const want: Want = {
         bundleName: ctx.abilityInfo.bundleName,
         abilityName: ctx.abilityInfo.name,
@@ -312,20 +321,22 @@ export class AppControlPlugin extends SyncPluginBase {
           // stage) would strand both registries — the id never becomes ready
           // and every op queued for that window is held silently forever
           // (G15). Roll back the same registries the synchronous Err leg
-          // does: unregister_window_label + unregister_pending_ui_ability
-          // (tao's queued-op drop is Rust-side and unreachable here — the
-          // entry removal makes the id read as ready, so the runtime's next
-          // drain pass replays those ops and each fails loudly instead).
-          // typeof-probed optional export: a stale .so without it keeps
-          // today's fire-and-forget semantics. console.error only (C5: this
-          // catch must not hilog — NAPI re-entrancy turns the log itself into
-          // a thrown error and swallows the original one).
+          // does via the sanctioned ArkTS→Rust main-thread event port (the
+          // plugin registry restores any displaced same-label binding first
+          // and then drops the pending handshake entry; the embedding
+          // runtime's next drain pass replays queued ops and each fails
+          // loudly instead of waiting forever).
+          // console.error only (C5: this catch must not hilog — NAPI
+          // re-entrancy turns the log itself into a thrown error and
+          // swallows the original one).
           try {
-            const nativeModule: Module | undefined =
-              AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-            if (nativeModule && typeof nativeModule.notifyUiAbilityStartFailed === "function") {
-              nativeModule.notifyUiAbilityStartFailed(request.windowId);
-            }
+            BridgeHostRegistry.invokeNativeSyncProcessWide(
+              "ohos.app-control",
+              "ui-ability-start-failed",
+              "ohos.app_control.UiAbilityStartFailedEvent",
+              "std.bool",
+              { windowId: request.windowId, label: request.label },
+            );
           } catch (notifyErr) {
             console.error(
               `[AppControl] start-ui-ability rollback notify failed: ${String(notifyErr)}`,
@@ -371,15 +382,18 @@ export class AppControlPlugin extends SyncPluginBase {
         applicationContext.setColorMode(colorMode);
         // Success completion (issue Eulogizethesun/tauri#222): closes the
         // notify loop so a Rust-side poller can distinguish "failed" from
-        // "nothing reported yet". typeof-probed optional export, same shape
-        // as the failure path — a stale .so without it keeps the pre-fix
-        // silent-success semantics instead of throwing a new error.
+        // "nothing reported yet". Routed through the sanctioned ArkTS→Rust
+        // main-thread event port; the host/registry silently no-ops when the
+        // session has already closed (same net effect as the old optional
+        // notify export).
         try {
-          const nativeModule: Module | undefined =
-            AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-          if (nativeModule && typeof nativeModule.notifySetColorModeSucceeded === "function") {
-            nativeModule.notifySetColorModeSucceeded();
-          }
+          BridgeHostRegistry.invokeNativeSyncProcessWide(
+            "ohos.app-control",
+            "set-color-mode-completed",
+            "ohos.app_control.SetColorModeCompletedEvent",
+            "std.bool",
+            { success: true, code: 0, message: "" },
+          );
         } catch (notifyErr) {
           console.error(`[AppControl] setColorMode success notify failed: ${String(notifyErr)}`);
         }
@@ -393,14 +407,14 @@ export class AppControlPlugin extends SyncPluginBase {
         // re-entrancy context, matching terminate/show-ability catches.
         const err = e as BusinessError;
         console.error(`[AppControl] setColorMode failed: ${err.code} ${err.message}`);
-        // typeof-probed optional export: a stale .so without it keeps the
-        // pre-fix silent-swallow semantics instead of throwing a new error.
         try {
-          const nativeModule: Module | undefined =
-            AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-          if (nativeModule && typeof nativeModule.notifySetColorModeFailed === "function") {
-            nativeModule.notifySetColorModeFailed(err.code, err.message);
-          }
+          BridgeHostRegistry.invokeNativeSyncProcessWide(
+            "ohos.app-control",
+            "set-color-mode-completed",
+            "ohos.app_control.SetColorModeCompletedEvent",
+            "std.bool",
+            { success: false, code: err.code, message: err.message },
+          );
         } catch (notifyErr) {
           console.error(`[AppControl] setColorMode failure notify failed: ${String(notifyErr)}`);
         }

@@ -372,6 +372,7 @@ export declare function onBridgeSyncEvent(
   requestTypeName: string,
   responseTypeName: string,
   value: unknown,
+  windowId?: number | null,
 ): unknown;
 
 export declare function render(slot: NodeContent, renderOwner: string): void;

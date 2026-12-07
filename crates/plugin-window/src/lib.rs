@@ -503,7 +503,7 @@ pub struct WindowDraggableRequest {
 
 impl_bridge_napi_type!(WindowDraggableRequest, "ohos.window.DraggableRequest");
 
-/// Request to set the pointer cursor style for one window.
+/// Request to toggle keep-screen-on for one window.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WindowKeepScreenOnRequest {
@@ -547,7 +547,7 @@ pub struct DecorationFlagsRequest {
 
 impl_bridge_napi_type!(DecorationFlagsRequest, "ohos.window.DecorationFlagsRequest");
 
-/// Response carrying the resolved real OHOS window id.
+/// Request to toggle privacy mode (screen capture exclusion) for one window.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WindowPrivacyRequest {

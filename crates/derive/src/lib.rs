@@ -225,13 +225,18 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 request_type_name: String,
                 response_type_name: String,
                 value: napi_ohos::bindgen_prelude::Unknown<'a>,
+                window_id: Option<i64>,
             ) -> napi_ohos::Result<napi_ohos::bindgen_prelude::Unknown<'a>> {
+                // Option<i64>: an outdated HAR calling the pre-window_id
+                // signature degrades to the primary instance (id 0) in the
+                // registry instead of failing NAPI arg marshalling.
                 let event = ::openharmony_ability::BridgeMainThreadEvent::new(
                     env,
                     plugin_id,
                     event,
                     request_type_name,
                     response_type_name,
+                    window_id,
                     value,
                 )?;
                 (*APP).dispatch_bridge_main_thread_event(event)

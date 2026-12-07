@@ -70,10 +70,18 @@ impl Deref for ResourceManager {
     }
 }
 
+/// Installed manager plus the UIAbility instance that pushed it. The wrapper
+/// pushes from its Ability-scoped `onInstall` hook; tracking the owner keeps
+/// teardown precise instead of assuming the primary (window id 0) forever.
+struct InstalledResourceManager {
+    manager: ResourceManager,
+    window_id: i64,
+}
+
 /// Rust facade receiving and owning the native resource manager for one plugin registry.
 #[derive(Default)]
 pub struct ResourceBridgePlugin {
-    resource_manager: RwLock<Option<ResourceManager>>,
+    resource_manager: RwLock<Option<InstalledResourceManager>>,
 }
 
 impl ResourceBridgePlugin {
@@ -85,15 +93,32 @@ impl ResourceBridgePlugin {
         self.resource_manager
             .read()
             .ok()
-            .and_then(|guard| guard.as_ref().cloned())
+            .and_then(|guard| guard.as_ref().map(|slot| slot.manager.clone()))
     }
 
-    fn replace_resource_manager(&self, resource_manager: Option<ResourceManager>) -> Result<()> {
+    fn install_resource_manager(&self, manager: ResourceManager, window_id: i64) -> Result<()> {
         let mut state = self
             .resource_manager
             .write()
             .map_err(|_| Error::from_reason("Failed to update native resource manager"))?;
-        *state = resource_manager;
+        *state = Some(InstalledResourceManager { manager, window_id });
+        Ok(())
+    }
+
+    /// Drops the stored manager only when `window_id` is the instance that
+    /// installed it. Joined UIAbilities never push their own manager, so their
+    /// create/destroy must not clear the owner's.
+    fn clear_resource_manager_if_owned(&self, window_id: i64) -> Result<()> {
+        let mut state = self
+            .resource_manager
+            .write()
+            .map_err(|_| Error::from_reason("Failed to update native resource manager"))?;
+        if state
+            .as_ref()
+            .is_some_and(|slot| slot.window_id == window_id)
+        {
+            *state = None;
+        }
         Ok(())
     }
 }
@@ -113,7 +138,12 @@ impl BridgePlugin for ResourceBridgePlugin {
         match event.name() {
             RESOURCE_MANAGER_READY_EVENT => {
                 let ready = event.decode::<ResourceManagerRef>()?;
-                self.replace_resource_manager(Some(ready.into_manager()))?;
+                // None = a pre-window-id HAR; it is single-instance, so the
+                // primary (id 0) is the correct owner.
+                self.install_resource_manager(
+                    ready.into_manager(),
+                    event.window_id().unwrap_or(0),
+                )?;
                 event.respond(ResourceManagerReadyResponse { accepted: true })
             }
             other => Err(Error::from_reason(format!(
@@ -123,20 +153,19 @@ impl BridgePlugin for ResourceBridgePlugin {
     }
 
     fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
-        // The stored manager belongs to the primary window's registry (the
-        // Ability-scoped wrapper pushes once via resource-manager-ready). A
-        // spawned UIAbility instance's create/destroy must not clear it —
-        // under the D12 join model a joined instance skips
-        // configurePlugins/onInstall, so resource-manager-ready is never
-        // re-pushed and the primary would lose resource access permanently.
-        // Single-instance events all carry window_id 0, so this gate never
-        // changes existing behavior (multi-uiability-windows R11 / AF2).
-        if matches!(
-            event,
-            PluginLifecycleEvent::AbilityCreated { window_id: 0, .. }
-                | PluginLifecycleEvent::AbilityDestroyed { window_id: 0 }
-        ) {
-            self.replace_resource_manager(None)?;
+        // The stored manager belongs to the UIAbility instance whose wrapper
+        // pushed `resource-manager-ready`. Clear it only on THAT instance's
+        // create/destroy: a spawned UIAbility joining the shared session never
+        // re-pushes the event (its onInstall is skipped by D12), so clearing on
+        // a joined teardown would lose resource access for the surviving owner.
+        // Single-instance HARs push with window id 0, so this preserves the
+        // previous behavior (multi-uiability-windows R11 / AF2).
+        match event {
+            PluginLifecycleEvent::AbilityCreated { window_id, .. }
+            | PluginLifecycleEvent::AbilityDestroyed { window_id } => {
+                self.clear_resource_manager_if_owned(*window_id)?;
+            }
+            _ => {}
         }
         Ok(())
     }

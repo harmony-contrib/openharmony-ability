@@ -3,7 +3,10 @@ use std::{
     collections::HashMap,
     fmt::Debug,
     rc::Rc,
-    sync::{atomic::AtomicI64, Arc, LazyLock, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicBool, AtomicI64, Ordering},
+        Arc, LazyLock, Mutex, RwLock,
+    },
 };
 
 use napi_derive_ohos::napi;
@@ -63,11 +66,6 @@ pub struct AbilityInitContext {
     /// distinct from [`Self::module_name`], which carries the `.so` library name.
     #[napi(js_name = "hapModuleName")]
     pub hap_module_name: Option<String>,
-    /// OpenHarmony SDK API level of the running device.
-    pub sdk_api_version: Option<i32>,
-    /// HarmonyOS distribution API version (`M*10000 + S*100 + F`).
-    #[napi(js_name = "distributionOSApiVersion")]
-    pub distribution_api_version: Option<i32>,
     pub configuration: Option<AbilityInitConfiguration>,
 }
 
@@ -92,8 +90,6 @@ impl AbilityInitContext {
             preferred_locales: context.get("preferredLocales")?,
             module_name: context.get("moduleName")?,
             hap_module_name: context.get("hapModuleName")?,
-            sdk_api_version: context.get("sdkApiVersion")?,
-            distribution_api_version: context.get("distributionOSApiVersion")?,
             configuration,
         })
     }
@@ -139,18 +135,15 @@ pub struct OpenHarmonyAppInner {
     pub(crate) inner_rects: HashMap<i64, Rect>,
     pub(crate) avoid_areas: HashMap<(i64, AvoidAreaType), AvoidArea>,
     pub(crate) init_context: AbilityInitContext,
-    // --- Session state (migrated from module-level statics, issue #87 major-9) ---
-    // `want_parameters`/`initial_want_uri` carried session semantics while living
-    // at module scope, which is only correct under a single UIAbility instance.
-    // They now ride the app's inner RwLock, so they follow the app instance like
-    // every other field. Continuation state is deliberately NOT here: it is
-    // launch-scoped (primary instance only, NG5) and lives in the module-level
-    // `CONTINUATION_RESTORE`/`CONTINUATION_DATA` statics that both the lifecycle
-    // closures and the `plugin-continuation` facade read.
-    /// Latest `want.parameters` JSON from `onNewWant` (drained on take).
-    pub(crate) want_parameters: String,
-    /// Initial `want.uri` from cold-start `onCreate` (drained on take).
-    pub(crate) initial_want_uri: String,
+    // --- Session state (issue #87 major-9) ---
+    // want.parameters / initial want.uri are PER-UIABILITY-INSTANCE state
+    // (design.md D9): they live in the module-level window-id-keyed maps
+    // `WANT_PARAMETERS` / `INITIAL_WANT_URI`. Keeping a second copy on the app
+    // inner block here was a split-track bug — the lifecycle closures wrote
+    // the maps while the `OpenHarmonyApp` facade read (and always got "")
+    // these fields. Continuation state is deliberately module-level too: it is
+    // launch-scoped (primary instance only, NG5) and read by both the lifecycle
+    // closures and the `plugin-continuation` facade.
 }
 
 #[derive(Clone)]
@@ -226,8 +219,6 @@ impl OpenHarmonyAppInner {
             inner_rects: HashMap::new(),
             avoid_areas: HashMap::new(),
             init_context: AbilityInitContext::default(),
-            want_parameters: String::new(),
-            initial_want_uri: String::new(),
         }
     }
 
@@ -355,7 +346,7 @@ impl OpenHarmonyAppInner {
         // main window's DefaultXComponent render surface. Two families share the
         // key >0 space, with different lifecycles:
         // - Spawned UIAbility instances (NativeAbility onCreate reads a non-zero
-        //   tauri_window_id from want.parameters) ARE cleaned up: their
+        //   window-id want parameter) ARE cleaned up: their
         //   onAbilityDestroy path reaches unregister_ui_ability_state, which
         //   removes this id's entries from window_rects and inner_rects.
         // - True sub-window entries (key >0, WindowKind.SubWindow) are
@@ -397,8 +388,9 @@ impl OpenHarmonyAppInner {
             .unwrap_or_default()
     }
 
-    /// Per-window outer-rect setter. Reached through `set_window_rects`
-    /// (pair-in/pair-out with the drawable snapshot, review R14); kept public
+    /// Per-window outer-rect setter. Reached through `set_window_rects`; the
+    /// drawable snapshot is pair-in/pair-out (review R14), while the outer rect
+    /// is always recorded even when the event carried no drawable; kept public
     /// for direct snapshot manipulation in tests.
     pub fn set_window_rect(&mut self, window_id: i64, rect: Rect) {
         self.window_rects.insert(window_id, rect);
@@ -419,15 +411,13 @@ impl OpenHarmonyAppInner {
     /// `inner_rect_for` read compose a NEW outer with a STALE/absent drawable).
     ///
     /// `drawable = None` (the wrap's drawableRect read failed -- see
-    /// `set_inner_rect`) skips the update entirely: the previous outer AND
-    /// drawable snapshots BOTH stay (pair-in/pair-out, review R14). Storing the
-    /// new outer alone would let `inner_rect_for` compose a new origin with a
-    /// stale offset/size (torn inner rect: wrong position after a decor change,
-    /// stale size after a resize) until the next readable event. Skipping both
-    /// keeps the pair consistently at the last readable event instead.
+    /// `set_inner_rect`) still updates the outer rect: the window moved or
+    /// resized, so keeping the previous outer would report a stale position and
+    /// size. The previous drawable snapshot stays in place until the next
+    /// readable event composes with the new outer.
     pub fn set_window_rects(&mut self, window_id: i64, outer: Rect, drawable: Option<Rect>) {
+        self.set_window_rect(window_id, outer);
         if let Some(rect) = drawable {
-            self.set_window_rect(window_id, outer);
             self.set_inner_rect(window_id, rect);
         }
     }
@@ -553,23 +543,13 @@ impl OpenHarmonyAppInner {
         self.init_context = context;
     }
 
-    // --- Session-state accessors (issue #87 major-9; migrated from module statics) ---
-
-    pub(crate) fn store_want_parameters(&mut self, json: &str) {
-        self.want_parameters = json.to_string();
-    }
-
-    pub(crate) fn take_want_parameters(&mut self) -> String {
-        std::mem::take(&mut self.want_parameters)
-    }
-
-    pub(crate) fn store_initial_want_uri(&mut self, uri: &str) {
-        self.initial_want_uri = uri.to_string();
-    }
-
-    pub(crate) fn take_initial_want_uri(&mut self) -> String {
-        std::mem::take(&mut self.initial_want_uri)
-    }
+    // --- Session-state accessors ---
+    //
+    // want.parameters / initial want.uri are per-UIAbility-instance state and
+    // have a single storage location: the window-id-keyed module statics
+    // (`store_want_parameters` / `store_initial_want_uri` free functions).
+    // The `OpenHarmonyApp` facade methods below delegate there with window id 0
+    // (the primary instance), which is the only window the facade can denote.
 }
 
 type EventLoop = Arc<RefCell<Option<Box<dyn FnMut(Event)>>>>;
@@ -597,7 +577,7 @@ pub struct OpenHarmonyApp {
     /// D10, openspec multi-uiability-windows): `run_loop` installs the event
     /// handler at most once per app. Shared through `Arc` so every clone of
     /// the app observes the same latch.
-    pub(crate) event_loop_installed: Arc<Cell<bool>>,
+    pub(crate) event_loop_installed: Arc<AtomicBool>,
     post_input: PostInputQueue,
     pub(crate) input_queue: Arc<crate::input::queue::InputQueue<crate::InputEvent>>,
     pub(crate) waker: Arc<RwLock<Option<Arc<crate::waker::InputWake>>>>,
@@ -655,7 +635,7 @@ impl OpenHarmonyApp {
             #[allow(clippy::arc_with_non_send_sync)]
             event_loop: Arc::new(RefCell::new(None)),
             #[allow(clippy::arc_with_non_send_sync)]
-            event_loop_installed: Arc::new(Cell::new(false)),
+            event_loop_installed: Arc::new(AtomicBool::new(false)),
             // Native drag can reenter XComponent input synchronously. Run it
             // only after the current event-loop handler releases its borrow.
             #[allow(clippy::arc_with_non_send_sync)]
@@ -767,47 +747,28 @@ impl OpenHarmonyApp {
     // inside already-tolerant callback contexts).
 
     /// Stores the latest `want.parameters` JSON from `onNewWant`.
-    /// Test-only facade: production code goes through the module-level
-    /// window-id-keyed free functions (same names, taking a leading
-    /// `window_id`); kept for unit tests.
+    /// Compatibility facade over the window-id-keyed store, using the primary
+    /// instance's id (0); per-instance callers use the free functions.
     pub fn store_want_parameters(&self, json: &str) {
-        if let Ok(mut inner) = self.inner.write() {
-            inner.store_want_parameters(json);
-        }
+        store_want_parameters(0, json);
     }
 
     /// Takes the latest `want.parameters` JSON (draining the stored value).
-    /// Test-only facade: production code goes through the window-id-keyed free
-    /// functions (`take_want_parameters_for_window` and siblings); kept for
-    /// unit tests.
+    /// Compatibility facade: reads the primary instance's entry (window id 0).
     pub fn take_want_parameters(&self) -> String {
-        self.inner
-            .write()
-            .ok()
-            .map(|mut inner| inner.take_want_parameters())
-            .unwrap_or_default()
+        take_want_parameters()
     }
 
     /// Stores the initial `want.uri` from `onCreate` (cold start).
-    /// Test-only facade: production code goes through the module-level
-    /// window-id-keyed free functions (same names, taking a leading
-    /// `window_id`); kept for unit tests.
+    /// Compatibility facade over the window-id-keyed store (primary id 0).
     pub fn store_initial_want_uri(&self, uri: &str) {
-        if let Ok(mut inner) = self.inner.write() {
-            inner.store_initial_want_uri(uri);
-        }
+        store_initial_want_uri(0, uri);
     }
 
     /// Takes the initial `want.uri` from `onCreate` (draining the stored value).
-    /// Test-only facade: production code goes through the window-id-keyed free
-    /// functions (`take_initial_want_uri_for_window` and siblings); kept for
-    /// unit tests.
+    /// Compatibility facade: reads the primary instance's entry (window id 0).
     pub fn take_initial_want_uri(&self) -> String {
-        self.inner
-            .write()
-            .ok()
-            .map(|mut inner| inner.take_initial_want_uri())
-            .unwrap_or_default()
+        take_initial_want_uri()
     }
 
     /// Stores the continuation signal from a lifecycle callback.
@@ -1340,10 +1301,10 @@ impl OpenHarmonyApp {
     /// through on process exit: harmless, its handshake entry never
     /// existed and `release_render_owner` already cleared its rect.
     ///
-    /// The rect teardown is symmetric with `set_window_rects`' pair-in: the
-    /// outer (`window_rects`) and drawable (`inner_rects`) snapshots for this
-    /// id are removed together, and because ids are monotonic and never
-    /// reused the paired removal cannot touch a live window.
+    /// The rect teardown removes both tables together: the outer
+    /// (`window_rects`) and drawable (`inner_rects`) snapshots for this id leave
+    /// with the id, and because ids are monotonic and never reused the paired
+    /// removal cannot touch a live window.
     pub fn unregister_ui_ability_state(&self, window_id: i64) {
         // The D7 handshake registry lives behind the `window` feature.
         #[cfg(feature = "window")]
@@ -1586,9 +1547,12 @@ impl OpenHarmonyApp {
     /// window under ONE RwLock write acquisition (issue Eulogizethesun/tauri#97)
     /// -- the pair from a single event can never be observed torn by a concurrent
     /// `inner_rect_for`. `drawable = None` (the wrap's drawableRect read failed)
-    /// skips both writes: the previous outer AND drawable snapshots stay
-    /// (pair-in/pair-out, review R14). Called from the `window_rect_change`
-    /// lifecycle closure with the windowId parsed from the ArkTS-wrapped options.
+    /// still stores the outer rect -- an older HAR host never pushes a drawable,
+    /// and skipping the outer kept its rects at (0,0,0,0) -- while the previous
+    /// drawable snapshot stays until the next readable event (pair-in/pair-out
+    /// applies to the drawable table only, review R14). Called from the
+    /// `window_rect_change` lifecycle closure with the windowId parsed from the
+    /// ArkTS-wrapped options.
     pub fn set_window_rects(&self, window_id: i64, outer: Rect, drawable: Option<Rect>) {
         self.inner
             .write()
@@ -1648,13 +1612,13 @@ impl OpenHarmonyApp {
     ///   decorated windows; (0,0) for sub-windows)
     /// - `width`/`height` = drawable (content) area size
     ///
-    /// Fallback: the two snapshot tables are only written in pairs
-    /// (`set_window_rects`, review R14) and the ArkTS side seeds them right
-    /// after content load (review R13), so "outer present, drawable absent" is
-    /// unreachable through the public API in production -- the `None` arm below
-    /// stays as a defensive fallback for a future writer that seeds
-    /// `window_rects` directly, returning the outer rect as-is (decor assumed
-    /// 0). Before the first readable event both lookups return `(0,0,0,0)`. A
+    /// Fallback: the ArkTS side seeds both snapshots right after content load
+    /// (review R13), but `set_window_rects` stores the outer even when an event
+    /// carried no drawable (`drawable = None`, e.g. an older HAR host that never
+    /// pushes drawableRect), so "outer present, drawable absent" IS reachable in
+    /// production -- the `None` arm below returns the outer rect as-is (decor
+    /// assumed 0) until the first readable drawable event. Before the first
+    /// readable event both lookups return `(0,0,0,0)`. A
     /// runtime decor change that fires no windowRectChange leaves the snapshot
     /// stale until the next rect change; re-reading/re-setting inner size after
     /// such changes is the caller's responsibility (per issue #97, compensation
@@ -1804,7 +1768,7 @@ impl OpenHarmonyApp {
         // (NG4): a second run_loop call means a caller mis-assumed one loop
         // per instance. Keep the first handler (the shared loop stays
         // coherent) but make the anomaly visible instead of silent.
-        if self.event_loop_installed.get() {
+        if self.event_loop_installed.load(Ordering::SeqCst) {
             crate::error!(
                 "run_loop called twice on the same OpenHarmonyApp — keeping the first \
                  handler (multi-UIAbility instances share one app/event loop, NG4)"
@@ -1819,7 +1783,7 @@ impl OpenHarmonyApp {
         // dispatch.
         let static_handler: Box<dyn FnMut(Event) + 'static> = Box::new(event_handle);
         self.event_loop.replace(Some(static_handler));
-        self.event_loop_installed.set(true);
+        self.event_loop_installed.store(true, Ordering::SeqCst);
     }
 
     /// Dispatch a key event into the tao event loop from the ArkTS pre-IME
@@ -1882,8 +1846,12 @@ impl Default for OpenHarmonyApp {
 
 // SAFETY: `OpenHarmonyApp` is logically main-thread-affine. The `!Send`/`!Sync`
 // auto-derivation comes solely from `OpenHarmonyAppInner`'s native handle fields
-// (`raw_window: Option<RawWindow>`, `xcomponent: Option<XComponent>`) and
-// `ime: Arc<RefCell<Option<IME>>>`. Soundness invariants upheld:
+// (`raw_window: Option<RawWindow>`, `xcomponent: Option<XComponent>`) and the
+// input/IME state: the `RefCell` maps (`ime`, `sub_ime`, `ime_sources`) and
+// `attached_ime: Arc<Cell<Option<i64>>>`. `Cell` is not thread-safe, so its
+// main-thread-only access is load-bearing: every `attached_ime` read/write sits
+// on a path that starts with `ensure_input_main_thread()`. Soundness invariants
+// upheld:
 //
 // 1. The `OpenHarmonyApp` is wrapped in an `Arc`; clones may be moved to and
 //    shared across threads, but the native handle fields are only ever
@@ -1908,13 +1876,13 @@ unsafe impl Sync for OpenHarmonyApp {}
 /// `true` when the host device is a 2-in-1 / PC-class OHOS device (as opposed
 /// to a phone/tablet). The generated entry uses this to gate desktop-only
 /// behaviors (e.g. tray-style window chrome); see the `#[ability]` derive.
+///
+/// Delegates to [`crate::is_desktop_form`] so the Rust-side and ArkTS-side
+/// probes share one definition (build-time `cfg(desktop)` OR runtime
+/// 2in1/pc device type).
 #[napi]
 pub fn is_desktop_device() -> bool {
-    cfg!(desktop)
-        || crate::version::device_type().is_some_and(|kind| {
-            let kind = kind.trim();
-            kind.eq_ignore_ascii_case("2in1") || kind.eq_ignore_ascii_case("pc")
-        })
+    crate::is_desktop_form()
 }
 
 // ─── Native-module globals (NAPI-entry-point state) ────────────────────────────
@@ -2115,7 +2083,31 @@ pub fn drain_pending_window_status() -> Vec<(i32, i32)> {
 /// (window_id, focused) transition into tao's `LAST_FOCUSED_WINDOW_ID`
 /// change-edge guard, which forwards to the existing focus paths and the
 /// WindowStateMirror focused bit (p2 #173 write face).
+/// Bound on the focus-transition queue. A non-Tauri consumer can run without
+/// an event loop draining this queue; without a cap it would grow forever.
+/// Focus states are level signals: if the cap is hit, keep the newest
+/// transition of each window and drop older duplicates.
+const MAX_PENDING_WINDOW_FOCUS: usize = 256;
+
 static PENDING_WINDOW_FOCUS: Mutex<Vec<(i64, bool)>> = Mutex::new(Vec::new());
+
+/// Push a focus transition into `queue`, preserving order while keeping the
+/// newest state for each window when the cap is reached. Split from the NAPI
+/// entry so the bounding contract is unit-testable.
+fn push_pending_window_focus(queue: &mut Vec<(i64, bool)>, window_id: i64, focused: bool) {
+    if queue.len() >= MAX_PENDING_WINDOW_FOCUS {
+        // Focus is state, not an event stream: drop every queued transition
+        // for this window (the new value supersedes them) before appending.
+        queue.retain(|(id, _)| *id != window_id);
+        // Still full of distinct windows: drop the oldest entry so the newest
+        // state always lands.
+        if queue.len() >= MAX_PENDING_WINDOW_FOCUS {
+            let overflow = queue.len() + 1 - MAX_PENDING_WINDOW_FOCUS;
+            queue.drain(..overflow);
+        }
+    }
+    queue.push((window_id, focused));
+}
 
 /// NAPI function called from ArkTS `windowEvent` handlers to report a window
 /// focus transition (wire name `notifyWindowFocus` -- `#[napi]` camelCase,
@@ -2125,14 +2117,14 @@ static PENDING_WINDOW_FOCUS: Mutex<Vec<(i64, bool)>> = Mutex::new(Vec::new());
 #[napi]
 pub fn notify_window_focus(window_id: i64, focused: bool) {
     match PENDING_WINDOW_FOCUS.lock() {
-        Ok(mut queue) => queue.push((window_id, focused)),
+        Ok(mut queue) => push_pending_window_focus(&mut queue, window_id, focused),
         Err(poisoned) => {
             crate::warn!(
                 "[OHOS] PENDING_WINDOW_FOCUS mutex poisoned, recovering. window_id={} focused={}",
                 window_id,
                 focused
             );
-            poisoned.into_inner().push((window_id, focused));
+            push_pending_window_focus(&mut poisoned.into_inner(), window_id, focused);
         }
     }
     // Wake the embedding runtime's event loop so the queued focus transition
@@ -2182,6 +2174,11 @@ impl<'a> SaveLoader<'a> {
 }
 
 // --- want.parameters storage (per UIAbility instance, design.md D9) ---
+
+/// Serializes unit tests that exercise the process-wide want storage
+/// (they share the window-0 primary slot through the compatibility facade).
+#[cfg(test)]
+pub(crate) static WANT_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Latest `want.parameters` JSON per UIAbility instance, keyed by tauri window id
 /// (0 = the process's first instance). `onNewWant` stores with the originating
@@ -2275,13 +2272,20 @@ fn remove_want_uri_storage(window_id: i64) {
 static WINDOW_ID_BY_LABEL: LazyLock<Mutex<HashMap<String, i64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Records (or overwrites) the window id owned by `label`.
-pub fn register_window_label(label: &str, window_id: i64) {
+/// Records (or overwrites) the window id owned by `label`, returning the id the
+/// label previously resolved to (if any).
+///
+/// The label map holds one binding per label, so a caller spawning a window
+/// with an already-live label overwrites the live window's binding; the
+/// returned value lets it restore that binding if the spawn fails (#137 review:
+/// a failed rollback must not orphan a same-label live window).
+pub fn register_window_label(label: &str, window_id: i64) -> Option<i64> {
     match WINDOW_ID_BY_LABEL.lock() {
-        Ok(mut labels) => {
-            labels.insert(label.to_owned(), window_id);
+        Ok(mut labels) => labels.insert(label.to_owned(), window_id),
+        Err(e) => {
+            crate::error!("WINDOW_ID_BY_LABEL mutex poisoned in store: {}", e);
+            None
         }
-        Err(e) => crate::error!("WINDOW_ID_BY_LABEL mutex poisoned in store: {}", e),
     }
 }
 
@@ -2500,15 +2504,25 @@ mod continuation_tests {
     }
 
     #[test]
-    fn test_want_parameters_is_per_app_instance() {
-        // Issue #87 major-9: want.parameters rides the app instance, so two app
-        // handles do not share one process-level slot.
+    fn test_want_parameters_is_per_window_not_per_app_handle() {
+        let _guard = super::WANT_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Design.md D9: want.parameters is keyed by UIAbility instance (tauri
+        // window id), not by OpenHarmonyApp handle. The compatibility facade
+        // denotes the primary instance (window 0), so two app handles observe
+        // the same primary slot; instance isolation is exercised through the
+        // window-id free functions.
         let app_a = OpenHarmonyApp::new();
         let app_b = OpenHarmonyApp::new();
         app_a.store_want_parameters(r#"{"app":"a"}"#);
         app_b.store_want_parameters(r#"{"app":"b"}"#);
-        assert_eq!(app_a.take_want_parameters(), r#"{"app":"a"}"#);
-        assert_eq!(app_b.take_want_parameters(), r#"{"app":"b"}"#);
+        // The second store overwrote the primary slot; both handles read it.
+        assert_eq!(app_a.take_want_parameters(), r#"{"app":"b"}"#);
+        assert_eq!(app_b.take_want_parameters(), "");
+        store_want_parameters(5, r#"{"window":5}"#);
+        assert_eq!(take_want_parameters_for_window(5), r#"{"window":5}"#);
+        assert_eq!(take_want_parameters_for_window(0), "");
     }
 
     // --- CONTINUATION_SNAPSHOT stays process-level (NAPI reader) ---
@@ -2566,6 +2580,9 @@ mod want_parameters_tests {
 
     #[test]
     fn test_want_parameters_store_take_overwrite() {
+        let _guard = super::WANT_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let app = OpenHarmonyApp::new();
         app.store_want_parameters(r#"{"key":"value","num":42}"#);
         assert_eq!(app.take_want_parameters(), r#"{"key":"value","num":42}"#);
@@ -2583,6 +2600,9 @@ mod want_parameters_tests {
 
     #[test]
     fn test_initial_want_uri_store_take() {
+        let _guard = super::WANT_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let app = OpenHarmonyApp::new();
         app.store_initial_want_uri("myapp://cold-start");
         assert_eq!(app.take_initial_want_uri(), "myapp://cold-start");
@@ -2629,7 +2649,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "window")]
     fn d13_teardown_drops_per_window_registry_entries() {
+        let _guard = crate::window::lock_window_registry_test();
         use crate::window::{
             is_ui_ability_stage_ready, register_pending_ui_ability, unregister_pending_ui_ability,
         };
@@ -2668,9 +2690,8 @@ mod tests {
         // Contract (release_render_owner note + unregister_ui_ability_state doc):
         // a spawned UIAbility instance's onAbilityDestroy path reaches
         // unregister_ui_ability_state, which removes that id's entries from the
-        // per-window rect caches -- BOTH tables, pair-out symmetric with
-        // set_window_rects' pair-in (outer + drawable go in together, so they
-        // go out together). The rect entries are seeded through the
+        // per-window rect caches -- BOTH tables go out together regardless of
+        // whether the last event carried a drawable. The rect entries are seeded through the
         // registry directly (same style as
         // releasing_a_component_clears_its_window_scoped_cache) because the
         // production writer is the windowRectChange lifecycle closure, which no
@@ -3002,12 +3023,11 @@ mod tests {
 
     #[test]
     fn inner_rect_for_falls_back_to_outer_rect_before_first_drawable() {
-        // Pins the DEFENSIVE fallback arm of inner_rect_for (None => outer).
-        // Since review R14 the snapshot tables are only written in pairs via
-        // set_window_rects, so "outer present, drawable absent" is unreachable
-        // through production paths -- this seeds window_rects directly to pin
-        // the arm for any future writer that does the same. Never a guessed
-        // decor value.
+        // Pins the fallback arm of inner_rect_for (None => outer), which IS
+        // reachable in production: set_window_rects stores the outer rect even
+        // when the event carried no drawable (older HAR host / failed read).
+        // Seeds window_rects directly to pin the arm without a full event. Never
+        // a guessed decor value.
         let mut inner = OpenHarmonyAppInner::new();
         inner.window_rects.insert(
             3,
@@ -3032,13 +3052,16 @@ mod tests {
     }
 
     #[test]
-    fn set_window_rects_with_missing_drawable_skips_outer_too() {
-        // Review R14: a rect-change event whose drawableRect read failed
-        // (drawable = None -- getWindowProperties threw, or the rect was
-        // degenerate: minimized / content not loaded / abnormal state) must not
-        // update the outer snapshot either. Storing the new outer alone would
-        // let inner_rect_for compose a NEW origin with the STALE offset/size
-        // (torn inner rect) until the next readable event.
+    fn set_window_rects_with_missing_drawable_updates_outer_and_keeps_drawable() {
+        // A rect-change event whose drawableRect read failed (drawable = None --
+        // getWindowProperties threw, or the rect was degenerate: minimized /
+        // content not loaded / abnormal state). The outer rect is still the
+        // authoritative WM geometry and must be recorded: an older native_ability
+        // HAR never pushes drawableRect at all, and skipping the outer here kept
+        // window_rect_for/outer_rect_for pinned at (0,0,0,0) for those hosts.
+        // Only the drawable table is pair-in/pair-out (R14): the stale drawable
+        // snapshot stays, so inner_rect_for composes the NEW origin with the
+        // last readable offset/size until the next readable event.
         let mut inner = OpenHarmonyAppInner::new();
         // Reference-device shape (title bar 146px): a good pair first.
         inner.set_window_rects(
@@ -3057,7 +3080,7 @@ mod tests {
             }),
         );
         // Next event reports a moved+resized outer, but its drawableRect read
-        // failed. Pair-in/pair-out: neither table moves.
+        // failed. Outer moves; the drawable offset/size stay.
         inner.set_window_rects(
             2,
             Rect {
@@ -3071,17 +3094,17 @@ mod tests {
         assert_eq!(
             inner.window_rect_for(2),
             Rect {
-                top: 76,
-                left: 76,
-                width: 2090,
-                height: 1394,
+                top: 100,
+                left: 200,
+                width: 640,
+                height: 480,
             }
         );
         assert_eq!(
             inner.inner_rect_for(2),
             Rect {
-                top: 76 + 146,
-                left: 76,
+                top: 100 + 146,
+                left: 200,
                 width: 2090,
                 height: 1248,
             }

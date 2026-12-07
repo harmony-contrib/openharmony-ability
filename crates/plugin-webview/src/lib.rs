@@ -52,11 +52,46 @@ const CONTROLLER_ATTACHED_EVENT: &str = "controller-attached";
 pub struct WebviewBridgePlugin {
     native_events: std::sync::Arc<native_routes::NativeEvents<NativeWebviewEvent>>,
     native_key_events: std::sync::Arc<native_routes::NativeEvents<NativeWebviewKeyEvent>>,
+    /// Per-UIAbility-instance count of attached controllers, keyed by the
+    /// `window_id` forwarded with each attach/remove event. The controller,
+    /// protocol and js-proxy registries are process-global, so teardown may
+    /// clear them only when the last owning instance disappears rather than on
+    /// a hardcoded primary id.
+    attached_windows: std::sync::RwLock<BTreeMap<i64, usize>>,
 }
 
 impl WebviewBridgePlugin {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn note_controller_attached(&self, window_id: Option<i64>) {
+        if let Ok(mut windows) = self.attached_windows.write() {
+            *windows.entry(window_id.unwrap_or(0)).or_insert(0) += 1;
+        }
+    }
+
+    fn note_controller_removed(&self, window_id: Option<i64>) {
+        if let Ok(mut windows) = self.attached_windows.write() {
+            let id = window_id.unwrap_or(0);
+            if let Some(count) = windows.get_mut(&id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    windows.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// Forgets one destroyed instance and reports whether no controller-owning
+    /// instance remains.
+    fn forget_attached_window(&self, window_id: i64) -> Result<bool> {
+        let mut windows = self
+            .attached_windows
+            .write()
+            .map_err(|_| Error::from_reason("Failed to update attached webview windows"))?;
+        windows.remove(&window_id);
+        Ok(windows.is_empty())
     }
 }
 
@@ -229,6 +264,11 @@ impl WebviewBridgePlugin {
                         retire_controller(&id, &tag)
                     }
                 })??;
+                if event.name() == "native-controller-attached" {
+                    self.note_controller_attached(event.window_id());
+                } else {
+                    self.note_controller_removed(event.window_id());
+                }
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             _ => Err(unsupported_main_thread_event(event)),
@@ -261,6 +301,7 @@ impl WebviewBridgePlugin {
                 // first navigation.
                 protocol::on_controller_attached(&webview_id, &native_tag)?;
                 js_proxy::on_controller_attached(&webview_id, &native_tag)?;
+                self.note_controller_attached(event.window_id());
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             "controller-removed" => {
@@ -270,6 +311,7 @@ impl WebviewBridgePlugin {
                 protocol::on_controller_removed(&webview_id, &native_tag)?;
                 js_proxy::on_controller_removed(&webview_id, &native_tag)?;
                 controller::on_removed(&webview_id, &native_tag)?;
+                self.note_controller_removed(event.window_id());
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             _ => Err(unsupported_main_thread_event(event)),
@@ -408,15 +450,22 @@ impl WebviewBridgePlugin {
     }
 
     fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
-        // The attached-controller state is process-global and belongs to the
-        // primary instance; a spawned UIAbility instance's teardown must not
-        // clear it. Single-instance events all carry window_id 0.
-        if matches!(
-            event,
-            PluginLifecycleEvent::UiContextDestroyed { window_id: 0 }
-                | PluginLifecycleEvent::AbilityDestroyed { window_id: 0 }
-        ) {
-            clear_attached_webview_state()?;
+        // The attached-controller registries are process-global. Every ArkTS
+        // host forwards the window id of the instance that owns it, so attach
+        // events attribute controllers to their real owner. Clear the shared
+        // state only when the last controller-owning instance is torn down — a
+        // joined UIAbility's teardown (or a spawned sibling's) must not clear a
+        // surviving owner's controllers. Single-instance HARs report id 0, so
+        // this keeps the previous clear-on-destroy behavior.
+        let destroyed_window = match event {
+            PluginLifecycleEvent::UiContextDestroyed { window_id }
+            | PluginLifecycleEvent::AbilityDestroyed { window_id } => Some(*window_id),
+            _ => None,
+        };
+        if let Some(window_id) = destroyed_window {
+            if self.forget_attached_window(window_id)? {
+                clear_attached_webview_state()?;
+            }
         }
         Ok(())
     }
@@ -3132,6 +3181,25 @@ impl WebviewAcknowledgement {
 mod tests {
     use super::*;
     use openharmony_ability::BridgeNapiType;
+
+    #[test]
+    fn attached_controller_state_is_cleared_only_by_the_last_owning_instance() {
+        let plugin = WebviewBridgePlugin::new();
+        plugin.note_controller_attached(Some(0));
+        plugin.note_controller_attached(Some(5));
+        // A joined/spawned instance leaving does not clear the surviving owner.
+        assert!(!plugin.forget_attached_window(5).unwrap());
+        // An instance with no attached controllers is a no-op for survivors.
+        assert!(!plugin.forget_attached_window(9).unwrap());
+        // The last owning instance leaving clears the process-global state.
+        assert!(plugin.forget_attached_window(0).unwrap());
+
+        // Remove events decrement per-instance counts without underflowing.
+        plugin.note_controller_attached(None);
+        plugin.note_controller_removed(None);
+        plugin.note_controller_removed(None);
+        assert!(plugin.forget_attached_window(0).unwrap());
+    }
 
     #[test]
     fn viewport_rejects_invalid_geometry_and_accepts_occlusion() {

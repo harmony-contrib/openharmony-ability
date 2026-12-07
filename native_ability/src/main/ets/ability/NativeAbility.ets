@@ -86,9 +86,10 @@ export class NativeAbility extends UIAbility {
   private joinedExistingSession: boolean = false;
   // Window identity of this UIAbility instance (design.md D3, openspec
   // multi-uiability-windows): 0 for the process's first instance, or the
-  // tauri_window_id pre-allocated by tao and delivered via want.parameters
-  // for instances spawned through start-ui-ability. Read in onCreate, used
-  // by every Rust-facing registration (stage/menu/window-status/rect events)
+  // window id pre-allocated by the host ("openharmony.ability.windowId" want
+  // parameter) for instances spawned through start-ui-ability. Read in
+  // onCreate, used by every Rust-facing registration
+  // (stage/menu/window-status/rect events)
   // so they target this instance's window instead of overwriting id 0.
   private abilityWindowId: number = 0;
   // D4b plain-relaunch duplicate flag (design.md D4b, openspec
@@ -102,8 +103,9 @@ export class NativeAbility extends UIAbility {
   // lifecycle callbacks with id 0 (onAbilityDestroy(0) would run the primary
   // exit chain, Event::Destroy → process teardown).
   private isDuplicatePrimary: boolean = false;
-  // Transparency delivered alongside tauri_window_id (start-ui-ability sends
-  // tauri_transparent as a string); feeds registerUIAbilityStage so
+  // Transparency delivered alongside "openharmony.ability.windowId"
+  // (start-ui-ability sends "openharmony.ability.transparent" as a string);
+  // feeds registerUIAbilityStage so
   // applyTransparentBackground in DefaultXComponent works for spawned windows.
   private abilityTransparent: boolean = false;
   // This instance's want URIs (design.md D9): delivered per-instance through
@@ -168,6 +170,13 @@ export class NativeAbility extends UIAbility {
       }
       return;
     }
+    // Only a confirmed joined instance may borrow the process-level bundles.
+    // An owner instance whose runtimes are still empty (init in progress) or
+    // already released must NOT broadcast the shared modules' callbacks with
+    // its own window id — that would cross-deliver another session's events.
+    if (!this.joinedExistingSession) {
+      return;
+    }
     for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
       try {
         handler(lifecycle);
@@ -188,12 +197,15 @@ export class NativeAbility extends UIAbility {
     // handlers (startAbility restore Want). AppStorage contract key — see
     // StatusBarUtils.ets (plugins/statusbar); core must not import the package.
     AppStorage.setOrCreate("__openharmony_ability_current_ability_name__", want.abilityName ?? "");
-    // Window identity (design.md D3): tao pre-allocates the id and delivers it
-    // as an all-string want parameter; the first (process-launched) instance
+    // Window identity (design.md D3): the host pre-allocates the id and delivers
+    // it as an all-string want parameter; the first (process-launched) instance
     // has no parameter and stays 0. Number("") is 0 and Number(undefined) is
     // NaN, so `|| 0` keeps both degenerate shapes at the primary id.
-    this.abilityWindowId = Number(want.parameters?.["tauri_window_id"] ?? 0) || 0;
-    this.abilityTransparent = want.parameters?.["tauri_transparent"] === "true";
+    // Parameter keys are the "openharmony.ability.*" wire contract with
+    // plugins/app-control's AppControlPlugin (start-ui-ability); keep both
+    // sides in sync.
+    this.abilityWindowId = Number(want.parameters?.["openharmony.ability.windowId"] ?? 0) || 0;
+    this.abilityTransparent = want.parameters?.["openharmony.ability.transparent"] === "true";
     hilog.info(
       DOMAIN,
       "NativeAbility",
@@ -205,7 +217,7 @@ export class NativeAbility extends UIAbility {
     // D4b plain-relaunch guard (design.md D4b): for a bypassed/missing
     // onAcceptWant route, a relaunch while the app is running — desktop
     // icon / taskbar / a second deep-link click — spawns a duplicate
-    // EntryAbility whose want carries no tauri_window_id, so it resolves to
+    // EntryAbility whose want carries no window-id parameter, so it resolves to
     // the primary id 0. Letting it proceed would overwrite the primary's
     // uiAbilityStages[0] entry (R4: registerUIAbilityStage blind set,
     // device-proven corrosion) and its AppStorage want keys below, and its
@@ -224,7 +236,7 @@ export class NativeAbility extends UIAbility {
       hilog.warn(
         DOMAIN,
         "NativeAbility",
-        "D4b duplicate-primary guard: relaunch (no tauri_window_id) while primary lives — uri=%{public}s, forwarding + raising + terminating",
+        "D4b duplicate-primary guard: relaunch (no window-id parameter) while primary lives — uri=%{public}s, forwarding + raising + terminating",
         want.uri ?? "",
       );
       // Forward: seed the primary's INITIAL_WANT_URI[0] slot through the shared
@@ -372,7 +384,11 @@ export class NativeAbility extends UIAbility {
     this.bridgeSessionId = "";
     this.moduleRuntimes = [];
     this.windowStageActive = false;
-    this.updateAppStorage("bridgeSessionId", "");
+    // AppStorage("bridgeSessionId") is NOT cleared here: it is a process-wide
+    // reader contract for components that may still be live while the new
+    // session is prepared. Publishing happens only after the session is fully
+    // initialized (create path below / joined branch above), and the failure
+    // path clears it when the half-built session is torn down.
 
     // 2. Create the bridge session for this Ability instance. Join model (D12):
     //    when every requested module already belongs to one live session — i.e.
@@ -605,6 +621,11 @@ export class NativeAbility extends UIAbility {
     try {
       const abilityContext = this.context as common.UIAbilityContext;
       const resCfg = abilityContext.resourceManager.getConfigurationSync();
+      // The four keys resmgr does not expose come from the Ability context's
+      // own Configuration (this.context.config), not hardcoded constants:
+      // pointer presence and font scales differ per device/user setting, and
+      // displayId must match the display this Ability was launched on.
+      const appCfg = abilityContext.config;
       const injectedConfig: Configuration = {
         // resmgr direct reads (6 keys): locale -> language, colorMode,
         // direction, screenDensity, mcc, mnc. resmgr types mcc/mnc as number
@@ -624,12 +645,13 @@ export class NativeAbility extends UIAbility {
         // Guard to the empty string (the neutral "unknown" form).
         mcc: typeof resCfg.mcc === "number" ? String(resCfg.mcc) : "",
         mnc: typeof resCfg.mnc === "number" ? String(resCfg.mnc) : "",
-        // SDK 20 resmgr exposes no such fields -- neutral defaults (sources:
-        // app-side defaults the system would report for a fresh UIAbility).
-        fontSizeScale: 1.0,
-        fontWeightScale: 1.0,
-        hasPointerDevice: true,
-        displayId: 0,
+        // fontScale/pointer/displayId live on the Ability Configuration. The
+        // neutral fallbacks below only apply when the platform did not report
+        // the key at all (e.g. older SDKs).
+        fontSizeScale: appCfg?.fontSizeScale ?? 1.0,
+        fontWeightScale: appCfg?.fontWeightScale ?? 1.0,
+        hasPointerDevice: appCfg?.hasPointerDevice ?? false,
+        displayId: appCfg?.displayId ?? 0,
       };
       this.onConfigurationUpdate(injectedConfig);
       hilog.debug(
@@ -707,7 +729,19 @@ export class NativeAbility extends UIAbility {
             responseTypeName: string,
             value: ESObject,
           ): ESObject =>
-            module.onBridgeSyncEvent!(pluginId, event, requestTypeName, responseTypeName, value)
+            // windowId threads this instance's identity into the Rust registry
+            // (design.md D8): the registry gates the event on THIS session's
+            // readiness instead of accepting it because some sibling session is
+            // ready. A joined instance never attaches a sink, so the shared
+            // hosts keep their owner's id.
+            module.onBridgeSyncEvent!(
+              pluginId,
+              event,
+              requestTypeName,
+              responseTypeName,
+              value,
+              this.abilityWindowId,
+            )
         : undefined;
     const lifecycleSink =
       typeof module.onBridgeLifecycle === "function"
@@ -782,6 +816,12 @@ export class NativeAbility extends UIAbility {
           String(e),
         );
       }
+    }
+    // The process-level D12 bundle store is creator-owned: once the creator's
+    // bridges are gone, the bundles must not outlive them (a joined instance
+    // reading a disposed owner would dispatch into a released NAPI context).
+    if (runtimes.length > 0) {
+      ProcessInitializer.forgetLifecycles(runtimes.map((runtime) => runtime.moduleName));
     }
   }
 
@@ -917,26 +957,29 @@ export class NativeAbility extends UIAbility {
         String(this.abilityTransparent),
       );
 
-      // WindowManager doesn't hold a lifecycle reference, so it exposes a single
-      // rectChangeCallback that createSubWindow's per-window windowRectChange handler
-      // invokes. Here we wire it to fan out to every lifecycle (same forEachLifecycle
-      // pattern as the main-window registrations below). The wrapped options already
-      // carry the windowId.
+      // WindowManager doesn't hold a lifecycle reference, so it exposes
+      // rect-change fan-in callbacks that createSubWindow's per-window
+      // windowRectChange handler invokes. Registered owner-scoped (design.md
+      // D3) like the focus/avoid-area fans: a joined instance's stage create
+      // must not replace the primary's callback, and its own fan forwards to
+      // its own lifecycles. The wrapped options already carry the windowId.
       WindowManager.getInstance().registerRectChangeCallback((wrapped: WindowRectEventWrap) => {
         this.forEachLifecycle((lifecycle) =>
           lifecycle.windowStageEventCallback.onWindowRectChange(wrapped),
         );
-      });
+      }, this.abilityWindowId);
       // Focus fan-in (#93): WindowManager.registerFocusTracking emits the
       // wrapped {windowId, focused} per window — single-arg object form, matching
       // the Rust closure contract (on_window_focus_change reads the object).
+      // Owner-scoped (design.md D3): keyed by this instance's window id so a
+      // spawned instance's stage destroy cannot unregister the primary's fan.
       WindowManager.getInstance().registerFocusChangeCallback((wrapped: WindowFocusEventWrap) => {
         this.forEachLifecycle((lifecycle) => {
           if (typeof lifecycle.windowStageEventCallback.onWindowFocusChange === "function") {
             lifecycle.windowStageEventCallback.onWindowFocusChange(wrapped);
           }
         });
-      });
+      }, this.abilityWindowId);
       // Sub-window avoid-area fan-in (#93): WindowManager's sub-window path
       // wraps {windowId, type, area}. Forwarded whole as arg 1 — the Rust
       // callback (make_on_avoid_area_change in crates/ability/src/lifecycle.rs)
@@ -952,6 +995,7 @@ export class NativeAbility extends UIAbility {
             lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped, wrapped.windowId),
           );
         },
+        this.abilityWindowId,
       );
 
       try {
@@ -1237,10 +1281,6 @@ export class NativeAbility extends UIAbility {
   // below target exactly the fields onWindowStageDestroy offs, so register /
   // unregister stay paired on one handle generation.
   private registerDisplayListeners(): void {
-    if (!this.displayListenersRegistered) {
-      NativeAbility.displayListenerInstanceCount += 1;
-      this.displayListenersRegistered = true;
-    }
     if (NativeAbility.displayAddListener) {
       try {
         display.off("add", NativeAbility.displayAddListener);
@@ -1281,6 +1321,13 @@ export class NativeAbility extends UIAbility {
       display.on("add", NativeAbility.displayAddListener);
       display.on("remove", NativeAbility.displayRemoveListener);
       display.on("change", NativeAbility.displayChangeListener);
+      // Refcount is incremented only after the registration calls succeeded:
+      // a failed display.on must not leave a phantom instance counted, or the
+      // last real destroy would never tear the process-level listeners down.
+      if (!this.displayListenersRegistered) {
+        NativeAbility.displayListenerInstanceCount += 1;
+        this.displayListenersRegistered = true;
+      }
     } catch (e) {
       hilog.warn(
         DOMAIN,
@@ -1288,6 +1335,92 @@ export class NativeAbility extends UIAbility {
         "display.on(add/remove/change) registration failed: %{public}s",
         String(e),
       );
+      // Roll back a partial registration: when the second or third
+      // `display.on` throws, the handles armed before it would otherwise stay
+      // live while the refcount below is never incremented, so nothing would
+      // off them on this instance's teardown. Off each handle best-effort and
+      // clear the static slots so the next registration starts from a clean
+      // generation (an off of a handle that never armed is a no-op).
+      if (NativeAbility.displayAddListener) {
+        try {
+          display.off("add", NativeAbility.displayAddListener);
+        } catch (offErr) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "display.off(add) failed: %{public}s",
+            String(offErr),
+          );
+        }
+      }
+      if (NativeAbility.displayRemoveListener) {
+        try {
+          display.off("remove", NativeAbility.displayRemoveListener);
+        } catch (offErr) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "display.off(remove) failed: %{public}s",
+            String(offErr),
+          );
+        }
+      }
+      if (NativeAbility.displayChangeListener) {
+        try {
+          display.off("change", NativeAbility.displayChangeListener);
+        } catch (offErr) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "display.off(change) failed: %{public}s",
+            String(offErr),
+          );
+        }
+      }
+      NativeAbility.displayAddListener = undefined;
+      NativeAbility.displayRemoveListener = undefined;
+      NativeAbility.displayChangeListener = undefined;
+    }
+  }
+
+  /**
+   * Drops this instance's display-listener refcount and, when it was the last
+   * registered instance, tears down the process-level `display.on` handles.
+   * Idempotent; called from both onWindowStageDestroy and onDestroy so an
+   * instance destroyed without a stage teardown still decrements.
+   */
+  private unregisterDisplayListeners(): void {
+    if (this.displayListenersRegistered) {
+      this.displayListenersRegistered = false;
+      NativeAbility.displayListenerInstanceCount -= 1;
+    }
+    if (NativeAbility.displayListenerInstanceCount > 0) {
+      return;
+    }
+    NativeAbility.displayListenerInstanceCount = 0;
+    if (NativeAbility.displayAddListener) {
+      try {
+        display.off("add", NativeAbility.displayAddListener);
+      } catch (e) {
+        hilog.warn(DOMAIN, "NativeAbility", "display.off(add) failed: %{public}s", String(e));
+      }
+      NativeAbility.displayAddListener = undefined;
+    }
+    if (NativeAbility.displayRemoveListener) {
+      try {
+        display.off("remove", NativeAbility.displayRemoveListener);
+      } catch (e) {
+        hilog.warn(DOMAIN, "NativeAbility", "display.off(remove) failed: %{public}s", String(e));
+      }
+      NativeAbility.displayRemoveListener = undefined;
+    }
+    if (NativeAbility.displayChangeListener) {
+      try {
+        display.off("change", NativeAbility.displayChangeListener);
+      } catch (e) {
+        hilog.warn(DOMAIN, "NativeAbility", "display.off(change) failed: %{public}s", String(e));
+      }
+      NativeAbility.displayChangeListener = undefined;
     }
   }
 
@@ -1357,37 +1490,7 @@ export class NativeAbility extends UIAbility {
     // shared by every live instance — only the LAST registered instance's
     // destroy tears it down (see registerDisplayListeners). A surviving
     // instance keeps display monitoring intact.
-    if (this.displayListenersRegistered) {
-      this.displayListenersRegistered = false;
-      NativeAbility.displayListenerInstanceCount -= 1;
-    }
-    if (NativeAbility.displayListenerInstanceCount <= 0) {
-      NativeAbility.displayListenerInstanceCount = 0;
-      if (NativeAbility.displayAddListener) {
-        try {
-          display.off("add", NativeAbility.displayAddListener);
-        } catch (e) {
-          hilog.warn(DOMAIN, "NativeAbility", "display.off(add) failed: %{public}s", String(e));
-        }
-        NativeAbility.displayAddListener = undefined;
-      }
-      if (NativeAbility.displayRemoveListener) {
-        try {
-          display.off("remove", NativeAbility.displayRemoveListener);
-        } catch (e) {
-          hilog.warn(DOMAIN, "NativeAbility", "display.off(remove) failed: %{public}s", String(e));
-        }
-        NativeAbility.displayRemoveListener = undefined;
-      }
-      if (NativeAbility.displayChangeListener) {
-        try {
-          display.off("change", NativeAbility.displayChangeListener);
-        } catch (e) {
-          hilog.warn(DOMAIN, "NativeAbility", "display.off(change) failed: %{public}s", String(e));
-        }
-        NativeAbility.displayChangeListener = undefined;
-      }
-    }
+    this.unregisterDisplayListeners();
     try {
       // Mirror of registerUIAbilityStage (HC-10): must unregister THIS
       // instance's id — a hardcoded 0 would wipe the primary instance's
@@ -1456,8 +1559,17 @@ export class NativeAbility extends UIAbility {
   }
 
   private detachWindowListeners(): void {
-    WindowManager.getInstance().unregisterFocusChangeCallback();
-    WindowManager.getInstance().unregisterAvoidAreaChangeCallback();
+    // D4b: a duplicate primary registered neither listener — and its id is 0,
+    // the real primary's owner key. Unregistering here would silence the live
+    // primary's focus/avoid-area fan.
+    if (this.isDuplicatePrimary) {
+      return;
+    }
+    // Owner-scoped teardown: only THIS instance's registrations are removed; a
+    // sibling UIAbility instance keeps its own focus/avoid-area/rect fans.
+    WindowManager.getInstance().unregisterFocusChangeCallback(this.abilityWindowId);
+    WindowManager.getInstance().unregisterAvoidAreaChangeCallback(this.abilityWindowId);
+    WindowManager.getInstance().unregisterRectChangeCallback(this.abilityWindowId);
     const windowStage = this.observedWindowStage;
     this.observedWindowStage = undefined;
     if (windowStage !== undefined) {
@@ -1530,6 +1642,18 @@ export class NativeAbility extends UIAbility {
    *          follows).
    */
   async onPrepareToTerminateAsync(): Promise<boolean> {
+    // D4b duplicate primary: this instance never owned a live window (its id
+    // resolved to the primary's 0). Dispatching the Rust probe from here would
+    // burn tauri-runtime-wry's process-wide exit_state dedup flag on behalf of
+    // an instance that is not the app; allow the system teardown silently.
+    if (this.isDuplicatePrimary) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "onPrepareToTerminateAsync skipped: duplicate primary (D4b)",
+      );
+      return false;
+    }
     // Only the primary instance's termination ends the app — ask Rust for the
     // app-level ExitRequested/confirm flow here. A spawned instance's close
     // only destroys that window (the app keeps running), so it must NOT reach
@@ -1548,11 +1672,35 @@ export class NativeAbility extends UIAbility {
       );
       return false;
     }
+    // Outside an active window-stage session there is nothing to protect —
+    // same guard as the synchronous onPrepareToTerminate callback.
+    if (!this.acceptingLifecycle || !this.windowStageActive) {
+      return false;
+    }
+    // Preserve main's close-interceptor handshake: WindowPlugin (and any host
+    // consumer) registers a close request interceptor that may veto the exit
+    // and run its own confirm UI. The async callback is preferred by the
+    // system over onPrepareToTerminate on API 15+, so skipping this call here
+    // would silently bypass those interceptors.
+    const wm = WindowManager.getInstance();
+    if (typeof wm.requestWindowClose === "function") {
+      if (wm.requestWindowClose(MAIN_WINDOW_ID)) {
+        hilog.info(
+          DOMAIN,
+          "NativeAbility",
+          "onPrepareToTerminateAsync: cancelled by window close interceptor",
+        );
+        return true;
+      }
+    }
     hilog.info(DOMAIN, "NativeAbility", "onPrepareToTerminateAsync: asking Rust lifecycles");
     let prevent = false;
     this.forEachLifecycle((lifecycle) => {
       try {
-        if (lifecycle.windowStageEventCallback.onPrepareToTerminate()) {
+        // The probe carries this instance's window id (design.md D3): Rust's
+        // run_loop routes ExitRequested to that window's event target instead
+        // of assuming the primary partition.
+        if (lifecycle.windowStageEventCallback.onPrepareToTerminate(this.abilityWindowId)) {
           prevent = true;
         }
       } catch (e) {
@@ -1579,9 +1727,21 @@ export class NativeAbility extends UIAbility {
     if (!this.acceptingLifecycle || !this.windowStageActive) {
       return false;
     }
+    // The close-intercept API is optional on older HPKs / SDKs. Without it
+    // there is no native close handshake to defer to, so allow the system
+    // termination instead of throwing from this callback.
+    const wm = WindowManager.getInstance();
+    if (typeof wm.requestWindowClose !== "function") {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "onPrepareToTerminate: requestWindowClose unavailable — allowing termination",
+      );
+      return false;
+    }
     // System shortcuts and dock close requests bypass windowWillClose. Defer
     // termination to the same native close handler so the app can prompt first.
-    return WindowManager.getInstance().requestWindowClose(MAIN_WINDOW_ID);
+    return wm.requestWindowClose(MAIN_WINDOW_ID);
   }
 
   onDestroy(): Promise<void> {
@@ -1589,12 +1749,22 @@ export class NativeAbility extends UIAbility {
     this.abilityGeneration += 1;
     this.windowStageGeneration += 1;
     this.detachWindowListeners();
-    // D12: a joined instance shares the primary's session — closing it here
-    // would reject the live session's calls while the primary still runs.
-    if (this.bridgeSessionId && !this.joinedExistingSession) {
+    // An instance can be destroyed without a preceding onWindowStageDestroy
+    // (e.g. kill/background teardown); the refcount must still drop.
+    this.unregisterDisplayListeners();
+    // D12 participant accounting: the shared session lives until its LAST
+    // Ability instance (creator or joined) is destroyed. A joined instance
+    // leaving first must not close the hosts the creator still uses; a creator
+    // leaving first must not either — its teardown is deferred to the last
+    // joined instance below (the process may background the primary while
+    // spawned windows stay open).
+    const sessionId = this.bridgeSessionId;
+    const remainingParticipants = sessionId ? BridgeHostRegistry.leaveSession(sessionId) : 0;
+    const lastParticipant = sessionId !== "" && remainingParticipants === 0;
+    if (sessionId && lastParticipant && !this.joinedExistingSession) {
       // Reject new calls and cancel an active plugin hook immediately; the queued teardown below
       // still preserves lifecycle ordering for state mutation and platform callbacks.
-      BridgeHostRegistry.beginClosing(this.bridgeSessionId);
+      BridgeHostRegistry.beginClosing(sessionId);
     }
     // Dispatch onAbilityDestroy synchronously, before the async teardown queue.
     // The system kills the process ~12ms after onDestroy (Kill Reason:ClearSession),
@@ -1623,14 +1793,70 @@ export class NativeAbility extends UIAbility {
       );
       return Promise.resolve();
     }
-    this.forEachLifecycle((lifecycle) =>
-      lifecycle.windowStageEventCallback.onAbilityDestroy(this.abilityWindowId),
-    );
+    // D12: the creator leaving first must NOT dispatch onAbilityDestroy(id 0)
+    // yet. Rust's dispatch_lifecycle removes that window's session partition
+    // (readiness, owner-scoped resource/webview state) and runs the primary
+    // exit chain; joined windows still rely on the creator's sinks, so the
+    // dispatch is deferred to the last joined participant below, immediately
+    // before the owner teardown.
+    if (!this.joinedExistingSession && sessionId !== "" && remainingParticipants > 0) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy: %{public}d joined instance(s) remain on session %{public}s — creator destroy dispatch deferred",
+        remainingParticipants,
+        sessionId,
+      );
+    } else {
+      this.forEachLifecycle((lifecycle) =>
+        lifecycle.windowStageEventCallback.onAbilityDestroy(this.abilityWindowId),
+      );
+    }
     if (this.joinedExistingSession) {
+      if (sessionId && lastParticipant) {
+        // The creator was destroyed while this instance still lived and
+        // deferred its owner teardown; as the last participant, run it now.
+        const deferred = BridgeHostRegistry.takeOwnerTeardown(sessionId);
+        if (deferred !== undefined) {
+          return deferred();
+        }
+      }
       return Promise.resolve();
     }
+    if (sessionId && !lastParticipant) {
+      // Joined instances still use the shared session: hand the owner teardown
+      // to the last one instead of disposing the hosts underneath them. The
+      // creator's own onAbilityDestroy dispatch is deferred to the same point
+      // (see the branch above) so Rust keeps the creator's session partition —
+      // and with it the shared sinks and readiness — until the last window
+      // closes.
+      const creatorWindowId = this.abilityWindowId;
+      BridgeHostRegistry.deferOwnerTeardown(sessionId, (): Promise<void> => {
+        this.forEachLifecycle((lifecycle) =>
+          lifecycle.windowStageEventCallback.onAbilityDestroy(creatorWindowId),
+        );
+        return this.runOwnerTeardown(sessionId);
+      });
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy: %{public}d joined instance(s) remain on session %{public}s — owner teardown deferred",
+        remainingParticipants,
+        sessionId,
+      );
+      return Promise.resolve();
+    }
+    return this.runOwnerTeardown(this.bridgeSessionId);
+  }
+
+  /**
+   * Final session teardown, run by whichever participant is last: closes the
+   * hosts, dispatches the ability-destroy lifecycle and releases the creator's
+   * module bridges. Queued on this (creator) instance's lifecycle queue so the
+   * destroy dispatch keeps its ordering after pending lifecycle operations.
+   */
+  private runOwnerTeardown(sessionId: string): Promise<void> {
     return this.enqueueLifecycleOperation("ability-destroy", async (): Promise<void> => {
-      const sessionId = this.bridgeSessionId;
       if (!sessionId) {
         return;
       }
@@ -1647,16 +1873,25 @@ export class NativeAbility extends UIAbility {
       } finally {
         const runtimes = this.moduleRuntimes;
         this.releaseModuleBridges(runtimes);
-        this.bridgeSessionId = "";
-        this.moduleRuntimes = [];
-        this.windowStageActive = false;
-        this.updateAppStorage("bridgeSessionId", "");
+        if (this.bridgeSessionId === sessionId) {
+          this.bridgeSessionId = "";
+          this.moduleRuntimes = [];
+          this.windowStageActive = false;
+          this.updateAppStorage("bridgeSessionId", "");
+        }
         await BridgeHostRegistry.dispose(sessionId);
       }
     });
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    // D4b: a duplicate primary shares the live primary's window id (0); its
+    // new-want must neither overwrite the process-wide wantUri nor deliver a
+    // deep-link update into the primary's want-URI partition.
+    if (this.isDuplicatePrimary) {
+      hilog.warn(DOMAIN, "NativeAbility", "onNewWant skipped: duplicate primary (D4b)");
+      return;
+    }
     const uri = want.uri ?? "";
     const parametersJson = JSON.stringify(want.parameters ?? {});
     hilog.info(
@@ -1671,7 +1906,12 @@ export class NativeAbility extends UIAbility {
     // relaunch). initialWantUri is intentionally NOT updated — it stays the
     // cold-start value. (Previously onNewWant only forwarded to lifecycle
     // callbacks, never wrote AppStorage, so get_latest_uri was stale.)
-    AppStorage.setOrCreate("wantUri", uri);
+    // Primary-only back-compat channel (same guard as onCreate): a spawned
+    // instance's new want must not overwrite the primary's process-wide URI.
+    this.latestWantUri = uri;
+    if (this.abilityWindowId === 0) {
+      AppStorage.setOrCreate("wantUri", uri);
+    }
 
     // Cancel cleanup timer when system triggers onNewWant
     // This indicates the system's foreground transition has started,

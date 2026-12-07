@@ -985,6 +985,39 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-decorations") {
       const request = parseDecorationsRequest(payload);
+      // A window created through this plugin's own create-os-window path lives
+      // only in `this.windows` — WindowManager never learns its kind, so the
+      // manager's decorations routing would report "unknown window". Apply the
+      // system calls on the plugin-owned handle directly.
+      const pluginWindow = this.windows.get(request.windowId);
+      if (pluginWindow !== undefined) {
+        try {
+          pluginWindow.setWindowDecorVisible(request.decorations);
+        } catch (error) {
+          throw new Error(`set-decorations failed: window ${request.windowId}: ${String(error)}`);
+        }
+        if (deviceInfo.sdkApiVersion >= 14) {
+          try {
+            pluginWindow.setWindowTitleButtonVisible(
+              request.decorations,
+              request.decorations,
+              request.decorations,
+            );
+          } catch (error) {
+            // Independent call: a button-strip failure must not undo the
+            // successfully applied title-bar visibility.
+            hilog.warn(
+              DOMAIN,
+              TAG,
+              "set-decorations title-button call failed for %{public}d: %{public}s",
+              request.windowId,
+              String(error),
+            );
+          }
+        }
+        this.assertCallActive(context);
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      }
       // Validate the window id resolves (same throw semantics as before);
       // the effect itself is delegated below.
       await this.requireWindow(request.windowId, context);
@@ -1006,6 +1039,8 @@ export class WindowPlugin extends AsyncPluginBase {
       if (!WindowManager.getInstance().setDecorations(request.windowId, request.decorations)) {
         throw new Error(`set-decorations failed: window ${request.windowId}`);
       }
+      this.assertCallActive(context);
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-fullscreen") {
@@ -1063,6 +1098,9 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-blur") {
       const request = parseBlurRequest(payload);
+      // Resolve/validate the target window before touching the render tree; an
+      // unknown id must fail the call instead of applying blur to nothing.
+      await this.requireWindow(request.windowId, context);
       hilog.info(
         DOMAIN,
         TAG,
@@ -1089,6 +1127,17 @@ export class WindowPlugin extends AsyncPluginBase {
         // itself when untracked.
         try {
           const manager = WindowManager.getInstance();
+          // A minimized main window cannot take focus: reviving it is restore()'s
+          // job (showWindow/shiftAppWindowFocus do not leave MINIMIZE). Same
+          // precondition as the show command (#219); when the window is not
+          // minimized this also raises it before the intra-app transfer below.
+          const win = await this.requireWindow(0, context);
+          await manager.restoreWindow(0, {
+            window: win,
+            onlyIfMinimized: true,
+            focus: true,
+            beforeRun: (): void => this.assertCallActive(context),
+          });
           const targetRealId = manager.getRealWindowId(0);
           if (targetRealId < 0) {
             throw new Error("main window not found");
@@ -1310,29 +1359,23 @@ export class WindowPlugin extends AsyncPluginBase {
               `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
             );
           }
-        } else if (request.windowId === 0) {
-          // Main window (tao windowId 0) with an unreadable/degenerate
-          // drawableRect (content not loaded yet, abnormal state) — no precise
-          // value: explicit failure, never resize to a guessed size.
-          // NOTE: the non-main window branch below is keyed on windowId, not
-          // WindowProperties.type — windowId is the only discriminator for
-          // the two families that branch covers: this app's sub-windows are
-          // created via createSubWindow(WithOptions), which the framework
-          // reports as an APP SUB window (not TYPE_FLOAT), so a type check
-          // would never match them, and spawned UIAbility instances are not
-          // sub-windows at all, so a type check would not discriminate them
-          // either (issue #97 review finding).
+        } else if (WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
+          // System-managed UIAbility window (main id 0 or a spawned instance,
+          // which registers under its non-zero window id as
+          // WindowKind.UIAbility) with an unreadable/degenerate drawableRect
+          // (content not loaded yet, abnormal state) — no precise value:
+          // explicit failure, never resize to a guessed size.
+          // NOTE: classification is by window kind, not WindowProperties.type —
+          // this app's float sub-windows are created via createSubWindow(WithOptions),
+          // which the framework reports as an APP SUB window (not TYPE_FLOAT), so
+          // a type check would never match them (issue #97 review finding).
           throw new Error(
             `no precise decor available (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
           );
         }
-        // else: non-main window (tao windowId > 0 — sub-window or spawned
-        // UIAbility instance) with degenerate drawableRect — sub-windows are
-        // created with decorEnabled:false, so chrome 0 is exact BY
-        // CONSTRUCTION (not an estimate): outer = inner directly. Spawned
-        // UIAbility instances carry OS-managed chrome, so chrome-0 here is a
-        // silent off-by-chrome approximation for them (the main window's
-        // parallel branch throws instead).
+        // else: float sub-window (WindowKind.Float) with degenerate drawableRect —
+        // sub-windows are created with decorEnabled:false, so chrome 0 is exact BY
+        // CONSTRUCTION (not an estimate): outer = inner directly.
         // Positive evidence for issue #97 verification: the exact chrome used.
         hilog.info(
           DOMAIN,
@@ -1676,32 +1719,25 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "set-resize-by-drag") {
       // The real "resizable" switch (issue Eulogizethesun/tauri#104), distinct
       // from the decoration-flag bit that only toggles title-bar button
-      // visibility. Routed by windowId, not by window kind (T28-5: id 0 is
-      // the main window). A non-zero id covers TWO families, and both take
-      // the enableDrag arm below: true sub-windows (WindowKind.SubWindow)
-      // and spawned UIAbility instances, which register under their non-zero
-      // tauri_window_id as WindowKind.UIAbility (WindowManager
-      // registerUIAbilityStage / windowKinds; NativeAbility.onCreate reads
-      // the id from want.parameters). For spawned instances the API20+ guard
-      // below rejects the call on API 14-19; on API20+ devices enableDrag is
-      // invoked on them, the same arm as sub-windows (routing disclosed in
-      // the tao 920fc181 commit body).
+      // visibility. Routed by window kind, not by windowId: every system-managed
+      // UIAbility window (the main window id 0 AND spawned instances, which
+      // register under their non-zero window id as WindowKind.UIAbility)
+      // uses setResizeByDragEnabled; float sub-windows (WindowKind.Float) use
+      // enableDrag. Branching on `windowId === 0` would mis-classify spawned
+      // UIAbility windows as float windows.
       // Capability face (each arm guards the API level and throws an explicit
       // Error before the platform call, so nothing is silently skipped):
-      // - Main window (id 0): setResizeByDragEnabled (API 14+) - only
+      // - UIAbility window: setResizeByDragEnabled (API 14+) - only
       //   effective in free-window state on PC/2in1 (silently ignored
       //   otherwise, no error per official docs).
-      // - Non-zero id (sub-window or spawned UIAbility instance): enableDrag
-      //   (API 20+, same capability as set-draggable). On API 14-19 the call
-      //   is rejected by the explicit API20+ guard below, before enableDrag
-      //   is reached.
+      // - Float sub-window: enableDrag (API 20+). On API 14-19 the call is
+      //   rejected by the explicit API20+ guard below, before enableDrag is
+      //   reached.
       const request = parseDraggableRequest(payload);
-      const win = WindowManager.getInstance().getWindow(request.windowId);
-      if (!win) {
-        throw new Error(`set-resize-by-drag: window ${request.windowId} not found`);
-      }
+      const manager = WindowManager.getInstance();
+      const win = await this.requireWindow(request.windowId, context);
       try {
-        if (request.windowId === 0) {
+        if (manager.isUIAbilityMainWindow(request.windowId)) {
           if (deviceInfo.sdkApiVersion < 14) {
             throw new Error(
               `setResizeByDragEnabled requires API14+, current ${deviceInfo.sdkApiVersion}`,
@@ -1710,20 +1746,20 @@ export class WindowPlugin extends AsyncPluginBase {
           hilog.info(
             DOMAIN,
             TAG,
-            "set-resize-by-drag: main window setResizeByDragEnabled=%{public}s",
+            "set-resize-by-drag: UIAbility window setResizeByDragEnabled=%{public}s",
             String(request.enable),
           );
           await win.setResizeByDragEnabled(request.enable);
         } else {
           if (deviceInfo.sdkApiVersion < 20) {
             throw new Error(
-              `enableDrag requires API20+ for non-main windows (sub-window or spawned UIAbility instance), current ${deviceInfo.sdkApiVersion}`,
+              `enableDrag requires API20+ for float sub-windows, current ${deviceInfo.sdkApiVersion}`,
             );
           }
           hilog.info(
             DOMAIN,
             TAG,
-            "set-resize-by-drag: non-main window enableDrag=%{public}s",
+            "set-resize-by-drag: float sub-window enableDrag=%{public}s",
             String(request.enable),
           );
           await win.enableDrag(request.enable);
@@ -1780,18 +1816,23 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "set-cursor-icon") {
-      // Delegates to WindowManager.setPointerStyle, which resolves the real OHOS
-      // window id internally (pointer.setPointerStyleSync). #219: failures
-      // propagate from the setPointerStyle chain (unknown window / sync throw)
-      // and reject the invoke -- the ack only lands when the style actually
-      // applied.
+      // requireWindow resolves plugin-owned windows (this.windows) and the host
+      // window (id 0) — WindowManager.setPointerStyle alone only sees the
+      // manager registry, so a create-os-window target would miss. The real OHOS
+      // id comes from getWindowProperties().id; failures propagate and reject
+      // the invoke — the ack only lands when the style actually applied.
       const request = parseCursorIconRequest(payload);
+      const win = await this.requireWindow(request.windowId, context);
       try {
-        WindowManager.getInstance().setPointerStyle(request.windowId, request.style);
+        pointer.setPointerStyleSync(
+          win.getWindowProperties().id,
+          request.style as pointer.PointerStyle,
+        );
+        this.assertCallActive(context);
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`set-cursor-icon failed: ${String(error)}`);
       }
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-cursor-visible") {
@@ -2060,79 +2101,75 @@ export class WindowPlugin extends AsyncPluginBase {
     }
     const win = await this.requireWindow(request.windowId, context);
     try {
-      const dynamic: ESObject = this.dynamic(win);
-      // Route the raw window mutations through WindowManager's per-window serial
-      // op queue (#2). The ArkTS-internal paths (predefined menu, Esc, FloatPage
-      // buttons, setFullscreen) serialize via serializeOp; this
-      // bridge path used to inline-execute, forming a second disjoint serial domain
-      // from which a Rust maximize could interleave with a queued fullscreen-exit
-      // (recover) — the exact race serializeOp exists to prevent. runSerializedWindowOp
-      // joins the same queue while KEEPING this bridge's await-completion semantics
-      // (the constraint that barred delegating to the fire-and-forget maximizeWindow:
-      // callers immediately query is-maximized afterwards), and a failed op still
-      // rejects into the ack chain below instead of a fake success ack.
-      // destroy-window above stays outside the queue: it is idempotent
-      // (already-gone treated as success) and WindowManager tolerates a destroy
-      // racing an in-flight op (destroying flag + null-window soft-fail checks).
-      if (action === "minimize") {
-        await WindowManager.getInstance().runSerializedWindowOp(
+      // restore/show are the actions that can arrive on an OS window in
+      // MINIMIZE state, and only restore() leaves it (#219/upstream PR#45).
+      // window.restore() is API 14+, so route through WindowManager.restoreWindow
+      // (API guard + serialization) instead of calling the raw method here.
+      // `show` takes this path only for a system-managed UIAbility window; a
+      // sub-window is revived by showWindow() below.
+      if (
+        action === "restore" ||
+        (action === "show" && manager.isUIAbilityMainWindow(request.windowId))
+      ) {
+        await manager.restoreWindow(request.windowId, {
+          window: win,
+          onlyIfMinimized: action === "show",
+          beforeRun: (): void => this.assertCallActive(context),
+        });
+      } else {
+        // Route the raw window mutations through WindowManager's per-window serial
+        // op queue (#2). The ArkTS-internal paths (predefined menu, Esc, FloatPage
+        // buttons, setFullscreen) serialize via serializeOp; this
+        // bridge path used to inline-execute, forming a second disjoint serial domain
+        // from which a Rust maximize could interleave with a queued fullscreen-exit
+        // (recover) — the exact race serializeOp exists to prevent. runSerializedWindowOp
+        // joins the same queue while KEEPING this bridge's await-completion semantics
+        // (the constraint that barred delegating to the fire-and-forget maximizeWindow:
+        // callers immediately query is-maximized afterwards), and a failed op still
+        // rejects into the ack chain below instead of a fake success ack.
+        // destroy-window above stays outside the queue: it is idempotent
+        // (already-gone treated as success) and WindowManager tolerates a destroy
+        // racing an in-flight op (destroying flag + null-window soft-fail checks).
+        await manager.runSerializedWindowOp(
           request.windowId,
-          async () => {
+          async (): Promise<void> => {
             this.assertCallActive(context);
-            await (dynamic.minimize() as Promise<void>);
+            const dynamic: ESObject = this.dynamic(win);
+            if (action === "minimize") {
+              await (dynamic.minimize() as Promise<void>);
+            } else if (action === "maximize") {
+              // Use FOLLOW_APP_IMMERSIVE_SETTING (not the default ENTER_IMMERSIVE) to
+              // preserve the existing fullscreen layout mode. ENTER_IMMERSIVE causes a
+              // layout gap (white bar at bottom) after recover().
+              // Snapshot the floating rect first: WMS recover() re-anchors the floating
+              // position to the pointer (GetFullScreenToFloatingRect), so the paired
+              // recover below must moveTo() back — see WindowManager.preMaximizeRects.
+              // The snapshot runs INSIDE the queued op so it cannot interleave with a
+              // pending recover either.
+              manager.snapshotPreMaximizeRect(request.windowId, win);
+              await win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING);
+            } else if (action === "recover") {
+              await (dynamic.recover() as Promise<void>);
+              // Restore the pre-maximize position snapshotted above (WMS recover()
+              // pointer-anchors the floating rect). Best-effort — recover already
+              // succeeded.
+              await manager.restorePreMaximizeRect(request.windowId, win);
+              // NOTE: Do NOT call showWindow() after recover() — recover() already makes
+              // the window visible, and showWindow() resets the window position to centered
+              // state, causing the window to jump to the center of the screen.
+            } else if (action === "show") {
+              // A hidden sub-window can still report its pre-placement rectangle. The
+              // OS applies its pending move on show; replaying that snapshot loses it.
+              const focusOnShow = manager.focusOnShow(request.windowId);
+              if (deviceInfo.sdkApiVersion >= 20 && focusOnShow !== undefined) {
+                await win.showWindow({ focusOnShow });
+              } else {
+                await win.showWindow();
+              }
+            }
           },
           win,
         );
-      } else if (action === "maximize") {
-        await WindowManager.getInstance().runSerializedWindowOp(
-          request.windowId,
-          async () => {
-            // Use FOLLOW_APP_IMMERSIVE_SETTING (not the default ENTER_IMMERSIVE) to
-            // preserve the existing fullscreen layout mode. ENTER_IMMERSIVE causes a
-            // layout gap (white bar at bottom) after recover().
-            // Snapshot the floating rect first: WMS recover() re-anchors the floating
-            // position to the pointer (GetFullScreenToFloatingRect), so the paired
-            // recover below must moveTo() back — see WindowManager.preMaximizeRects.
-            // The snapshot runs INSIDE the queued op so it cannot interleave with a
-            // pending recover either.
-            WindowManager.getInstance().snapshotPreMaximizeRect(request.windowId, win);
-            await win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING);
-          },
-          win,
-        );
-      } else if (action === "restore") {
-        await WindowManager.getInstance().runSerializedWindowOp(
-          request.windowId,
-          async () => {
-            this.assertCallActive(context);
-            await (dynamic.restore() as Promise<void>);
-          },
-          win,
-        );
-      } else if (action === "recover") {
-        await WindowManager.getInstance().runSerializedWindowOp(
-          request.windowId,
-          async () => {
-            await (dynamic.recover() as Promise<void>);
-            // Restore the pre-maximize position snapshotted above (WMS recover()
-            // pointer-anchors the floating rect). Best-effort — recover already
-            // succeeded.
-            await WindowManager.getInstance().restorePreMaximizeRect(request.windowId, win);
-            // NOTE: Do NOT call showWindow() after recover() — recover() already makes
-            // the window visible, and showWindow() resets the window position to centered
-            // state, causing the window to jump to the center of the screen.
-          },
-          win,
-        );
-      } else if (action === "show") {
-        // A minimized UIAbility main window cannot be brought back by
-        // showWindow() — only restore() can (upstream PR#45). Delegate to
-        // WindowManager.showWindowMethod, which picks restore() for a minimized
-        // main window and showWindow() for sub-windows. #219: the promise is
-        // awaited -- a failed restore/show (or an unknown window, thrown by
-        // showWindowMethod itself) rejects into the ack chain instead of a
-        // fake success ack.
-        await WindowManager.getInstance().showWindowMethod(request.windowId);
       }
       this.assertCallActive(context);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };

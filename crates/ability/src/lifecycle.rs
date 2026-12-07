@@ -52,7 +52,7 @@ pub struct WindowStageEventCallback<'a> {
     /// PC/2in1 pre-close probe (UIAbility.onPrepareToTerminateAsync). Returns
     /// `true` to CANCEL this termination (the app stays alive), `false` to
     /// allow it (the system proceeds to the normal destroy chain).
-    pub on_prepare_to_terminate: Function<'a, (), bool>,
+    pub on_prepare_to_terminate: Function<'a, i64, bool>,
 }
 
 #[napi(object)]
@@ -282,11 +282,20 @@ pub fn create_lifecycle_handle<'a>(
     // is_prevented() read below. The TerminateAnswer lives on this closure's
     // stack for the duration of the h(...) call only.
     let on_prepare_to_terminate_app = app.clone();
-    let on_prepare_to_terminate: Function<'_, (), bool> =
-        env.create_function_from_closure("prepare_to_terminate", move |_ctx| {
+    let on_prepare_to_terminate: Function<'_, i64, bool> =
+        env.create_function_from_closure("prepare_to_terminate", move |ctx| {
+            let window_id = ctx.first_arg::<i64>().unwrap_or(0);
             let answer = crate::TerminateAnswer::new();
-            if let Some(ref mut h) = *on_prepare_to_terminate_app.event_loop.borrow_mut() {
-                h(Event::PrepareToTerminate { answer: &answer })
+            // try_borrow_mut: the event-loop handler may be temporarily borrowed
+            // by an enclosing dispatch on this thread; skipping the probe is
+            // better than panicking inside a lifecycle callback.
+            if let Ok(mut handler) = on_prepare_to_terminate_app.event_loop.try_borrow_mut() {
+                if let Some(h) = handler.as_mut() {
+                    h(Event::PrepareToTerminate {
+                        window_id,
+                        answer: &answer,
+                    })
+                }
             }
             Ok(answer.is_prevented())
         })?;
@@ -515,13 +524,16 @@ fn make_on_configuration_updated<'a>(
                 (next, changed)
             };
             if changed {
+                // PR #118 order: plugins see ConfigurationUpdated before the
+                // application-level ConfigChanged event.
+                let _ = configuration_updated_app.dispatch_plugin_lifecycle(
+                    PluginLifecycleEvent::ConfigurationUpdated { window_id },
+                );
                 if let Some(ref mut h) = *configuration_updated_app.event_loop.borrow_mut() {
                     h(Event::ConfigChanged(configuration))
                 }
             }
         }
-        let _ = configuration_updated_app
-            .dispatch_plugin_lifecycle(PluginLifecycleEvent::ConfigurationUpdated { window_id });
         Ok(())
     })
 }
@@ -587,11 +599,12 @@ fn make_on_window_stage_event<'a>(
 /// `getWindowProperties().drawableRect` snapshot (position relative to the
 /// window + drawable-area size, px), read synchronously by the ArkTS handler.
 /// Optional-with-skip: when the ArkTS read threw (window not yet created /
-/// content not loaded) the field is absent - the last snapshot pair stays
-/// (BOTH rects, review R14: set_window_rects skips the update entirely so a
-/// new outer can never be composed with a stale drawable) until the next
-/// successful one. Both rects are stored under ONE lock so a concurrent
-/// inner_rect_for can never see a torn pair.
+/// content not loaded) the field is absent - that event still updates the
+/// outer rect, while the drawable table keeps the last readable snapshot, so
+/// `inner_rect_for` composes the NEW outer origin with the last known
+/// drawable offset/size until the next readable event. Both rects for one
+/// window are stored under ONE lock so a concurrent `inner_rect_for` can
+/// never see a torn pair.
 fn make_on_window_rect_change<'a>(
     env: &'a Env,
     app: OpenHarmonyApp,
@@ -628,7 +641,12 @@ fn make_on_avoid_area_change<'a>(
     let avoid_area_change_app = app;
     env.create_function_from_closure("avoid_area_change", move |ctx| {
         let options = ctx.first_arg::<Object>()?;
-        let window_id = window_id_arg(&ctx, 1);
+        // Prefer the windowId carried by the payload (single-argument
+        // `{ windowId, type, area }` form); fall back to the trailing
+        // positional argument used by the wrap-style call.
+        let window_id = options
+            .get_named_property::<i64>("windowId")
+            .or_else(|_| -> Result<i64> { Ok(window_id_arg(&ctx, 1)) })?;
         let area_type = AvoidAreaType::from(options.get_named_property::<i32>("type")?);
         let area = options.get_named_property::<Object>("area")?;
         let visible = area.get_named_property::<bool>("visible")?;
