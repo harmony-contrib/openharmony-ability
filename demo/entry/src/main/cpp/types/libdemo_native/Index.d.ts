@@ -279,6 +279,20 @@ export declare function demoFileDialogSave(): Promise<Array<string>>;
 /** PR #65 capability demo: open an external URL through `ohos.url`. */
 export declare function demoOpenUrl(): Promise<void>;
 
+/**
+ * Demo: native synchronous cookie read through the ArkWeb `CookieManager`
+ * (`ohos-web-binding`), with no ArkTS bridge round trip and no `Env`.
+ * Call it on the UI thread after a WebView has initialized the engine.
+ */
+export declare function demoWebviewSyncCookies(url: string, incognito: boolean): string;
+
+/**
+ * Demo: main-thread synchronous URL read through the `ohos.webview-url` sync
+ * facade (`WebviewController.getUrl()`); `id` is the WebView ID passed to
+ * `WebviewCreateRequest`.
+ */
+export declare function demoWebviewSyncUrl(id: string): string;
+
 /** Bytes travel through the bridge as a Uint8Array, not a JSON number array or Base64 string. */
 export declare function demoPluginBytes(): Promise<Array<number>>;
 

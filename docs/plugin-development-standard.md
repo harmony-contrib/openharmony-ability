@@ -250,6 +250,7 @@ export { LoginPlugin };
 | `ohos.webview` / `pointer-down` | `ohos.webview.PointerEvent { id, nativeTag, x, y, button, modifiers }` → `ohos.webview.EventAcknowledgement` | scoped reverse event; component-local vp; buttons 0–4; Shift=1/Ctrl=2/Alt=4; rejects retired controller generations |
 | `ohos.webview` / `default-cookies`、`default-clear-cookies` | `ohos.webview.DefaultStoreRequest {}` → `CookiesResponse` / `Acknowledgement` | async / `ui-context`；使用应用默认 Cookie 存储，不要求存在 WebView 控制器；不提供命名隔离数据仓库 |
 | `ohos.webview` / `default-set-cookie` | `ohos.webview.DefaultSetCookieRequest { url, value, incognito? }` → `Acknowledgement` | async / `ui-context`；显式新 action，保留原 set-cookie ABI；原生 WebCookieManager 负责 Cookie 语法校验 |
+| `ohos.webview-url` / `get-url` | `ohos.webview-url.UrlGetRequest { id }` → `ohos.webview-url.UrlGetResponse { url }` | sync-main-thread / 无 context；`WebviewController.getUrl()` 同步读取；控制器由 `ohos.webview` 插件按 session 维护的存活索引按 WebView ID 解析 |
 | `ohos.node`（内置） / `create-container` | `ohos.node.CreateContainerRequest` → `ohos.node.HandleResponse { handle }` | async / `ui-context` |
 | `ohos.node`（内置） / `append-child` | `ohos.node.AppendChildRequest { parentHandle, childHandle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
 | `ohos.node`（内置） / `mount-into-root` | `ohos.node.MountIntoRootRequest { handle }` → `ohos.node.Acknowledgement` | async / `ui-context` |

@@ -331,6 +331,8 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   controller: WebviewController;
   /** Process-unique ArkWeb controller tag; distinct from the module-local public ID. */
   nativeTag: string;
+  /** Owning bridge session; scopes the live-controller index for `ohos.webview-url`. */
+  sessionId: string;
   style: WebviewStyle;
   eventOptions: WebviewEventOptions;
   didInitialLoad: boolean;
@@ -2137,6 +2139,69 @@ function keySynthesisScripts(data: ManagedWebview): WebviewInitializationScript[
   return [keyScript].concat(base);
 }
 
+// --- Live controller index for the main-thread sync bridge -------------------
+// `WebviewController.getUrl()` is a synchronous ArkTS API, but the async bridge
+// cannot serve it to a main-thread caller (the TSFN round-trip needs that same
+// thread to pump - deadlock). The dedicated `WebviewUrlPlugin` (sync main
+// thread) serves it instead; the per-session `WebviewSurface` instance is not
+// reachable from another plugin class, so attached controllers are indexed here
+// at module scope. Register on attach, unregister on remove (which `dispose()`
+// funnels through) and on `onClosing` for every entry of the closing surface.
+//
+// Scope: this module state is shared by every host in the process, so entries
+// are keyed by `${sessionId}:${id}`. A bridge session belongs to one Ability and
+// spans every native module bound to it, so ids must be unique within an Ability
+// session (across modules); separate Abilities may reuse ids. A duplicate key
+// overwrites the older controller and logs a warning.
+const liveWebviewControllers = new Map<string, webview.WebviewController>();
+
+function liveControllerKey(sessionId: string, id: string): string {
+  return `${sessionId}:${id}`;
+}
+
+/** Registers an attached controller under its owning session and webview id. */
+export function registerLiveWebviewController(
+  sessionId: string,
+  id: string,
+  controller: webview.WebviewController,
+): void {
+  const key = liveControllerKey(sessionId, id);
+  const existing = liveWebviewControllers.get(key);
+  if (existing !== undefined && existing !== controller) {
+    console.warn(
+      `[WebviewPlugin] duplicate live WebView id '${id}' in bridge session '${sessionId}': ` +
+        "replacing the indexed controller; ids must be unique within an Ability session",
+    );
+  }
+  liveWebviewControllers.set(key, controller);
+}
+
+/**
+ * Drops the index entry when the webview leaves the surface.
+ *
+ * Only removes the entry when it still holds `controller`: a late failure or
+ * cleanup callback from a replaced controller must not evict the new one.
+ */
+export function unregisterLiveWebviewController(
+  sessionId: string,
+  id: string,
+  controller: webview.WebviewController,
+): void {
+  const key = liveControllerKey(sessionId, id);
+  if (liveWebviewControllers.get(key) !== controller) {
+    return;
+  }
+  liveWebviewControllers.delete(key);
+}
+
+/** Resolves the live controller for the sync `get-url` handler. */
+export function liveWebviewController(
+  sessionId: string,
+  id: string,
+): webview.WebviewController | undefined {
+  return liveWebviewControllers.get(liveControllerKey(sessionId, id));
+}
+
 function handleControllerAttached(data: ManagedWebview): void {
   if (!data.beginControllerAttach()) {
     return;
@@ -2222,9 +2287,18 @@ function handleControllerAttached(data: ManagedWebview): void {
       );
     }
     data.markControllerReady();
+    // Index the attached controller for the main-thread sync bridge
+    // (WebviewUrlPlugin.get-url). Only the success path registers - a failed
+    // attach leaves no controller to resolve.
+    registerLiveWebviewController(
+      data.sessionId,
+      data.id,
+      data.controller as webview.WebviewController,
+    );
   } catch (error) {
     const reason = `WebView '${data.id}' controller initialization failed: ${String(error)}`;
     console.error(reason);
+    unregisterLiveWebviewController(data.sessionId, data.id, data.controller);
     data.failControllerAttach(reason);
   }
 }
@@ -2679,6 +2753,7 @@ class WebviewSurface {
       dragDropOverlay: payload.dragDropOverlay,
       eventOptions,
       controller: new webview.WebviewController(nativeTag) as WebviewController,
+      sessionId: this.pluginContext.sessionId,
       style,
       didInitialLoad: false,
       beginControllerAttach: (): boolean => false,
@@ -3544,8 +3619,26 @@ class WebviewSurface {
   async clearAllBrowsingData(id: string, callContext: BridgeCallContext): Promise<void> {
     const entry = await this.controllerEntry(id, callContext);
     const incognito = entry.data.incognito === true;
+    // The wipes below (WebStorage.deleteAllData, HttpAuthCredentials, removeCache,
+    // clearHistory) do not cover the cookie store - WebCookieManager is
+    // process-global, so wipe it first (both persistent and session cookies for
+    // the selected store). Defensive availability probe + try/catch: the API is
+    // @since 11 and shipped surfaces vary; unavailable or throwing is disclosed
+    // via warn and the remaining cleanup continues (no panic, nothing blocked).
     try {
-      webview.WebCookieManager.clearAllCookiesSync(incognito);
+      if (typeof webview?.WebCookieManager?.clearAllCookiesSync === "function") {
+        webview.WebCookieManager.clearAllCookiesSync(incognito);
+      } else {
+        console.warn(
+          "[WebviewPlugin] clearAllBrowsingData: WebCookieManager.clearAllCookiesSync unavailable on this SDK - cookies not wiped",
+        );
+      }
+    } catch (cookieError) {
+      console.warn(
+        `[WebviewPlugin] clearAllBrowsingData: cookie clear failed (continuing): ${String(cookieError)}`,
+      );
+    }
+    try {
       webview.WebStorage.deleteAllData(incognito);
       webview.WebDataBase.deleteHttpAuthCredentials();
       entry.data.controller.removeCache(true);
@@ -3591,6 +3684,9 @@ class WebviewSurface {
     entry.markRemoving();
     entry.data.pointerEvents.enabled = false;
     this.cleanupPending(entry.data);
+    // Drop the sync-bridge controller index entry too (dispose() funnels through
+    // here, so this covers both teardown paths).
+    unregisterLiveWebviewController(entry.data.sessionId, id, entry.data.controller);
     // Unregister runtime blur refresh callback (sub-window webviews only).
     const wid = entry.data.windowId ?? 0;
     if (wid > 0) {
@@ -4352,10 +4448,20 @@ class WebviewSurface {
     try {
       entry.data.controller.stop();
     } catch {}
+    // A stopped controller must not answer the main-thread sync `get-url`:
+    // `onClosing` funnels through here before `onDispose`/`removeEntry` runs,
+    // and if disposal is skipped the entry would otherwise stay indexed.
+    unregisterLiveWebviewController(entry.data.sessionId, entry.data.id, entry.data.controller);
   }
 
   retireNative(cleanup: BridgePluginHookContext): void {
     this.disposed = true;
+    // `onClosing` must drop every sync-bridge index entry owned by this closing
+    // surface, not just native-attached ones: a component-root WebView would
+    // otherwise stay resolvable by `WebviewUrlPlugin` after the session ends.
+    for (const entry of this.entries.values()) {
+      unregisterLiveWebviewController(entry.data.sessionId, entry.data.id, entry.data.controller);
+    }
     let firstError: Error | undefined;
     for (const entry of this.entries.values()) {
       if (entry.data.nativeTarget !== null) {

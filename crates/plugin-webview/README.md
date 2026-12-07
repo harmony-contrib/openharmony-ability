@@ -25,6 +25,45 @@ under an `ohos.node` container and compose WebView, XComponent and custom ArkUI 
 Outbound actions and inbound ArkWeb events use named N-API contracts, without JSON.
 `create` returns a controller ID; use `WebviewHandle` rather than keeping ArkTS objects across threads.
 
+## Synchronous cookie and URL reads
+
+`WebviewController.getUrl()` is a synchronous ArkTS API that must run on the UI thread. A
+main-thread caller cannot await the async round-trip (the TSFN response needs that same thread
+to pump), so this crate hosts a `MainThreadSyncBridge` facade, `ohos.webview-url`, exposed as
+`WebviewUrlSyncExt::get_url_sync(&env, id)`. Register `WebviewUrlBridgePlugin` on the app and
+list `WebviewUrlPlugin` in the Ability's `bridgePlugins`; `BridgeHost` rejects a Rust-declared
+plugin that has no matching ArkTS factory.
+
+```rust
+use napi_ohos::Env;
+use openharmony_ability::OpenHarmonyApp;
+use openharmony_ability_plugin_webview::{
+    fetch_cookies_sync, WebviewUrlBridgePlugin, WebviewUrlSyncExt,
+};
+
+fn install(app: &OpenHarmonyApp) -> napi_ohos::Result<()> {
+    app.register_plugin(WebviewUrlBridgePlugin)
+}
+
+// Must run inside a main-thread N-API callback (for example a `#[napi]` function).
+fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> {
+    // Cookies go straight through the native ArkWeb C API (`ohos-web-binding`
+    // `CookieManager::fetch_cookie_sync`): no bridge round trip and no `Env`.
+    let cookies = fetch_cookies_sync("https://example.com", false, false)?;
+    let url = app.get_url_sync(env, "article")?;
+    Ok((cookies, url))
+}
+```
+
+`ohos.webview-url` uses `ohos.webview-url.UrlGetRequest { id }` →
+`ohos.webview-url.UrlGetResponse { url }`. `WebviewPlugin` maintains the live-controller index
+per bridge session: entries are keyed by `${sessionId}:${id}`, registered on controller attach,
+and dropped on attach failure, removal, and `onClosing` of the owning surface. Because one
+Ability session covers every native module bound to that Ability, WebView IDs must be unique
+**within an Ability session** (across modules); separate Abilities get separate sessions and
+may reuse IDs. Registering a second live controller under the same `${sessionId}:${id}` key
+overwrites the first (a warning is logged) and makes `get-url` resolve the newer controller.
+
 ## Integration and registration
 
 Register the Rust facade during `#[ability]` initialization. Register custom schemes through
@@ -50,10 +89,13 @@ Add the HAR to `oh-package.json5` and create fresh instances through `LazyPlugin
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewUrlPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewUrlPlugin()),
+  ];
 }
 ```
 
@@ -119,8 +161,10 @@ color overrides it.
 - One `DefaultXComponent` uses one native module; a second component in another window needs
   another module. Creation requests do not accept window/surface keys.
 - A module/component can host multiple WebViews with distinct IDs, mount keys and controllers.
-  Recreating the same ID replaces its previous instance. IDs are module-local; ArkTS generates
-  process-unique internal controller tags to avoid cross-module collisions.
+  Recreating the same ID replaces its previous instance. IDs must be unique within the Ability
+  session that resolves them through the sync `get-url` facade (one session spans every native
+  module bound to the Ability); ArkTS generates process-unique internal controller tags so
+  same-ID instances across modules never share a native tag.
 - Default mounting fills the current component root. Use `parent_node(container)` for composition;
   Rust decides whether to mount that container into the root.
 - Async creation waits for controller attachment and initial navigation to start, driven by

@@ -25,6 +25,43 @@ ArkWeb delegate；Rust 只持有 controller ID、具名 N-API 数据及 Rust-own
 所有出站 action 和所有 ArkWeb 反向事件都是具名 N-API 契约，不使用 JSON。`create` 返回 controller
 ID；之后通过 `WebviewHandle` 操作控制器，而不是跨线程保存 ArkTS controller/object。
 
+## 同步 Cookie 与 URL 读取
+
+`WebviewController.getUrl()` 是必须在 UI 线程执行的同步接口。主线程调用方无法等待异步往返
+（TSFN 响应需要同一线程泵消息），因此本 crate 提供一个 `MainThreadSyncBridge` facade
+`ohos.webview-url`，通过 `WebviewUrlSyncExt::get_url_sync(&env, id)` 使用。在 app 上注册
+`WebviewUrlBridgePlugin`，并在 Ability 的 `bridgePlugins` 中列出 `WebviewUrlPlugin`：
+`BridgeHost` 会拒绝没有对应 ArkTS factory 的 Rust 插件。
+
+```rust
+use napi_ohos::Env;
+use openharmony_ability::OpenHarmonyApp;
+use openharmony_ability_plugin_webview::{
+    fetch_cookies_sync, WebviewUrlBridgePlugin, WebviewUrlSyncExt,
+};
+
+fn install(app: &OpenHarmonyApp) -> napi_ohos::Result<()> {
+    app.register_plugin(WebviewUrlBridgePlugin)
+}
+
+// 必须在主线程 N-API 回调内执行（例如 `#[napi]` 函数）。
+fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> {
+    // Cookie 直接走原生 ArkWeb C API（`ohos-web-binding`
+    // `CookieManager::fetch_cookie_sync`）：不经过桥接往返，也不需要 `Env`。
+    let cookies = fetch_cookies_sync("https://example.com", false, false)?;
+    let url = app.get_url_sync(env, "article")?;
+    Ok((cookies, url))
+}
+```
+
+`ohos.webview-url` 使用 `ohos.webview-url.UrlGetRequest { id }` →
+`ohos.webview-url.UrlGetResponse { url }`。`WebviewPlugin` 按 bridge session 维护存活 controller
+索引：键为 `${sessionId}:${id}`，在 controller 挂载成功时登记，在挂载失败、移除以及所属 surface
+的 `onClosing` 时删除。一个 Ability session 覆盖绑定到该 Ability 的所有 native module，因此
+WebView ID 必须在**同一 Ability session 内**唯一（跨 module 也不得重复）；不同 Ability 各自
+拥有独立 session，可以复用 ID。同一 `${sessionId}:${id}` 键登记第二个存活 controller 时会覆盖
+前一个（并打印 warning），`get-url` 此后解析到较新的 controller。
+
 ## 接入与注册
 
 在 `#[ability]` 初始化期间注册 Rust facade；如需自定义 scheme，必须在 Web engine 初始化之前调用
@@ -51,10 +88,13 @@ fn configure_ability(app: OpenHarmonyApp) {
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewUrlPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewUrlPlugin()),
+  ];
 }
 ```
 
@@ -118,8 +158,9 @@ user agent、autoplay、document-start initialization scripts、headers 和 `tra
 - 一个 `DefaultXComponent` 对应一个 native module；跨窗口的第二个组件必须使用另一个 module，
   `WebviewCreateRequest` 不接受 window/surface key。
 - 同一个 module/component 可用不同 WebView ID 同时创建多个实例；每个实例拥有独立 mount key 和
-  controller，同 ID recreate 才替换旧实例。ID 只在当前 module 内唯一；ArkTS 会生成进程唯一的
-  内部 ArkWeb tag，跨 module 使用相同业务 ID 不会冲突。
+  controller，同 ID recreate 才替换旧实例。ID 必须在解析它的 Ability session 内唯一（一个 session
+  覆盖绑定到该 Ability 的所有 native module，跨 module 也不得重复）；ArkTS 会生成进程唯一的内部
+  ArkWeb tag，因此跨 module 的同 ID 实例不会共享同一个 native tag。
 - 默认全屏挂入当前 component 根树；需要组合时用 `parent_node(container)` 把 WebView 挂到
   `ohos.node` 容器之下（容器最终也由 Rust 决定挂不挂根）。
 - 异步 `create` 等待 controller attach 和首次导航启动；等待由 lifecycle/cancel 驱动，不使用

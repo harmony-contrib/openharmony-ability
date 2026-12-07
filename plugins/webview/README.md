@@ -28,16 +28,24 @@ ohpm install @ohos-rs/ability-plugin-webview
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewUrlPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewUrlPlugin()),
+  ];
 }
 ```
 
 Register `WebviewBridgePlugin` in the Rust `#[ability]` initializer and declare custom schemes
 there with `WebviewProtocol::register`. See the
 [Rust facade README](../../crates/plugin-webview/README.md).
+
+`WebviewUrlPlugin` is required next to `WebviewPlugin` whenever the Rust side registers the
+main-thread sync URL facade: `BridgeHost` rejects a Rust-declared plugin that has no matching
+ArkTS factory (Ability construction fails). Cookie reads need no bridge plugin: the Rust facade
+uses the native ArkWeb `CookieManager` from `ohos-web-binding` directly.
 
 ## Plugin and actions
 
@@ -53,6 +61,23 @@ there with `WebviewProtocol::register`. See the
 Every action validates `BridgeTypedValue.typeName` and returns its declared response type.
 Creation waits for controller attachment, delegate/protocol/proxy installation and initial
 load startup; it does not return success merely after scheduling future rendering.
+
+## Main-thread sync companion
+
+The HAR also exports a `sync-main-thread` plugin for callers that run on the N-API main
+thread, where the async round-trip would deadlock:
+
+| Plugin id | Action | Contract |
+| --- | --- | --- |
+| `ohos.webview-url` | `get-url` | `ohos.webview-url.UrlGetRequest { id }` → `ohos.webview-url.UrlGetResponse { url }` |
+
+`WebviewUrlPlugin` resolves the controller from a per-session live-controller index that
+`WebviewPlugin` maintains: entries are keyed by `${sessionId}:${id}`, registered on attach, and
+dropped on attach failure, removal, and `onClosing` of the owning surface. One Ability session
+covers every native module bound to that Ability, so WebView IDs must be unique within an
+Ability session (across modules); separate Abilities get separate sessions and may reuse IDs.
+A second live controller registered under the same key replaces the first (with a warning),
+and `get-url` then resolves the newer controller.
 
 ## Mounting and mixed layouts
 

@@ -58,7 +58,7 @@ Rust plugin facades (BridgePlugin) + application business code (run_loop)
 | `crates/plugin-permission` | `ohos.permission` — async permission request |
 | `crates/plugin-app-control` | `ohos.app-control` — sync main-thread terminate |
 | `crates/plugin-window` | `ohos.window` — async avoid-area and multi-window operations |
-| `crates/plugin-webview` | `ohos.webview` — WebView create, controller, custom protocol, JS proxy, callbacks |
+| `crates/plugin-webview` | `ohos.webview` — WebView create, controller, custom protocol, JS proxy, callbacks; also hosts the main-thread-sync `ohos.webview-url` (live URL) facade |
 | `crates/plugin-files` | `ohos.files` — file dialogs (open/save/folder) |
 | `crates/plugin-url` | `ohos.url` — `context.openLink` |
 | `crates/plugin-resource` | `ohos.resource` — inbound-only: ArkTS pushes `resourceManager` from Ability-scoped `onInstall`; no outbound actions |

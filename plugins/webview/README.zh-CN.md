@@ -28,16 +28,23 @@ ohpm install @ohos-rs/ability-plugin-webview
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewUrlPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewUrlPlugin()),
+  ];
 }
 ```
 
 Rust 侧必须在 `#[ability]` 初始化器注册 `WebviewBridgePlugin`；自定义 scheme 也必须在该阶段通过
 `WebviewProtocol::register` 声明。完整 Rust 用法见
 [Rust facade README](../../crates/plugin-webview/README.zh-CN.md)。
+
+只要 Rust 侧注册了主线程同步 URL facade，就必须在 `WebviewPlugin` 旁边列出 `WebviewUrlPlugin`：
+`BridgeHost` 会拒绝没有对应 ArkTS factory 的 Rust 插件（Ability 构建失败）。Cookie 读取不需要桥接
+插件：Rust facade 直接使用 `ohos-web-binding` 封装的原生 ArkWeb `CookieManager`。
 
 ## Plugin 与 action
 
@@ -53,6 +60,22 @@ Rust 侧必须在 `#[ability]` 初始化器注册 `WebviewBridgePlugin`；自定
 所有 action 都校验 `BridgeTypedValue.typeName`，并只返回对应的具名 response。创建会等待
 controller attach、delegate/protocol/proxy 安装和首次 load 启动；它不是“提交一个未来渲染任务”后
 立刻成功。
+
+## 主线程同步配套插件
+
+本 HAR 还导出一个 `sync-main-thread` 插件，供运行在 N-API 主线程上的调用方使用——此时异步往返
+需要同一线程泵消息，会死锁：
+
+| 插件 ID             | action    | 契约                                                                               |
+| ------------------- | --------- | ---------------------------------------------------------------------------------- |
+| `ohos.webview-url`  | `get-url` | `ohos.webview-url.UrlGetRequest { id }` → `ohos.webview-url.UrlGetResponse { url }` |
+
+`WebviewUrlPlugin` 从 `WebviewPlugin` 按 session 维护的存活 controller 索引解析 controller：
+键为 `${sessionId}:${id}`，attach 成功后登记，attach 失败、remove 以及所属 surface 的
+`onClosing` 时移除。一个 Ability session 覆盖绑定到该 Ability 的所有 native module，因此 WebView
+ID 必须在同一 Ability session 内唯一（跨 module 也不得重复）；不同 Ability 各有独立 session，
+可以复用 ID。同一键登记第二个存活 controller 时会覆盖前一个（并打印 warning），`get-url`
+此后解析到较新的 controller。
 
 ## 挂载与混合布局
 

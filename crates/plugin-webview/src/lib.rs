@@ -12,15 +12,15 @@ use std::sync::OnceLock;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use napi_derive_ohos::napi;
-use napi_ohos::{bindgen_prelude::Unknown, Error, Result};
+use napi_ohos::{bindgen_prelude::Unknown, Env, Error, Result};
 // Re-export Either so downstream crates (e.g. the webview consumer) can construct
 // `WebviewStyle` fields without directly depending on `napi-ohos`.
 pub use napi_ohos::Either;
 use ohos_web_binding::Web;
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
-    BridgeMainThreadEvent, BridgeNapiType, BridgePlugin, BridgeRuntime, NativeAttachment,
-    OpenHarmonyApp, PluginLifecycleEvent,
+    BridgeMainThreadEvent, BridgeNapiType, BridgePlugin, BridgeRuntime, MainThreadSyncBridge,
+    NativeAttachment, OpenHarmonyApp, PluginLifecycleEvent,
 };
 
 mod callbacks;
@@ -1869,6 +1869,123 @@ impl WebviewExt for OpenHarmonyApp {
     }
 }
 
+// ── Synchronous cookie fetch (native ArkWeb CookieManager) ──────────────────────
+
+fn validate_cookie_url(url: &str) -> Result<()> {
+    if url.trim().is_empty() {
+        return Err(Error::from_reason("cookie url must be a non-empty string"));
+    }
+    Ok(())
+}
+
+/// Fetches cookies for `url` synchronously through the native ArkWeb
+/// `CookieManager` (`WebCookieManager.fetchCookieSync`).
+///
+/// `ohos-web-binding` wraps the ArkWeb C API directly, so no ArkTS bridge round
+/// trip and no N-API `Env` is involved: this is the synchronous counterpart of
+/// [`WebviewHandle::cookies_with_url`] that a main-thread caller can use.
+///
+/// Call it on the UI thread after the WebView engine has been initialized
+/// (creating a WebView does that). Resolving the native cookie-manager API can
+/// itself start the engine, so an early call would install an engine without
+/// the custom schemes declared through the runtime's `before-engine-init`
+/// flow; that ordering stays the embedding runtime's responsibility.
+///
+/// `incognito` selects the ephemeral cookie store; `include_http_only` includes
+/// `HttpOnly` cookies (ArkTS `fetchCookieSync` defaults it to `false`).
+///
+/// # Errors
+/// Fails on an empty `url`, when the ArkWeb cookie manager API is unavailable
+/// (API level below 12, or never initialized on the UI thread), or when ArkWeb
+/// rejects the fetch.
+pub fn fetch_cookies_sync(url: &str, incognito: bool, include_http_only: bool) -> Result<String> {
+    validate_cookie_url(url)?;
+    let manager = ohos_web_binding::CookieManager::try_new().ok_or_else(|| {
+        Error::from_reason(
+            "ArkWeb CookieManager API is unavailable (requires API level 12+ and \
+             UI-thread initialization)",
+        )
+    })?;
+    manager
+        .fetch_cookie_sync(url, incognito, include_http_only)
+        .map_err(|error| Error::from_reason(format!("fetchCookieSync failed: {error}")))
+}
+
+// ── Synchronous URL read (ohos.webview-url) ──────────────────────────────────────
+
+/// `MainThreadSync` companion plugin for reading a webview's live URL.
+///
+/// `WebviewController.getUrl()` is a synchronous ArkTS API, but the async
+/// bridge cannot serve it to a main-thread caller (its TSFN round-trip needs
+/// that same thread to pump - deadlock). This sync plugin carries the read
+/// instead - invoked through [`OpenHarmonyApp::with_main_thread_bridge`], the
+/// call always executes on the UI thread. The ArkTS counterpart
+/// (`WebviewUrlPlugin`, action `get-url`) must be listed in the host Ability's
+/// `bridgePlugins` when `WebviewUrlBridgePlugin` is registered.
+pub struct WebviewUrlBridgePlugin;
+
+impl BridgePlugin for WebviewUrlBridgePlugin {
+    type Mode = MainThreadSyncBridge;
+
+    const ID: &'static str = "ohos.webview-url";
+    const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] = &[];
+}
+
+/// Request for the `get-url` action: the public webview id whose live URL to
+/// read. The ArkTS handler resolves the controller from the live-controller
+/// index, keyed by `${sessionId}:${id}`, so the id must be unique within the
+/// owning Ability session.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WebviewUrlGetRequest {
+    /// WebView id, unique within the owning Ability session, whose live URL is read.
+    pub id: String,
+}
+
+impl_bridge_napi_type!(WebviewUrlGetRequest, "ohos.webview-url.UrlGetRequest");
+
+/// Response for the `get-url` action: the controller's current URL, exactly as
+/// `WebviewController.getUrl()` reports it.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WebviewUrlGetResponse {
+    /// Current URL as `WebviewController.getUrl()` reports it.
+    pub url: String,
+}
+
+impl_bridge_napi_type!(WebviewUrlGetResponse, "ohos.webview-url.UrlGetResponse");
+
+/// Synchronous URL read scoped to an N-API `Env` on the main thread.
+pub trait WebviewUrlSyncExt {
+    /// Reads the live URL synchronously on the main thread.
+    ///
+    /// # Errors
+    /// Fails on an empty `id`, when no main-thread bridge session is active, or
+    /// when the plugin rejects the read.
+    fn get_url_sync(&self, env: &Env, id: &str) -> Result<String>;
+}
+
+fn validate_webview_id(id: &str) -> Result<()> {
+    if id.is_empty() {
+        return Err(Error::from_reason("webview id must be a non-empty string"));
+    }
+    Ok(())
+}
+
+impl WebviewUrlSyncExt for OpenHarmonyApp {
+    fn get_url_sync(&self, env: &Env, id: &str) -> Result<String> {
+        validate_webview_id(id)?;
+        self.with_main_thread_bridge(env, |bridge| {
+            let response = bridge
+                .call_sync::<WebviewUrlBridgePlugin, WebviewUrlGetRequest, WebviewUrlGetResponse>(
+                    "get-url",
+                    WebviewUrlGetRequest { id: id.to_string() },
+                )?;
+            Ok(response.url)
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct WebviewHandle {
     client: WebviewClient,
@@ -3030,7 +3147,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod default_store_contract_tests {
+mod bridge_contract_tests {
     use super::*;
     #[test]
     fn named_default_store_contracts() {
@@ -3042,5 +3159,39 @@ mod default_store_contract_tests {
             WebviewDefaultSetCookieRequest::TYPE_NAME,
             "ohos.webview.DefaultSetCookieRequest"
         );
+    }
+
+    #[test]
+    fn url_sync_plugin_uses_a_stable_named_napi_contract() {
+        use openharmony_ability::{BridgeExecution, BridgePluginMode};
+        // The whole point of the facade is the main-thread execution mode; a
+        // regression to AsyncBridge keeps every other assertion green.
+        assert_eq!(
+            <<WebviewUrlBridgePlugin as BridgePlugin>::Mode as BridgePluginMode>::EXECUTION,
+            BridgeExecution::MainThreadSync
+        );
+        assert_eq!(WebviewUrlBridgePlugin::ID, "ohos.webview-url");
+        assert!(<WebviewUrlBridgePlugin as BridgePlugin>::REQUIRED_CONTEXTS.is_empty());
+        assert_eq!(
+            WebviewUrlGetRequest::TYPE_NAME,
+            "ohos.webview-url.UrlGetRequest"
+        );
+        assert_eq!(
+            WebviewUrlGetResponse::TYPE_NAME,
+            "ohos.webview-url.UrlGetResponse"
+        );
+    }
+
+    #[test]
+    fn cookie_fetch_rejects_an_empty_url() {
+        assert!(validate_cookie_url("").is_err());
+        assert!(validate_cookie_url("   ").is_err());
+        assert!(validate_cookie_url("https://example.com/").is_ok());
+    }
+
+    #[test]
+    fn url_sync_rejects_an_empty_webview_id() {
+        assert!(validate_webview_id("").is_err());
+        assert!(validate_webview_id("article").is_ok());
     }
 }
