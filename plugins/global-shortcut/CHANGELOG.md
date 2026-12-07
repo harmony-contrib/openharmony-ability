@@ -7,9 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
-
-
+### Added
+- reject stale register / unregister requests through an optional `generation` watermark (per id
+  and for unregister-all). Requests without a generation keep the previous behaviour, so older
+  Rust facades keep working.
 
 ## [1.0.0-beta.8] - 2026-12-02
 

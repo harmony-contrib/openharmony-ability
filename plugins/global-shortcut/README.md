@@ -46,11 +46,13 @@ Merge the factory into the existing Ability and retain native-module/page config
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `register` | `register` | Register modifiers and a main key under a numeric ID. |
-| `unregister / unregister_all` | `unregister / unregister-all` | Remove one shortcut or all shortcuts. |
+| `register` | `register` | Register modifiers and a main key under a numeric ID. The optional `generation` orders the request against later removals. |
+| `unregister / unregister_all` | `unregister / unregister-all` | Remove one shortcut or all shortcuts; the optional `generation` raises the per-id or global watermark. |
 | `event_receiver` | — (Rust-side accessor) | Get the ShortcutTriggeredEvent receiver. |
 
 Call through the Rust facade. The host dispatches named N-API requests/responses; platform objects remain in ArkTS.
+
+Each `register` / `unregister` / `unregister-all` request may carry an optional `generation`. The ArkTS side rejects requests older than the newest generation it has served for that hotkey id (or at/below the latest unregister-all floor), so a late register cannot resurrect a hotkey the Rust side no longer tracks. A request without a generation keeps the pre-generation behaviour, so older Rust facades and older ArkTS HARs stay compatible. The Rust facade's plain methods stamp the generation automatically; callers that maintain their own shortcut store can use the `*_with_generation` variants to sample it under the same lock — see the [Rust facade README](../../crates/plugin-global-shortcut/README.md#registration-generations).
 
 ## Runtime constraints
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- order register / unregister / unregister-all requests with an optional operation `generation`,
+  so a late register cannot resurrect a removed hotkey. `register` / `unregister` /
+  `unregister_all` keep their signatures and stamp generations automatically; the
+  `*_with_generation` variants accept a caller-sampled value.
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-global-shortcut-v1.0.0-beta.5...openharmony-ability-plugin-global-shortcut-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

@@ -60,15 +60,25 @@ use openharmony_ability_plugin_global_shortcut::GlobalShortcutExt;
 async fn register_shortcut(app: &OpenHarmonyApp) -> Result<()> {
     let shortcuts = app.global_shortcut()?;
     let _events = shortcuts.event_receiver();
-    shortcuts.register(1, &["Control".to_owned(), "Shift".to_owned()], "K").await
+    // The plain methods stamp each call from a process-wide monotonic
+    // counter. Use `register_with_generation` / `unregister_with_generation`
+    // / `unregister_all_with_generation` to sample the generation under the
+    // lock that mutates your local shortcut store (see below).
+    shortcuts.register(1, &["Control".to_owned(), "Shift".to_owned()], "K").await?;
+    shortcuts.unregister(1).await
 }
 ```
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `register` | `register` | Register modifiers and a main key under a numeric ID. |
-| `unregister / unregister_all` | `unregister / unregister-all` | Remove one shortcut or all shortcuts. |
+| `register / register_with_generation` | `register` | Register modifiers and a main key under a numeric ID. The optional `generation` orders the request against later removals. |
+| `unregister / unregister_with_generation` | `unregister` | Remove one shortcut; `generation` raises the per-id watermark. |
+| `unregister_all / unregister_all_with_generation` | `unregister-all` | Remove all shortcuts; `generation` raises the global watermark. |
 | `event_receiver` | — (Rust-side accessor) | Get the ShortcutTriggeredEvent receiver. |
+
+### Registration generations
+
+Registration is fire-and-forget: the physical hotkey can be applied after a later unregister / unregister-all arrives. Requests may therefore carry an optional `generation`, and the ArkTS side rejects any request whose generation is older than the newest one served for that hotkey id (or at/below the latest unregister-all floor). The `generation` field is optional on the wire, so older facades and older ArkTS HARs keep working (a request without it behaves exactly as before). The plain methods stamp calls from a process-wide monotonic counter; use the `*_with_generation` variants when you want to sample from a counter **under the same lock that mutates your local shortcut store** — a counter sampled outside that lock can order the two operations opposite to the store, which leaves the store believing a registration is live while the plugin has rejected it.
 
 ## Behavior and lifecycle
 

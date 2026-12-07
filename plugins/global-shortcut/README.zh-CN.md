@@ -46,11 +46,13 @@ export default class EntryAbility extends NativeAbility {
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `register` | `register` | 按数值 ID 注册修饰键和主键组合。 |
-| `unregister / unregister_all` | `unregister / unregister-all` | 移除指定或全部快捷键。 |
+| `register` | `register` | 按数值 ID 注册修饰键和主键组合；可选 `generation` 用于与后续移除操作排序。 |
+| `unregister / unregister_all` | `unregister / unregister-all` | 移除指定或全部快捷键；可选 `generation` 抬高该 ID 或全局水位。 |
 | `event_receiver` | —（Rust channel） | 取得 ShortcutTriggeredEvent 接收端。 |
 
 业务通过 Rust facade 调用，Host 分发具名 N-API 请求和响应；平台对象留在 ArkTS。
+
+每个 `register` / `unregister` / `unregister-all` 请求都可以携带可选 `generation`。ArkTS 侧会拒绝代际早于该快捷键 ID 最新已服务代际（或处于最近一次 unregister-all 水位及以下）的请求，因此迟到的注册不会复活 Rust 侧已不再跟踪的热键。不带 `generation` 的请求保持原有行为，旧 Rust facade 与旧 ArkTS HAR 均保持兼容。Rust facade 的普通方法会自动打代际；维护自有快捷键表的调用方可用 `*_with_generation` 变体在同一把锁内采样，见 [Rust facade README](../../crates/plugin-global-shortcut/README.zh-CN.md#注册代际)。
 
 ## 运行限制
 
