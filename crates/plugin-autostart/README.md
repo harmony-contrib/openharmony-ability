@@ -71,6 +71,7 @@ async fn open_startup_settings(app: &OpenHarmonyApp) -> Result<()> {
 ## Behavior and lifecycle
 
 - Both `enable` and `disable` open settings. Success means the page opened; it does not guarantee the setting changed.
+- The startup-management settings page is not available on phones. The ArkTS plugin declines `enable`/`disable` there; the Rust call surfaces the plugin's generic rejection error. Launching the page on a phone would background the app, and the resource scheduler would then freeze the process.
 - Rust returns `false` below API 21. ArkTS also returns `false` when the capability is unsupported or a query fails, so the value cannot distinguish all unavailable states.
 - The current settings route is `pc_app_setup_settings`. Verify that this page is available on the target device.
 

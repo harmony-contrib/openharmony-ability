@@ -142,8 +142,16 @@ pub fn create_lifecycle_handle<'a>(
             let _ = window_stage_event_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageEvent { event_type });
 
+            // Unknown codes (a future system event kind) are warned and dropped
+            // instead of panicking the bridge thread.
+            let state_event = match StageEventType::try_from(event_type) {
+                Ok(event) => event,
+                Err(value) => {
+                    crate::warn!("[ability] unknown StageEventType value {}, ignoring", value);
+                    return Ok(());
+                }
+            };
             if let Some(ref mut h) = *window_stage_event_app.event_loop.borrow_mut() {
-                let state_event = StageEventType::from(event_type);
                 let e = match state_event {
                     StageEventType::Shown => Event::Start,
                     StageEventType::Active => Event::GainedFocus,

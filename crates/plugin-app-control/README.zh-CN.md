@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-`openharmony-ability-plugin-app-control` 提供应用进程控制的 Rust facade。下文以指定退出码结束进程的 `terminate` 为例。它与 ArkTS HAR `@ohos-rs/ability-plugin-app-control` 成对使用，并且是严格的主线程同步插件。
+`openharmony-ability-plugin-app-control` 提供应用进程控制的 Rust facade。下文以 `terminate` 为例：它请求优雅结束 Ability，传入的退出码仅作参考。它与 ArkTS HAR `@ohos-rs/ability-plugin-app-control` 成对使用，并且是严格的主线程同步插件。
 
 ## 契约
 
@@ -68,7 +68,7 @@ pub fn terminate_application(env: Env, code: i32) -> Result<()> {
 - `BridgeMainThread` 会校验活跃 N-API environment；bridge transport 在 native module session 初始化时
   建立，不依赖 `DefaultXComponent`。若 Ability context 未就绪、session 已关闭或 `Env` 不匹配，调用会
   立即报错。
-- ArkTS 调用 `process.ProcessManager.exit(code)`。一旦系统实际结束进程，后续业务逻辑不应依赖继续执行。
+- ArkTS 把 `AbilityContext.terminateSelf()` 推迟到下一个事件循环 tick，让 bridge 应答先返回；这里刻意不使用同步的 `process.ProcessManager.exit(code)`，因为 appspawn 会把它转换成 SIGABRT。终止被排入后不应再依赖后续业务逻辑，并且其他 UIAbility 实例仍可能让进程继续运行。
 - `accepted = false` 会被 Rust facade 转换为错误，不能静默忽略。
 
 ## 开发约束

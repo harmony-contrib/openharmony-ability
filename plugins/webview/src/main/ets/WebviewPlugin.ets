@@ -417,6 +417,7 @@ class WebviewEntry {
   containerNode: FrameNode | null = null;
   private attaching = false;
   private attached = false;
+  private removing = false;
   private controllerFailure: Error | null = null;
   private nativeReady: boolean;
   private controllerObserved = false;
@@ -454,6 +455,20 @@ class WebviewEntry {
     for (const waiter of waiters) {
       waiter.resolve();
     }
+  }
+
+  /** True once `handleControllerAttached` completed and registered the controller. */
+  isAttached(): boolean {
+    return this.attached;
+  }
+
+  /** True while `removeEntry` is tearing this entry down. */
+  isRemoving(): boolean {
+    return this.removing;
+  }
+
+  markRemoving(): void {
+    this.removing = true;
   }
 
   async waitForController(onCancel: (listener: () => void) => () => void): Promise<void> {
@@ -591,7 +606,11 @@ class WebviewDownloadStartRequest {
   readonly id: string;
   readonly nativeTag: string;
   readonly url: string;
-  readonly tempPath: string | null;
+  // Optional: absent when ArkWeb reported no destination. Same NAPI `null`
+  // constraint as `WebviewPrintStateEvent.error` — the field must be left
+  // unset rather than set to null (the bridge cannot decode an explicit JS
+  // `null` into a Rust `Option<String>`).
+  readonly tempPath?: string;
   readonly suggestedName?: string;
   readonly downloadId?: string;
 
@@ -606,19 +625,25 @@ class WebviewDownloadStartRequest {
     this.id = id;
     this.nativeTag = nativeTag;
     this.url = url;
-    this.tempPath = tempPath;
     if (suggestedName !== undefined) {
       this.suggestedName = suggestedName;
     }
     if (downloadId !== undefined) {
       this.downloadId = downloadId;
     }
+    if (tempPath !== null && tempPath !== undefined) {
+      this.tempPath = tempPath;
+    }
   }
 }
 
 interface WebviewDownloadStartResponse {
   allow: boolean;
-  tempPath: string | null;
+  // Optional: the Rust side's `Option<String>` encodes `None` as an absent
+  // property (the NAPI bridge cannot round-trip an explicit JS `null`), so
+  // the field arrives as `undefined` when no replacement destination is
+  // set.
+  tempPath?: string;
   deferStart?: boolean | null;
 }
 
@@ -626,7 +651,10 @@ class WebviewDownloadEndEvent {
   readonly id: string;
   readonly nativeTag: string;
   readonly url: string;
-  readonly tempPath: string | null;
+  // Optional: absent when the download failed before a destination was
+  // settled (same NAPI `null` constraint as
+  // `WebviewPrintStateEvent.error`).
+  readonly tempPath?: string;
   readonly success: boolean;
 
   constructor(
@@ -639,7 +667,9 @@ class WebviewDownloadEndEvent {
     this.id = id;
     this.nativeTag = nativeTag;
     this.url = url;
-    this.tempPath = tempPath;
+    if (tempPath !== null && tempPath !== undefined) {
+      this.tempPath = tempPath;
+    }
     this.success = success;
   }
 }
@@ -1453,7 +1483,11 @@ function downloadStartDecision(
       response === null ||
       typeof response !== "object" ||
       typeof response.allow !== "boolean" ||
-      (response.tempPath !== null && typeof response.tempPath !== "string")
+      // `undefined` (omitted property) and `null` are both wire forms of the
+      // Rust side's `Option::None`, so either is a valid "no override" answer.
+      (response.tempPath !== undefined &&
+        response.tempPath !== null &&
+        typeof response.tempPath !== "string")
     ) {
       throw new Error("Invalid WebView download-start response");
     }
@@ -1462,7 +1496,7 @@ function downloadStartDecision(
     console.error("WebView download decision failed: " + String(error));
     // A download callback explicitly requested a synchronous admission decision. Failing closed
     // avoids writing to an unintended path when native state is no longer available.
-    return { allow: false, tempPath: null };
+    return { allow: false };
   }
 }
 
@@ -3554,12 +3588,48 @@ class WebviewSurface {
     if (!entry || (expected !== undefined && entry !== expected)) {
       return false;
     }
+    entry.markRemoving();
     entry.data.pointerEvents.enabled = false;
     this.cleanupPending(entry.data);
     // Unregister runtime blur refresh callback (sub-window webviews only).
     const wid = entry.data.windowId ?? 0;
     if (wid > 0) {
       WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
+      // Window-keyed attached-controller cleanup: handleControllerAttached
+      // registers data.controller under the WINDOW id, but only window teardown
+      // (clearWindowState / DefaultXComponent aboutToDisappear) used to clear it
+      // — a webview removed while its window lives left a disposed controller
+      // behind for menu.getTargetController (Tray Copy/Cut) to resolve. Drop the
+      // entry when THIS webview owns it, re-pointing at the first-CREATED
+      // surviving sibling of the same window that is fully attached and not
+      // itself being removed (Map insertion order; note this tie-break
+      // intentionally differs from fresh registration, where a later attach
+      // overwrites — last-attached-wins); a window with no live webview left
+      // returns to the documented not-yet-attached fallback in
+      // getTargetController.
+      const registered = WindowManager.getInstance().getWebviewController(wid);
+      if (
+        registered !== undefined &&
+        registered === (entry.data.controller as webview.WebviewController)
+      ) {
+        let sibling: webview.WebviewController | undefined = undefined;
+        for (const candidate of this.entries.values()) {
+          if (
+            candidate !== entry &&
+            candidate.isAttached() &&
+            !candidate.isRemoving() &&
+            (candidate.data.windowId ?? 0) === wid
+          ) {
+            sibling = candidate.data.controller as webview.WebviewController;
+            break;
+          }
+        }
+        if (sibling !== undefined) {
+          WindowManager.getInstance().registerWebviewController(wid, sibling);
+        } else {
+          WindowManager.getInstance().unregisterWebviewController(wid, registered);
+        }
+      }
     }
     this.clearSurfaceHitExclusions(entry);
     entry.failController(`WebView '${id}' was removed before its controller attached`);

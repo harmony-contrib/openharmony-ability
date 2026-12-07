@@ -71,6 +71,7 @@ async fn open_startup_settings(app: &OpenHarmonyApp) -> Result<()> {
 ## 行为与生命周期
 
 - `enable` 和 `disable` 都是设置入口，成功只表示页面已打开，不保证开关已改变。
+- 手机不提供该启动管理设置页：ArkTS 插件在手机上拒绝 `enable`/`disable`，Rust 调用会收到插件的通用拒绝错误。若在手机上打开该页，应用会被置于后台，资源调度器随后冻结进程。
 - 状态查询由 Rust 在 API 21 以下直接返回 `false`；ArkTS 在平台不支持或查询失败时也返回 `false`，不能据此区分所有不可用原因。
 - 设置跳转使用当前实现的 `pc_app_setup_settings` 入口，需在目标设备验证该页面是否可用。
 

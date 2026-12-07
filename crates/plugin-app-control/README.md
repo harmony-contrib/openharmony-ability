@@ -3,8 +3,9 @@
 English | [简体中文](README.zh-CN.md)
 
 `openharmony-ability-plugin-app-control` provides application control through a Rust facade.
-Its `terminate` operation exits with a supplied code. Use it with the
-`@ohos-rs/ability-plugin-app-control` HAR; it is a strictly synchronous main-thread plugin.
+Its `terminate` operation requests graceful ability termination; the supplied exit code is
+advisory. Use it with the `@ohos-rs/ability-plugin-app-control` HAR; it is a strictly
+synchronous main-thread plugin.
 
 ## Contract
 
@@ -71,8 +72,10 @@ between threads.
 - `BridgeMainThread` validates the active N-API environment. Session initialization opens the
   transport independently of `DefaultXComponent`. An unavailable Ability, closed session or
   mismatched `Env` fails immediately.
-- ArkTS calls `process.ProcessManager.exit(code)`. Do not rely on code continuing after the
-  system exits the process.
+- ArkTS defers `AbilityContext.terminateSelf()` to the next event-loop tick so the bridge
+  acknowledgement returns first; synchronous `process.ProcessManager.exit(code)` is deliberately
+  avoided because appspawn converts it into SIGABRT. Do not rely on code continuing once
+  termination is scheduled, and note that other UIAbility instances can keep the process alive.
 - The Rust facade converts `accepted = false` into an error.
 
 ## Development constraints

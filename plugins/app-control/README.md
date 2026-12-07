@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-This ArkTS HAR implements the synchronous main-thread `terminate` action for `openharmony-ability-plugin-app-control`, exiting through `@ohos.process` `ProcessManager.exit(code)`.
+This ArkTS HAR implements the synchronous main-thread `terminate` action for `openharmony-ability-plugin-app-control`, requesting graceful termination through `AbilityContext.terminateSelf()` on the next event-loop tick. The supplied exit code is advisory (logged only): OHOS ability termination has no process exit-code channel.
 
 ## Install
 
@@ -49,7 +49,8 @@ Register `AppControlBridgePlugin` in Rust and call `AppControlExt::terminate` on
 ## Behavior and safety boundaries
 
 - `code` must be an integer. Unsupported actions or mismatched types throw.
-- Do not assume UI/Rust code continues after `ProcessManager.exit(code)` succeeds.
+- `terminate` is a request, not a guarantee: the call returns once termination is scheduled, and the process keeps running while other UIAbility instances are alive. Do not assume UI/Rust code continues.
+- Synchronous `process.ProcessManager.exit(code)` is deliberately not used: appspawn converts it into SIGABRT, leaving a cppcrash record on every call.
 - The HAR does not show a quit-confirmation UI. Handle confirmation and save state before calling the Rust facade.
 - Requests/responses are named N-API objects, without JSON transport.
 
