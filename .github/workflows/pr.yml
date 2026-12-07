@@ -18,6 +18,11 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
 
+      # Cheap and self-contained: fail fast before the SDK setup, rust/clippy and
+      # dependency installation steps below.
+      - name: Check sys.symbol whitelist is subset of min SDK 5.0.0(12)
+        run: python3 scripts/check-sys-symbols.py
+
       - name: Setup OpenHarmony SDK
         uses: openharmony-rs/setup-ohos-sdk@v0.1
         id: setup-ohos

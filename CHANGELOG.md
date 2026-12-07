@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking (behavioral)**: `ohos.app-control` `terminate` returns `accepted` before requesting
   `terminateSelf()`; the exit code is no longer delivered to the system (the synchronous process
   exit was treated as SIGABRT/cppcrash by appspawn). See the plugin package changelogs.
+- Add optional operation generations to the `ohos.global-shortcut` register/unregister requests so
+  an in-flight register cannot resurrect a hotkey a later removal already dropped. The plain
+  client methods keep their existing signatures and stamp generations automatically; the
+  `*_with_generation` variants accept a caller-sampled value, and requests without a generation
+  keep the previous behaviour (wire-compatible with older facades and HARs).
+- **Removed** the `ohos.process` plugin pair (`openharmony-ability-plugin-process` and
+  `@ohos-rs/ability-plugin-process`). Worker-thread restarts are available through
+  `AppControlClient::restart` in `ohos.app-control`; the `Env`-based app-control methods are
+  unchanged. The app-control README documents the `Result<i32>` → `Result<()>` migration and the
+  removal of the `recoverable`/`enableAppRecovery` setup.
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.
@@ -42,7 +52,7 @@ Package changelogs below contain capability-specific notes and existing release 
 ### Plugins
 
 - Add accessibility, Huawei Account, startup settings, clipboard, deep-link, fault-injection,
-  global-shortcut, menu, notification, process, status-bar, system-state and AppGallery updater
+  global-shortcut, menu, notification, status-bar, system-state and AppGallery updater
   packages, plus Rust continuation and screenshot facades.
 - Expand WebView support with DOM storage, initialization scripts, URL/header/HTML loading,
   controller settings, HTTPS interception, async custom protocols, page/drag/window callbacks,
@@ -107,7 +117,6 @@ Package changelogs below contain capability-specific notes and existing release 
 | menu | [crate](crates/plugin-menu/CHANGELOG.md) | [HAR](plugins/menu/CHANGELOG.md) |
 | notification | [crate](crates/plugin-notification/CHANGELOG.md) | [HAR](plugins/notification/CHANGELOG.md) |
 | permission | [crate](crates/plugin-permission/CHANGELOG.md) | [HAR](plugins/permission/CHANGELOG.md) |
-| process | [crate](crates/plugin-process/CHANGELOG.md) | [HAR](plugins/process/CHANGELOG.md) |
 | resource | [crate](crates/plugin-resource/CHANGELOG.md) | [HAR](plugins/resource/CHANGELOG.md) |
 | screenshot | [crate](crates/plugin-screenshot/CHANGELOG.md) | Uses [WebView HAR](plugins/webview/CHANGELOG.md) |
 | statusbar | [crate](crates/plugin-statusbar/CHANGELOG.md) | [HAR](plugins/statusbar/CHANGELOG.md) |
