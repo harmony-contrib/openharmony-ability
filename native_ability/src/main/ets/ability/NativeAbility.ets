@@ -1720,6 +1720,26 @@ export class NativeAbility extends UIAbility {
   }
 
   onPrepareToTerminate(): boolean {
+    // Parity with onPrepareToTerminateAsync: the synchronous callback is the
+    // one the system invokes below API 15 (and on API 15-18 outside PC/2-in-1).
+    // A duplicate primary (D4b) never owned a live window, and a spawned
+    // instance's close only destroys its own window — neither may run the
+    // app-level close handshake, which would record the request against the
+    // primary's window 0 and/or consume tauri-runtime-wry's process-wide exit
+    // dedup flag. Allow their system teardown silently.
+    if (this.isDuplicatePrimary) {
+      hilog.warn(DOMAIN, "NativeAbility", "onPrepareToTerminate skipped: duplicate primary (D4b)");
+      return false;
+    }
+    if (this.abilityWindowId !== 0) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "onPrepareToTerminate: spawned instance (id=%{public}d) — allow, app keeps running",
+        this.abilityWindowId,
+      );
+      return false;
+    }
     if (!this.acceptingLifecycle || !this.windowStageActive) {
       return false;
     }
