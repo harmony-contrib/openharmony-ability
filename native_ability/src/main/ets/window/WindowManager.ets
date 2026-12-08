@@ -2046,13 +2046,16 @@ export class WindowManager {
     try {
       // The shared content initializer owns this window's listeners. The new
       // UIAbility supplies a separate termination callback, not another Rust app.
-      this.registerUIAbilityStage(
+      const registered = this.registerUIAbilityStage(
         windowId,
         stage,
         context,
         pending.options.transparent ?? false,
         false,
       );
+      if (!registered) {
+        throw new Error(`Ability window ${windowId} is already registered by another instance`);
+      }
       await this.initializeSubWindow(stage.getMainWindowSync(), pending.options);
       if (pending.canceled) {
         throw new Error(`Ability window ${windowId} creation was canceled`);

@@ -75,6 +75,10 @@ export class NativeAbility extends UIAbility {
   // (false when the D4b guard refused it). Teardown unregisters only an entry
   // this instance actually owns (review finding F3).
   private windowStageRegistered: boolean = false;
+  // Whether this instance installed its owner-scoped rect/focus/avoid-area fans.
+  // A refused stage registration must not overwrite the owning instance's fans
+  // with Map.set, and teardown must then not delete them (D4b corrosion guard).
+  private windowFansRegistered: boolean = false;
   // D12 join model (openspec multi-uiability-windows): true when this instance's
   // modules were already owned by a live bridge session and prepare() returned
   // that shared session instead of creating a new one. A joined instance skips
@@ -911,43 +915,55 @@ export class NativeAbility extends UIAbility {
         String(this.abilityTransparent),
       );
 
-      // WindowManager doesn't hold a lifecycle reference, so it exposes
-      // rect-change fan-in callbacks that createSubWindow's per-window
-      // windowRectChange handler invokes. Registered owner-scoped (design.md
-      // D3) like the focus/avoid-area fans: a joined instance's stage create
-      // must not replace the primary's callback, and its own fan forwards to
-      // its own lifecycles. The wrapped options already carry the windowId.
-      WindowManager.getInstance().registerRectChangeCallback((wrapped: WindowRectEventWrap) => {
-        this.forEachLifecycle((lifecycle) =>
-          lifecycle.windowStageEventCallback.onWindowRectChange(wrapped),
-        );
-      }, this.abilityWindowId);
-      // Focus fan-in (#93): WindowManager.registerFocusTracking emits the
-      // wrapped {windowId, focused} per window — single-arg object form, matching
-      // the Rust closure contract (on_window_focus_change reads the object).
-      // Owner-scoped (design.md D3): keyed by this instance's window id so a
-      // spawned instance's stage destroy cannot unregister the primary's fan.
-      WindowManager.getInstance().registerFocusChangeCallback((wrapped: WindowFocusEventWrap) => {
-        this.forEachLifecycle((lifecycle) => {
-          if (typeof lifecycle.windowStageEventCallback.onWindowFocusChange === "function") {
-            lifecycle.windowStageEventCallback.onWindowFocusChange(wrapped);
-          }
-        });
-      }, this.abilityWindowId);
-      // Sub-window avoid-area fan-in (#93): WindowManager's sub-window path
-      // wraps {windowId, type, area}. Forwarded whole as arg 1 — the Rust
-      // callback (make_on_avoid_area_change in crates/ability/src/lifecycle.rs)
-      // reads the payload's "windowId" (falling back to the positional arg 2)
-      // plus "type"/"area" and caches the area per (windowId, type), so a
-      // sub-window delivery no longer overwrites the primary's entry.
-      WindowManager.getInstance().registerAvoidAreaChangeCallback(
-        (wrapped: WindowAvoidAreaEventWrap) => {
+      if (this.windowStageRegistered) {
+        // WindowManager doesn't hold a lifecycle reference, so it exposes
+        // rect-change fan-in callbacks that createSubWindow's per-window
+        // windowRectChange handler invokes. Registered owner-scoped (design.md
+        // D3) like the focus/avoid-area fans: a joined instance's stage create
+        // must not replace the primary's callback, and its own fan forwards to
+        // its own lifecycles. The wrapped options already carry the windowId.
+        WindowManager.getInstance().registerRectChangeCallback((wrapped: WindowRectEventWrap) => {
           this.forEachLifecycle((lifecycle) =>
-            lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped, wrapped.windowId),
+            lifecycle.windowStageEventCallback.onWindowRectChange(wrapped),
           );
-        },
-        this.abilityWindowId,
-      );
+        }, this.abilityWindowId);
+        // Focus fan-in (#93): WindowManager.registerFocusTracking emits the
+        // wrapped {windowId, focused} per window — single-arg object form, matching
+        // the Rust closure contract (on_window_focus_change reads the object).
+        // Owner-scoped (design.md D3): keyed by this instance's window id so a
+        // spawned instance's stage destroy cannot unregister the primary's fan.
+        WindowManager.getInstance().registerFocusChangeCallback((wrapped: WindowFocusEventWrap) => {
+          this.forEachLifecycle((lifecycle) => {
+            if (typeof lifecycle.windowStageEventCallback.onWindowFocusChange === "function") {
+              lifecycle.windowStageEventCallback.onWindowFocusChange(wrapped);
+            }
+          });
+        }, this.abilityWindowId);
+        // Sub-window avoid-area fan-in (#93): WindowManager's sub-window path
+        // wraps {windowId, type, area}. Forwarded whole as arg 1 — the Rust
+        // callback (make_on_avoid_area_change in crates/ability/src/lifecycle.rs)
+        // reads the payload's "windowId" (falling back to the positional arg 2)
+        // plus "type"/"area" and caches the area per (windowId, type), so a
+        // sub-window delivery no longer overwrites the primary's entry.
+        WindowManager.getInstance().registerAvoidAreaChangeCallback(
+          (wrapped: WindowAvoidAreaEventWrap) => {
+            this.forEachLifecycle((lifecycle) =>
+              lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped, wrapped.windowId),
+            );
+          },
+          this.abilityWindowId,
+        );
+        this.windowFansRegistered = true;
+      } else {
+        // D4b corrosion guard: another instance already owns this window id.
+        // The owner-scoped Map.set would overwrite that instance's fans and this
+        // instance's teardown would then delete them; skip both sides.
+        hilog.error(
+          DOMAIN,
+          "NativeAbility",
+          "onWindowStageCreate: stage registration refused by WindowManager; skipping window fans",
+        );
+      }
 
       try {
         this.observedWindowStage = windowStage;
@@ -1541,10 +1557,15 @@ export class NativeAbility extends UIAbility {
       return;
     }
     // Owner-scoped teardown: only THIS instance's registrations are removed; a
-    // sibling UIAbility instance keeps its own focus/avoid-area/rect fans.
-    WindowManager.getInstance().unregisterFocusChangeCallback(this.abilityWindowId);
-    WindowManager.getInstance().unregisterAvoidAreaChangeCallback(this.abilityWindowId);
-    WindowManager.getInstance().unregisterRectChangeCallback(this.abilityWindowId);
+    // sibling UIAbility instance keeps its own focus/avoid-area/rect fans. A
+    // refused stage registration installed no fans, so it must not delete the
+    // owner's entry (D4b corrosion guard).
+    if (this.windowFansRegistered) {
+      this.windowFansRegistered = false;
+      WindowManager.getInstance().unregisterFocusChangeCallback(this.abilityWindowId);
+      WindowManager.getInstance().unregisterAvoidAreaChangeCallback(this.abilityWindowId);
+      WindowManager.getInstance().unregisterRectChangeCallback(this.abilityWindowId);
+    }
     const windowStage = this.observedWindowStage;
     this.observedWindowStage = undefined;
     if (windowStage !== undefined) {
