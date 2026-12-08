@@ -673,7 +673,6 @@ impl OpenHarmonyApp {
             post_input: Arc::new(RefCell::new(Vec::new())),
             input_queue: Arc::default(),
             waker: Arc::new(RwLock::new(None)),
-            #[allow(clippy::arc_with_non_send_sync)]
             ime_sources: Arc::default(),
             #[allow(clippy::arc_with_non_send_sync)]
             back_press_interceptor: Arc::new(RefCell::new(None)),
