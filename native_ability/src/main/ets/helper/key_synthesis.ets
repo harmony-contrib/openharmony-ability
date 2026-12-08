@@ -252,6 +252,9 @@ function dispatchKeyEvent(
   // 17100001 means the controller's Web binding is GONE: the registry entry
   // is a stale pointer to a dead webview, so the entry is dropped — later
   // keys take the plain `!controller` early-return instead of crashing.
+  // Some engine builds surface the same code as an async rejection, so both
+  // paths prune; both re-check registry identity first because a re-attach
+  // may already have installed a fresh controller under the same windowId.
   // notifyKeySynthesisController re-adds the entry on the next attach, so
   // pruning is safe for re-mount (idempotent backfill). Any OTHER code or
   // error kind (script evaluation failure, engine hiccup) is thrown by a
@@ -266,6 +269,9 @@ function dispatchKeyEvent(
       })
       .catch((err: BusinessError) => {
         hilog.warn(DOMAIN, "KeySynthesis", "runJavaScript failed: %{public}s", String(err));
+        if (Number(err.code) === 17100001 && controllers.get(windowId) === controller) {
+          controllers.delete(windowId);
+        }
       });
   } catch (err) {
     const errCode = (err as BusinessError).code;
@@ -281,7 +287,7 @@ function dispatchKeyEvent(
     // static number type hides this) and the dead entry would survive every
     // key press. Number() normalizes both shapes; for a code-less throw it is
     // NaN, which never equals, so only 17100001 prunes.
-    if (Number(errCode) === 17100001) {
+    if (Number(errCode) === 17100001 && controllers.get(windowId) === controller) {
       controllers.delete(windowId);
     }
     return false;

@@ -66,7 +66,8 @@ async fn update_tooltip(app: &OpenHarmonyApp) -> Result<()> {
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `add / remove` | `add / remove` | 添加或移除状态栏项。 |
+| `add / remove` | `add / remove` | 添加或移除状态栏项。仅 API 14+：低版本下 awaited 的 `AsyncCallback` 重载永不回调，插件会立即报错而不是挂起。 |
+| — | `add-items` | ArkTS 层的结构化添加（带菜单组，见契约表）。同样在 API 14 以下立即失败。 |
 | `update_icon / update_menu / update_tips` | `update-icon / update-menu / update-tips` | 更新图标、菜单或提示。 |
 | `execute_predefined` | `execute-predefined` | 执行托盘菜单的预定义动作。 |
 
