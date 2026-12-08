@@ -46,7 +46,7 @@ Merge the factory into the existing Ability and retain native-module/page config
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `add / remove` | `add / remove` | Add or remove the status-bar item. |
+| `add / remove` | `add / remove` | Add or remove the status-bar item. API 14+ only: the awaited `AsyncCallback` overload never settles below API 14, so the plugin rejects these actions immediately instead of hanging. |
 | `update_icon / update_menu / update_tips` | `update-icon / update-menu / update-tips` | Update icons, menus or tooltips. |
 | `execute_predefined` | `execute-predefined` | Execute predefined tray-menu actions. |
 

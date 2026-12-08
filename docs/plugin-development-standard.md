@@ -284,7 +284,8 @@ fields remain unchanged. Animation behavior and announcement policy belong to co
 `ui-context-ready`。`DefaultXComponent.aboutToAppear` 中的 attach 保留为同一 module 对象的幂等
 兜底。
 
-`permission` 的结果顺序和失败码 `-1`、`window` 的四个避让区、`app-control` 的主线程同步退出、
+`permission` 的结果顺序和失败码 `-1`、`window` 的四个避让区、`app-control` 的同步
+`terminate` 契约（先返回 `accepted`，再异步 `terminateSelf()`；不得改回同步退出进程）、
 WebView 的 controller ID 都是既有语义，迁移为插件后不得丢失；WebView 的命名 slot 语义已被
 "一棵树 + `parentHandle` 组合"归一化取代。
 

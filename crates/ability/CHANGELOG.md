@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `StageEventType` implements `TryFrom<i32>` instead of `From<i32>`. An
+  unrecognized window-stage code now returns `Err(<code>)` and the lifecycle dispatcher
+  logs and drops that event instead of panicking the bridge thread. Callers of
+  `StageEventType::from(code)` must switch to `try_from(code)` and handle the error.
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.5...openharmony-ability-v1.0.0-beta.6) - 2026-12-08
 
 ### Other
