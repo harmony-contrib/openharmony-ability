@@ -44,8 +44,9 @@ there with `WebviewProtocol::register`. See the
 
 `WebviewUrlPlugin` is required next to `WebviewPlugin` whenever the Rust side registers the
 main-thread sync URL facade: `BridgeHost` rejects a Rust-declared plugin that has no matching
-ArkTS factory (Ability construction fails). Cookie reads need no bridge plugin: the Rust facade
-uses the native ArkWeb `CookieManager` from `ohos-web-binding` directly.
+ArkTS factory (Ability construction fails). Cookies need no bridge plugin for reads, writes, or
+clearing: the Rust facade issues them through the native ArkWeb `CookieManager` from
+`ohos-web-binding` directly. Only API-23+ `cookiesDetails` and `get-url` stay in ArkTS.
 
 ## Plugin and actions
 
@@ -56,7 +57,7 @@ uses the native ArkWeb `CookieManager` from `ohos-web-binding` directly.
 | `requires` | `["ui-context"]` |
 | Mount | Current module/component root (full-screen by default), or optional `parentHandle` container |
 | Creation | `create`: `CreateRequest { id, parentHandle? }` → `CreateResponse { id }` |
-| Controller actions | `set-visible`, `set-background-color`, `remove`, `load-url`, `load-html`, `set-zoom`, `reload`, `focus`, `get-url`, `cookies-with-url`, `clear-all-browsing-data`, `evaluate-script` |
+| Controller actions | `set-visible`, `set-background-color`, `remove`, `load-url`, `load-html`, `set-zoom`, `reload`, `focus`, `get-url`, `cookies-details`, `clear-all-browsing-data`, `evaluate-script` |
 
 Every action validates `BridgeTypedValue.typeName` and returns its declared response type.
 Creation waits for controller attachment, delegate/protocol/proxy installation and initial
@@ -142,7 +143,7 @@ Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
 ## Toolkit contract additions
 
-Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; `clear-cookies` does not clear storage or cache. All-data clearing targets the regular store, including its cookies.
+Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; cookie reads, writes and clearing use the native ArkWeb `CookieManager`. All-data clearing targets the regular store, including its cookies.
 
 ### Passive pointer notifications
 

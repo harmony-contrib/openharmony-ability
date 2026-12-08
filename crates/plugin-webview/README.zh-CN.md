@@ -62,6 +62,15 @@ WebView ID 必须在**同一 Ability session 内**唯一（跨 module 也不得�
 拥有独立 session，可以复用 ID。同一 `${sessionId}:${id}` 键登记第二个存活 controller 时会覆盖
 前一个（并打印 warning），`get-url` 此后解析到较新的 controller。
 
+所有同步 Cookie 操作同样走原生 `CookieManager`：`WebviewHandle::{cookies_with_url, set_cookie,
+clear_cookies, clear_all_browsing_data}` 与 `WebviewDefaultStoreClient::{set_cookie,
+clear_cookies}` 通过 `BridgeRuntime::main_thread()` 把 `fetch_cookie_sync` /
+`config_cookie_sync` / `clear_all_cookies_sync` 调度到 UI 线程执行。crate 在 create 时记录每个
+WebView 的 `incognito`，因此这些调用无需回查 ArkTS。进程默认存储没有 WebView，create 不会替它
+初始化引擎，所以其 Cookie 调用会先通过 `ensure-web-engine` action 触发宿主的
+`before-engine-init` 流程。只有 `cookies_details`（API 23+ `fetchAllCookies`）与
+`WebviewUrlPlugin`（`WebviewController.getUrl()`）保留在 ArkTS，因为 NDK 没有等价接口。
+
 ## 接入与注册
 
 在 `#[ability]` 初始化期间注册 Rust facade；如需自定义 scheme，必须在 Web engine 初始化之前调用
@@ -151,7 +160,8 @@ user agent、autoplay、document-start initialization scripts、headers 和 `tra
 
 `WebviewHandle` 提供 `set_visible`、`set_background_color`、`load_url`、
 `load_url_with_headers`、`load_html`、`url`、`set_zoom`、`reload`、`focus`、`cookies_with_url`、
-`clear_all_browsing_data`、`remove`/`dispose` 和 `evaluate_script`。这些都是异步控制器 action。
+`clear_all_browsing_data`、`remove`/`dispose` 和 `evaluate_script`。它们都是异步方法；其中 Cookie
+方法在 UI 线程原生执行，其余分发控制器 action。
 
 ## 挂载与生命周期
 
@@ -239,4 +249,4 @@ custom protocol 时使用 `custom_protocol_async` / `WebviewProtocolResponder`�
 
 ## Toolkit contract additions
 
-嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；`clear-cookies` 不删除存储或缓存。全量清理针对普通存储并包含 Cookie。
+嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；Cookie 读写与清理走原生 ArkWeb `CookieManager`。全量清理针对普通存储并包含 Cookie。

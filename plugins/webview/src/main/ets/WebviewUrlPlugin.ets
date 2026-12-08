@@ -57,7 +57,7 @@ export class WebviewUrlPlugin extends SyncPluginBase {
         action,
         GET_URL_REQUEST_TYPE,
       ) as GetUrlRequest;
-      if (typeof request.id !== "string" || request.id.length === 0) {
+      if (typeof request.id !== "string" || request.id.trim().length === 0) {
         throw new Error("get-url.id must be a non-empty string");
       }
       const controller = liveWebviewController(context.sessionId, request.id);

@@ -64,6 +64,17 @@ Ability session covers every native module bound to that Ability, WebView IDs mu
 may reuse IDs. Registering a second live controller under the same `${sessionId}:${id}` key
 overwrites the first (a warning is logged) and makes `get-url` resolve the newer controller.
 
+All synchronous cookie operations go through the native `CookieManager` as well:
+`WebviewHandle::{cookies_with_url, set_cookie, clear_cookies, clear_all_browsing_data}` and
+`WebviewDefaultStoreClient::{set_cookie, clear_cookies}` schedule
+`fetch_cookie_sync` / `config_cookie_sync` / `clear_all_cookies_sync` onto the UI thread with
+`BridgeRuntime::main_thread()`. The crate records each WebView's `incognito` flag at create so
+those calls never ask ArkTS for the store back. The process-default store has no WebView whose
+create would initialize the engine, so its cookie calls first run the host's
+`before-engine-init` flow through the `ensure-web-engine` action. Only `cookies_details`
+(API 23+ `fetchAllCookies`) and `WebviewUrlPlugin` (`WebviewController.getUrl()`) stay in
+ArkTS, because the NDK exposes no equivalent.
+
 ## Integration and registration
 
 Register the Rust facade during `#[ability]` initialization. Register custom schemes through
@@ -154,7 +165,8 @@ color overrides it.
 
 `WebviewHandle` offers `set_visible`, `set_background_color`, `load_url`,
 `load_url_with_headers`, `load_html`, `url`, `set_zoom`, `reload`, `focus`, `cookies_with_url`,
-`clear_all_browsing_data`, `remove`/`dispose` and `evaluate_script` as async controller actions.
+`clear_all_browsing_data`, `remove`/`dispose` and `evaluate_script`. They are all async; the
+cookie methods above run natively on the UI thread, the rest dispatch controller actions.
 
 ## Mounting and lifecycle
 
@@ -308,4 +320,4 @@ Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
 ## Toolkit contract additions
 
-Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; `clear-cookies` does not clear storage or cache. All-data clearing targets the regular store, including its cookies.
+Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; cookie reads, writes and clearing use the native ArkWeb `CookieManager`. All-data clearing targets the regular store, including its cookies.

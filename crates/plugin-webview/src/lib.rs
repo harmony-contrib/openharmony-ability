@@ -25,6 +25,7 @@ use openharmony_ability::{
 
 mod callbacks;
 pub mod controller;
+mod cookies;
 mod js_proxy;
 mod native;
 mod native_routes;
@@ -1197,17 +1198,6 @@ impl_bridge_napi_type!(
     WebviewDefaultStoreRequest,
     "ohos.webview.DefaultStoreRequest"
 );
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct WebviewDefaultSetCookieRequest {
-    pub url: String,
-    pub value: String,
-    pub incognito: Option<bool>,
-}
-impl_bridge_napi_type!(
-    WebviewDefaultSetCookieRequest,
-    "ohos.webview.DefaultSetCookieRequest"
-);
 #[derive(Clone)]
 pub struct WebviewDefaultStoreClient {
     bridge: BridgeRuntime,
@@ -1237,6 +1227,21 @@ impl WebviewDefaultStoreClient {
         }
     }
 
+    /// Lets the host run its `before-engine-init` flow (custom-scheme
+    /// declarations included) before a native cookie call can initialize
+    /// ArkWeb. The default store has no WebView whose create would have done
+    /// this already.
+    async fn ensure_web_engine_initialized(&self) -> Result<()> {
+        self.bridge
+            .call_async::<WebviewBridgePlugin, WebviewDefaultStoreRequest, WebviewAcknowledgement>(
+                "ensure-web-engine",
+                self.store_request(),
+                BridgeCallOptions::default(),
+            )
+            .await?
+            .ensure()
+    }
+
     pub async fn cookies(&self) -> Result<Vec<WebviewCookie>> {
         let response = self
             .bridge
@@ -1249,16 +1254,17 @@ impl WebviewDefaultStoreClient {
         Ok(response.cookies)
     }
 
+    /// Clears every cookie in the process-default store (or the incognito
+    /// store) natively through `CookieManager.clearAllCookiesSync` on the UI
+    /// thread.
     pub async fn clear_cookies(&self) -> Result<bool> {
-        let response = self
-            .bridge
-            .call_async::<WebviewBridgePlugin, WebviewDefaultStoreRequest, WebviewAcknowledgement>(
-                "default-clear-cookies",
-                self.store_request(),
-                BridgeCallOptions::default(),
-            )
-            .await?;
-        Ok(response.accepted)
+        self.ensure_web_engine_initialized().await?;
+        let incognito = self.incognito;
+        self.bridge
+            .main_thread()
+            .run(move || cookies::clear_all_cookies_native(incognito))
+            .await??;
+        Ok(true)
     }
 
     /// Deletes the default resource cache in RAM and on disk (API 18+).
@@ -1316,42 +1322,25 @@ impl WebviewDefaultStoreClient {
         Ok(response.accepted)
     }
 
+    /// Sets a cookie for the given URL in the process-default store (or the
+    /// incognito store) through `CookieManager.configCookieSync` on the UI
+    /// thread.
     pub async fn set_cookie(&self, url: String, value: String) -> Result<bool> {
-        if url.trim().is_empty()
-            || url.chars().any(char::is_control)
-            || value.chars().any(char::is_control)
-        {
-            return Err(Error::from_reason("Invalid default-store cookie"));
+        cookies::validate_cookie_url(&url)?;
+        if value.chars().any(char::is_control) {
+            return Err(Error::from_reason(
+                "cookie value must not contain control characters",
+            ));
         }
-        let response = self
-            .bridge
-            .call_async::<WebviewBridgePlugin, WebviewDefaultSetCookieRequest, WebviewAcknowledgement>(
-                "default-set-cookie",
-                WebviewDefaultSetCookieRequest {
-                    url,
-                    value,
-                    incognito: self.incognito.then_some(true),
-                },
-                BridgeCallOptions::default(),
-            )
-            .await?;
-        Ok(response.accepted)
+        self.ensure_web_engine_initialized().await?;
+        let incognito = self.incognito;
+        self.bridge
+            .main_thread()
+            .run(move || cookies::config_cookie_native(&url, &value, incognito))
+            .await??;
+        Ok(true)
     }
 }
-
-// ── set-cookie ──────────────────────────────────────────────────────────────────
-
-/// Request to set a cookie for a specific URL via `WebCookieManager.configCookieSync`.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct WebviewSetCookieRequest {
-    pub id: String,
-    pub url: String,
-    /// Set-Cookie formatted value string (RFC 6265).
-    pub value: String,
-}
-
-impl_bridge_napi_type!(WebviewSetCookieRequest, "ohos.webview.SetCookieRequest");
 
 // ── set-user-agent ──────────────────────────────────────────────────────────────
 
@@ -1511,6 +1500,7 @@ impl WebviewClient {
         }
         request.event_options = callbacks::options_for(&request.id)?;
         let id = request.id.clone();
+        let incognito = request.incognito == Some(true);
         let response: WebviewCreateResponse = self
             .call(
                 "create-native",
@@ -1526,6 +1516,9 @@ impl WebviewClient {
                 "WebView plugin returned a mismatched controller ID",
             ));
         }
+        // Record the mode now so every `WebviewHandle` cookie call reaches the
+        // native CookieManager with the right store, without asking ArkTS back.
+        cookies::remember_incognito(&id, incognito);
         Ok(WebviewHandle {
             client: self.clone(),
             id,
@@ -1551,6 +1544,7 @@ impl WebviewClient {
         // named create request so ArkTS can bind ArkWeb hooks without retaining Rust closures.
         request.event_options = callbacks::options_for(&request.id)?;
         let request_id = request.id.clone();
+        let incognito = request.incognito == Some(true);
         let response: WebviewCreateResponse = self
             .call::<WebviewCreateRequest, WebviewCreateResponse>("create", request)
             .await?;
@@ -1559,6 +1553,7 @@ impl WebviewClient {
                 "WebView plugin returned a mismatched controller ID",
             ));
         }
+        cookies::remember_incognito(&request_id, incognito);
         Ok(WebviewHandle {
             client: self.clone(),
             id: response.id,
@@ -1698,6 +1693,7 @@ impl WebviewClient {
         let callbacks_removed = callbacks::remove(webview_id)?;
         let proxies_dropped = js_proxy::remove_declarations(webview_id)?;
         let schemes_dropped = protocol::remove_declarations(webview_id)?;
+        cookies::forget_incognito(webview_id);
         log::debug!(
             "[webview] rolled back registrations for failed create of '{}': \
              callbacks={}, proxy declarations={}, protocol schemes={}",
@@ -1871,19 +1867,12 @@ impl WebviewExt for OpenHarmonyApp {
 
 // ── Synchronous cookie fetch (native ArkWeb CookieManager) ──────────────────────
 
-fn validate_cookie_url(url: &str) -> Result<()> {
-    if url.trim().is_empty() {
-        return Err(Error::from_reason("cookie url must be a non-empty string"));
-    }
-    Ok(())
-}
-
 /// Fetches cookies for `url` synchronously through the native ArkWeb
 /// `CookieManager` (`WebCookieManager.fetchCookieSync`).
 ///
 /// `ohos-web-binding` wraps the ArkWeb C API directly, so no ArkTS bridge round
 /// trip and no N-API `Env` is involved: this is the synchronous counterpart of
-/// [`WebviewHandle::cookies_with_url`] that a main-thread caller can use.
+/// [`WebviewHandle::cookies_with_url`], which now uses the same native path.
 ///
 /// Call it on the UI thread after the WebView engine has been initialized
 /// (creating a WebView does that). Resolving the native cookie-manager API can
@@ -1895,20 +1884,12 @@ fn validate_cookie_url(url: &str) -> Result<()> {
 /// `HttpOnly` cookies (ArkTS `fetchCookieSync` defaults it to `false`).
 ///
 /// # Errors
-/// Fails on an empty `url`, when the ArkWeb cookie manager API is unavailable
-/// (API level below 12, or never initialized on the UI thread), or when ArkWeb
-/// rejects the fetch.
+/// Fails on an empty or control-character `url`, when the ArkWeb cookie manager
+/// API is unavailable (API level below 12, or never initialized on the UI
+/// thread), or when ArkWeb rejects the fetch.
 pub fn fetch_cookies_sync(url: &str, incognito: bool, include_http_only: bool) -> Result<String> {
-    validate_cookie_url(url)?;
-    let manager = ohos_web_binding::CookieManager::try_new().ok_or_else(|| {
-        Error::from_reason(
-            "ArkWeb CookieManager API is unavailable (requires API level 12+ and \
-             UI-thread initialization)",
-        )
-    })?;
-    manager
-        .fetch_cookie_sync(url, incognito, include_http_only)
-        .map_err(|error| Error::from_reason(format!("fetchCookieSync failed: {error}")))
+    cookies::validate_cookie_url(url)?;
+    cookies::fetch_cookies_native(url, incognito, include_http_only)
 }
 
 // ── Synchronous URL read (ohos.webview-url) ──────────────────────────────────────
@@ -1966,7 +1947,7 @@ pub trait WebviewUrlSyncExt {
 }
 
 fn validate_webview_id(id: &str) -> Result<()> {
-    if id.is_empty() {
+    if id.trim().is_empty() {
         return Err(Error::from_reason("webview id must be a non-empty string"));
     }
     Ok(())
@@ -2168,7 +2149,10 @@ impl WebviewHandle {
     }
 
     pub async fn remove(&self) -> Result<()> {
-        self.acknowledge("remove", self.controller_request()).await
+        self.acknowledge("remove", self.controller_request())
+            .await?;
+        cookies::forget_incognito(&self.id);
+        Ok(())
     }
 
     /// Returns the URL currently owned by this WebView controller.
@@ -2253,16 +2237,20 @@ impl WebviewHandle {
         self.acknowledge("focus", self.controller_request()).await
     }
 
+    /// Returns the cookies visible to `url` as an HTTP `Cookie` header value.
+    ///
+    /// Runs natively through ArkWeb's `CookieManager.fetchCookieSync` on the
+    /// UI thread, using the incognito mode recorded when this WebView was
+    /// created.
     pub async fn cookies_with_url(&self, url: impl Into<String>) -> Result<String> {
-        self.string_value(
-            "cookies-with-url",
-            WebviewControllerRequest {
-                url: Some(url.into()),
-                ..self.controller_request()
-            },
-        )
-        .await?
-        .ok_or_else(|| Error::from_reason("WebView cookie manager returned no cookie string"))
+        let url = url.into();
+        cookies::validate_cookie_url(&url)?;
+        let id = self.id.clone();
+        self.client
+            .bridge
+            .main_thread()
+            .run(move || cookies::fetch_cookies_native(&url, cookies::incognito_for(&id), false))
+            .await?
     }
 
     /// Places a page without resizing its document when the visible clip changes.
@@ -2291,14 +2279,31 @@ impl WebviewHandle {
     }
 
     /// Deletes cookies without deleting storage, caches, credentials or history.
+    ///
+    /// Runs natively through ArkWeb's `CookieManager.clearAllCookiesSync` on the
+    /// UI thread, using the incognito mode recorded at create time.
     pub async fn clear_cookies(&self) -> Result<()> {
-        self.acknowledge("clear-cookies", self.controller_request())
-            .await
+        let id = self.id.clone();
+        self.client
+            .bridge
+            .main_thread()
+            .run(move || cookies::clear_all_cookies_native(cookies::incognito_for(&id)))
+            .await?
     }
 
     /// Clears cookies, JavaScript storage, HTTP auth, resource cache and this view
     /// history. The legacy name does not imply HSTS, DRM or service worker removal.
+    ///
+    /// Cookies are wiped natively first and a failure aborts before the ArkTS-side
+    /// wipes, mirroring the order and error propagation of the former ArkTS
+    /// implementation.
     pub async fn clear_all_browsing_data(&self) -> Result<()> {
+        let id = self.id.clone();
+        self.client
+            .bridge
+            .main_thread()
+            .run(move || cookies::clear_all_cookies_native(cookies::incognito_for(&id)))
+            .await??;
         self.acknowledge("clear-all-browsing-data", self.controller_request())
             .await
     }
@@ -2318,20 +2323,24 @@ impl WebviewHandle {
         .await
     }
 
-    /// Sets a cookie for the given URL using `WebCookieManager.configCookieSync`.
+    /// Sets a cookie for the given URL through ArkWeb's native
+    /// `CookieManager.configCookieSync` on the UI thread.
     /// `value` should be a Set-Cookie formatted string (RFC 6265).
     pub async fn set_cookie(&self, url: impl Into<String>, value: impl Into<String>) -> Result<()> {
+        let url = url.into();
+        cookies::validate_cookie_url(&url)?;
+        let value = value.into();
+        if value.chars().any(char::is_control) {
+            return Err(Error::from_reason(
+                "cookie value must not contain control characters",
+            ));
+        }
+        let id = self.id.clone();
         self.client
-            .call::<_, WebviewAcknowledgement>(
-                "set-cookie",
-                WebviewSetCookieRequest {
-                    id: self.id.clone(),
-                    url: url.into(),
-                    value: value.into(),
-                },
-            )
+            .bridge
+            .main_thread()
+            .run(move || cookies::config_cookie_native(&url, &value, cookies::incognito_for(&id)))
             .await?
-            .ensure()
     }
 
     /// Prints a previously generated PDF file at `path` using `@ohos.print`.
@@ -3155,10 +3164,6 @@ mod bridge_contract_tests {
             WebviewDefaultStoreRequest::TYPE_NAME,
             "ohos.webview.DefaultStoreRequest"
         );
-        assert_eq!(
-            WebviewDefaultSetCookieRequest::TYPE_NAME,
-            "ohos.webview.DefaultSetCookieRequest"
-        );
     }
 
     #[test]
@@ -3183,15 +3188,9 @@ mod bridge_contract_tests {
     }
 
     #[test]
-    fn cookie_fetch_rejects_an_empty_url() {
-        assert!(validate_cookie_url("").is_err());
-        assert!(validate_cookie_url("   ").is_err());
-        assert!(validate_cookie_url("https://example.com/").is_ok());
-    }
-
-    #[test]
     fn url_sync_rejects_an_empty_webview_id() {
         assert!(validate_webview_id("").is_err());
+        assert!(validate_webview_id("   ").is_err());
         assert!(validate_webview_id("article").is_ok());
     }
 }

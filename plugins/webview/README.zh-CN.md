@@ -44,7 +44,8 @@ Rust 侧必须在 `#[ability]` 初始化器注册 `WebviewBridgePlugin`；自定
 
 只要 Rust 侧注册了主线程同步 URL facade，就必须在 `WebviewPlugin` 旁边列出 `WebviewUrlPlugin`：
 `BridgeHost` 会拒绝没有对应 ArkTS factory 的 Rust 插件（Ability 构建失败）。Cookie 读取不需要桥接
-插件：Rust facade 直接使用 `ohos-web-binding` 封装的原生 ArkWeb `CookieManager`。
+插件：Cookie 的读取、写入与清理都由 Rust facade 直接使用 `ohos-web-binding` 封装的原生 ArkWeb
+`CookieManager` 完成；只有 API 23+ 的 `cookiesDetails` 与 `get-url` 保留在 ArkTS。
 
 ## Plugin 与 action
 
@@ -55,7 +56,7 @@ Rust 侧必须在 `#[ability]` 初始化器注册 `WebviewBridgePlugin`；自定
 | `requires`       | `["ui-context"]`                                                                                                                                                                     |
 | 挂载             | 当前 module/component 根树（默认全屏）；可选 `parentHandle`（`ohos.node` 容器）                                                                                                    |
 | 创建             | `create`：`CreateRequest { id, parentHandle? }` → `CreateResponse { id }`                                                                                                            |
-| 控制器操作       | `set-visible`、`set-background-color`、`remove`、`load-url`、`load-html`、`set-zoom`、`reload`、`focus`、`get-url`、`cookies-with-url`、`clear-all-browsing-data`、`evaluate-script` |
+| 控制器操作       | `set-visible`、`set-background-color`、`remove`、`load-url`、`load-html`、`set-zoom`、`reload`、`focus`、`get-url`、`cookies-details`、`clear-all-browsing-data`、`evaluate-script` |
 
 所有 action 都校验 `BridgeTypedValue.typeName`，并只返回对应的具名 response。创建会等待
 controller attach、delegate/protocol/proxy 安装和首次 load 启动；它不是“提交一个未来渲染任务”后
@@ -130,4 +131,4 @@ Ability/session dispose 时，HAR 必须卸载自己创建的节点与 controlle
 
 ## Toolkit contract additions
 
-嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；`clear-cookies` 不删除存储或缓存。全量清理针对普通存储并包含 Cookie。
+嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；Cookie 读写与清理走原生 ArkWeb `CookieManager`。全量清理针对普通存储并包含 Cookie。

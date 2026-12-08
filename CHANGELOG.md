@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.
 - Fix the Float-window restore button for apps targeting API 12/13.
+- Move WebView cookie reads, writes and clearing to the native ArkWeb `CookieManager` through
+  `ohos-web-binding`; ArkTS retains only API 23+ structured cookie details and `get-url`.
 
 ## [1.0.0-beta.3]
 

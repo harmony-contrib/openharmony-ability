@@ -27,7 +27,7 @@
 | `ohos.webview` / `set-pointer-events` | `ohos.webview.PointerEventsRequest { id, enabled }` | `ohos.webview.Acknowledgement` | async / `ui-context` |
 | `ohos.webview` / `pointer-down` | `ohos.webview.PointerEvent { id, nativeTag, x, y, button, modifiers }` | `ohos.webview.EventAcknowledgement` | scoped reverse event; component-local vp, buttons 0–4, Shift=1/Ctrl=2/Alt=4 |
 | `ohos.webview` / `set-visible`、`set-background-color`、`remove`、`load-url`、`load-html`、`set-zoom`、`reload`、`reload-ignore-cache`、`focus`、`clear-all-browsing-data` | `ohos.webview.ControllerRequest` → `{ id, visible?, color?, url?, html?, headers?, zoom? }` | `ohos.webview.Acknowledgement` → `{ accepted }` | async / `ui-context` |
-| `ohos.webview` / `get-url`、`cookies-with-url` | `ohos.webview.ControllerRequest` → `{ id, url? }` | `ohos.webview.StringResponse` → `{ value }` | async / `ui-context` |
+| `ohos.webview` / `get-url` | `ohos.webview.ControllerRequest` → `{ id }` | `ohos.webview.StringResponse` → `{ value }` | async / `ui-context`；`cookies-with-url` 已移除，Cookie 读取由 Rust 原生 `CookieManager` 完成 |
 | `ohos.webview-url` / `get-url` | `ohos.webview-url.UrlGetRequest` → `{ id }` | `ohos.webview-url.UrlGetResponse` → `{ url }` | sync-main-thread / 无 context；`WebviewController.getUrl()` 同步读取；controller 由 `ohos.webview` 按 session 维护的存活索引解析（键 `${sessionId}:${id}`） |
 | `ohos.webview` / `evaluate-script`、`evaluate-async-script` | `ohos.webview.ScriptRequest` → `{ id, script, timeoutMs? }` | `ohos.webview.ScriptResponse` / `ohos.webview.AsyncScriptResponse` | async / `ui-context`（异步脚本基于 JS Proxy 事件回调） |
 | `ohos.webview` / `serialize-state`、`restore-state`、`set-audio-muted` | `ControllerRequest` / `RestoreStateRequest` / `AudioMutedRequest` | `StateResponse` / `BooleanResponse` / `Acknowledgement` | async / `ui-context` |
@@ -41,7 +41,7 @@
 |---|---|---|---|
 | `ohos.webview` / `set-viewport` | `ohos.webview.ViewportRequest` | `ohos.webview.Acknowledgement` | frame 为窗口 vp，clip/inputRegions 为视口内 vp；最多 256 输入区域，空数组禁止命中；保留旧 set-bounds 语义 |
 | `ohos.webview` / `cookies-details` | `ohos.webview.ControllerRequest` | `ohos.webview.CookiesResponse` | API 23+ 全部 Cookie，保留 domain/path/secure/httpOnly/sameSite/到期 Unix 毫秒 |
-| `ohos.webview` / `clear-cookies` | `ohos.webview.ControllerRequest` | `ohos.webview.Acknowledgement` | 仅清理 Cookie；不删除其他浏览数据 |
+| `ohos.webview` / `ensure-web-engine` | `ohos.webview.DefaultStoreRequest` | `ohos.webview.Acknowledgement` | 按宿主的 `before-engine-init` 流程初始化进程级 Web 引擎；Rust 默认存储 Cookie 调用前触发（`clear-cookies`/`set-cookie` 已下沉到 Rust 原生 `CookieManager`） |
 | `ohos.window` / `show-prompt-choice` | `ohos.window.PromptChoiceRequest` | `ohos.window.PromptChoiceResponse` | 实际窗口中的 ArkUI Checkbox（API 12+）；index 与 checked 一起返回；取消和销毁关闭对话框 |
 | `ohos.window` / `set-privacy-mode` | `ohos.window.PrivacyRequest` | `ohos.window.Acknowledgement` | 设置窗口防截屏/隐私模式 |
 | `ohos.window` / `set-shadow` | `ohos.window.ShadowRequest` | `ohos.window.Acknowledgement` | 主窗口尝试 API 20+ `setWindowShadowEnabled`；子窗口尝试 API 17+ `setWindowShadowRadius`；不支持或无权限返回 `accepted: false` |
