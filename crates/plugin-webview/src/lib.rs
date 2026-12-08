@@ -1577,7 +1577,11 @@ impl WebviewClient {
         self.create(request.native_keyboard(true)).await
     }
 
-    /// Reopens a controller-ID facade for a WebView already created in this module/session.
+    /// Reopens a controller-ID facade for a WebView created through [`Self::create`] in the
+    /// current session.
+    ///
+    /// Cookie calls resolve the `incognito` mode recorded at create time, so a handle for a
+    /// controller this crate never created fails instead of guessing a store.
     pub fn handle(&self, id: impl Into<String>) -> WebviewHandle {
         WebviewHandle {
             client: self.clone(),

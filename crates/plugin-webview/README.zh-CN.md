@@ -73,9 +73,11 @@ clear_cookies}` 通过 `BridgeRuntime::main_thread()` 把 `fetch_cookie_sync` /
 `set_cookie` 仅在 API 14+ 传入 `includeHttpOnly`，与旧 ArkTS 重载边界一致。
 `clear_all_browsing_data` 由本 crate 先清 Cookie，再由 ArkTS 执行其余清理；原生清理失败即中止。
 进程默认存储没有 WebView，create 不会替它初始化引擎，所以其 Cookie 调用会先通过
-`ensure-web-engine` action 触发宿主的 `before-engine-init` 流程。只有 `cookies_details`
-（API 23+ `fetchAllCookies`）与 `WebviewUrlPlugin`（`WebviewController.getUrl()`）保留在
-ArkTS，因为 NDK 没有等价接口。
+`ensure-web-engine` action 触发宿主的 `before-engine-init` 流程。只有结构化 Cookie 列表
+—— `WebviewHandle::cookies_details` 与进程默认存储的 `cookies()`（`default-cookies`），二者
+都基于 API 23+ `fetchAllCookies` —— 以及 `WebviewUrlPlugin`（`WebviewController.getUrl()`）
+保留在 ArkTS，因为 NDK 没有等价接口。`fetch_cookies_sync` 是唯一可在主线程同步调用的 Cookie
+入口；写入与清除始终通过 `BridgeRuntime::main_thread()` 调度到 UI 线程。
 
 ## 接入与注册
 

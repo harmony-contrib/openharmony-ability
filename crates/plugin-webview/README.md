@@ -78,9 +78,12 @@ teardown. `set_cookie` passes `includeHttpOnly` only on API 14+, matching the fo
 overload boundary. `clear_all_browsing_data` relies on this crate wiping cookies first; other
 ArkTS wipes follow, and a failure of the native wipe aborts before them. The process-default
 store has no WebView whose create would initialize the engine, so its cookie calls first run the
-host's `before-engine-init` flow through the `ensure-web-engine` action. Only `cookies_details`
-(API 23+ `fetchAllCookies`) and `WebviewUrlPlugin` (`WebviewController.getUrl()`) stay in
-ArkTS, because the NDK exposes no equivalent.
+host's `before-engine-init` flow through the `ensure-web-engine` action. Only the structured
+cookie listings — `WebviewHandle::cookies_details` and the default store's `cookies()`
+(`default-cookies`), both backed by API 23+ `fetchAllCookies` — and `WebviewUrlPlugin`
+(`WebviewController.getUrl()`) stay in ArkTS, because the NDK exposes no equivalent.
+`fetch_cookies_sync` is the only main-thread-safe synchronous cookie entry point; writes and
+clears are always UI-thread-routed through `BridgeRuntime::main_thread()`.
 
 ## Integration and registration
 
@@ -300,8 +303,8 @@ scripts. User-agent updates continue to use `set_user_agent`.
 `NativeWebviewEvents::new(&app, id, target_id, callback)` belongs to that registered
 plugin instance and indexes the callback solely by `target_id`. Its guard removes the
 subscription on Drop without removing a newer replacement. Ability's `NativeAttachment`
-owns the UI-thread dispatch guard, target liveness and retained N-API owners. Target IDs
-are never reused; create a fresh attachment when replacing a retired native WebView.
+owns the UI-thread dispatch guard, target liveness and retained N-API owners. Attachment
+target IDs are never reused; create a fresh attachment when replacing a retired native WebView.
 The native-ready handler decodes the receipt and explicitly attaches it before
 acknowledging success. A controller observed synchronously during SDK build or mount
 waits until that handshake returns successfully, so its installer cannot dispatch

@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `default-set-cookie`, `clear-cookies` and `default-clear-cookies`. Cookie
   reads, writes and clears are served natively by Rust; hosts that implement
   their own ArkTS `ohos.webview` plugin must drop these handlers.
+- the `WebviewSetCookieRequest` and `WebviewDefaultSetCookieRequest` N-API
+  request types: `set_cookie` runs natively and no longer crosses the bridge.
 
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.8...openharmony-ability-plugin-webview-v1.0.0-beta.9) - 2026-12-08
 

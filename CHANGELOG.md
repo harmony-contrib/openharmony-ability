@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and decoration-button availability.
 - Fix the Float-window restore button for apps targeting API 12/13.
 - Move WebView cookie reads, writes and clearing to the native ArkWeb `CookieManager` through
-  `ohos-web-binding`; ArkTS retains only API 23+ structured cookie details and `get-url`. The
+  `ohos-web-binding`; ArkTS retains only the API 23+ structured cookie listings and `get-url`. The
   `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies` and
   `default-clear-cookies` bridge actions are removed.
 

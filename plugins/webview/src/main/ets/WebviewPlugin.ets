@@ -4625,6 +4625,13 @@ export class WebviewPlugin extends AsyncPluginBase {
         throw new Error("Default store requires ohos.webview.DefaultStoreRequest");
       }
       const storePayload = payload.value as WebviewDefaultStorePayload;
+      if (
+        storePayload.incognito !== undefined &&
+        storePayload.incognito !== null &&
+        typeof storePayload.incognito !== "boolean"
+      ) {
+        throw new Error("incognito must be a boolean when present");
+      }
       const incognito = storePayload.incognito === true;
       ensureWebEngineInitialized(context);
       if (action === "default-cookies") {
