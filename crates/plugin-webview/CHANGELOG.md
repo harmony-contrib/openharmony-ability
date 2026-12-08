@@ -49,8 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an ArkWeb `https` scheme handler installed per controller, so
   `https://<protocol>.localhost[:port]` requests call the Rust handler
   synchronously; every other request falls through to the network stack. The
-  request/response structs keep their `id`/`native_tag`/`url` and
-  `handled`/`status`/`mime_type`/`body` shapes.
+  handler fills the callback request with the method and request headers it
+  reads from ArkWeb (`method`, sorted parallel `header_names`/`header_values`)
+  and writes handler-provided response headers back to ArkWeb
+  (`header_names`/`header_values`; `mime_type` remains the `Content-Type`
+  shorthand unless the handler sets that header explicitly).
 - `set_bounds` now applies width/height as well as x/y. A component equal to
   the `i32::MIN` sentinel keeps the webview's current geometry, so
   natural-layout webviews stay at `100%`.

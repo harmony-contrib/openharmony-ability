@@ -976,6 +976,27 @@ pub struct WebviewHttpsInterceptRequest {
     pub native_tag: String,
     /// Full intercepted URL (`https://<protocol>.localhost/<path>` form).
     pub url: String,
+    /// HTTP method reported by ArkWeb for the intercepted request (for example `GET` or
+    /// `POST`); `None` when ArkWeb reports no method.
+    pub method: Option<String>,
+    /// Request header names, parallel to [`Self::header_values`] and sorted
+    /// case-insensitively by name; `None` when the request carries no headers.
+    pub header_names: Option<Vec<String>>,
+    /// Request header values, same order as [`Self::header_names`].
+    pub header_values: Option<Vec<String>>,
+}
+
+impl Default for WebviewHttpsInterceptRequest {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            native_tag: String::new(),
+            url: String::new(),
+            method: None,
+            header_names: None,
+            header_values: None,
+        }
+    }
 }
 
 impl_bridge_napi_type!(
@@ -993,10 +1014,29 @@ pub struct WebviewHttpsInterceptResponse {
     pub handled: bool,
     /// HTTP status code of the embedded response.
     pub status: u16,
-    /// MIME type of the embedded response; the scheme handler sends it as `Content-Type`.
+    /// MIME type of the embedded response; the scheme handler sends it as `Content-Type`
+    /// unless [`Self::header_names`] already sets that header explicitly.
     pub mime_type: String,
     /// Raw response body bytes.
     pub body: Vec<u8>,
+    /// Additional response header names, parallel to [`Self::header_values`]. Invalid header
+    /// names or values are skipped. `None` when the handler adds no headers.
+    pub header_names: Option<Vec<String>>,
+    /// Response header values, same order as [`Self::header_names`].
+    pub header_values: Option<Vec<String>>,
+}
+
+impl Default for WebviewHttpsInterceptResponse {
+    fn default() -> Self {
+        Self {
+            handled: false,
+            status: 0,
+            mime_type: String::new(),
+            body: Vec::new(),
+            header_names: None,
+            header_values: None,
+        }
+    }
 }
 
 impl_bridge_napi_type!(
@@ -1007,12 +1047,7 @@ impl_bridge_napi_type!(
 impl WebviewHttpsInterceptResponse {
     /// Returns the passthrough response: ArkWeb continues with its default network stack.
     pub fn passthrough() -> Self {
-        Self {
-            handled: false,
-            status: 0,
-            mime_type: String::new(),
-            body: Vec::new(),
-        }
+        Self::default()
     }
 }
 

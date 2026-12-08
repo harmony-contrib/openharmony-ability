@@ -652,10 +652,15 @@ fn install_https_declaration(native_tag: &str, webview_id: String) -> Result<()>
         if !assigned {
             return false;
         }
+        let method = request.method();
+        let (header_names, header_values) = request_header_arrays(request.headers());
         let decision = match callbacks::https_intercept_decision(WebviewHttpsInterceptRequest {
             id: webview_id.clone(),
             native_tag: native_tag_owned.clone(),
             url,
+            method: (!method.is_empty()).then_some(method),
+            header_names,
+            header_values,
         }) {
             Ok(decision) if decision.handled => decision,
             _ => return false,
@@ -678,6 +683,21 @@ fn install_https_declaration(native_tag: &str, webview_id: String) -> Result<()>
             "ArkWeb rejected the https scheme handler for this WebView tag",
         ))
     }
+}
+
+/// Splits captured request headers into the parallel-array wire form. Entries are sorted by
+/// case-insensitive name so callbacks see a deterministic order. An empty set stays `(None,
+/// None)` so the payload matches a request without headers.
+fn request_header_arrays(
+    headers: std::collections::HashMap<String, String>,
+) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    if headers.is_empty() {
+        return (None, None);
+    }
+    let mut entries: Vec<(String, String)> = headers.into_iter().collect();
+    entries.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    let (names, values) = entries.into_iter().unzip();
+    (Some(names), Some(values))
 }
 
 /// Returns the `<protocol>` label of `https://<protocol>.localhost[:port]/...`, if any.
@@ -708,7 +728,45 @@ fn https_intercept_response(response: WebviewHttpsInterceptResponse) -> WebviewP
         response.mime_type.as_str()
     };
     let mut builder = Response::builder().status(status);
-    if let Ok(value) = HeaderValue::from_str(mime_type) {
+    let mut explicit_content_type = None;
+    match (
+        response.header_names.as_deref(),
+        response.header_values.as_deref(),
+    ) {
+        (Some(names), Some(values)) => {
+            if names.len() != values.len() {
+                log::warn!(
+                    "[https-intercept] applying only the shortest response header array ({} names, {} values)",
+                    names.len(),
+                    values.len()
+                );
+            }
+            for (name, value) in names.iter().zip(values) {
+                let (Ok(name), Ok(value)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_bytes(value.as_bytes()),
+                ) else {
+                    log::warn!("[https-intercept] skipping invalid response header");
+                    continue;
+                };
+                if name == http::header::CONTENT_TYPE {
+                    explicit_content_type = Some(value);
+                } else {
+                    builder = builder.header(name, value);
+                }
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            log::warn!(
+                "[https-intercept] ignoring response headers without a matching name/value array"
+            );
+        }
+        (None, None) => {}
+    }
+    // An explicit Content-Type wins over `mime_type`, which remains the shorthand channel.
+    if let Some(value) = explicit_content_type {
+        builder = builder.header(http::header::CONTENT_TYPE, value);
+    } else if let Ok(value) = HeaderValue::from_str(mime_type) {
         builder = builder.header(http::header::CONTENT_TYPE, value);
     }
     builder.body(Cow::Owned(response.body)).unwrap_or_else(|_| {
@@ -767,10 +825,79 @@ fn validate_webview_id(webview_id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_schemes_registered, https_protocol_for_url, normalize_https_protocol,
-        reserve_installation, scheme_registration_needed, validate_scheme, validate_webview_id,
-        ProtocolState,
+        ensure_schemes_registered, https_intercept_response, https_protocol_for_url,
+        normalize_https_protocol, request_header_arrays, reserve_installation,
+        scheme_registration_needed, validate_scheme, validate_webview_id, ProtocolState,
     };
+    use crate::WebviewHttpsInterceptResponse;
+
+    #[test]
+    fn request_headers_capture_as_sorted_parallel_arrays() {
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("X-B".to_owned(), "2".to_owned());
+        headers.insert("accept".to_owned(), "*/*".to_owned());
+        let (names, values) = request_header_arrays(headers);
+        assert_eq!(names, Some(vec!["accept".to_owned(), "X-B".to_owned()]));
+        assert_eq!(values, Some(vec!["*/*".to_owned(), "2".to_owned()]));
+        assert_eq!(
+            request_header_arrays(std::collections::HashMap::new()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn https_intercept_response_writes_captured_headers_and_content_type() {
+        let converted = https_intercept_response(WebviewHttpsInterceptResponse {
+            handled: true,
+            status: 201,
+            mime_type: "text/plain".to_owned(),
+            body: b"ok".to_vec(),
+            header_names: Some(vec!["X-Test".to_owned(), "Cache-Control".to_owned()]),
+            header_values: Some(vec!["1".to_owned(), "no-store".to_owned()]),
+        });
+        assert_eq!(converted.status(), http::StatusCode::CREATED);
+        assert_eq!(converted.headers()["x-test"], "1");
+        assert_eq!(converted.headers()["cache-control"], "no-store");
+        assert_eq!(
+            converted.headers()[http::header::CONTENT_TYPE],
+            "text/plain"
+        );
+        assert_eq!(&converted.body()[..], b"ok");
+    }
+
+    #[test]
+    fn https_intercept_response_explicit_content_type_wins_and_invalid_headers_are_skipped() {
+        let converted = https_intercept_response(WebviewHttpsInterceptResponse {
+            handled: true,
+            status: 200,
+            mime_type: "text/html".to_owned(),
+            body: Vec::new(),
+            header_names: Some(vec![
+                "Content-Type".to_owned(),
+                "bad header".to_owned(),
+                "X-Ok".to_owned(),
+            ]),
+            header_values: Some(vec![
+                "application/json".to_owned(),
+                "x".to_owned(),
+                "1".to_owned(),
+            ]),
+        });
+        assert_eq!(
+            converted
+                .headers()
+                .get_all(http::header::CONTENT_TYPE)
+                .iter()
+                .count(),
+            1
+        );
+        assert_eq!(
+            converted.headers()[http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        assert_eq!(converted.headers()["x-ok"], "1");
+        assert_eq!(converted.headers().len(), 2);
+    }
 
     #[test]
     fn https_intercept_matches_localhost_subdomain_urls_only() {

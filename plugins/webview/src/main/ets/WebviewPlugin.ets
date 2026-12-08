@@ -193,6 +193,12 @@ function validWebviewRegion(r: WebviewRegion): boolean {
     r.height <= 16384
   );
 }
+/**
+ * Hit-test rectangles for a webview. A viewport without input regions yields a zero-size
+ * region on purpose: per the toolkit contract, empty input rectangles disable hit testing
+ * (the viewport is fully covered by framework overlays or not interactive), so the wrapper's
+ * mouse focus gate stays closed too.
+ */
 function viewportRegions(data: ManagedWebview): Rectangle[] {
   if (data.viewport === undefined) {
     return [{ x: 0, y: 0, width: "100%", height: "100%" }];
