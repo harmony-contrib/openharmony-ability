@@ -1100,3 +1100,15 @@ mod cursor_grab;
 mod snapshot;
 pub use cursor_grab::{set_cursor_grab, CursorGrabError};
 pub use snapshot::{snapshot_window, WindowSnapshot, WindowSnapshotError};
+
+// Window geometry reads and pointer APIs (Round-2 Rust sinks): same binding
+// family as the privacy/snapshot/grab paths above; the pointer module is
+// additionally gated by this crate's opt-in `api-20` / `api-22` features.
+mod pointer;
+mod properties;
+pub use pointer::PointerError;
+#[cfg(feature = "api-20")]
+pub use pointer::{pointer_location, GlobalPointerLocation};
+#[cfg(feature = "api-22")]
+pub use pointer::{set_pointer_style, set_pointer_visible};
+pub use properties::{get_window_rects, WindowPropertiesError, WindowRects};

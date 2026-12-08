@@ -2346,8 +2346,7 @@ export class WindowManager {
         type: options.type,
         area: options.area,
       };
-      this.avoidAreaChangeCallback?.(wrapped);
-      this.avoidAreaChangeCallbacks.forEach((cb) => cb(wrapped));
+      this.deliverAvoidAreaChange(wrapped);
     };
     try {
       win.on("avoidAreaChange", avoidAreaChangeHandler);
@@ -2694,6 +2693,7 @@ export class WindowManager {
       // title-button strip API (14+) failing must not undo a successfully
       // applied setWindowDecorVisible, and vice versa needs no rollback.
       let decorApplied = false;
+      let titleButtonsApplied = false;
       try {
         win.setWindowDecorVisible(decorations);
         decorApplied = true;
@@ -2713,6 +2713,7 @@ export class WindowManager {
         // not cover the button strip, so mirror the visibility there too.
         try {
           win.setWindowTitleButtonVisible(decorations, decorations, decorations);
+          titleButtonsApplied = true;
         } catch (err) {
           hilog.warn(
             DOMAIN,
@@ -2723,7 +2724,11 @@ export class WindowManager {
           );
         }
       }
-      if (!decorApplied) {
+      // Either system call landing counts as "handled": a device that rejects
+      // setWindowDecorVisible (801 on phones) may still accept the title-button
+      // strip, and reporting false there fails the bridge call even though the
+      // requested visibility was applied.
+      if (!decorApplied && !titleButtonsApplied) {
         return false;
       }
       hilog.info(
@@ -2992,14 +2997,70 @@ export class WindowManager {
     this.avoidAreaChangeCallbacks.delete(owner);
   }
 
+  // Owner-scoped delivery: exactly one registered fan receives each event.
+  // Why not fan out to all: every live UIAbility instance registers its own
+  // owner-scoped callback, but the lifecycle bundles they forward into are
+  // shared process-wide (the creator's moduleRuntimes are the same objects a
+  // joined instance reads from ProcessInitializer.getLifecycles()). Fanning
+  // out therefore ran the same NAPI callback once per instance — N× duplicate
+  // rect/focus/avoid-area deliveries. Routing by the wrapped windowId gives
+  // the event's own instance the delivery; a sub-window event (no instance
+  // owns that id) falls back to the primary (id 0), then to the oldest
+  // registration (Map insertion order). Any single delivery reaches every
+  // shared bundle, so per-session exactly-once is preserved.
   private emitFocusChange(wrapped: WindowFocusEventWrap): void {
     this.focusChangeCallback?.(wrapped);
-    this.focusChangeCallbacks.forEach((cb) => cb(wrapped));
+    const exact = this.focusChangeCallbacks.get(wrapped.windowId);
+    if (exact !== undefined) {
+      exact(wrapped);
+      return;
+    }
+    const primary = this.focusChangeCallbacks.get(0);
+    if (primary !== undefined) {
+      primary(wrapped);
+      return;
+    }
+    const first = this.focusChangeCallbacks.values().next();
+    if (!first.done && first.value !== undefined) {
+      first.value(wrapped);
+    }
   }
 
   private emitRectChange(wrapped: WindowRectEventWrap): void {
     this.rectChangeCallback?.(wrapped);
-    this.rectChangeCallbacks.forEach((cb) => cb(wrapped));
+    const exact = this.rectChangeCallbacks.get(wrapped.windowId);
+    if (exact !== undefined) {
+      exact(wrapped);
+      return;
+    }
+    const primary = this.rectChangeCallbacks.get(0);
+    if (primary !== undefined) {
+      primary(wrapped);
+      return;
+    }
+    const first = this.rectChangeCallbacks.values().next();
+    if (!first.done && first.value !== undefined) {
+      first.value(wrapped);
+    }
+  }
+
+  /** Same owner-scoped delivery contract as {@link emitFocusChange}. */
+  private deliverAvoidAreaChange(wrapped: WindowAvoidAreaEventWrap): void {
+    this.avoidAreaChangeCallback?.(wrapped);
+    const exact = this.avoidAreaChangeCallbacks.get(wrapped.windowId);
+    if (exact !== undefined) {
+      exact(wrapped);
+      return;
+    }
+    const primary = this.avoidAreaChangeCallbacks.get(0);
+    if (primary !== undefined) {
+      primary(wrapped);
+      return;
+    }
+    const first = this.avoidAreaChangeCallbacks.values().next();
+    if (!first.done && first.value !== undefined) {
+      first.value(wrapped);
+    }
   }
 
   /** Same ownership contract as {@link unregisterFocusChangeCallback}: `owner`

@@ -70,12 +70,17 @@ impl BridgeNapiType for DeepLinkGetUriResponse {
 #[derive(Clone)]
 pub struct DeepLinkClient {
     bridge: BridgeRuntime,
+    /// The module's app handle: want.parameters / initial want.uri live on its
+    /// inner state, so the synchronous takes below observe the same store the
+    /// lifecycle closures write.
+    app: OpenHarmonyApp,
 }
 
 impl DeepLinkClient {
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
         Ok(Self {
             bridge: app.bridge()?,
+            app: app.clone(),
         })
     }
 
@@ -124,8 +129,8 @@ impl DeepLinkClient {
 
     /// Returns the cold-start `want.uri` from the app's session state, then clears it.
     ///
-    /// This is a synchronous read of a module-level mutex-guarded static
-    /// (`INITIAL_WANT_URI` in the ability crate; no bridge call, no await) —
+    /// This is a synchronous read of the app-handle session state (no bridge
+    /// call, no await) —
     /// safe to call from any thread including the main thread. Unlike
     /// [`get_initial_uri`](Self::get_initial_uri), this does NOT go through
     /// the bridge and will not deadlock when called from a sync/main-thread context.
@@ -135,31 +140,30 @@ impl DeepLinkClient {
     /// [`take_initial_uri_for_window`](Self::take_initial_uri_for_window) for a
     /// spawned instance.
     pub fn take_initial_uri(&self) -> String {
-        openharmony_ability::take_initial_want_uri()
+        self.app.take_initial_want_uri()
     }
 
     /// Per-instance variant of [`take_initial_uri`](Self::take_initial_uri):
     /// drains the cold-start `want.uri` stored by the UIAbility instance that
     /// owns `window_id` (design.md D9, openspec multi-uiability-windows).
     pub fn take_initial_uri_for_window(&self, window_id: i64) -> String {
-        openharmony_ability::take_initial_want_uri_for_window(window_id)
+        self.app.take_initial_want_uri_for_window(window_id)
     }
 
     /// Returns the latest `want.parameters` JSON from `onNewWant`, then clears it.
     ///
-    /// This is a synchronous read of a module-level mutex-guarded static
-    /// (`WANT_PARAMETERS` in the ability crate; no bridge call, no await) —
-    /// safe to call from any thread including the main thread. The value is
-    /// populated by the `on_new_want` lifecycle callback.
+    /// This is a synchronous read of the app-handle session state (no bridge
+    /// call, no await) — safe to call from any thread including the main
+    /// thread. The value is populated by the `on_new_want` lifecycle callback.
     pub fn take_want_parameters(&self) -> String {
-        openharmony_ability::take_want_parameters()
+        self.app.take_want_parameters()
     }
 
     /// Per-instance variant of [`take_want_parameters`](Self::take_want_parameters):
     /// drains the `want.parameters` JSON stored by the UIAbility instance that
     /// owns `window_id` (design.md D9).
     pub fn take_want_parameters_for_window(&self, window_id: i64) -> String {
-        openharmony_ability::take_want_parameters_for_window(window_id)
+        self.app.take_want_parameters_for_window(window_id)
     }
 }
 

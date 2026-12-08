@@ -357,7 +357,7 @@ export declare function init(
 export declare function onBackPressIntercept(): boolean;
 
 /** r" ArkTS-only lifecycle transitions, currently UI-context readiness transitions. */
-export declare function onBridgeLifecycle(kind: string): void;
+export declare function onBridgeLifecycle(kind: string, windowId?: number | null): void;
 
 /**
  * r" Synchronous ArkTS platform callback -> Rust plugin decision port.

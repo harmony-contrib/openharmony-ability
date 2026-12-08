@@ -186,6 +186,16 @@ export struct DefaultXComponent {
       const wm = WindowManager.getInstance();
       wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
       wm.registerComponentRoot(this.windowId, root);
+      // Mirror the main path's per-window registrations: WebviewSurface.create
+      // resolves the UIContext through WindowManager.getUIContext(windowId), so
+      // without this a spawned instance's webview falls back to the primary
+      // plugin's UIContext. aboutToDisappear's removeControllerAndUIContext
+      // already unregisters this pair. The transparent flag (delivered through
+      // "openharmony.ability.transparent" and stored by
+      // registerUIAbilityStage) is likewise applied here because this path
+      // returns before the main path's applyTransparentBackground call.
+      wm.registerUIContext(this.windowId, this.getUIContext());
+      wm.applyTransparentBackground(this.windowId);
       this.releaseSurfaceHitExclusions?.();
       this.releaseSurfaceHitExclusions = wm.registerSurfaceHitExclusionCallback(
         this.windowId,

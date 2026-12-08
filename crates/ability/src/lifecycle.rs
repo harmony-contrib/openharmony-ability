@@ -392,7 +392,7 @@ pub fn create_lifecycle_handle<'a>(
         let window_id = window_id_arg(&ctx, 1);
         let uri = data.get_named_property::<String>("uri")?;
         let parameters_json = data.get_named_property::<String>("parametersJson")?;
-        crate::app::store_want_parameters(window_id, &parameters_json);
+        on_new_want_app.store_want_parameters_for_window(window_id, &parameters_json);
         if window_id == 0 {
             // isContinuation is optional-with-fallback: missing or wrong type
             // (older HAR payload) degrades to false rather than failing the callback.
@@ -417,12 +417,13 @@ pub fn create_lifecycle_handle<'a>(
         Ok(())
     })?;
 
+    let on_ability_create_with_want_app = app.clone();
     let on_ability_create_with_want =
         env.create_function_from_closure("on_ability_create_with_want", move |ctx| {
             let data = ctx.first_arg::<Object>()?;
             let window_id = window_id_arg(&ctx, 1);
             let uri = data.get_named_property::<String>("uri")?;
-            crate::app::store_initial_want_uri(window_id, &uri);
+            on_ability_create_with_want_app.store_initial_want_uri_for_window(window_id, &uri);
             if window_id == 0 {
                 // Continuation fields are optional-with-fallback: missing or wrong
                 // type (older HAR payload) degrades to false / empty rather than

@@ -736,6 +736,13 @@ pub struct WindowClient {
     bridge: BridgeRuntime,
 }
 
+/// Formats an error from the native (NDK fast-path) window APIs, prefixed with
+/// the operation so callers can tell it apart from a bridge rejection.
+#[cfg(any(feature = "api-15", feature = "api-20", feature = "api-22"))]
+fn window_native_error(context: &str, error: impl std::fmt::Display) -> Error {
+    Error::from_reason(format!("{context}: {error}"))
+}
+
 impl WindowClient {
     /// Builds a window client bound to the app's bridge session.
     ///
@@ -1010,6 +1017,23 @@ impl WindowClient {
         Ok((response.window_rect.into(), response.drawable_rect.into()))
     }
 
+    /// Synchronous API-15+ fast path for [`Self::get_window_rects`]:
+    /// `OH_WindowManager_GetWindowProperties` does one atomic read of both
+    /// rects, avoiding the ArkTS round trip.
+    ///
+    /// `real_window_id` is the REAL OHOS window instance id
+    /// (`win.getWindowProperties().id`), not the tao/plugin placeholder id.
+    /// Callers that already resolved it for `set_window_privacy_mode` or
+    /// `set_cursor_grab` can reuse that value.
+    #[cfg(feature = "api-15")]
+    pub fn get_window_rects_sync(&self, real_window_id: i64) -> Result<(Rect, Rect)> {
+        let real_window_id = i32::try_from(real_window_id)
+            .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
+        let rects = openharmony_ability::get_window_rects(real_window_id)
+            .map_err(|error| window_native_error("get-window-rects", error))?;
+        Ok((rects.window_rect, rects.drawable_rect))
+    }
+
     /// Minimizes the window.
     ///
     /// # Errors
@@ -1181,11 +1205,13 @@ impl WindowClient {
     /// Allows/forbids USER-initiated resizing (issue Eulogizethesun/tauri#104):
     /// the real "resizable" switch, as opposed to the decoration-flag bit that
     /// only toggles title-bar button visibility. The ArkTS side routes by
-    /// windowId (id 0 = the main window), not by window kind: id 0 ->
-    /// `setResizeByDragEnabled` (API 14+, effective in free-window state),
-    /// any non-zero id (sub-window or spawned UIAbility instance) ->
-    /// `enableDrag` (API 20+). Programmatic resizes are gated separately by
-    /// the FLAG_RESIZABLE decoration bit on the Rust side.
+    /// window KIND (`WindowManager.isUIAbilityMainWindow`), not by windowId:
+    /// every system-managed UIAbility window (the primary's id 0 AND spawned
+    /// instances registering a non-zero id as `WindowKind.UIAbility`) uses
+    /// `setResizeByDragEnabled` (API 14+, effective only in free-window state
+    /// on PC/2in1); float sub-windows (`WindowKind.Float`) use `enableDrag`
+    /// (API 20+). Programmatic resizes are gated separately by the
+    /// FLAG_RESIZABLE decoration bit on the Rust side.
     pub async fn set_resize_by_drag(&self, window_id: i64, enable: bool) -> Result<()> {
         validate_window_id(window_id)?;
         self.call::<WindowDraggableRequest, WindowAcknowledgement>(
@@ -1218,12 +1244,43 @@ impl WindowClient {
         .ensure()
     }
 
+    /// API 22+ fast path for [`Self::set_cursor_icon`]:
+    /// `OH_Input_SetPointerStyle` on a REAL window id, without the ArkTS call.
+    ///
+    /// `style` is the same raw `PointerStyle` id the ArkTS path takes, so one
+    /// numeric mapping serves both routes.
+    #[cfg(feature = "api-22")]
+    pub fn set_cursor_icon_sync(&self, real_window_id: i64, style: i32) -> Result<()> {
+        let real_window_id = i32::try_from(real_window_id)
+            .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
+        openharmony_ability::set_pointer_style(real_window_id, style)
+            .map_err(|error| window_native_error("set-cursor-icon", error))
+    }
+
+    /// Reads the global mouse pointer location (API 20+ fast path):
+    /// `(display_id, x, y)` in global physical px.
+    #[cfg(feature = "api-20")]
+    pub fn pointer_location_sync(&self) -> Result<(i32, f64, f64)> {
+        let location = openharmony_ability::pointer_location()
+            .map_err(|error| window_native_error("pointer-location", error))?;
+        Ok((location.display_id, location.x, location.y))
+    }
+
     /// Sets the GLOBAL pointer visibility (pointer.setPointerVisible — there
     /// is no per-window variant on OHOS). Restores the dispatch that the
     /// bridge facade migration (tao 73212e1e) dropped to a no-op, breaking
     /// `set_cursor_visible` on the Rust side even though the ArkTS
     /// WindowManager.setPointerVisible implementation survived.
+    ///
+    /// With the `api-22` feature the NDK fast path is tried first; devices
+    /// below API 22 fall back to the ArkTS action.
     pub async fn set_cursor_visible(&self, visible: bool) -> Result<()> {
+        #[cfg(feature = "api-22")]
+        match openharmony_ability::set_pointer_visible(visible) {
+            Ok(()) => return Ok(()),
+            Err(openharmony_ability::PointerError::NotSupported) => {}
+            Err(error) => return Err(window_native_error("set-cursor-visible", error)),
+        }
         self.call::<CursorVisibleRequest, WindowAcknowledgement>(
             "set-cursor-visible",
             CursorVisibleRequest { visible },
@@ -1234,7 +1291,16 @@ impl WindowClient {
 
     /// Returns false when the device cannot control pointer visibility. Other
     /// platform failures remain errors so callers can retry transient failures.
+    ///
+    /// With the `api-22` feature the NDK fast path is tried first; devices
+    /// below API 22 fall back to the ArkTS action.
     pub async fn try_set_cursor_visible(&self, visible: bool) -> Result<bool> {
+        #[cfg(feature = "api-22")]
+        match openharmony_ability::set_pointer_visible(visible) {
+            Ok(()) => return Ok(true),
+            Err(openharmony_ability::PointerError::NotSupported) => {}
+            Err(error) => return Err(window_native_error("set-cursor-visible", error)),
+        }
         Ok(self
             .call::<CursorVisibleRequest, WindowAcknowledgement>(
                 "set-cursor-visible",

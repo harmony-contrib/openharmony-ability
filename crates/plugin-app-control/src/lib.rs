@@ -63,7 +63,9 @@ impl BridgePlugin for AppControlBridgePlugin {
 }
 
 /// Label → id binding a failed spawn overwrote (the pre-existing binding, if
-/// any). Keyed by the failed window id; removed on success or rollback.
+/// any). Keyed by the spawned window id; removed on rollback, superseded by a
+/// later spawn of the same id, or pruned once the spawn's D7 handshake marks
+/// the id ready.
 ///
 /// Background: `register_window_label` is a one-entry-per-label map. Spawning a
 /// window with an existing label overwrites the live window's binding, so a
@@ -372,7 +374,14 @@ pub async fn start_ui_ability(
     // failure restores it instead of orphaning the still-alive window.
     let previous_label_id = ::openharmony_ability::register_window_label(&label, window_id);
     if let Some(previous) = previous_label_id.filter(|previous| *previous != window_id) {
-        pending_label_rollback().insert(window_id, (label.clone(), previous));
+        let mut pending = pending_label_rollback();
+        // Drop snapshots of spawns that have since completed: once the D7
+        // handshake marks the id ready, no deferred failure event can arrive
+        // for it (a rejected spawn never registers its stage), so the entry
+        // would otherwise linger until the process exits. This bounds the map
+        // to in-flight spawns without needing a success notification.
+        pending.retain(|id, _| !::openharmony_ability::is_ui_ability_stage_ready(*id));
+        pending.insert(window_id, (label.clone(), previous));
     }
     let (width, height) = match inner_size {
         Some((w, h)) => (Some(w), Some(h)),
@@ -407,9 +416,14 @@ pub async fn start_ui_ability(
     // "never spawned → primary (id 0)" contract (D9) would silently break.
     match result {
         Ok(response) if response.accepted => {
-            // Spawn accepted: the new binding is legitimate. The later
-            // AbilityDestroyed cleanup (D13) owns removing it.
-            pending_label_rollback().remove(&window_id);
+            // accepted means "queued", not "created": the ArkTS side runs
+            // `ctx.startAbility` on a deferred tick and reports an AMS
+            // rejection through the "ui-ability-start-failed" main-thread
+            // event. The snapshot must survive until that event (or until a
+            // later spawn supersedes it) — removing it here made
+            // rollback_label unable to restore a displaced same-label
+            // binding. The entry is still cleared on every synchronous
+            // failure leg below, and the insert path prunes completed ids.
             Ok(())
         }
         Ok(_) => {

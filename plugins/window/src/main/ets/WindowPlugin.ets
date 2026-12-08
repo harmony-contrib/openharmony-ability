@@ -1499,16 +1499,15 @@ export class WindowPlugin extends AsyncPluginBase {
               `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
             );
           }
-        } else if (request.windowId > 0) {
-          // Non-main window (tao windowId > 0 — sub-window or spawned
-          // UIAbility instance) with an unreadable/degenerate drawableRect —
-          // sub-windows are created with decorEnabled:false, so chrome 0 is
-          // exact BY CONSTRUCTION (same reasoning as the resize-inner branch
-          // above; keyed on windowId, not WindowProperties.type, per the
-          // issue #97 review finding). (a spawned UIAbility instance's chrome
-          // is OS-managed and nonzero, so its chrome-0 use is a silent
-          // approximation; the main window's parallel arm below degrades with
-          // a WARN — this arm is silent)
+        } else if (!WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
+          // Sub-window (a plain tao window, not any UIAbility main window) with
+          // an unreadable/degenerate drawableRect — sub-windows are created
+          // with decorEnabled:false, so chrome 0 is exact BY CONSTRUCTION (same
+          // reasoning as the resize-inner branch above; keyed on the window
+          // kind, not the id, per the issue #97 review finding). A spawned
+          // UIAbility instance's window is OS-managed with nonzero chrome, so
+          // it falls into the main-window arm below and degrades with a WARN
+          // instead of silently approximating.
         } else {
           // Main window with an unreadable drawableRect (content not loaded /
           // abnormal state — e.g. the builder-time limits dispatch races

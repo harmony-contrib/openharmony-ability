@@ -72,6 +72,57 @@ impl AbilityInitConfiguration {
         })
     }
 
+    /// Merges a device-level `ResourceManager` snapshot (cold-start seeding).
+    ///
+    /// The system only fires `onConfigurationUpdate` on *change*, so the
+    /// per-Ability `Configuration` snapshot can lag the live theme/device
+    /// values on a cold start. The ResourceManager snapshot is authoritative
+    /// for those keys. `language` stays as delivered by ArkTS when present:
+    /// the system callback carries BCP-47 (`zh-Hans-CN`) while the
+    /// ResourceManager locale is ICU-form (`zh_Hans_CN`), and consumers expect
+    /// the callback's shape. `mcc`/`mnc` of 0 mean "not reported" and must not
+    /// become the literal `"0"`.
+    pub fn apply_device_configuration(
+        &mut self,
+        device: &ohos_resource_manager_binding::Configuration,
+    ) {
+        if self.language.as_deref().unwrap_or("").is_empty() {
+            if let Some(locale) = &device.locale {
+                self.language = Some(locale.replace('_', "-"));
+            }
+        }
+        self.color_mode = match device.color_mode {
+            ohos_resource_manager_binding::ColorMode::Dark => Some(0),
+            ohos_resource_manager_binding::ColorMode::Light => Some(1),
+            _ => self.color_mode,
+        };
+        self.direction = match device.direction {
+            ohos_resource_manager_binding::Direction::Vertical => Some(0),
+            ohos_resource_manager_binding::Direction::Horizontal => Some(1),
+            _ => self.direction,
+        };
+        if let Some(density) = device.screen_density {
+            let density_value = match density {
+                ohos_resource_manager_binding::ScreenDensity::ScreenSDPI => Some(120),
+                ohos_resource_manager_binding::ScreenDensity::ScreenMDPI => Some(160),
+                ohos_resource_manager_binding::ScreenDensity::ScreenLDPI => Some(240),
+                ohos_resource_manager_binding::ScreenDensity::ScreenXLDPI => Some(320),
+                ohos_resource_manager_binding::ScreenDensity::ScreenXXLDPI => Some(480),
+                ohos_resource_manager_binding::ScreenDensity::ScreenXXXLDPI => Some(640),
+                _ => None,
+            };
+            if let Some(value) = density_value {
+                self.screen_density = Some(value);
+            }
+        }
+        if device.mcc != 0 {
+            self.mcc = Some(device.mcc.to_string());
+        }
+        if device.mnc != 0 {
+            self.mnc = Some(device.mnc.to_string());
+        }
+    }
+
     pub fn apply_to(&self, base: &Configuration) -> Configuration {
         Configuration {
             language: self

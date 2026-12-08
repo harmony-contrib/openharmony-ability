@@ -1,10 +1,4 @@
-import {
-  AbilityConstant,
-  Configuration,
-  ConfigurationConstant,
-  UIAbility,
-  Want,
-} from "@kit.AbilityKit";
+import { AbilityConstant, Configuration, UIAbility, Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
 import display from "@ohos.display";
@@ -239,27 +233,44 @@ export class NativeAbility extends UIAbility {
         "D4b duplicate-primary guard: relaunch (no window-id parameter) while primary lives — uri=%{public}s, forwarding + raising + terminating",
         want.uri ?? "",
       );
-      // Forward: seed the primary's INITIAL_WANT_URI[0] slot through the shared
+      // Forward: seed the primary's initial-want-uri slot through the shared
       // lifecycle callback. The Rust side of onAbilityCreateWithWant only
-      // writes the per-window URI store (store_initial_want_uri) — no session
-      // partition is opened — so the primary's next deep-link getCurrent
-      // (get_current_for_window, lazy-take) drains this relaunch URI.
+      // writes the app handle's per-window URI store
+      // (store_initial_want_uri_for_window) — no session partition is opened —
+      // so the primary's next deep-link getCurrent (get_current_for_window,
+      // lazy-take) drains this relaunch URI.
       // Continuation faithfulness: pass the real launchReason so a
       // continuation relaunch at least preserves its payload (NG5 defers
       // multi-instance continuation handling).
       const relaunchIsContinuation =
         launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION;
       if (want.uri && want.uri.length > 0) {
-        this.forEachLifecycle((lifecycle) =>
-          lifecycle.windowStageEventCallback.onAbilityCreateWithWant(
-            {
-              uri: want.uri ?? "",
-              isContinuation: relaunchIsContinuation,
-              parametersJson: JSON.stringify(want.parameters ?? {}),
-            },
-            0,
-          ),
-        );
+        // The guard runs in onCreate BEFORE initializeSession, so this
+        // instance's moduleRuntimes is still empty and joinedExistingSession is
+        // not set yet — forEachLifecycle would return early and silently drop
+        // the relayed URI. The primary's bundles are already published in the
+        // process-level store; deliver through them directly (same error
+        // containment as forEachLifecycle).
+        for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
+          try {
+            lifecycle.windowStageEventCallback.onAbilityCreateWithWant(
+              {
+                uri: want.uri ?? "",
+                isContinuation: relaunchIsContinuation,
+                parametersJson: JSON.stringify(want.parameters ?? {}),
+              },
+              0,
+            );
+          } catch (e) {
+            const error = e as Error;
+            hilog.error(
+              DOMAIN,
+              "NativeAbility",
+              "Lifecycle callback error: %{public}s",
+              `${String(e)}\n${error.stack ?? ""}`,
+            );
+          }
+        }
       }
       // Raise the primary window (restore from minimize, or raise to top —
       // WindowManager.showWindowMethod handles both for main windows).
@@ -519,10 +530,10 @@ export class NativeAbility extends UIAbility {
             String(e),
           );
         }
-        // Mirror onNewWant: feed the cold-start want.uri into the Rust-side
-        // INITIAL_WANT_URI Mutex via the NAPI on_ability_create_with_want closure
-        // (lifecycle.rs → store_initial_want_uri). Without this, deep-link
-        // getCurrent() lazy-take returns null on cold start.
+        // Mirror onNewWant: feed the cold-start want.uri into the app handle's
+        // per-window store via the NAPI on_ability_create_with_want closure
+        // (lifecycle.rs → store_initial_want_uri_for_window). Without this,
+        // deep-link getCurrent() lazy-take returns null on cold start.
         // isContinuation/parametersJson additionally feed the Rust-side continuation
         // storage (app.rs CONTINUATION_RESTORE/CONTINUATION_DATA) for cross-device
         // app-continuation restore; launchReason is compared symbolically here (never
@@ -603,73 +614,12 @@ export class NativeAbility extends UIAbility {
       throw new Error(`Unable to initialize native Ability session: ${String(error)}`);
     }
 
-    // #181: cold-start configuration/theme injection (committer issue #181).
-    // The system only fires onConfigurationUpdate on CHANGE, so on a cold
-    // start in dark mode the Rust-side app.configuration (and therefore tao's
-    // theme()) kept its default Light value until the first real change.
-    // acceptingLifecycle is true (set in onCreate before the queue op), so
-    // the guard at the top of onConfigurationUpdate passes: synthesize a
-    // Configuration from the resource manager and feed it through the SAME
-    // entry point the system callback uses -- the Rust on_configuration_updated
-    // closure writes app.configuration and dispatches Event::ConfigChanged
-    // before any window queries the theme. Joined-instance early-return path
-    // above does NOT inject (bridge closure registration is equally restricted
-    // there -- known limitation, same boundary as the pre-existing
-    // event-forwarding face). Nested try/catch: a failure here must never fail
-    // the session op -- the app simply keeps the pre-injection default, as
-    // before this change.
-    try {
-      const abilityContext = this.context as common.UIAbilityContext;
-      const resCfg = abilityContext.resourceManager.getConfigurationSync();
-      // The four keys resmgr does not expose come from the Ability context's
-      // own Configuration (this.context.config), not hardcoded constants:
-      // pointer presence and font scales differ per device/user setting, and
-      // displayId must match the display this Ability was launched on.
-      const appCfg = abilityContext.config;
-      const injectedConfig: Configuration = {
-        // resmgr direct reads (6 keys): locale -> language, colorMode,
-        // direction, screenDensity, mcc, mnc. resmgr types mcc/mnc as number
-        // while the app Configuration and the Rust closure read strings --
-        // String() them to prevent a type mismatch on the bridge.
-        // resmgr and ConfigurationConstant declare distinct-but-value-equal
-        // numeric enums for colorMode (DARK=0/LIGHT=1) and screenDensity
-        // (SDPI=120...XXXLDPI=640), and direction (VERTICAL=0/HORIZONTAL=1):
-        // hop through number to re-key the value into the app-side enum type
-        // the app Configuration declares.
-        language: resCfg.locale,
-        colorMode: resCfg.colorMode as number as ConfigurationConstant.ColorMode,
-        direction: resCfg.direction as number as ConfigurationConstant.Direction,
-        screenDensity: resCfg.screenDensity as number as ConfigurationConstant.ScreenDensity,
-        // mcc/mnc are absent when the host does not report them -- String()
-        // would inject the literal "undefined" into the app Configuration.
-        // Guard to the empty string (the neutral "unknown" form).
-        mcc: typeof resCfg.mcc === "number" ? String(resCfg.mcc) : "",
-        mnc: typeof resCfg.mnc === "number" ? String(resCfg.mnc) : "",
-        // fontScale/pointer/displayId live on the Ability Configuration. The
-        // neutral fallbacks below only apply when the platform did not report
-        // the key at all (e.g. older SDKs).
-        fontSizeScale: appCfg?.fontSizeScale ?? 1.0,
-        fontWeightScale: appCfg?.fontWeightScale ?? 1.0,
-        hasPointerDevice: appCfg?.hasPointerDevice ?? false,
-        displayId: appCfg?.displayId ?? 0,
-      };
-      this.onConfigurationUpdate(injectedConfig);
-      hilog.debug(
-        DOMAIN,
-        "NativeAbility",
-        "#181 config injected: colorMode=%{public}d language=%{public}s direction=%{public}d",
-        injectedConfig.colorMode,
-        injectedConfig.language,
-        injectedConfig.direction,
-      );
-    } catch (e) {
-      hilog.warn(
-        DOMAIN,
-        "NativeAbility",
-        "#181 config injection failed (theme stays default): %{public}s",
-        String(e),
-      );
-    }
+    // #181 cold-start configuration is seeded on the Rust side: the Ability
+    // init context carries the ArkTS ResourceManager, and
+    // `AbilityInitContext::from_object` reads `ResourceManager::configuration()`
+    // (ohos-resource-manager-binding) inside the same N-API callback. No
+    // ArkTS-side override of `context.config` and no synthetic second
+    // onConfigurationUpdate here.
   }
 
   private assertInitializationActive(generation: number): void {
@@ -1271,16 +1221,32 @@ export class NativeAbility extends UIAbility {
   private static displayListenerInstanceCount: number = 0;
   private displayListenersRegistered: boolean = false;
 
-  // Display listener registration (issue Eulogizethesun/tauri#134): off the
-  // PREVIOUS handle generation before assigning new refs. Re-entry is real —
-  // onWindowStageRestore's cold-continuation path delegates to
-  // onWindowStageCreate again, and the pre-#134 code overwrote the handle
-  // fields without off-ing, leaking one closure set per pass: display is a
-  // process-level module, so nothing dies with the stage, and a leaked set
-  // kept firing pushDisplayLayout on every display event forever. The offs
-  // below target exactly the fields onWindowStageDestroy offs, so register /
-  // unregister stay paired on one handle generation.
+  // Display listener registration (issue Eulogizethesun/tauri#134): the
+  // process-level handle set is a single generation shared by every instance.
+  // Re-entry is real — onWindowStageRestore's cold-continuation path delegates
+  // to onWindowStageCreate again — so the instance flag keeps this instance's
+  // refcount paired one-to-one, and an already-armed generation is reused
+  // rather than off'd and re-on'd (which could fail and clear handles the
+  // first instance still needs). Only a count-0 registration arms new handles;
+  // the offs then target exactly the fields onWindowStageDestroy offs, so
+  // register / unregister stay paired on one handle generation.
   private registerDisplayListeners(): void {
+    // Backfill the current layout on every call, including the reuse path
+    // below: a newly registered stage must observe the current display set
+    // even when the process-level listeners were already armed.
+    NativeAbility.pushDisplayLayout();
+    // Reuse an already-armed generation. The listeners are process-level
+    // statics shared by every UIAbility instance; off/on churn here used to
+    // tear down the live instance's handles, and a failed re-arm then rolled
+    // them back permanently. Reuse is safe: the shared handler pushes the full
+    // layout, so one listener set serves all instances.
+    if (NativeAbility.displayListenerInstanceCount > 0 && NativeAbility.displayAddListener) {
+      if (!this.displayListenersRegistered) {
+        NativeAbility.displayListenerInstanceCount += 1;
+        this.displayListenersRegistered = true;
+      }
+      return;
+    }
     if (NativeAbility.displayAddListener) {
       try {
         display.off("add", NativeAbility.displayAddListener);
@@ -1302,15 +1268,11 @@ export class NativeAbility extends UIAbility {
         hilog.warn(DOMAIN, "NativeAbility", "display.off(change) failed: %{public}s", String(e));
       }
     }
-    // Backfill the current layout BEFORE the live listeners are armed (same
-    // order as the pre-#134 block, issue Eulogizethesun/tauri#106): the
-    // Rust-side C API OH_NativeDisplayManager_CreateAllDisplays enumerates the
-    // display list, but its DisplayInfo struct has no x/y — positions can only
-    // come from ArkTS Display.x/y (API 19+; on lower versions undefined → 0,
-    // same as before the fix). add/remove fire on external-monitor hot-plug;
-    // change on attribute changes (resolution/orientation/fold).
-    // getAllDisplays is API 9+ (both overloads).
-    NativeAbility.pushDisplayLayout();
+    // Live listeners are armed only on the instance that created the
+    // generation: add/remove fire on external-monitor hot-plug; change on
+    // attribute changes (resolution/orientation/fold). getAllDisplays is
+    // API 9+ (both overloads); positions come from ArkTS Display.x/y (API 19+;
+    // on lower versions undefined → 0, same as before the fix).
     try {
       NativeAbility.displayAddListener = (displayId: number): void =>
         NativeAbility.onDisplayLayoutEvent("add", displayId);

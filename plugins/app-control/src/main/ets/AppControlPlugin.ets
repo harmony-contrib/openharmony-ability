@@ -6,7 +6,6 @@ import {
   BridgeCallContext,
   BridgeTypedValue,
   BridgeContextRequirement,
-  BridgeHostRegistry,
   SyncPluginBase,
 } from "@ohos-rs/ability";
 
@@ -166,6 +165,23 @@ function parseStartUiAbilityRequest(payload: BridgeTypedValue): StartUiAbilityRe
   return request;
 }
 
+// Deferred catch blocks can observe non-BusinessError rejections (string
+// throws, undefined). Forwarding `err.code` / `err.message` verbatim would
+// send undefined into the N-API decoders and lose the failure report, so the
+// notify payloads use these guarded accessors instead.
+function errorCode(err: ESObject): number {
+  const code = (err as BusinessError)?.code;
+  return typeof code === "number" ? code : -1;
+}
+
+function errorMessage(err: ESObject): string {
+  const message = (err as BusinessError)?.message;
+  if (typeof message === "string") {
+    return message;
+  }
+  return String(err);
+}
+
 export class AppControlPlugin extends SyncPluginBase {
   readonly id = "ohos.app-control";
   readonly requires: BridgeContextRequirement[] = ["ability"];
@@ -313,7 +329,7 @@ export class AppControlPlugin extends SyncPluginBase {
       setTimeout(() => {
         ctx.startAbility(want, options).catch((e: BusinessError) => {
           console.error(
-            `[AppControl] start-ui-ability id=${request.windowId} failed: ${e.code} ${e.message}`,
+            `[AppControl] start-ui-ability id=${request.windowId} failed: ${errorCode(e)} ${errorMessage(e)}`,
           );
           // accepted ≠ created: the Rust caller already returned Ok and tao
           // pre-registered the pending D7 handshake entry plus the label→id
@@ -321,17 +337,18 @@ export class AppControlPlugin extends SyncPluginBase {
           // stage) would strand both registries — the id never becomes ready
           // and every op queued for that window is held silently forever
           // (G15). Roll back the same registries the synchronous Err leg
-          // does via the sanctioned ArkTS→Rust main-thread event port (the
-          // plugin registry restores any displaced same-label binding first
-          // and then drops the pending handshake entry; the embedding
-          // runtime's next drain pass replays queued ops and each fails
-          // loudly instead of waiting forever).
+          // does via this session's own main-thread event port (the plugin
+          // registry restores any displaced same-label binding first and then
+          // drops the pending handshake entry; the embedding runtime's next
+          // drain pass replays queued ops and each fails loudly instead of
+          // waiting forever). Instance-level on purpose: the process-wide
+          // broadcast also reached every other module's facade, duplicating
+          // the rollback per registered module.
           // console.error only (C5: this catch must not hilog — NAPI
           // re-entrancy turns the log itself into a thrown error and
           // swallows the original one).
           try {
-            BridgeHostRegistry.invokeNativeSyncProcessWide(
-              "ohos.app-control",
+            this.getContext().invokeNativeSync(
               "ui-ability-start-failed",
               "ohos.app_control.UiAbilityStartFailedEvent",
               "std.bool",
@@ -382,13 +399,13 @@ export class AppControlPlugin extends SyncPluginBase {
         applicationContext.setColorMode(colorMode);
         // Success completion (issue Eulogizethesun/tauri#222): closes the
         // notify loop so a Rust-side poller can distinguish "failed" from
-        // "nothing reported yet". Routed through the sanctioned ArkTS→Rust
-        // main-thread event port; the host/registry silently no-ops when the
-        // session has already closed (same net effect as the old optional
-        // notify export).
+        // "nothing reported yet". Routed through this session's own
+        // main-thread event port (instance-level: the process-wide broadcast
+        // pushed one entry per registered module into the global completion
+        // FIFO, breaking its one-to-one semantics); a notify failure is
+        // logged and ignored, matching the previous best-effort contract.
         try {
-          BridgeHostRegistry.invokeNativeSyncProcessWide(
-            "ohos.app-control",
+          this.getContext().invokeNativeSync(
             "set-color-mode-completed",
             "ohos.app_control.SetColorModeCompletedEvent",
             "std.bool",
@@ -405,15 +422,13 @@ export class AppControlPlugin extends SyncPluginBase {
         // as start-ui-ability above (issue Eulogizethesun/tauri#222 / C85).
         // console.error only: this timeout callback has escaped the NAPI
         // re-entrancy context, matching terminate/show-ability catches.
-        const err = e as BusinessError;
-        console.error(`[AppControl] setColorMode failed: ${err.code} ${err.message}`);
+        console.error(`[AppControl] setColorMode failed: ${errorCode(e)} ${errorMessage(e)}`);
         try {
-          BridgeHostRegistry.invokeNativeSyncProcessWide(
-            "ohos.app-control",
+          this.getContext().invokeNativeSync(
             "set-color-mode-completed",
             "ohos.app_control.SetColorModeCompletedEvent",
             "std.bool",
-            { success: false, code: err.code, message: err.message },
+            { success: false, code: errorCode(e), message: errorMessage(e) },
           );
         } catch (notifyErr) {
           console.error(`[AppControl] setColorMode failure notify failed: ${String(notifyErr)}`);

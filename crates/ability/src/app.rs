@@ -10,7 +10,10 @@ use std::{
 };
 
 use napi_derive_ohos::napi;
-use napi_ohos::{bindgen_prelude::Object, Env, Error, Result};
+use napi_ohos::{
+    bindgen_prelude::{Object, Unknown},
+    Env, Error, Result,
+};
 use ohos_arkui_binding::component::attribute::ArkUIGesture;
 use ohos_arkui_binding::gesture::inner_gesture::Gesture;
 use ohos_arkui_binding::XComponent;
@@ -79,10 +82,28 @@ impl AbilityInitContext {
         let Some(context) = context else {
             return Ok(Self::default());
         };
-        let configuration = context
+        let mut configuration = context
             .get::<Object>("configuration")?
             .map(|raw| AbilityInitConfiguration::from_object(&raw))
             .transpose()?;
+        // Cold-start device configuration (#181): the system only fires
+        // onConfigurationUpdate on CHANGE, so the per-Ability
+        // `context.config` snapshot can lag the live theme/device values.
+        // Read them straight from the ResourceManager instead — the ArkTS
+        // object is only valid inside this N-API callback, and the read must
+        // never fail the session: a missing/unsupported manager just keeps
+        // the ArkTS-provided fields.
+        if let Some(raw_manager) = context.get::<Unknown>("resourceManager")? {
+            if let Ok(manager) =
+                ohos_resource_manager_binding::ResourceManager::from_napi_value(raw_manager)
+            {
+                if let Ok(device) = manager.configuration() {
+                    configuration
+                        .get_or_insert_with(AbilityInitConfiguration::default)
+                        .apply_device_configuration(&device);
+                }
+            }
+        }
 
         Ok(Self {
             base_path: context.get("basePath")?,
@@ -137,11 +158,19 @@ pub struct OpenHarmonyAppInner {
     pub(crate) init_context: AbilityInitContext,
     // --- Session state (issue #87 major-9) ---
     // want.parameters / initial want.uri are PER-UIABILITY-INSTANCE state
-    // (design.md D9): they live in the module-level window-id-keyed maps
-    // `WANT_PARAMETERS` / `INITIAL_WANT_URI`. Keeping a second copy on the app
-    // inner block here was a split-track bug — the lifecycle closures wrote
-    // the maps while the `OpenHarmonyApp` facade read (and always got "")
-    // these fields. Continuation state is deliberately module-level too: it is
+    // (design.md D9) keyed by tauri window id, scoped to THIS app handle
+    // (one per native module). The lifecycle closures and the deep-link
+    // facade share the same clone, so a lifecycle write is read through
+    // either path. App scoping keeps modules isolated: a launch in one
+    // module must not surface as another module's deep link.
+    /// Latest `want.parameters` JSON per UIAbility instance, keyed by tauri
+    /// window id (0 = the process's first instance). `onNewWant` stores with
+    /// the originating instance's id so a spawned instance's deep link never
+    /// overwrites the primary's.
+    pub(crate) want_parameters: HashMap<i64, String>,
+    /// Initial `want.uri` from cold-start `onCreate`, keyed by tauri window id.
+    pub(crate) initial_want_uris: HashMap<i64, String>,
+    // Continuation state is deliberately module-level (not here): it is
     // launch-scoped (primary instance only, NG5) and read by both the lifecycle
     // closures and the `plugin-continuation` facade.
 }
@@ -219,6 +248,8 @@ impl OpenHarmonyAppInner {
             inner_rects: HashMap::new(),
             avoid_areas: HashMap::new(),
             init_context: AbilityInitContext::default(),
+            want_parameters: HashMap::new(),
+            initial_want_uris: HashMap::new(),
         }
     }
 
@@ -545,11 +576,12 @@ impl OpenHarmonyAppInner {
 
     // --- Session-state accessors ---
     //
-    // want.parameters / initial want.uri are per-UIAbility-instance state and
-    // have a single storage location: the window-id-keyed module statics
-    // (`store_want_parameters` / `store_initial_want_uri` free functions).
-    // The `OpenHarmonyApp` facade methods below delegate there with window id 0
-    // (the primary instance), which is the only window the facade can denote.
+    // want.parameters / initial want.uri are per-UIAbility-instance state
+    // (design.md D9) stored on this app handle's inner state and keyed by the
+    // originating instance's tauri window id. The lifecycle closures and the
+    // deep-link facade operate on the same app clone, so writes and reads
+    // observe one store per module. The accessors below also expose the
+    // primary instance (window id 0) for the pre-multi-instance API.
 }
 
 type EventLoop = Arc<RefCell<Option<Box<dyn FnMut(Event)>>>>;
@@ -634,7 +666,6 @@ impl OpenHarmonyApp {
             inner: Arc::new(RwLock::new(OpenHarmonyAppInner::new())),
             #[allow(clippy::arc_with_non_send_sync)]
             event_loop: Arc::new(RefCell::new(None)),
-            #[allow(clippy::arc_with_non_send_sync)]
             event_loop_installed: Arc::new(AtomicBool::new(false)),
             // Native drag can reenter XComponent input synchronously. Run it
             // only after the current event-loop handler releases its borrow.
@@ -742,33 +773,85 @@ impl OpenHarmonyApp {
     }
 
     // --- Session-state facades (issue #87 major-9) ---
-    // Mirror the old module-static free functions (lock-poisoning degrades to a
-    // default instead of unwinding; the NAPI/lifecycle writers call these from
-    // inside already-tolerant callback contexts).
 
     /// Stores the latest `want.parameters` JSON from `onNewWant`.
-    /// Compatibility facade over the window-id-keyed store, using the primary
-    /// instance's id (0); per-instance callers use the free functions.
+    /// Compatibility facade: writes the primary instance's entry (window id 0).
     pub fn store_want_parameters(&self, json: &str) {
-        store_want_parameters(0, json);
+        self.store_want_parameters_for_window(0, json);
     }
 
-    /// Takes the latest `want.parameters` JSON (draining the stored value).
-    /// Compatibility facade: reads the primary instance's entry (window id 0).
+    /// Stores the latest `want.parameters` JSON for the UIAbility instance that
+    /// owns `window_id`. Called by the `on_new_want` lifecycle closure.
+    pub fn store_want_parameters_for_window(&self, window_id: i64, json: &str) {
+        match self.inner.write() {
+            Ok(mut inner) => {
+                inner.want_parameters.insert(window_id, json.to_string());
+            }
+            Err(e) => crate::error!(
+                "OpenHarmonyApp lock poisoned in store_want_parameters: {}",
+                e
+            ),
+        }
+    }
+
+    /// Takes the `want.parameters` JSON stored for `window_id` (draining that
+    /// entry). A second call for the same instance returns `""` until the next
+    /// `onNewWant` stores a fresh value. Consumed by the `plugin-deep-link`
+    /// facade (`DeepLinkClient`).
+    pub fn take_want_parameters_for_window(&self, window_id: i64) -> String {
+        self.inner
+            .write()
+            .map(|mut inner| inner.want_parameters.remove(&window_id).unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    /// Primary-instance (window id 0) variant of
+    /// [`take_want_parameters_for_window`](Self::take_want_parameters_for_window).
     pub fn take_want_parameters(&self) -> String {
-        take_want_parameters()
+        self.take_want_parameters_for_window(0)
     }
 
     /// Stores the initial `want.uri` from `onCreate` (cold start).
-    /// Compatibility facade over the window-id-keyed store (primary id 0).
+    /// Compatibility facade: writes the primary instance's entry (window id 0).
     pub fn store_initial_want_uri(&self, uri: &str) {
-        store_initial_want_uri(0, uri);
+        self.store_initial_want_uri_for_window(0, uri);
     }
 
-    /// Takes the initial `want.uri` from `onCreate` (draining the stored value).
-    /// Compatibility facade: reads the primary instance's entry (window id 0).
+    /// Stores the initial `want.uri` for the UIAbility instance that owns
+    /// `window_id`. Called by the `onAbilityCreateWithWant` lifecycle closure.
+    pub fn store_initial_want_uri_for_window(&self, window_id: i64, uri: &str) {
+        match self.inner.write() {
+            Ok(mut inner) => {
+                inner.initial_want_uris.insert(window_id, uri.to_string());
+            }
+            Err(e) => {
+                crate::error!(
+                    "OpenHarmonyApp lock poisoned in store_initial_want_uri: {}",
+                    e
+                )
+            }
+        }
+    }
+
+    /// Takes the initial `want.uri` stored for `window_id` (draining that
+    /// entry). Consumed by the `plugin-deep-link` facade to surface the
+    /// cold-start deep link of the calling window.
+    pub fn take_initial_want_uri_for_window(&self, window_id: i64) -> String {
+        self.inner
+            .write()
+            .map(|mut inner| {
+                inner
+                    .initial_want_uris
+                    .remove(&window_id)
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Primary-instance (window id 0) variant of
+    /// [`take_initial_want_uri_for_window`](Self::take_initial_want_uri_for_window).
     pub fn take_initial_want_uri(&self) -> String {
-        take_initial_want_uri()
+        self.take_initial_want_uri_for_window(0)
     }
 
     /// Stores the continuation signal from a lifecycle callback.
@@ -1311,18 +1394,24 @@ impl OpenHarmonyApp {
         let pending_len = crate::window::unregister_pending_ui_ability(window_id);
         #[cfg(not(feature = "window"))]
         let pending_len = 0;
-        remove_want_uri_storage(window_id);
         unregister_window_label(window_id);
+        let mut want_params_len = 0;
+        let mut want_uris_len = 0;
         if let Ok(mut inner) = self.inner.write() {
             inner.window_rects.remove(&window_id);
             inner.inner_rects.remove(&window_id);
             inner.avoid_areas.retain(|(id, _), _| *id != window_id);
+            // D13: drop launch state the instance never drained (the
+            // lazy-take accessors only clear on read). Ids are never
+            // reused, so this cannot race a live instance.
+            inner.want_parameters.remove(&window_id);
+            inner.initial_want_uris.remove(&window_id);
+            want_params_len = inner.want_parameters.len();
+            want_uris_len = inner.initial_want_uris.len();
         }
         // Registry-size observability for the teardown path: log AFTER the
         // mutations and outside any lock (lock discipline -- see
         // set_ui_ability_waker). Debug level: per-window teardown is routine.
-        let want_params_len = WANT_PARAMETERS.lock().map(|m| m.len()).unwrap_or(0);
-        let want_uris_len = INITIAL_WANT_URI.lock().map(|m| m.len()).unwrap_or(0);
         crate::debug!(
             "unregister_ui_ability_state id={} — pending={} want_params={} want_uris={}",
             window_id,
@@ -2173,91 +2262,10 @@ impl<'a> SaveLoader<'a> {
     }
 }
 
-// --- want.parameters storage (per UIAbility instance, design.md D9) ---
-
-/// Serializes unit tests that exercise the process-wide want storage
-/// (they share the window-0 primary slot through the compatibility facade).
-#[cfg(test)]
-pub(crate) static WANT_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Latest `want.parameters` JSON per UIAbility instance, keyed by tauri window id
-/// (0 = the process's first instance). `onNewWant` stores with the originating
-/// instance's id so a spawned instance's deep link never overwrites the primary's.
-pub(crate) static WANT_PARAMETERS: LazyLock<Mutex<HashMap<i64, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub(crate) fn store_want_parameters(window_id: i64, json: &str) {
-    match WANT_PARAMETERS.lock() {
-        Ok(mut params) => {
-            params.insert(window_id, json.to_string());
-        }
-        Err(e) => crate::error!("WANT_PARAMETERS mutex poisoned in store: {}", e),
-    }
-}
-
-/// Takes the `want.parameters` JSON stored for `window_id` (draining that entry).
-///
-/// Safe to call from any thread. The value is consumed (entry removed), so a
-/// second call for the same instance returns `""` until the next `onNewWant`
-/// stores a fresh value. Consumed by the `plugin-deep-link` facade
-/// (`DeepLinkClient`).
-pub fn take_want_parameters_for_window(window_id: i64) -> String {
-    WANT_PARAMETERS
-        .lock()
-        .map(|mut p| p.remove(&window_id).unwrap_or_default())
-        .unwrap_or_default()
-}
-
-/// Primary-instance (window id 0) variant of [`take_want_parameters_for_window`].
-pub fn take_want_parameters() -> String {
-    take_want_parameters_for_window(0)
-}
-
-// --- initial want.uri storage (per UIAbility instance, design.md D9) ---
-
-/// Initial `want.uri` from cold-start `onCreate`, keyed by tauri window id.
-pub(crate) static INITIAL_WANT_URI: LazyLock<Mutex<HashMap<i64, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub(crate) fn store_initial_want_uri(window_id: i64, uri: &str) {
-    match INITIAL_WANT_URI.lock() {
-        Ok(mut uris) => {
-            uris.insert(window_id, uri.to_string());
-        }
-        Err(e) => crate::error!("INITIAL_WANT_URI mutex poisoned in store: {}", e),
-    }
-}
-
-/// Takes the initial `want.uri` stored for `window_id` (draining that entry).
-///
-/// Safe to call from any thread. The value is consumed (entry removed), so a
-/// second call for the same instance returns `""`. Consumed by the
-/// `plugin-deep-link` facade (`DeepLinkClient`) to surface the cold-start deep
-/// link of the calling window.
-pub fn take_initial_want_uri_for_window(window_id: i64) -> String {
-    INITIAL_WANT_URI
-        .lock()
-        .map(|mut u| u.remove(&window_id).unwrap_or_default())
-        .unwrap_or_default()
-}
-
-/// Primary-instance (window id 0) variant of [`take_initial_want_uri_for_window`].
-pub fn take_initial_want_uri() -> String {
-    take_initial_want_uri_for_window(0)
-}
-
-/// Drops the want storage (both maps) for a destroyed UIAbility instance
-/// (design.md D13). The lazy-take accessors above only drain on read, so an
-/// instance that never queried its deep link would otherwise leak its entries.
-/// Ids are never reused, so this cannot race a live instance.
-fn remove_want_uri_storage(window_id: i64) {
-    if let Ok(mut params) = WANT_PARAMETERS.lock() {
-        params.remove(&window_id);
-    }
-    if let Ok(mut uris) = INITIAL_WANT_URI.lock() {
-        uris.remove(&window_id);
-    }
-}
+// --- want.parameters / initial want.uri storage ---
+// Stored on `OpenHarmonyAppInner` (see its fields); no module-level maps: the
+// lifecycle closures and the deep-link facade share one app clone, and app
+// scoping keeps native modules isolated from each other's launches.
 
 // --- window label -> id registry (deep-link per-instance resolution, D9) ---
 
@@ -2503,28 +2511,6 @@ mod continuation_tests {
         app.store_continuation(false, "");
     }
 
-    #[test]
-    fn test_want_parameters_is_per_window_not_per_app_handle() {
-        let _guard = super::WANT_STATE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Design.md D9: want.parameters is keyed by UIAbility instance (tauri
-        // window id), not by OpenHarmonyApp handle. The compatibility facade
-        // denotes the primary instance (window 0), so two app handles observe
-        // the same primary slot; instance isolation is exercised through the
-        // window-id free functions.
-        let app_a = OpenHarmonyApp::new();
-        let app_b = OpenHarmonyApp::new();
-        app_a.store_want_parameters(r#"{"app":"a"}"#);
-        app_b.store_want_parameters(r#"{"app":"b"}"#);
-        // The second store overwrote the primary slot; both handles read it.
-        assert_eq!(app_a.take_want_parameters(), r#"{"app":"b"}"#);
-        assert_eq!(app_b.take_want_parameters(), "");
-        store_want_parameters(5, r#"{"window":5}"#);
-        assert_eq!(take_want_parameters_for_window(5), r#"{"window":5}"#);
-        assert_eq!(take_want_parameters_for_window(0), "");
-    }
-
     // --- CONTINUATION_SNAPSHOT stays process-level (NAPI reader) ---
     // These tests share the one static, so serialize them explicitly.
     static SERIALIZE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2580,9 +2566,6 @@ mod want_parameters_tests {
 
     #[test]
     fn test_want_parameters_store_take_overwrite() {
-        let _guard = super::WANT_STATE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let app = OpenHarmonyApp::new();
         app.store_want_parameters(r#"{"key":"value","num":42}"#);
         assert_eq!(app.take_want_parameters(), r#"{"key":"value","num":42}"#);
@@ -2600,14 +2583,36 @@ mod want_parameters_tests {
 
     #[test]
     fn test_initial_want_uri_store_take() {
-        let _guard = super::WANT_STATE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let app = OpenHarmonyApp::new();
         app.store_initial_want_uri("myapp://cold-start");
         assert_eq!(app.take_initial_want_uri(), "myapp://cold-start");
         // Draining: second take is empty.
         assert_eq!(app.take_initial_want_uri(), "");
+    }
+
+    #[test]
+    fn test_want_state_is_app_scoped_and_per_instance() {
+        // Design.md D9 + multi-module isolation: want.parameters / initial
+        // want.uri live on the app handle (one per native module) and are keyed
+        // by UIAbility instance (tauri window id), so two modules sharing the
+        // process observe separate stores.
+        let app_a = OpenHarmonyApp::new();
+        let app_b = OpenHarmonyApp::new();
+        app_a.store_want_parameters(r#"{"app":"a"}"#);
+        app_b.store_want_parameters(r#"{"app":"b"}"#);
+        app_a.store_initial_want_uri("myapp://a");
+        app_b.store_initial_want_uri("myapp://b");
+        assert_eq!(app_a.take_want_parameters(), r#"{"app":"a"}"#);
+        assert_eq!(app_a.take_initial_want_uri(), "myapp://a");
+        assert_eq!(app_b.take_want_parameters(), r#"{"app":"b"}"#);
+        assert_eq!(app_b.take_initial_want_uri(), "myapp://b");
+        // Per-instance isolation within one handle.
+        app_a.store_want_parameters_for_window(5, r#"{"window":5}"#);
+        app_a.store_initial_want_uri_for_window(5, "myapp://spawned");
+        assert_eq!(app_a.take_want_parameters_for_window(5), r#"{"window":5}"#);
+        assert_eq!(app_a.take_initial_want_uri_for_window(5), "myapp://spawned");
+        assert_eq!(app_a.take_want_parameters_for_window(0), "");
+        assert_eq!(app_a.take_initial_want_uri_for_window(0), "");
     }
 }
 
@@ -2669,11 +2674,12 @@ mod tests {
 
         // Want storage: the D13 teardown drains entries the instance never read
         // (the lazy-take accessors only clear on read).
-        super::store_want_parameters(11, "{}");
-        super::store_initial_want_uri(11, "tauri://never-read");
-        super::remove_want_uri_storage(11);
-        assert_eq!(crate::take_want_parameters_for_window(11), "");
-        assert_eq!(crate::take_initial_want_uri_for_window(11), "");
+        let app = OpenHarmonyApp::new();
+        app.store_want_parameters_for_window(11, "{}");
+        app.store_initial_want_uri_for_window(11, "tauri://never-read");
+        app.unregister_ui_ability_state(11);
+        assert_eq!(app.take_want_parameters_for_window(11), "");
+        assert_eq!(app.take_initial_want_uri_for_window(11), "");
 
         // Label registry: removing our id leaves other labels untouched, and the
         // dead label resolves back to 0 (primary) -- see the direction note on
