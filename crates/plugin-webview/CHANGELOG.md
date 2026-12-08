@@ -57,10 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `WebviewHttpsInterceptRequest` / `WebviewHttpsInterceptResponse` gain optional
   `method` and `header_names`/`header_values` fields. Both types implement
   `Default`, so literals can use `..Default::default()` when only the new
-  fields are omitted. The intercept callback runs on ArkWeb's I/O thread, not
-  the N-API main thread. Late `register_https_intercept` calls made from a
-  worker are routed to the N-API main thread through the bridge scheduler
-  before an already-attached controller is reconfigured.
+  fields are omitted. They are no longer named N-API bridge types: the native
+  scheme handler builds and consumes them inside Rust, so the added fields do
+  not change any ArkTS wire contract. The intercept callback runs on ArkWeb's
+  I/O thread, not the N-API main thread. Late `register_https_intercept` calls
+  made from a worker are routed to the N-API main thread through the bridge
+  scheduler before an already-attached controller is reconfigured.
 - `set_bounds` now applies width/height as well as x/y. A component equal to
   the `i32::MIN` sentinel keeps the webview's current geometry, so
   natural-layout webviews stay at `100%`.

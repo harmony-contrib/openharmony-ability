@@ -969,8 +969,9 @@ impl_bridge_napi_type!(
 ///
 /// When the request URL matches `https://<protocol>.localhost[:port]/<path>` and `<protocol>` is
 /// assigned to the WebView, the `https` scheme handler installed for that WebView calls the Rust
-/// callback synchronously — the handler must answer before returning to ArkWeb.
-#[napi(object)]
+/// callback synchronously — the handler must answer before returning to ArkWeb. The request never
+/// crosses N-API: the handler is installed and dispatched inside Rust, so this is a Rust callback
+/// contract only (no ArkTS wire type).
 #[derive(Clone, Debug)]
 pub struct WebviewHttpsInterceptRequest {
     /// Module-local WebView id that issued the intercepted request.
@@ -1002,14 +1003,10 @@ impl Default for WebviewHttpsInterceptRequest {
     }
 }
 
-impl_bridge_napi_type!(
-    WebviewHttpsInterceptRequest,
-    "ohos.webview.HttpsInterceptRequest"
-);
-
 /// Synchronous https intercept response. `handled: false` lets ArkWeb fall through to its default
-/// network stack; `handled: true` returns the embedded response to ArkWeb.
-#[napi(object)]
+/// network stack; `handled: true` returns the embedded response to ArkWeb. Like the request, this
+/// is a Rust callback contract: the native scheme handler consumes it in-process (no N-API wire
+/// type).
 #[derive(Clone, Debug)]
 pub struct WebviewHttpsInterceptResponse {
     /// `true` returns the embedded response; `false` falls through to ArkWeb's
@@ -1041,11 +1038,6 @@ impl Default for WebviewHttpsInterceptResponse {
         }
     }
 }
-
-impl_bridge_napi_type!(
-    WebviewHttpsInterceptResponse,
-    "ohos.webview.HttpsInterceptResponse"
-);
 
 impl WebviewHttpsInterceptResponse {
     /// Returns the passthrough response: ArkWeb continues with its default network stack.
@@ -3489,14 +3481,6 @@ mod tests {
         assert_eq!(
             <WebviewPageEvent as BridgeNapiType>::TYPE_NAME,
             "ohos.webview.PageEvent"
-        );
-        assert_eq!(
-            <WebviewHttpsInterceptRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.webview.HttpsInterceptRequest"
-        );
-        assert_eq!(
-            <WebviewHttpsInterceptResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.webview.HttpsInterceptResponse"
         );
         assert_eq!(
             <WebviewAsyncScriptResponse as BridgeNapiType>::TYPE_NAME,
