@@ -294,7 +294,12 @@ mod tests {
     #[test]
     fn app_control_client_is_send_for_worker_use() {
         fn assert_send<T: Send>() {}
+        fn assert_sync<T: Sync>() {}
         assert_send::<AppControlClient>();
+        // `async fn restart(&self)` moves `&AppControlClient` into the future;
+        // pinning Sync/Send<&T> here keeps that future Send by construction.
+        assert_sync::<AppControlClient>();
+        assert_send::<&AppControlClient>();
     }
 
     #[test]

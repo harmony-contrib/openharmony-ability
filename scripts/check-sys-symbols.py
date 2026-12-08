@@ -17,6 +17,11 @@ The scan covers every .ets file under those roots (skipping generated trees such
 or `$r('sys.symbol.<name>')` resource references. Any missing symbol is reported
 with the file and line that reference it.
 
+Matching is lexical: `sys.symbol.*` strings inside comments or documentation are
+checked too. That is intentionally conservative — a stale name in a commented
+example would fail CI just like live code — and keeps the scan independent of the
+ArkTS grammar; quote the symbol in prose only when the comment survives review.
+
 Usage:
     python3 scripts/check-sys-symbols.py
 """
