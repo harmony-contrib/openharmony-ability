@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.5...openharmony-ability-v1.0.0-beta.6) - 2026-12-08
+
+### Other
+- *(deps)* upgrade ohos native binding dependencies ([#141](https://github.com/harmony-contrib/openharmony-ability/pull/141)) ([#141](https://github.com/harmony-contrib/openharmony-ability/issues/141) [#141](https://github.com/harmony-contrib/openharmony-ability/issues/141) )
+
 ## [1.0.0-beta.5](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.4...openharmony-ability-v1.0.0-beta.5) - 2026-11-02
 
 ### Fixed
