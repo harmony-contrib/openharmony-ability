@@ -325,10 +325,11 @@ export function notifyKeySynthesisController(
   controllers.set(windowId, controller);
 }
 
-/** Controller registry teardown. Called from WindowManager's
- * window-lifetime sinks — unregisterUIAbilityStage (spawned UIAbility close,
- * skipping the primary's id 0) and removeWindow (sub-window close).
- * Without this the map grew one WebviewController entry per destroyed window. */
+/** Controller registry teardown. Called from WindowManager.clearWindowState
+ * for every closed window, including the primary window id 0: once the Web
+ * binding is gone the controller is a stale pointer, and the next attach
+ * re-registers it (notifyKeySynthesisController is idempotent). Without this
+ * the map grew one WebviewController entry per destroyed window. */
 export function unregisterKeySynthesisController(windowId: number): void {
   controllers.delete(windowId);
 }
