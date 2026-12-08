@@ -19,7 +19,6 @@
     "@ohos-rs/ability-plugin-url": "workspace:*",
     "@ohos-rs/ability-plugin-files": "workspace:*",
     "@ohos-rs/ability-plugin-clipboard": "workspace:*",
-    "@ohos-rs/ability-plugin-global-shortcut": "workspace:*",
     "@ohos-rs/ability-plugin-deep-link": "workspace:*",
     "@ohos-rs/ability-plugin-fault-injection": "workspace:*",
     "@ohos-rs/ability-plugin-autostart": "workspace:*",

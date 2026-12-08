@@ -109,10 +109,6 @@ name = "openharmony-ability-plugin-files"
 changelog_path = "crates/plugin-files/CHANGELOG.md"
 
 [[package]]
-name = "openharmony-ability-plugin-global-shortcut"
-changelog_path = "crates/plugin-global-shortcut/CHANGELOG.md"
-
-[[package]]
 name = "openharmony-ability-plugin-menu"
 changelog_path = "crates/plugin-menu/CHANGELOG.md"
 

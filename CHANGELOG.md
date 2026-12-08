@@ -13,11 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking (behavioral)**: `ohos.app-control` `terminate` returns `accepted` before requesting
   `terminateSelf()`; the exit code is no longer delivered to the system (the synchronous process
   exit was treated as SIGABRT/cppcrash by appspawn). See the plugin package changelogs.
-- Add optional operation generations to the `ohos.global-shortcut` register/unregister requests so
-  an in-flight register cannot resurrect a hotkey a later removal already dropped. The plain
-  client methods keep their existing signatures and stamp generations automatically; the
-  `*_with_generation` variants accept a caller-sampled value, and requests without a generation
-  keep the previous behaviour (wire-compatible with older facades and HARs).
+- **Removed** the global-shortcut plugin pair (`openharmony-ability-plugin-global-shortcut` and
+  `@ohos-rs/ability-plugin-global-shortcut`). The facade had no UIAbility/window/UIContext or
+  N-API `Env` dependency and only wrapped the system hotkey API; Rust callers can use
+  `ohos-multi-modal-input-binding`'s `HotkeySpec` / `HotkeyMonitor` / `system_hotkeys()` directly
+  (enable its `api-14` feature only in builds whose minimum API is 14 or higher), and ArkTS
+  callers can use `inputConsumer` from `@kit.InputKit` directly. The `ohos.global-shortcut`
+  bridge protocol, including its operation-generation wire fields, is gone.
 - **Removed** the `ohos.process` plugin pair (`openharmony-ability-plugin-process` and
   `@ohos-rs/ability-plugin-process`). Worker-thread restarts are available through
   `AppControlClient::restart` in `ohos.app-control`; the `Env`-based app-control methods are
@@ -113,7 +115,6 @@ Package changelogs below contain capability-specific notes and existing release 
 | deep-link | [crate](crates/plugin-deep-link/CHANGELOG.md) | [HAR](plugins/deep-link/CHANGELOG.md) |
 | fault-injection | [crate](crates/plugin-fault-injection/CHANGELOG.md) | [HAR](plugins/faultinjection/CHANGELOG.md) |
 | files | [crate](crates/plugin-files/CHANGELOG.md) | [HAR](plugins/files/CHANGELOG.md) |
-| global-shortcut | [crate](crates/plugin-global-shortcut/CHANGELOG.md) | [HAR](plugins/global-shortcut/CHANGELOG.md) |
 | menu | [crate](crates/plugin-menu/CHANGELOG.md) | [HAR](plugins/menu/CHANGELOG.md) |
 | notification | [crate](crates/plugin-notification/CHANGELOG.md) | [HAR](plugins/notification/CHANGELOG.md) |
 | permission | [crate](crates/plugin-permission/CHANGELOG.md) | [HAR](plugins/permission/CHANGELOG.md) |

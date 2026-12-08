@@ -25,7 +25,6 @@ openharmony-ability-plugin-statusbar = { version = "1.0.0-beta.6", path = "crate
 openharmony-ability-plugin-menu = { version = "1.0.0-beta.6", path = "crates/plugin-menu" }
 openharmony-ability-plugin-navigation = { version = "1.0.0-beta.8", path = "crates/plugin-navigation" }
 openharmony-ability-plugin-notification = { version = "1.0.0-beta.8", path = "crates/plugin-notification" }
-openharmony-ability-plugin-global-shortcut = { version = "1.0.0-beta.6", path = "crates/plugin-global-shortcut" }
 openharmony-ability-plugin-deep-link = { version = "1.0.0-beta.6", path = "crates/plugin-deep-link" }
 openharmony-ability-plugin-autostart = { version = "1.0.0-beta.6", path = "crates/plugin-autostart" }
 openharmony-ability-plugin-continuation = { version = "1.0.0-beta.6", path = "crates/plugin-continuation" }

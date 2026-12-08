@@ -33,7 +33,6 @@ use openharmony_ability_plugin_fault_injection::{
 use openharmony_ability_plugin_files::{
     dialog_type, FileDialogFilter, FileDialogOptions, FilesExt,
 };
-use openharmony_ability_plugin_global_shortcut::GlobalShortcutBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
 use openharmony_ability_plugin_url::UrlExt;
@@ -476,9 +475,6 @@ fn openharmony_app(app: OpenHarmonyApp) {
         .expect("demo WebView facade must be registered");
     app.register_plugin(WindowBridgePlugin)
         .expect("demo Window facade must be registered");
-    if let Err(error) = app.register_plugin(GlobalShortcutBridgePlugin) {
-        hilog_info!(format!("failed to register global-shortcut facade: {error}").as_str());
-    }
     if let Err(error) = app.register_plugin(DeepLinkBridgePlugin) {
         hilog_info!(format!("failed to register deep-link facade: {error}").as_str());
     }

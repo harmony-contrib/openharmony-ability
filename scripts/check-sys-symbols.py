@@ -21,6 +21,7 @@ Usage:
     python3 scripts/check-sys-symbols.py
 """
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -30,19 +31,25 @@ BASELINE = Path(__file__).resolve().parent / "sys-symbols-api12.txt"
 SCAN_ROOTS = [ROOT / "native_ability", ROOT / "plugins", ROOT / "demo" / "entry" / "src"]
 
 # Both quote styles are valid in ArkTS resource references (`$r('sys.symbol.x')`
-# and `$r("sys.symbol.x")`), and both appear in `case` labels.
-SYMBOL_RE = re.compile(r"""["']sys\.symbol\.(\w+)["']""")
+# and `$r("sys.symbol.x")`), and both appear in `case` labels. The backreference
+# keeps the closing quote equal to the opening one, so a mixed-quote string is
+# not reported as a reference.
+SYMBOL_RE = re.compile(r"""(["'])sys\.symbol\.(\w+)\1""")
 
 # Generated / vendor trees are not authored sources.
 SKIP_DIRS = {"oh_modules", "node_modules", "build", "dist", ".preview", ".hvigor", ".git"}
 
 
 def iter_ets_files(scan_root):
-    for path in sorted(scan_root.rglob("*.ets")):
-        relative = path.relative_to(ROOT)
-        if SKIP_DIRS.intersection(relative.parts):
-            continue
-        yield path, relative
+    # os.walk with in-place dirnames pruning: generated trees are never entered
+    # (rglob would first traverse them and filter afterwards).
+    for dirpath, dirnames, filenames in os.walk(scan_root):
+        dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
+        for name in sorted(filenames):
+            if not name.endswith(".ets"):
+                continue
+            path = Path(dirpath) / name
+            yield path, path.relative_to(ROOT)
 
 
 def main():
@@ -69,7 +76,7 @@ def main():
             for line_number, line in enumerate(
                 path.read_text(encoding="utf-8").splitlines(), start=1
             ):
-                for symbol in SYMBOL_RE.findall(line):
+                for _quote, symbol in SYMBOL_RE.findall(line):
                     symbols.add(symbol)
                     references.setdefault(symbol, []).append(
                         (relative, line_number)

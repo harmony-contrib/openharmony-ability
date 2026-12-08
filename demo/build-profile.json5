@@ -88,10 +88,6 @@
       "srcPath": "../plugins/clipboard",
     },
     {
-      "name": "plugin_global_shortcut",
-      "srcPath": "../plugins/global-shortcut",
-    },
-    {
       "name": "plugin_deep_link",
       "srcPath": "../plugins/deep-link",
     },
