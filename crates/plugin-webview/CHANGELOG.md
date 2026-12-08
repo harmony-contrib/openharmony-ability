@@ -13,6 +13,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - add `fetch_cookies_sync`, a native synchronous cookie read through
   `ohos-web-binding`'s `CookieManager` (no ArkTS bridge round trip)
 
+### Changed
+- `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies,
+  clear_all_browsing_data}` now run on the UI thread through ArkWeb's native
+  `CookieManager` and fail when the WebView no longer has an attached controller
+  instead of silently targeting a cookie store. The recorded `incognito` mode is
+  keyed by the process-unique controller tag, so WebView ids reused by separate
+  Ability sessions cannot select each other's store.
+- `set_cookie` passes `includeHttpOnly` only on API 14+, preserving the former
+  ArkTS overload behavior below API 14.
+- `clear_all_browsing_data` keeps wiping cookies first (now natively); a native
+  failure aborts before the ArkTS-side wipes.
+
+### Removed
+- the `ohos.webview` bridge actions `cookies-with-url`, `set-cookie`,
+  `default-set-cookie`, `clear-cookies` and `default-clear-cookies`. Cookie
+  reads, writes and clears are served natively by Rust; hosts that implement
+  their own ArkTS `ohos.webview` plugin must drop these handlers.
+
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.8...openharmony-ability-plugin-webview-v1.0.0-beta.9) - 2026-12-08
 
 ### Other

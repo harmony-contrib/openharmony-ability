@@ -6,7 +6,7 @@
 //! ([`crate::WebviewHandle::cookies_details`]) and `WebviewController.getUrl()` stay in ArkTS
 //! because the NDK has no equivalent.
 //!
-//! Two constraints shape this module:
+//! Three constraints shape this module:
 //!
 //! - `OH_ArkWeb_GetNativeAPI(ARKWEB_NATIVE_COOKIE_MANAGER)` and every synchronous cookie call must
 //!   run on the UI thread. Callers marshal the helpers below through
@@ -14,6 +14,11 @@
 //! - A native cookie call can initialize the ArkWeb engine. Callers that have no WebView of their
 //!   own yet (the process-default store) first let the host run its `before-engine-init` flow
 //!   through the bridge, so custom schemes declared by embedding runtimes are installed first.
+//! - Per-WebView cookie calls go through [`incognito_for_live`], which resolves the live ArkWeb
+//!   controller first. A stale handle (removed WebView, controller that never attached) is an
+//!   error, exactly like the former ArkTS `controllerEntry` lookup: it must never silently fall
+//!   back to the persistent jar, where "clear this profile's cookies" would turn into "log the
+//!   user out of every site".
 
 use std::{
     collections::HashMap,
@@ -23,37 +28,89 @@ use std::{
 use napi_ohos::{Error, Result};
 use ohos_web_binding::CookieManager;
 
-/// `id -> incognito` recorded at create time, so [`crate::WebviewHandle`] cookie methods read the
-/// mode without asking ArkTS back.
-static INCOGNITO_BY_WEBVIEW: LazyLock<RwLock<HashMap<String, bool>>> =
+use crate::controller;
+
+/// `native tag -> incognito` recorded at create time, so [`crate::WebviewHandle`] cookie methods
+/// read the mode without asking ArkTS back.
+///
+/// The key is the process-unique ArkWeb native tag (`ohos.webview.<sessionId>.<n>`), not the
+/// module-local WebView id: ids are only unique within one Ability session and separate Abilities
+/// may reuse them, while the cookie store choice must follow the exact controller instance.
+/// Entries are dropped when the controller is removed (the `controller-removed` /
+/// `native-controller-removed` events) and as a safety net when the Ability tears down.
+static INCOGNITO_BY_TAG: LazyLock<RwLock<HashMap<String, bool>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Records the incognito mode of a WebView that the ArkTS side accepted.
-pub(crate) fn remember_incognito(webview_id: &str, incognito: bool) {
-    let mut map = match INCOGNITO_BY_WEBVIEW.write() {
-        Ok(map) => map,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    map.insert(webview_id.to_string(), incognito);
+fn incognito_map() -> Result<std::sync::RwLockWriteGuard<'static, HashMap<String, bool>>> {
+    INCOGNITO_BY_TAG
+        .write()
+        .map_err(|_| Error::from_reason("Failed to update WebView cookie store registry"))
 }
 
-/// Drops the recorded mode once the WebView cannot be created or has been removed.
-pub(crate) fn forget_incognito(webview_id: &str) {
-    let mut map = match INCOGNITO_BY_WEBVIEW.write() {
-        Ok(map) => map,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    map.remove(webview_id);
+/// Records the incognito mode of the controller that attached for `webview_id`.
+///
+/// A WebView whose controller never attached logs a warning instead of failing the create; its
+/// cookie calls will report the missing store instead of guessing one.
+pub(crate) fn remember_incognito_for(webview_id: &str, incognito: bool) {
+    match controller::native_tag_for(webview_id) {
+        Ok(native_tag) => remember_incognito(&native_tag, incognito),
+        Err(error) => log::warn!(
+            "[webview] WebView '{webview_id}' has no controller to record a cookie store for: \
+             {error}"
+        ),
+    }
 }
 
-/// Returns the recorded incognito mode; a re-opened handle for an unknown id reads the persistent
-/// store, matching ArkWeb's `incognito = false` default.
-pub(crate) fn incognito_for(webview_id: &str) -> bool {
-    let map = match INCOGNITO_BY_WEBVIEW.read() {
-        Ok(map) => map,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    map.get(webview_id).copied().unwrap_or(false)
+fn remember_incognito(native_tag: &str, incognito: bool) {
+    match incognito_map() {
+        Ok(mut map) => {
+            map.insert(native_tag.to_string(), incognito);
+        }
+        Err(error) => log::warn!(
+            "[webview] failed to record the cookie store of controller '{native_tag}': {error}"
+        ),
+    }
+}
+
+/// Drops the recorded mode of a controller that is being removed.
+pub(crate) fn forget_incognito(native_tag: &str) {
+    match incognito_map() {
+        Ok(mut map) => {
+            map.remove(native_tag);
+        }
+        Err(error) => log::warn!(
+            "[webview] failed to drop the cookie store of controller '{native_tag}': {error}"
+        ),
+    }
+}
+
+/// Drops every recorded mode. The controller registry is cleared process-wide on Ability
+/// teardown, so the cookie registry is cleared with it.
+pub(crate) fn clear_all() {
+    match incognito_map() {
+        Ok(mut map) => map.clear(),
+        Err(error) => log::warn!("[webview] failed to clear the cookie store registry: {error}"),
+    }
+}
+
+fn incognito_for(native_tag: &str) -> Result<bool> {
+    let map = INCOGNITO_BY_TAG
+        .read()
+        .map_err(|_| Error::from_reason("Failed to read WebView cookie store registry"))?;
+    map.get(native_tag).copied().ok_or_else(|| {
+        Error::from_reason(format!(
+            "ArkWeb controller '{native_tag}' has no recorded cookie store; \
+             create the WebView through this process first"
+        ))
+    })
+}
+
+/// Resolves the cookie store of the live controller behind `webview_id`.
+///
+/// Errors when the id has no attached controller (never created, already removed, or retiring)
+/// or when the controller's store mode was never recorded.
+pub(crate) fn incognito_for_live(webview_id: &str) -> Result<bool> {
+    incognito_for(&controller::native_tag_for(webview_id)?)
 }
 
 /// Validates a cookie URL: non-empty after trimming and free of control characters.
@@ -97,11 +154,14 @@ pub(crate) fn fetch_cookies_native(
 
 /// Synchronously writes a cookie for `url` into the selected cookie jar.
 ///
-/// `include_http_only` mirrors ArkTS `configCookieSync(url, value, incognito, includeHttpOnly)`,
-/// which the plugin has always called with `true` on API 14+.
+/// The former ArkTS `WebCookieManager.configCookieSync` call passed `includeHttpOnly: true` only
+/// on API 14+, where that overload exists; below API 14 it called the 3-argument form, which
+/// cannot overwrite an HTTP-only cookie. The native C API has no such version boundary, so the
+/// flag is computed here to keep the same per-API behavior.
 pub(crate) fn config_cookie_native(url: &str, value: &str, incognito: bool) -> Result<()> {
+    let include_http_only = openharmony_ability::version::sdk_api_version() >= 14;
     cookie_manager()?
-        .config_cookie_sync(url, value, incognito, true)
+        .config_cookie_sync(url, value, incognito, include_http_only)
         .map_err(|error| Error::from_reason(format!("configCookieSync failed: {error}")))
 }
 
@@ -117,12 +177,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn incognito_registry_records_and_forgets_modes() {
-        remember_incognito("cookies-registry-test", true);
-        assert!(incognito_for("cookies-registry-test"));
-        forget_incognito("cookies-registry-test");
-        assert!(!incognito_for("cookies-registry-test"));
-        assert!(!incognito_for("cookies-registry-unknown"));
+    fn incognito_registry_is_keyed_by_native_tag() {
+        // Unique tag per test: the registry is process-global and tests run in parallel.
+        remember_incognito("cookies-registry-tag-test", true);
+        assert!(incognito_for("cookies-registry-tag-test").unwrap());
+        remember_incognito("cookies-registry-tag-test", false);
+        assert!(!incognito_for("cookies-registry-tag-test").unwrap());
+        forget_incognito("cookies-registry-tag-test");
+        assert!(incognito_for("cookies-registry-tag-test").is_err());
+    }
+
+    #[test]
+    fn live_lookup_requires_an_attached_controller() {
+        // No controller attached for this id: fail instead of defaulting to the
+        // persistent jar (the former ArkTS behavior threw from `controllerEntry`).
+        let error = incognito_for_live("cookies-live-lookup-missing").unwrap_err();
+        assert!(error.reason.contains("no attached ArkWeb controller"));
+
+        controller::on_attached("cookies-live-lookup-test", "native-live-lookup-tag").unwrap();
+        // Attached but never recorded: also an error, not a silent `false`.
+        assert!(incognito_for_live("cookies-live-lookup-test").is_err());
+        remember_incognito("native-live-lookup-tag", true);
+        assert!(incognito_for_live("cookies-live-lookup-test").unwrap());
+        controller::on_removed("cookies-live-lookup-test", "native-live-lookup-tag").unwrap();
+        forget_incognito("native-live-lookup-tag");
+        assert!(incognito_for_live("cookies-live-lookup-test").is_err());
     }
 
     #[test]

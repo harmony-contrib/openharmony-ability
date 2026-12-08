@@ -170,6 +170,7 @@ impl BridgePlugin for WebviewBridgePlugin {
                 protocol::on_controller_removed(&webview_id, &native_tag)?;
                 js_proxy::on_controller_removed(&webview_id, &native_tag)?;
                 controller::on_removed(&webview_id, &native_tag)?;
+                cookies::forget_incognito(&native_tag);
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             "navigation-request" => {
@@ -306,6 +307,9 @@ impl BridgePlugin for WebviewBridgePlugin {
 }
 
 fn clear_attached_webview_state() -> Result<()> {
+    // The cookie-store registry follows the controller registry: both are process-global
+    // and cleared together when the owning Ability tears down.
+    cookies::clear_all();
     let mut first_error = None;
     for result in [
         controller::clear_attached(),
@@ -322,6 +326,7 @@ fn clear_attached_webview_state() -> Result<()> {
 }
 
 fn retire_controller(id: &str, native_tag: &str) -> Result<()> {
+    cookies::forget_incognito(native_tag);
     [
         protocol::on_controller_removed(id, native_tag),
         js_proxy::on_controller_removed(id, native_tag),
@@ -1516,9 +1521,10 @@ impl WebviewClient {
                 "WebView plugin returned a mismatched controller ID",
             ));
         }
-        // Record the mode now so every `WebviewHandle` cookie call reaches the
-        // native CookieManager with the right store, without asking ArkTS back.
-        cookies::remember_incognito(&id, incognito);
+        // Record the mode under the controller's process-unique native tag now, so
+        // every `WebviewHandle` cookie call reaches the native CookieManager with the
+        // right store without asking ArkTS back.
+        cookies::remember_incognito_for(&id, incognito);
         Ok(WebviewHandle {
             client: self.clone(),
             id,
@@ -1553,7 +1559,7 @@ impl WebviewClient {
                 "WebView plugin returned a mismatched controller ID",
             ));
         }
-        cookies::remember_incognito(&request_id, incognito);
+        cookies::remember_incognito_for(&request_id, incognito);
         Ok(WebviewHandle {
             client: self.clone(),
             id: response.id,
@@ -1693,7 +1699,10 @@ impl WebviewClient {
         let callbacks_removed = callbacks::remove(webview_id)?;
         let proxies_dropped = js_proxy::remove_declarations(webview_id)?;
         let schemes_dropped = protocol::remove_declarations(webview_id)?;
-        cookies::forget_incognito(webview_id);
+        // Only a create that attached a controller recorded a store mode.
+        if let Ok(native_tag) = controller::native_tag_for(webview_id) {
+            cookies::forget_incognito(&native_tag);
+        }
         log::debug!(
             "[webview] rolled back registrations for failed create of '{}': \
              callbacks={}, proxy declarations={}, protocol schemes={}",
@@ -2149,9 +2158,14 @@ impl WebviewHandle {
     }
 
     pub async fn remove(&self) -> Result<()> {
+        // Resolve the controller tag before ArkTS retires it: the removal events drop
+        // the recorded cookie store, and this covers a retried remove of a stale handle.
+        let native_tag = controller::native_tag_for(&self.id).ok();
         self.acknowledge("remove", self.controller_request())
             .await?;
-        cookies::forget_incognito(&self.id);
+        if let Some(native_tag) = native_tag {
+            cookies::forget_incognito(&native_tag);
+        }
         Ok(())
     }
 
@@ -2241,7 +2255,8 @@ impl WebviewHandle {
     ///
     /// Runs natively through ArkWeb's `CookieManager.fetchCookieSync` on the
     /// UI thread, using the incognito mode recorded when this WebView was
-    /// created.
+    /// created. Fails when the WebView no longer has an attached ArkWeb
+    /// controller instead of reading the wrong jar.
     pub async fn cookies_with_url(&self, url: impl Into<String>) -> Result<String> {
         let url = url.into();
         cookies::validate_cookie_url(&url)?;
@@ -2249,7 +2264,10 @@ impl WebviewHandle {
         self.client
             .bridge
             .main_thread()
-            .run(move || cookies::fetch_cookies_native(&url, cookies::incognito_for(&id), false))
+            .run(move || {
+                let incognito = cookies::incognito_for_live(&id)?;
+                cookies::fetch_cookies_native(&url, incognito, false)
+            })
             .await?
     }
 
@@ -2281,28 +2299,35 @@ impl WebviewHandle {
     /// Deletes cookies without deleting storage, caches, credentials or history.
     ///
     /// Runs natively through ArkWeb's `CookieManager.clearAllCookiesSync` on the
-    /// UI thread, using the incognito mode recorded at create time.
+    /// UI thread, using the incognito mode recorded at create time. Fails without
+    /// touching any jar when the WebView no longer has an attached ArkWeb
+    /// controller.
     pub async fn clear_cookies(&self) -> Result<()> {
         let id = self.id.clone();
         self.client
             .bridge
             .main_thread()
-            .run(move || cookies::clear_all_cookies_native(cookies::incognito_for(&id)))
+            .run(move || {
+                let incognito = cookies::incognito_for_live(&id)?;
+                cookies::clear_all_cookies_native(incognito)
+            })
             .await?
     }
 
     /// Clears cookies, JavaScript storage, HTTP auth, resource cache and this view
     /// history. The legacy name does not imply HSTS, DRM or service worker removal.
     ///
-    /// Cookies are wiped natively first and a failure aborts before the ArkTS-side
-    /// wipes, mirroring the order and error propagation of the former ArkTS
-    /// implementation.
+    /// A stale handle fails before any wipe. Otherwise cookies are wiped natively
+    /// first and a native failure aborts before the ArkTS-side wipes.
     pub async fn clear_all_browsing_data(&self) -> Result<()> {
         let id = self.id.clone();
         self.client
             .bridge
             .main_thread()
-            .run(move || cookies::clear_all_cookies_native(cookies::incognito_for(&id)))
+            .run(move || {
+                let incognito = cookies::incognito_for_live(&id)?;
+                cookies::clear_all_cookies_native(incognito)
+            })
             .await??;
         self.acknowledge("clear-all-browsing-data", self.controller_request())
             .await
@@ -2324,8 +2349,9 @@ impl WebviewHandle {
     }
 
     /// Sets a cookie for the given URL through ArkWeb's native
-    /// `CookieManager.configCookieSync` on the UI thread.
-    /// `value` should be a Set-Cookie formatted string (RFC 6265).
+    /// `CookieManager.configCookieSync` on the UI thread, using the incognito
+    /// mode recorded at create time. `value` should be a Set-Cookie formatted
+    /// string (RFC 6265).
     pub async fn set_cookie(&self, url: impl Into<String>, value: impl Into<String>) -> Result<()> {
         let url = url.into();
         cookies::validate_cookie_url(&url)?;
@@ -2339,7 +2365,10 @@ impl WebviewHandle {
         self.client
             .bridge
             .main_thread()
-            .run(move || cookies::config_cookie_native(&url, &value, cookies::incognito_for(&id)))
+            .run(move || {
+                let incognito = cookies::incognito_for_live(&id)?;
+                cookies::config_cookie_native(&url, &value, incognito)
+            })
             .await?
     }
 

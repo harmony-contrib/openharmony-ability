@@ -68,10 +68,17 @@ All synchronous cookie operations go through the native `CookieManager` as well:
 `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies, clear_all_browsing_data}` and
 `WebviewDefaultStoreClient::{set_cookie, clear_cookies}` schedule
 `fetch_cookie_sync` / `config_cookie_sync` / `clear_all_cookies_sync` onto the UI thread with
-`BridgeRuntime::main_thread()`. The crate records each WebView's `incognito` flag at create so
-those calls never ask ArkTS for the store back. The process-default store has no WebView whose
-create would initialize the engine, so its cookie calls first run the host's
-`before-engine-init` flow through the `ensure-web-engine` action. Only `cookies_details`
+`BridgeRuntime::main_thread()`. The crate records each controller's `incognito` flag at create,
+keyed by the process-unique ArkWeb native tag (`ohos.webview.<sessionId>.<n>`), so those calls
+never ask ArkTS for the store back and ids reused by separate Ability sessions cannot select
+each other's store. Handle-based cookie calls first resolve the live controller and fail when it
+is gone (removed, or never attached) instead of silently falling back to the persistent jar; the
+registry entry is dropped on `controller-removed`/`native-controller-removed` and at Ability
+teardown. `set_cookie` passes `includeHttpOnly` only on API 14+, matching the former ArkTS
+overload boundary. `clear_all_browsing_data` relies on this crate wiping cookies first; other
+ArkTS wipes follow, and a failure of the native wipe aborts before them. The process-default
+store has no WebView whose create would initialize the engine, so its cookie calls first run the
+host's `before-engine-init` flow through the `ensure-web-engine` action. Only `cookies_details`
 (API 23+ `fetchAllCookies`) and `WebviewUrlPlugin` (`WebviewController.getUrl()`) stay in
 ArkTS, because the NDK exposes no equivalent.
 

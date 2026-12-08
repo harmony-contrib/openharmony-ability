@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (incognito mode recorded at create); ArkTS keeps only API 23+ `cookies-details` and `get-url`
 - fix: `clearAllBrowsingData` clears cookies natively first and propagates every failure, without
   the availability probe or swallowed errors
+- **Breaking:** remove the `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies`
+  and `default-clear-cookies` actions; the Rust facade serves cookie reads, writes and clears
+  natively. Hosts that talk to these actions directly must drop them.
 
 ## [1.0.0-beta.8] - 2026-12-02
 

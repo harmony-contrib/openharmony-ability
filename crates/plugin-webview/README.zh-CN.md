@@ -65,11 +65,17 @@ WebView ID 必须在**同一 Ability session 内**唯一（跨 module 也不得�
 所有同步 Cookie 操作同样走原生 `CookieManager`：`WebviewHandle::{cookies_with_url, set_cookie,
 clear_cookies, clear_all_browsing_data}` 与 `WebviewDefaultStoreClient::{set_cookie,
 clear_cookies}` 通过 `BridgeRuntime::main_thread()` 把 `fetch_cookie_sync` /
-`config_cookie_sync` / `clear_all_cookies_sync` 调度到 UI 线程执行。crate 在 create 时记录每个
-WebView 的 `incognito`，因此这些调用无需回查 ArkTS。进程默认存储没有 WebView，create 不会替它
-初始化引擎，所以其 Cookie 调用会先通过 `ensure-web-engine` action 触发宿主的
-`before-engine-init` 流程。只有 `cookies_details`（API 23+ `fetchAllCookies`）与
-`WebviewUrlPlugin`（`WebviewController.getUrl()`）保留在 ArkTS，因为 NDK 没有等价接口。
+`config_cookie_sync` / `clear_all_cookies_sync` 调度到 UI 线程执行。crate 在 create 时按进程内
+唯一的 ArkWeb native tag（`ohos.webview.<sessionId>.<n>`）记录每个 controller 的 `incognito`，
+因此这些调用无需回查 ArkTS，不同 Ability session 复用 ID 也不会取错存储。基于 handle 的 Cookie
+调用会先解析存活 controller；controller 已移除或从未 attach 时直接报错，不会静默回落到持久存储。
+对应登记项在 `controller-removed`/`native-controller-removed` 事件与 Ability 销毁时清除。
+`set_cookie` 仅在 API 14+ 传入 `includeHttpOnly`，与旧 ArkTS 重载边界一致。
+`clear_all_browsing_data` 由本 crate 先清 Cookie，再由 ArkTS 执行其余清理；原生清理失败即中止。
+进程默认存储没有 WebView，create 不会替它初始化引擎，所以其 Cookie 调用会先通过
+`ensure-web-engine` action 触发宿主的 `before-engine-init` 流程。只有 `cookies_details`
+（API 23+ `fetchAllCookies`）与 `WebviewUrlPlugin`（`WebviewController.getUrl()`）保留在
+ArkTS，因为 NDK 没有等价接口。
 
 ## 接入与注册
 
