@@ -1,4 +1,5 @@
-//! Main-thread-only application-control plugin facade.
+//! Application-control plugin facade: main-thread synchronous actions plus a
+//! worker-safe [`AppControlClient`] for `restart`.
 
 use napi_derive_ohos::napi;
 use napi_ohos::{Env, Error, Result};

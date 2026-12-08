@@ -54,7 +54,7 @@ Package changelogs below contain capability-specific notes and existing release 
 ### Plugins
 
 - Add accessibility, Huawei Account, startup settings, clipboard, deep-link, fault-injection,
-  global-shortcut, menu, notification, status-bar, system-state and AppGallery updater
+  menu, notification, status-bar, system-state and AppGallery updater
   packages, plus Rust continuation and screenshot facades.
 - Expand WebView support with DOM storage, initialization scripts, URL/header/HTML loading,
   controller settings, HTTPS interception, async custom protocols, page/drag/window callbacks,
