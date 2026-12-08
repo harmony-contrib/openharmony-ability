@@ -1201,7 +1201,12 @@ pub fn attach_bridge_session(
 }
 
 impl BridgeRuntime {
-    pub(crate) fn is_main_thread(&self) -> bool {
+    /// Returns whether the calling thread is this session's ArkTS/N-API main thread.
+    ///
+    /// Plugins use it to choose between running a main-thread-only native call directly
+    /// and routing it through [`Self::main_thread`]: dispatching from the main thread
+    /// itself would deadlock on the main thread's own queue.
+    pub fn is_main_thread(&self) -> bool {
         std::thread::current().id() == self.client.main_thread_id
     }
 

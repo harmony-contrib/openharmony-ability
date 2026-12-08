@@ -45,7 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `https` scheme handler installed per controller, so `https://<protocol>.localhost[:port]`
   requests reach the Rust callback synchronously without an ArkTS bridge round trip; all other
   requests fall through to the network stack. The callback receives the request method and the
-  request headers ArkWeb reports, and can return extra response headers to ArkWeb.
+  request headers ArkWeb reports, and can return extra response headers to ArkWeb. Late
+  registration from a worker is routed to the N-API main thread before an attached controller is
+  reconfigured.
 - **Breaking**: `WebviewCallbackOptions` gains `scale_change` / `full_screen_change`.
   Struct literals that enumerate every field must add them; the `Default` impl only covers
   `..Default::default()` construction.

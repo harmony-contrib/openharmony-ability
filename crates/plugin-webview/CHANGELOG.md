@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and writes handler-provided response headers back to ArkWeb
   (`header_names`/`header_values`; `mime_type` remains the `Content-Type`
   shorthand unless the handler sets that header explicitly).
+- `WebviewHttpsInterceptRequest` / `WebviewHttpsInterceptResponse` gain optional
+  `method` and `header_names`/`header_values` fields. Both types implement
+  `Default`, so literals can use `..Default::default()` when only the new
+  fields are omitted. The intercept callback runs on ArkWeb's I/O thread, not
+  the N-API main thread. Late `register_https_intercept` calls made from a
+  worker are routed to the N-API main thread through the bridge scheduler
+  before an already-attached controller is reconfigured.
 - `set_bounds` now applies width/height as well as x/y. A component equal to
   the `i32::MIN` sentinel keeps the webview's current geometry, so
   natural-layout webviews stay at `100%`.

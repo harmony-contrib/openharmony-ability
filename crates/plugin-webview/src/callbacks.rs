@@ -316,11 +316,12 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Synchronously handles an https intercept request from ArkWeb's `onInterceptRequest`.
+    /// Synchronously handles an https intercept request through the native `https` scheme handler.
     ///
-    /// The callback runs on the active N-API main-thread callback and must return promptly, before
-    /// the `Env` is released. Returning `handled: false` lets ArkWeb fall through to its default
-    /// network stack; returning `handled: true` delivers the embedded response to ArkWeb.
+    /// The handler runs on ArkWeb's I/O thread, not on the N-API main thread: the closure must
+    /// be `Send + Sync`, must not touch N-API values, and must answer before returning to
+    /// ArkWeb. Returning `handled: false` lets ArkWeb fall through to its default network stack;
+    /// returning `handled: true` delivers the embedded response to ArkWeb.
     pub fn on_https_intercept_request<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewHttpsInterceptRequest) -> WebviewHttpsInterceptResponse
@@ -499,8 +500,9 @@ pub(crate) fn download_start_decision(
 /// Synchronously resolves an https intercept request by invoking the registered Rust handler.
 ///
 /// Returns `handled: false` when no handler is registered, the controller generation is stale,
-/// or the handler declines. The caller (ArkTS `onInterceptRequest`) translates `handled: false`
-/// into a `null` return so ArkWeb uses its default network stack.
+/// or the handler declines. The caller is the per-controller `https` scheme handler
+/// (`protocol::install_https_declaration`), which maps `handled: false` to `false` so ArkWeb
+/// uses its default network stack.
 pub(crate) fn https_intercept_decision(
     request: WebviewHttpsInterceptRequest,
 ) -> Result<WebviewHttpsInterceptResponse> {

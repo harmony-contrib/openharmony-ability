@@ -453,11 +453,14 @@ fn retire_controller(id: &str, native_tag: &str) -> Result<()> {
 }
 
 /// Drops the custom-protocol scheme handlers ArkWeb still holds for this
-/// controller generation. ArkWeb keys them by web tag in a process-global
-/// table; the Rust-side registries release their own closures on controller
-/// removal, so the native table must be cleared alongside them or it keeps
-/// the last generation's handlers (and their captured state) resident for
-/// the process lifetime.
+/// controller generation.
+///
+/// ArkWeb keys handlers by web tag in a process-global table. Clearing removes them from that
+/// table so a recycled tag cannot inherit the previous generation's protocols. The handler
+/// allocations themselves are not reclaimed: `ohos-web-binding` 0.3.6 leaks the `Box` after
+/// `OH_ArkWeb_SetSchemeHandler` succeeds (`Box::leak`), so state captured by an installed
+/// closure stays resident for the process lifetime. Clear the tag so no request reaches it,
+/// and keep per-request state in the plugin registries, which do release on removal.
 fn clear_native_scheme_handlers(native_tag: &str) {
     if let Err(error) = Web::new(native_tag.to_owned()).clear_scheme_handlers() {
         log::debug!("[webview] clearSchemeHandlers failed for {native_tag}: {error}");
@@ -1951,12 +1954,23 @@ impl WebviewClient {
     /// is installed on the attached controller (or when it attaches) and resolves matching
     /// requests synchronously without crossing the bridge. The async signature is kept for API
     /// compatibility with the former bridge action.
+    ///
+    /// Installing a scheme handler on an already-attached controller calls into ArkWeb and must
+    /// run on the N-API main thread; a worker caller is routed through the bridge's
+    /// main-thread scheduler rather than touching ArkWeb from the worker.
     pub async fn register_https_intercept(
         &self,
         webview_id: impl Into<String>,
         protocols: Vec<String>,
     ) -> Result<()> {
-        protocol::bind_https_intercept(webview_id, protocols)
+        let webview_id = webview_id.into();
+        if self.bridge.is_main_thread() {
+            return protocol::bind_https_intercept(webview_id, protocols);
+        }
+        self.bridge
+            .main_thread()
+            .run(move || protocol::bind_https_intercept(webview_id, protocols))
+            .await?
     }
 
     pub async fn resolve_download(&self, request: WebviewResolveDownloadRequest) -> Result<()> {
@@ -2358,8 +2372,13 @@ impl WebviewHandle {
     /// by the Rust scheme handler installed for the controller; every other request falls through
     /// to ArkWeb's network stack. This is the outbound companion to the
     /// `WebviewCallbacksBuilder::on_https_intercept_request` Rust handler.
+    ///
+    /// Safe from any thread: an already-attached controller is reconfigured on the N-API main
+    /// thread through the bridge scheduler.
     pub async fn register_https_intercept(&self, protocols: Vec<String>) -> Result<()> {
-        protocol::bind_https_intercept(self.id.clone(), protocols)
+        self.client
+            .register_https_intercept(self.id.clone(), protocols)
+            .await
     }
 
     /// Registers a native ArkWeb controller-attached callback for the currently attached
