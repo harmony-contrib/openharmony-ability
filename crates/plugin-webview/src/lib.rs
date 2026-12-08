@@ -1814,7 +1814,8 @@ impl WebviewClient {
             return Err(Error::from_reason("native settings controller ID mismatch"));
         }
         if let Some(protocols) = request.https_intercept_protocol_list.clone() {
-            protocol::bind_https_intercept(&request.id, protocols)?;
+            // Record only; see `WebviewClient::create`.
+            protocol::record_https_intercept(&request.id, protocols)?;
         }
         request.event_options = callbacks::options_for(&request.id)?;
         let id = request.id.clone();
@@ -1867,9 +1868,11 @@ impl WebviewClient {
     pub async fn create(&self, mut request: WebviewCreateRequest) -> Result<WebviewHandle> {
         request.validate()?;
         // Record the https assignment before the bridge create so `controller-attached` can
-        // install the scheme handler ahead of the first navigation.
+        // install the scheme handler ahead of the first navigation. Record only: a same-ID
+        // predecessor may still be attached, and reconfiguring it here would run ArkWeb off
+        // the main thread.
         if let Some(protocols) = request.https_intercept_protocol_list.clone() {
-            protocol::bind_https_intercept(&request.id, protocols)?;
+            protocol::record_https_intercept(&request.id, protocols)?;
         }
         // Callback declarations live solely in Rust. Snapshot their event subscriptions into the
         // named create request so ArkTS can bind ArkWeb hooks without retaining Rust closures.

@@ -211,6 +211,35 @@ function viewportRegions(data: ManagedWebview): Rectangle[] {
   );
 }
 /**
+ * Hit regions for the outer Stack wrapper's focus gate.
+ *
+ * `viewportRegions` is Web-local (the Web component's own responseRegion). On a
+ * foreign-tree mount (parentHandle/nativeTarget) there is no container FrameNode,
+ * so the Web is offset by `viewport.frame` inside the wrapper and the wrapper's
+ * region must shift with it — otherwise the gate opens over the region above the
+ * Web instead of the Web itself. Component-root mounts carry the viewport on
+ * their container FrameNode and keep the Web at the wrapper origin.
+ */
+function wrapperViewportRegions(data: ManagedWebview): Rectangle[] {
+  const viewport = data.viewport;
+  if (viewport === undefined || data.containerPositioned) {
+    return viewportRegions(data);
+  }
+  if (viewport.inputRegions.length === 0) {
+    return [{ x: 0, y: 0, width: 0, height: 0 }];
+  }
+  const frameX = viewport.frame.x;
+  const frameY = viewport.frame.y;
+  return viewport.inputRegions.map(
+    (r: WebviewRegion): Rectangle => ({
+      x: r.x + frameX,
+      y: r.y + frameY,
+      width: r.width,
+      height: r.height,
+    }),
+  );
+}
+/**
  * Per-component "unspecified" marker for the set-bounds wire contract
  * (cross-repo, tauri-runtime-wry cfg(target_env = "ohos")). Only the two
  * partial-bounds arms send sentinels: SetSize sends i32::MIN for the whole
@@ -2224,11 +2253,12 @@ function BuildWebview(data: ManagedWebview) {
     // lets the wrapper observe the press for the focus gate below while the
     // dispatch continues to the brother nodes, so a menubar/viewport-hole press
     // still reaches the layer underneath. mouseResponseRegion confines the
-    // wrapper's own hit area to the web regions (viewportRegions returns a
+    // wrapper's own hit area to the web regions (wrapperViewportRegions shifts
+    // them by the Web's in-wrapper offset on foreign-tree mounts, and returns a
     // zero-size region for a viewport without input regions). Mirroring the
     // Web's visibility keeps setVisible(false) hiding the whole wrapper when no
     // container Node is in the mount path.
-    .mouseResponseRegion(viewportRegions(data))
+    .mouseResponseRegion(wrapperViewportRegions(data))
     .hitTestBehavior(HitTestMode.Transparent)
     .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
     // Mouse-driven focus gate (issue Eulogizethesun/tauri#109): the Web's own
@@ -2275,10 +2305,10 @@ function BuildWebview(data: ManagedWebview) {
     .attributeModifier(data.geometryModifier)
     // Responds only inside the web regions and never blocks the brother nodes
     // (docs/plugin-development-standard.md §6): HitTestMode.Transparent plus
-    // mouseResponseRegion(viewportRegions(data)) keeps presses outside the
-    // web/viewport hole falling through to the layer below instead of being
+    // mouseResponseRegion(wrapperViewportRegions(data)) keeps presses outside
+    // the web/viewport hole falling through to the layer below instead of being
     // swallowed by this wrapper and misfiring the focus gate.
-    .mouseResponseRegion(viewportRegions(data))
+    .mouseResponseRegion(wrapperViewportRegions(data))
     .hitTestBehavior(HitTestMode.Transparent)
     .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
     .onMouse((event: MouseEvent) => {

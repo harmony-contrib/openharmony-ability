@@ -53,8 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `..Default::default()` construction.
 - Fix WebView layout and lifecycle edge cases: keep the builder wrapper hit-test-transparent and
   visibility-synced, keep viewport-managed webviews positioned by their viewport, ignore
-  non-finite bounds, serialize `print-pdf` per webview and scope its task table plus the focus /
-  blur-refresh registries by bridge session.
+  non-finite bounds, serialize `print-pdf` per webview and scope its task table per surface,
+  and key the focus / blur-refresh registries by window with per-controller ownership checks.
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.
 - Fix the Float-window restore button for apps targeting API 12/13.

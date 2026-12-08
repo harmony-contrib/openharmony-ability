@@ -320,6 +320,34 @@ where
     Ok(())
 }
 
+/// Records https-scheme protocol assignments for `webview_id` without touching an
+/// already-attached controller.
+///
+/// Create paths use this instead of [`bind_https_intercept`]: the controller they are about to
+/// attach installs the handler from `controller-attached` ahead of the first navigation. If a
+/// same-ID predecessor were still attached (ArkTS removes it only after the create request),
+/// installing here would reconfigure the outgoing controller and call ArkWeb from whatever
+/// thread ran `create` instead of the N-API main thread.
+pub(crate) fn record_https_intercept(webview_id: &str, protocols: Vec<String>) -> Result<()> {
+    validate_webview_id(webview_id)?;
+    let mut accepted = BTreeSet::new();
+    for protocol in protocols {
+        accepted.insert(normalize_https_protocol(&protocol)?);
+    }
+    if accepted.is_empty() {
+        return Ok(());
+    }
+    let mut state = PROTOCOL_STATE
+        .lock()
+        .map_err(|_| Error::from_reason("Failed to lock WebView protocol state"))?;
+    state
+        .https_intercepts
+        .entry(webview_id.to_owned())
+        .or_default()
+        .extend(accepted);
+    Ok(())
+}
+
 /// Assigns https-scheme protocols to a WebView for native interception.
 ///
 /// A request whose URL is `https://<protocol>.localhost[:port]/...` and whose `<protocol>` is in
@@ -331,24 +359,11 @@ where
 /// lowercase because ArkWeb lowercases URL hosts. Assignments are idempotent and cumulative.
 pub fn bind_https_intercept(webview_id: impl Into<String>, protocols: Vec<String>) -> Result<()> {
     let webview_id = webview_id.into();
-    validate_webview_id(&webview_id)?;
-    let mut accepted = BTreeSet::new();
-    for protocol in protocols {
-        accepted.insert(normalize_https_protocol(&protocol)?);
-    }
-    if accepted.is_empty() {
-        return Ok(());
-    }
-
+    record_https_intercept(&webview_id, protocols)?;
     let install_target = {
         let mut state = PROTOCOL_STATE
             .lock()
             .map_err(|_| Error::from_reason("Failed to lock WebView protocol state"))?;
-        state
-            .https_intercepts
-            .entry(webview_id.clone())
-            .or_default()
-            .extend(accepted);
         let native_tag = state.attached_webviews.get(&webview_id).cloned();
         native_tag.filter(|native_tag| {
             reserve_installation(&mut state, native_tag, HTTPS_INTERCEPT_SCHEME)
