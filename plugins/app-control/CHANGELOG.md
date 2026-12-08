@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests `terminateSelf()`; the requested exit code is only logged. The
   previous synchronous `ProcessManager.exit(code)` made appspawn treat the
   call as SIGABRT / cppcrash. `restart` now fails fast below API 12.
+- Add the `start-ui-ability` action: validate a host-pre-allocated window id, label, URL,
+  transparency and optional creation geometry, then run `startAbility` on a deferred tick with
+  all-string `openharmony.ability.*` want parameters. `accepted` means dispatched, not created.
+- Report deferred `startAbility` failures through the `ui-ability-start-failed` reverse event so
+  the pending-window and label registries roll back, and deferred `set-color-mode` completion
+  through `set-color-mode-completed`.
 
 
 

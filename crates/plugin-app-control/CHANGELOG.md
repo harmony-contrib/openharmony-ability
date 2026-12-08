@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `AppControlClient` / `AppControlExt::app_control()` with a worker-safe `restart` method that
   replaces the removed `ohos.process` async facade; the `Env`-based methods are unchanged.
+- `start_ui_ability` async facade and the matching `start-ui-ability` action: spawn a
+  UIAbility instance for a host-pre-allocated window id, with named
+  `StartUiAbilityRequest`/`StartUiAbilityResponse` values, string-encoded
+  `openharmony.ability.*` want parameters and optional creation geometry forwarded through
+  `StartOptions`. The result is observed through the `register_ui_ability_stage` handshake.
+- Main-thread reverse events `ui-ability-start-failed` and `set-color-mode-completed` (named
+  `BridgeMainThreadEvent` payloads): deferred `startAbility` failures restore displaced label
+  bindings and roll back the pending handshake entry, and deferred `setColorMode` reports its
+  outcome out of band.
 
 ### Changed
 

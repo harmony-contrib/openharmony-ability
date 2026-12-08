@@ -67,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ohos-web-binding`; ArkTS retains only the API 23+ structured cookie listings and `get-url`. The
   `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies` and
   `default-clear-cookies` bridge actions are removed.
+- Add per-window window-stage focus/avoid-area events, multi-display enumeration, per-window
+  drawable rects and native UIAbility window spawning (`start-ui-ability` / `start_ui_ability`).
+- **Breaking**: window lifecycle events carry `window_id` (0 = primary), `StageEventType`
+  implements `TryFrom<i32>` instead of `From<i32>`, and `set_window_rect` is replaced by
+  `set_window_rects`. See the [ability crate changelog](crates/ability/CHANGELOG.md).
 
 ## [1.0.0-beta.3]
 

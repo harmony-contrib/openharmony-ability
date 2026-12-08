@@ -99,7 +99,7 @@ export class NativeWindowAbility extends UIAbility {
       nativeModule?.notifyWindowClose?.(windowId);
       manager.removeWindow(windowId);
     }
-    manager.unregisterUIAbilityStage(windowId);
+    manager.unregisterUIAbilityStage(windowId, this.context);
     this.moduleName = undefined;
   }
 

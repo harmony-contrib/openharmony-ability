@@ -320,13 +320,17 @@ export class WindowManager {
     );
   }
 
+  // Returns false when the D4b guard refuses the registration (the id is already
+  // owned by a different live instance); true otherwise. Callers that keep
+  // per-instance teardown state use the result so they only unregister an entry
+  // they actually own.
   registerUIAbilityStage(
     windowId: number,
     windowStage: window.WindowStage,
     context: common.UIAbilityContext,
     transparent: boolean = false,
     trackWindow: boolean = true,
-  ): void {
+  ): boolean {
     const wid = Number(windowId);
     // D4b overwrite guard (design.md D4b, openspec multi-uiability-windows, risk R4):
     // a plain-relaunch duplicate EntryAbility under launchType "standard" resolves
@@ -345,7 +349,7 @@ export class WindowManager {
         "registerUIAbilityStage REFUSED: id %{public}d already registered by another instance (D4b corrosion guard)",
         wid,
       );
-      return;
+      return false;
     }
     this.uiAbilityStages.set(wid, windowStage);
     this.uiAbilityContexts.set(wid, context);
@@ -421,10 +425,36 @@ export class WindowManager {
     // not here — onWindowStageCreate is too early (setWindowBackgroundColor
     // fails with "window state is abnormal"). createWebview runs after the
     // window is fully ready, so setWindowContainerColor succeeds there.
+    return true;
   }
 
-  unregisterUIAbilityStage(windowId: number): void {
+  // Idempotent and ownership-checked (review finding F3). onWindowStageDestroy is
+  // NOT guaranteed — kill / background teardown, the duplicate-create re-init
+  // path and joined-instance destroy can reach onDestroy/destroyWindowStageIfActive
+  // without it. Leaving uiAbilityStages/uiAbilityContexts entries behind makes
+  // registerUIAbilityStage's D4b guard refuse the next instance that reuses the
+  // window id (its register attempt sees a foreign context), so the teardown paths
+  // must call this too. `ownerContext` makes the call a no-op when the id is now
+  // owned by a different live instance; an unregistered id is a silent no-op.
+  unregisterUIAbilityStage(windowId: number, ownerContext?: common.UIAbilityContext): void {
     const wid = Number(windowId);
+    if (!this.uiAbilityStages.has(wid) && !this.uiAbilityContexts.has(wid)) {
+      return;
+    }
+    const registeredContext = this.uiAbilityContexts.get(wid);
+    if (
+      ownerContext !== undefined &&
+      registeredContext !== undefined &&
+      registeredContext !== ownerContext
+    ) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "unregisterUIAbilityStage skipped: id %{public}d is owned by another instance",
+        wid,
+      );
+      return;
+    }
     if (wid === 0) {
       for (const deferredId of Array.from(this.deferredAbilityWindows.keys())) {
         this.cancelDeferredWindowCreation(deferredId);
@@ -471,9 +501,10 @@ export class WindowManager {
     // A spawned UIAbility window closes via terminateSelf, which bypasses
     // removeWindow — the focus/interaction trackers and the key-synthesis
     // controller had no removal point on the UIAbility teardown path and leaked
-    // one entry per closed instance across create/destroy rounds.
-    // The attachment-backed maps (blur radii, refresh callbacks, deferred
-    // componentRoot callbacks) are cleared by attachments.clearWindow above.
+    // one entry per closed instance across create/destroy rounds. The
+    // attachment-backed maps (blur radii, refresh callbacks, deferred
+    // componentRoot callbacks) are cleared by attachments.clearWindow above,
+    // and the accelerator flags by the id-keyed and win-keyed calls above.
     if (this.lastFocusedWindowId === wid) {
       // Clear BOTH the id and the Window reference — keeping the object would
       // pin the destroyed ability's window and block GC.
@@ -1496,7 +1527,7 @@ export class WindowManager {
       await context.terminateSelf();
       if (this.uiAbilityContexts.get(windowId) === context) {
         this.removeWindow(windowId);
-        this.unregisterUIAbilityStage(windowId);
+        this.unregisterUIAbilityStage(windowId, context);
       }
       return;
     }
@@ -1944,7 +1975,7 @@ export class WindowManager {
           );
         }
         this.removeWindow(opts.windowId);
-        this.unregisterUIAbilityStage(opts.windowId);
+        this.unregisterUIAbilityStage(opts.windowId, context);
       }
       throw error as Error;
     } finally {

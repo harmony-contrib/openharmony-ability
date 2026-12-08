@@ -71,6 +71,10 @@ export class NativeAbility extends UIAbility {
   private abilityGeneration: number = 0;
   private windowStageGeneration: number = 0;
   private windowStageActive: boolean = false;
+  // Whether registerUIAbilityStage accepted this instance's WindowManager entry
+  // (false when the D4b guard refused it). Teardown unregisters only an entry
+  // this instance actually owns (review finding F3).
+  private windowStageRegistered: boolean = false;
   // D12 join model (openspec multi-uiability-windows): true when this instance's
   // modules were already owned by a live bridge session and prepare() returned
   // that shared session instead of creating a new one. A joined instance skips
@@ -893,7 +897,7 @@ export class NativeAbility extends UIAbility {
       // component attaches. windowId/transparent are re-threaded from this instance
       // (design.md D3): the hardcoded 0/false form would key a spawned instance's
       // stage onto the primary's window.
-      WindowManager.getInstance().registerUIAbilityStage(
+      this.windowStageRegistered = WindowManager.getInstance().registerUIAbilityStage(
         this.abilityWindowId,
         windowStage,
         this.context,
@@ -1450,19 +1454,11 @@ export class NativeAbility extends UIAbility {
     // destroy tears it down (see registerDisplayListeners). A surviving
     // instance keeps display monitoring intact.
     this.unregisterDisplayListeners();
-    try {
-      // Mirror of registerUIAbilityStage (HC-10): must unregister THIS
-      // instance's id — a hardcoded 0 would wipe the primary instance's
-      // stage entry when a spawned instance is destroyed.
-      WindowManager.getInstance().unregisterUIAbilityStage(this.abilityWindowId);
-    } catch (e) {
-      hilog.error(
-        DOMAIN,
-        "NativeAbility",
-        "onWindowStageDestroy cleanup failed: %{public}s",
-        String(e),
-      );
-    }
+    // Mirror of registerUIAbilityStage (HC-10): must unregister THIS
+    // instance's id — a hardcoded 0 would wipe the primary instance's
+    // stage entry when a spawned instance is destroyed. Ownership-gated so a
+    // leaked entry (no stage callback, F3) or a foreign context is untouched.
+    this.unregisterOwnWindowStage();
     const sessionId = this.bridgeSessionId;
     if (sessionId) {
       for (const runtime of this.moduleRuntimes) {
@@ -1488,7 +1484,27 @@ export class NativeAbility extends UIAbility {
     });
   }
 
+  // Drops this instance's WindowManager stage entry, if it ever owned one.
+  // Idempotent and ownership-checked (review finding F3): onWindowStageDestroy is
+  // not guaranteed — kill/background teardown, the duplicate-create re-init and
+  // joined-instance destroy reach onDestroy/destroyWindowStageIfActive without
+  // it — and a leaked entry makes the D4b re-registration guard refuse the next
+  // instance that reuses the window id. The context argument keeps this from
+  // touching an id a different live instance now owns.
+  private unregisterOwnWindowStage(): void {
+    if (!this.windowStageRegistered) {
+      return;
+    }
+    this.windowStageRegistered = false;
+    try {
+      WindowManager.getInstance().unregisterUIAbilityStage(this.abilityWindowId, this.context);
+    } catch (e) {
+      hilog.error(DOMAIN, "NativeAbility", "window stage unregister failed: %{public}s", String(e));
+    }
+  }
+
   private async destroyWindowStageIfActive(): Promise<void> {
+    this.unregisterOwnWindowStage();
     if (!this.windowStageActive) {
       return;
     }
@@ -1711,6 +1727,13 @@ export class NativeAbility extends UIAbility {
     // An instance can be destroyed without a preceding onWindowStageDestroy
     // (e.g. kill/background teardown); the refcount must still drop.
     this.unregisterDisplayListeners();
+    // Same guarantee for the WindowManager stage entry (review finding F3): the
+    // teardown below only runs for the session owner and only when a stage is
+    // active, so an instance destroyed without onWindowStageDestroy would
+    // otherwise leave uiAbilityStages/uiAbilityContexts[wid] behind and trip the
+    // D4b guard on the next instance that reuses the id. No-op for a duplicate
+    // primary or an instance whose registration was refused.
+    this.unregisterOwnWindowStage();
     // D12 participant accounting: the shared session lives until its LAST
     // Ability instance (creator or joined) is destroyed. A joined instance
     // leaving first must not close the hosts the creator still uses; a creator

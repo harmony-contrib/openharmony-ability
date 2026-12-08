@@ -16,8 +16,8 @@ synchronous main-thread plugin.
 | Plugin ID | `ohos.app-control` |
 | Execution | `MainThreadSyncBridge` / `invokeSync` |
 | Required context | `ability` |
-| actions | `restart`, `terminate`, `set-color-mode`, `hide-ability`, `show-ability` |
-| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`; `RestartRequest {}` → `RestartResponse { accepted }`; `SetColorModeRequest { colorMode }`; `HideAbilityRequest {}`; `ShowAbilityRequest {}` |
+| actions | `terminate`, `restart`, `hide-ability`, `show-ability`, `set-color-mode` (sync); `start-ui-ability` (sync dispatch, async facade) |
+| request → response | `ohos.app_control.TerminateRequest { code }` → `ohos.app_control.TerminateResponse { accepted }`; `ohos.app_control.RestartRequest {}` → `ohos.app_control.RestartResponse { accepted }`; `ohos.app_control.SetColorModeRequest { colorMode }`; `ohos.app_control.HideAbilityRequest {}`; `ohos.app_control.ShowAbilityRequest {}`; `ohos.app_control.StartUiAbilityRequest { window_id, label, url, transparent, width?, height?, left?, top? }` → `ohos.app_control.StartUiAbilityResponse { accepted }` |
 
 ## Integration
 
@@ -107,6 +107,55 @@ initializer and `ProcessPlugin` from `bridgePlugins`, then register `AppControlB
 
 - The `Env`-based methods are sync APIs. Do not call them from a Rust worker, async future,
   spawned task or `block_on`. Only `AppControlClient::restart` is worker-safe.
+
+## Spawning a UIAbility window
+
+`start_ui_ability` dispatches a new UIAbility instance for the caller's window id. The id must
+be pre-allocated by the host and registered with the pending-window registry *before* the call;
+the spawn result is observed through the `register_ui_ability_stage` handshake, not the
+return value:
+
+```rust
+use napi_ohos::Result;
+use openharmony_ability::OpenHarmonyApp;
+use openharmony_ability_plugin_app_control::start_ui_ability;
+
+async fn spawn_secondary_window(app: &OpenHarmonyApp, window_id: i64) -> Result<()> {
+    start_ui_ability(
+        app,
+        window_id,
+        "secondary".into(),
+        "https://example.com".into(),
+        false,
+        Some((900, 640)),   // inner size, physical px; None keeps the OS default
+        Some((120, 80)),    // position, physical px; None keeps the OS default
+    )
+    .await
+}
+```
+
+Unlike the synchronous `AppControlExt` methods, this facade is `async` and must be awaited off
+the N-API main thread (for example on tao's `BridgeExecutor` worker); `call_sync_from_worker`
+rejects main-thread callers outright to avoid a self-deadlock. `Ok(())` means ArkTS validated
+the payload and queued `startAbility`; if the platform later rejects the want, the plugin sends
+the `ui-ability-start-failed` reverse event so the pending-window and label registries roll back.
+
+## Reverse events
+
+The plugin handles two ArkTS-to-Rust events through `BridgeMainThreadEvent` on the N-API main
+thread:
+
+| Event | Payload | Purpose |
+| --- | --- | --- |
+| `ui-ability-start-failed` | `ohos.app_control.UiAbilityStartFailedEvent { window_id, label? }` | Deferred `startAbility` failure: restores a displaced label binding and rolls back the pending handshake entry for that id. |
+| `set-color-mode-completed` | `ohos.app_control.SetColorModeCompletedEvent { success, code, message }` | Deferred `setColorMode` finished; completes the out-of-band color-mode result. |
+
+## Threading and lifecycle constraints
+
+- The `Env`-based methods are sync APIs. Do not call them from a Rust worker, async future,
+  spawned task or `block_on`. Only `AppControlClient::restart` is worker-safe.
+- `start_ui_ability` is the exception among the async facades: it must be awaited off the
+  N-API main thread.
 - `BridgeMainThread` validates the active N-API environment. Session initialization opens the
   transport independently of `DefaultXComponent`. An unavailable Ability, closed session or
   mismatched `Env` fails immediately.
@@ -119,6 +168,7 @@ initializer and `ProcessPlugin` from `bridgePlugins`, then register `AppControlB
 ## Development constraints
 
 The `terminate` request/response are named N-API objects, without JSON or Promise wrappers.
+`start-ui-ability` uses the same named-object pairing from a worker-safe async facade.
 Keep immediately deciding operations in `MainThreadSyncBridge`; define separate async actions
 for async capabilities rather than blocking on them.
 
