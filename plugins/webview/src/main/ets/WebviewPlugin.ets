@@ -134,9 +134,6 @@ const NEW_WINDOW_REQUEST_TYPE = "ohos.webview.NewWindowRequest";
 const NEW_WINDOW_RESPONSE_TYPE = "ohos.webview.NewWindowResponse";
 
 const PAGE_EVENT_TYPE = "ohos.webview.PageEvent";
-const HTTPS_INTERCEPT_REQUEST_TYPE = "ohos.webview.HttpsInterceptRequest";
-const HTTPS_INTERCEPT_RESPONSE_TYPE = "ohos.webview.HttpsInterceptResponse";
-const REGISTER_HTTPS_INTERCEPT_REQUEST_TYPE = "ohos.webview.RegisterHttpsInterceptRequest";
 const STATE_RESPONSE_TYPE = "ohos.webview.StateResponse";
 const RESTORE_STATE_REQUEST_TYPE = "ohos.webview.RestoreStateRequest";
 const AUDIO_MUTED_REQUEST_TYPE = "ohos.webview.AudioMutedRequest";
@@ -147,10 +144,6 @@ const PERMISSION_REQUEST_EVENT_TYPE = "ohos.webview.PermissionRequestEvent";
 const HTTP_AUTH_REQUEST_EVENT_TYPE = "ohos.webview.HttpAuthRequestEvent";
 const SSL_ERROR_EVENT_TYPE = "ohos.webview.SslErrorEvent";
 
-/** Shape of the Web component onInterceptRequest callback event. */
-interface WebInterceptRequestEvent {
-  request: WebResourceRequest;
-}
 
 interface WebviewDefaultStorePayload {
   incognito?: boolean | null;
@@ -330,9 +323,10 @@ interface WebviewCreatePayload {
   dragDropOverlay?: boolean | null;
   /** Mounts the WebView into the underlay layer behind the native XComponent surface. */
   underlay?: boolean | null;
-  /** https-scheme protocols to intercept at create time (seeds httpsInterceptProtocols
-   *  before first loadUrl, fixing the create-vs-register race that left the set empty).
-   *  Wire payload uses an array (napi object); ManagedWebview stores it as a Set. */
+  /** https-scheme protocols assigned to this webview at create time. The Rust
+   *  side installs the ArkWeb scheme handler from this list before the first
+   *  load, so first-load requests are already intercepted. ArkTS does not use
+   *  the field. */
   httpsInterceptProtocolList?: string[] | null;
   incognito?: boolean | null;
   nativeKeyboard?: boolean | null;
@@ -446,26 +440,6 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   underlayBounds?: WebviewRegion;
   /** Host-internal cleanup key; WebView IDs remain opaque business identifiers. */
   mountKey: string;
-  /**
-   * Live set of custom-protocol names registered for https interception. Populated by the
-   * `register-https-intercept` action. `onInterceptRequest` checks this set before dispatching
-   * through the bridge, so unregistered protocols fall through to ArkWeb's default network stack.
-   */
-  httpsInterceptProtocols: Set<string>;
-  /**
-   * Synchronous https intercept handler. Receives the full request URL plus the
-   * intercepted request's method and headers (parallel same-order arrays --
-   * both optional so callers without the capture stay compatible), dispatches
-   * through the `https-intercept` bridge event, and constructs a
-   * `WebResourceResponse` (or returns null to let ArkWeb continue with its
-   * default network stack).
-   */
-  onHttpsInterceptRequest: (
-    url: string,
-    method?: string,
-    headerNames?: string[],
-    headerValues?: string[],
-  ) => WebResourceResponse | null;
   /** Trailing debounce timer for onAreaChange → resize dispatch. Prevents flooding
    *  ArkWeb with rapid JS dispatches during drag-resize. */
   resizeDebounceTimer: number;
@@ -943,56 +917,6 @@ class WebviewPageEventPayload {
     this.nativeTag = nativeTag;
     this.url = url;
   }
-}
-
-class WebviewHttpsInterceptRequestPayload {
-  readonly id: string;
-  readonly nativeTag: string;
-  readonly url: string;
-  // The intercepted request's method + headers, captured by the
-  // onInterceptRequest handler (WebResourceRequest.getRequestMethod() /
-  // getRequestHeader()). Header names and values travel as PARALLEL same-
-  // order arrays -- the NAPI wire has no nested-map form; the Rust side
-  // forwards both arrays to the consumer unchanged (no re-zip), and older
-  // Rust plugins that don't know the fields ignore them, keeping the
-  // GET/no-headers default shape.
-  readonly method?: string;
-  readonly headerNames?: string[];
-  readonly headerValues?: string[];
-
-  constructor(
-    id: string,
-    nativeTag: string,
-    url: string,
-    method?: string,
-    headerNames?: string[],
-    headerValues?: string[],
-  ) {
-    this.id = id;
-    this.nativeTag = nativeTag;
-    this.url = url;
-    this.method = method;
-    this.headerNames = headerNames;
-    this.headerValues = headerValues;
-  }
-}
-
-interface WebviewHttpsInterceptResponse {
-  handled: boolean;
-  status: number;
-  mimeType: string;
-  body: Uint8Array;
-  // Response headers the Rust protocol handler attached, parallel
-  // same-order arrays (same shape as the request side). Absent in payloads from
-  // older native modules -- the build site skips setResponseHeader then, which
-  // keeps the previous behavior byte-identical.
-  headerNames?: string[];
-  headerValues?: string[];
-}
-
-interface WebviewRegisterHttpsInterceptPayload {
-  id: string;
-  protocols: string[];
 }
 
 interface WebviewPdfConfig {
@@ -1740,125 +1664,6 @@ function notifyPrintState(
 // table is instance-scoped so module instances cannot collide on webview IDs.
 
 /**
- * Synchronous https intercept handler for ArkWeb's `onInterceptRequest`.
- *
- * Matches `https://<protocol>.localhost/<path>` against the WebView's live protocol set. On match:
- * dispatches through the `https-intercept` bridge event synchronously, constructs a
- * `WebResourceResponse` from the returned body bytes, and returns it. On no match, handler
- * decline, or bridge dispatch failure: returns null so ArkWeb uses its default network stack.
- *
- * The request method and headers are read only after the protocol match: the handler runs for
- * every intercepted request, and native getter + array allocation on each subresource would be
- * wasted work for a webview without matching protocols.
- */
-function handleHttpsIntercept(
-  data: ManagedWebview,
-  url: string,
-  request: WebResourceRequest,
-): WebResourceResponse | null {
-  if (!url || !url.startsWith("https://")) {
-    if (url) {
-      hilog.info(
-        0x1999,
-        "WebviewSurface",
-        "[https-intercept] handleHttpsIntercept skip (not https): id=%{public}s url=%{public}s",
-        String(data.id),
-        url,
-      );
-    }
-    return null;
-  }
-  const protocols = data.httpsInterceptProtocols;
-  if (!protocols || protocols.size === 0) {
-    hilog.info(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept skip (no protocols): id=%{public}s url=%{public}s",
-      String(data.id),
-      url,
-    );
-    return null;
-  }
-  const rest = url.substring("https://".length);
-  const dotIdx = rest.indexOf(".");
-  if (dotIdx <= 0) return null;
-  const protocol = rest.substring(0, dotIdx);
-  if (!protocols.has(protocol)) {
-    hilog.info(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept skip (protocol not in set): id=%{public}s url=%{public}s protocol=%{public}s",
-      String(data.id),
-      url,
-      protocol,
-    );
-    return null;
-  }
-  hilog.info(
-    0x1999,
-    "WebviewSurface",
-    "[https-intercept] handleHttpsIntercept match: id=%{public}s url=%{public}s protocol=%{public}s — dispatching to bridge",
-    String(data.id),
-    url,
-    protocol,
-  );
-  let method: string | undefined = undefined;
-  let headerNames: string[] | undefined = undefined;
-  let headerValues: string[] | undefined = undefined;
-  try {
-    method = request.getRequestMethod() || undefined;
-    // Parallel same-order arrays via the SDK Header[] shape (web.d.ts:3945
-    // `getRequestHeader(): Array<Header>`, Header = {headerKey, headerValue};
-    // the NAPI wire has no nested-map form). A `?? {}` fallback would union
-    // `Header[]` with `{}` and fail the Record<string,string> assignment.
-    const rawHeaders = request.getRequestHeader();
-    const names: string[] = [];
-    const values: string[] = [];
-    if (rawHeaders !== undefined && rawHeaders !== null) {
-      for (const headerEntry of rawHeaders) {
-        names.push(String(headerEntry.headerKey));
-        values.push(String(headerEntry.headerValue ?? ""));
-      }
-    }
-    headerNames = names.length > 0 ? names : undefined;
-    headerValues = values.length > 0 ? values : undefined;
-  } catch (captureError) {
-    hilog.warn(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] method/header capture failed (payload degrades to no method/headers): id=%{public}s error=%{public}s",
-      String(data.id),
-      String(captureError),
-    );
-    method = undefined;
-    headerNames = undefined;
-    headerValues = undefined;
-  }
-  try {
-    const response = data.onHttpsInterceptRequest(url, method, headerNames, headerValues);
-    hilog.info(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept result: id=%{public}s handled=%{public}s response_is_null=%{public}s",
-      String(data.id),
-      response !== null ? "true" : "false",
-      response === null ? "true" : "false",
-    );
-    return response;
-  } catch (error) {
-    hilog.error(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept exception: id=%{public}s url=%{public}s error=%{public}s",
-      String(data.id),
-      url,
-      String(error),
-    );
-    return null;
-  }
-}
-
-/**
  * Invokes a reverse event that returns a boolean response (e.g. new-window-request).
  */
 function invokeNativeBool(
@@ -2088,7 +1893,7 @@ function setupDownloadDelegate(data: ManagedWebview): void {
 
 /** Shared declaration-time attributes; the controller callback starts the first navigation. */
 @Extend(Web)
-function managedWebviewAttributes(data: ManagedWebview, interceptContext: string) {
+function managedWebviewAttributes(data: ManagedWebview) {
   .id(webviewComponentId(data))
   .focusable(true)
   // The default follows its container; explicit viewports are opt-in for embedded toolkit pages.
@@ -2152,9 +1957,6 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
     handleControllerAttached(data);
   })
   .onLoadIntercept((event) => handleLoadIntercept(data, event.data.getRequestUrl()))
-  .onInterceptRequest((event) => {
-    return handleWebviewInterceptRequest(data, event as WebInterceptRequestEvent, interceptContext);
-  })
   .onTitleReceive((event) => {
     data.onTitleChange(event.title);
     data.nativeNotify("title");
@@ -2295,7 +2097,7 @@ function BuildOverlayWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "");
+      .managedWebviewAttributes(data);
   } else {
     Web({
       src: "",
@@ -2307,7 +2109,7 @@ function BuildOverlayWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .javaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "");
+      .managedWebviewAttributes(data);
   }
 }
 
@@ -2324,7 +2126,7 @@ function BuildDirectWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "(embedded)")
+      .managedWebviewAttributes(data)
       .managedWebviewDragEvents(data);
   } else {
     Web({
@@ -2337,42 +2139,39 @@ function BuildDirectWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .javaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "(embedded)")
+      .managedWebviewAttributes(data)
       .managedWebviewDragEvents(data);
   }
 }
 
 /**
- * Which webview currently holds keyboard focus per (session, window). The
- * key-forward gate itself is per window (key_synthesis.setWebFocused), but the
- * events that open and close it originate from a single webview. Recording the
- * owner keeps a background webview's blur or removal from closing the gate for
- * a sibling webview that still has focus in the same window.
+ * Which webview currently holds keyboard focus per window, keyed by the
+ * process-unique native tag. The key-forward gate itself is per window
+ * (key_synthesis.setWebFocused), but the events that open and close it
+ * originate from a single webview. Recording the owner keeps a background
+ * webview's blur or removal from closing the gate for a sibling webview that
+ * still has focus in the same window.
  *
- * The key embeds the owning bridge session: a module-global registry keyed only
- * by windowId would let a second session's webview (or a sibling module) claim
- * or release the first session's gate.
+ * `nativeTag` (`ohos.webview.<sessionId>.<id>`) is process-wide unique, so a
+ * second bridge session's webview cannot claim or release this session's gate
+ * through a colliding window id and business webview id.
  */
-const focusOwnerBySessionWindow = new Map<string, string>();
-
-function sessionWindowKey(data: ManagedWebview): string {
-  return `${data.sessionId}:${data.windowId ?? 0}`;
-}
+const focusOwnerByWindow = new Map<number, string>();
 
 function claimWebFocus(data: ManagedWebview): void {
-  focusOwnerBySessionWindow.set(sessionWindowKey(data), data.id);
+  focusOwnerByWindow.set(data.windowId ?? 0, data.nativeTag);
   setWebFocused(data.windowId ?? 0, true);
 }
 
 function releaseWebFocus(data: ManagedWebview): void {
-  const key = sessionWindowKey(data);
+  const windowId = data.windowId ?? 0;
   // A sibling webview in this window took focus after ours (its claim ran
   // after this webview's last claim and before this release): leave open.
-  if (focusOwnerBySessionWindow.get(key) !== data.id) {
+  if (focusOwnerByWindow.get(windowId) !== data.nativeTag) {
     return;
   }
-  focusOwnerBySessionWindow.delete(key);
-  setWebFocused(data.windowId ?? 0, false);
+  focusOwnerByWindow.delete(windowId);
+  setWebFocused(windowId, false);
 }
 
 @Builder
@@ -2414,19 +2213,23 @@ function BuildWebview(data: ManagedWebview) {
       y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
     })
     .attributeModifier(data.geometryModifier)
-    // Layout containers that only exist to carry geometry must not become hit
-    // targets (docs/plugin-development-standard.md §6): HitTestMode.None keeps
-    // presses outside the web (viewport holes, menubar) flowing to the layer
-    // below, while mouse events that DO hit the Web still bubble to this
-    // Stack's onMouse. Mirroring the Web's visibility keeps setVisible(false)
-    // hiding the whole wrapper when no container Node is in the mount path.
-    .hitTestBehavior(HitTestMode.None)
+    // Layout containers that only exist to carry geometry must not swallow
+    // presses (docs/plugin-development-standard.md §6). HitTestMode.Transparent
+    // lets the wrapper observe the press for the focus gate below while the
+    // dispatch continues to the brother nodes, so a menubar/viewport-hole press
+    // still reaches the layer underneath. mouseResponseRegion confines the
+    // wrapper's own hit area to the web regions (viewportRegions returns a
+    // zero-size region for a viewport without input regions). Mirroring the
+    // Web's visibility keeps setVisible(false) hiding the whole wrapper when no
+    // container Node is in the mount path.
+    .mouseResponseRegion(viewportRegions(data))
+    .hitTestBehavior(HitTestMode.Transparent)
     .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
     // Mouse-driven focus gate (issue Eulogizethesun/tauri#109): the Web's own
     // onMouse never fires (ArkWeb consumes mouse events at the component level),
-    // but they bubble to ancestors — this Stack wraps only the web area, so its
-    // onMouse sees exactly the presses that should open the Rust key-forward
-    // gate (presses over holes/menubar hit-test outside).
+    // so the wrapper is the hit-testable stand-in. Its response region matches
+    // the web area, so onMouse sees exactly the presses that should open the
+    // Rust key-forward gate; presses over holes/menubar fall outside it.
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Press && event.button === MouseButton.Left) {
         hilog.info(
@@ -2464,11 +2267,13 @@ function BuildWebview(data: ManagedWebview) {
       y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
     })
     .attributeModifier(data.geometryModifier)
-    // Never a hit target itself (docs/plugin-development-standard.md §6): the
-    // Web (HitTestMode.Block) is the only node that claims presses, so hits
-    // outside the web/viewport hole fall through to the layer below instead of
-    // being swallowed by this wrapper and misfiring the focus gate.
-    .hitTestBehavior(HitTestMode.None)
+    // Responds only inside the web regions and never blocks the brother nodes
+    // (docs/plugin-development-standard.md §6): HitTestMode.Transparent plus
+    // mouseResponseRegion(viewportRegions(data)) keeps presses outside the
+    // web/viewport hole falling through to the layer below instead of being
+    // swallowed by this wrapper and misfiring the focus gate.
+    .mouseResponseRegion(viewportRegions(data))
+    .hitTestBehavior(HitTestMode.Transparent)
     .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Press && event.button === MouseButton.Left) {
@@ -2588,36 +2393,25 @@ export function liveWebviewController(
   return liveWebviewControllers.get(liveControllerKey(sessionId, id));
 }
 
-// ── Per-(session, window) blur-refresh fan-out (window-keyed slot vs webview lifetime) ──
+// ── Per-window blur-refresh fan-out (window-keyed slot vs webview lifetime) ──
 // WindowManager's blurRefreshCallbacks registry is a single slot per window, but
 // the callbacks are per-webview: a second webview created in the same window
 // (tauri Window::add_child) used to overwrite the first one's refresh callback
 // (the first webview went deaf to set-blur), and any webview remove() used to
 // drop the window slot even while a sibling still lived. Track the live
-// per-webview callbacks here (session+windowId -> webview id -> callback) and
-// register one fan-out dispatcher per window instead: each create re-arms the
-// dispatcher, each remove drops only its own webview's entry, and the window slot
-// is unregistered when the last webview of that window goes away (window teardown
-// still clears the slot through clearWindowState -> attachments.clearWindow).
-// The registry slot is process-wide and keyed by window id only, so the
-// dispatcher fans out across every session's entries for that window - a
-// session-local dispatcher would go deaf once another session re-armed the slot.
+// per-webview callbacks here and register one fan-out dispatcher per window
+// instead: each create re-arms the dispatcher, each remove drops only its own
+// webview's entry, and the window slot is unregistered when the last webview of
+// that window goes away (window teardown still clears the slot through
+// clearWindowState -> attachments.clearWindow).
 //
-// The key embeds the owning bridge session: keying by bare windowId let a second
-// session's webview share (and corrupt) this module's fan-out table.
-const blurCallbacksBySessionWindow = new Map<string, Map<string, (radius: number) => void>>();
-
-/** True when another session still has live blur callbacks for this window. */
-function hasBlurCallbacksForWindow(windowId: number, exceptKey: string): boolean {
-  const suffix = `:${windowId}`;
-  let found = false;
-  blurCallbacksBySessionWindow.forEach((_callbacks, key) => {
-    if (key !== exceptKey && key.endsWith(suffix)) {
-      found = true;
-    }
-  });
-  return found;
-}
+// Callbacks are keyed by the process-unique native tag: window ids repeat across
+// bridge sessions, while `ohos.webview.<sessionId>.<id>` identifies exactly one
+// webview for the process lifetime. The WindowManager slot is process-wide and
+// keyed by window id only, so this module-level table also fans out across every
+// session's entries for that window - a session-local dispatcher would go deaf
+// once another session re-armed the slot.
+const blurCallbacksByWindow = new Map<number, Map<string, (radius: number) => void>>();
 
 function handleControllerAttached(data: ManagedWebview): void {
   // `retireNative` cleared every entry of this surface; a late attach callback
@@ -2684,22 +2478,8 @@ function handleControllerAttached(data: ManagedWebview): void {
 
     data.didInitialLoad = true;
     if (data.url) {
-      hilog.info(
-        0x1999,
-        "WebviewSurface",
-        "[https-intercept] handleControllerAttached loadUrl: id=%{public}s url=%{public}s protocols_size=%{public}d",
-        String(data.id),
-        data.url,
-        data.httpsInterceptProtocols?.size ?? 0,
-      );
       data.controller.loadUrl(data.url, headersOf(data.headers));
     } else {
-      hilog.info(
-        0x1999,
-        "WebviewSurface",
-        "[https-intercept] handleControllerAttached loadData (no url): id=%{public}s",
-        String(data.id),
-      );
       data.controller.loadData(
         data.html ?? "",
         "text/html",
@@ -2788,29 +2568,6 @@ function handleWebviewAreaChange(data: ManagedWebview, oldArea: Area, newArea: A
       /* synchronous throw guard */
     }
   }, 50);
-}
-
-/** https-intercept dispatch with the diagnostic log. `modeTag` keeps the two
- *  branches' log variants ('' vs '(embedded)') byte-identical to the former
- *  inline copies. The method/header capture happens inside the handler after
- *  the protocol match, so requests this webview does not intercept pay no
- *  native getter cost. */
-function handleWebviewInterceptRequest(
-  data: ManagedWebview,
-  event: WebInterceptRequestEvent,
-  modeTag: string,
-): WebResourceResponse | null {
-  const interceptUrl = event.request.getRequestUrl();
-  hilog.debug(
-    0x1999,
-    "WebviewSurface",
-    "[https-intercept] onInterceptRequest%{public}s fired: id=%{public}s url=%{public}s protocols_size=%{public}d",
-    modeTag,
-    String(data.id),
-    interceptUrl ?? "null",
-    data.httpsInterceptProtocols?.size ?? 0,
-  );
-  return handleHttpsIntercept(data, interceptUrl, event.request);
 }
 
 /** pageBegin/pageEnd JS-callback dispatch, gated on the event options. */
@@ -3138,111 +2895,7 @@ class WebviewSurface {
       mountKey: `ohos.webview.${instanceId}`,
       nativeTag,
       sessionId: this.pluginContext.sessionId,
-      httpsInterceptProtocols: new Set<string>(payload.httpsInterceptProtocolList ?? []),
       resizeDebounceTimer: 0,
-      onHttpsInterceptRequest: (
-        url: string,
-        method?: string,
-        headerNames?: string[],
-        headerValues?: string[],
-      ): WebResourceResponse | null => {
-        hilog.info(
-          0x1999,
-          "WebviewSurface",
-          "[https-intercept] onHttpsInterceptRequest enter: id=%{public}s nativeTag=%{public}s url=%{public}s method=%{public}s header_count=%{public}d",
-          payload.id,
-          nativeTag,
-          url,
-          method ?? "unknown",
-          headerNames?.length ?? 0,
-        );
-        try {
-          const response = this.pluginContext.invokeNativeSync(
-            "https-intercept",
-            HTTPS_INTERCEPT_REQUEST_TYPE,
-            HTTPS_INTERCEPT_RESPONSE_TYPE,
-            new WebviewHttpsInterceptRequestPayload(
-              payload.id,
-              nativeTag,
-              url,
-              method,
-              headerNames,
-              headerValues,
-            ) as ESObject,
-          ) as WebviewHttpsInterceptResponse;
-          hilog.info(
-            0x1999,
-            "WebviewSurface",
-            "[https-intercept] onHttpsInterceptRequest bridge returned: id=%{public}s handled=%{public}s status=%{public}d body_len=%{public}d",
-            payload.id,
-            response?.handled === true ? "true" : "false",
-            response?.status ?? 0,
-            response?.body?.length ?? 0,
-          );
-          if (response === null || typeof response !== "object" || response.handled !== true) {
-            hilog.warn(
-              0x1999,
-              "WebviewSurface",
-              "[https-intercept] onHttpsInterceptRequest returning null (handled=false or invalid response): id=%{public}s url=%{public}s",
-              payload.id,
-              url,
-            );
-            return null;
-          }
-          const webResponse = new WebResourceResponse();
-          const bodyBuffer = new Uint8Array(response.body ?? []).buffer;
-          webResponse.setResponseData(bodyBuffer);
-          webResponse.setResponseMimeType(response.mimeType || "application/octet-stream");
-          webResponse.setResponseCode(response.status || 200);
-          // Apply the protocol handler's response headers as parallel
-          // same-order arrays. Both must be present, non-empty and
-          // length-matched; anything else keeps the previous behavior.
-          // Content-Type has its own setResponseMimeType() call, so handlers
-          // normally leave it out of this list -- it is not filtered here.
-          const respHeaderNames = response.headerNames;
-          const respHeaderValues = response.headerValues;
-          if (
-            respHeaderNames !== undefined &&
-            respHeaderNames !== null &&
-            respHeaderValues !== undefined &&
-            respHeaderValues !== null &&
-            respHeaderNames.length > 0 &&
-            respHeaderNames.length === respHeaderValues.length
-          ) {
-            // `Header` is a TOP-LEVEL declare interface in the component
-            // web.d.ts (not a webview-namespace member) -- same global type the
-            // SDK's `setResponseHeader(header: Array<Header>)` names.
-            const responseHeaders: Array<Header> = [];
-            for (let h = 0; h < respHeaderNames.length; h++) {
-              responseHeaders.push({
-                headerKey: respHeaderNames[h],
-                headerValue: respHeaderValues[h] ?? "",
-              });
-            }
-            webResponse.setResponseHeader(responseHeaders);
-          }
-          webResponse.setResponseIsReady(true);
-          hilog.info(
-            0x1999,
-            "WebviewSurface",
-            "[https-intercept] onHttpsInterceptRequest returning WebResourceResponse: id=%{public}s status=%{public}d mime=%{public}s",
-            payload.id,
-            response.status || 200,
-            response.mimeType || "application/octet-stream",
-          );
-          return webResponse;
-        } catch (error) {
-          hilog.error(
-            0x1999,
-            "WebviewSurface",
-            "[https-intercept] onHttpsInterceptRequest exception: id=%{public}s url=%{public}s error=%{public}s",
-            payload.id,
-            url,
-            String(error),
-          );
-          return null;
-        }
-      },
       url: payload.url,
       html: payload.html,
       javascriptEnabled: payload.javascriptEnabled,
@@ -3864,9 +3517,8 @@ class WebviewSurface {
     // webview's backdropBlur live (build-time pendingBlur only applies at create).
     // The window-keyed registry slot holds one fan-out dispatcher that serves
     // every live webview of the window — a sibling create must not overwrite this
-    // webview's callback out of the slot (see blurCallbacksBySessionWindow above).
+    // webview's callback out of the slot (see blurCallbacksByWindow above).
     if (windowId > 0) {
-      const windowKey = sessionWindowKey(data);
       const refreshCb = (radius: number): void => {
         entry.data.style.blurRadius = radius > 0 ? radius : null;
         entry.node.update(entry.data);
@@ -3879,12 +3531,12 @@ class WebviewSurface {
           radius,
         );
       };
-      let liveCallbacks = blurCallbacksBySessionWindow.get(windowKey);
+      let liveCallbacks = blurCallbacksByWindow.get(windowId);
       if (!liveCallbacks) {
         liveCallbacks = new Map<string, (radius: number) => void>();
-        blurCallbacksBySessionWindow.set(windowKey, liveCallbacks);
+        blurCallbacksByWindow.set(windowId, liveCallbacks);
       }
-      liveCallbacks.set(payload.id, refreshCb);
+      liveCallbacks.set(data.nativeTag, refreshCb);
       // Re-arm the dispatcher on every create: idempotent for siblings, and it
       // self-heals the slot if a window teardown cleared it while entries here
       // remained. The registry holds ONE slot per window id, so the dispatcher
@@ -3893,29 +3545,25 @@ class WebviewSurface {
       // session's create re-armed the slot (the earlier session's webviews
       // stop receiving set-blur pushes).
       WindowManager.getInstance().registerBlurRefreshCallback(windowId, (radius: number): void => {
-        const suffix = `:${windowId}`;
-        blurCallbacksBySessionWindow.forEach(
-          (live: Map<string, (radius: number) => void>, key: string) => {
-            if (!key.endsWith(suffix)) {
-              return;
-            }
-            live.forEach((cb: (radius: number) => void) => {
-              // Per-callback guard mirrors WindowAttachmentRegistry.fireBlurRefresh:
-              // one failing webview must not starve its siblings of the update.
-              try {
-                cb(radius);
-              } catch (e) {
-                hilog.warn(
-                  0x1999,
-                  "WebviewSurface",
-                  "blur refresh dispatch failed for windowId=%{public}d: %{public}s",
-                  windowId,
-                  String(e),
-                );
-              }
-            });
-          },
-        );
+        const liveCallbacks = blurCallbacksByWindow.get(windowId);
+        if (!liveCallbacks) {
+          return;
+        }
+        liveCallbacks.forEach((cb: (radius: number) => void) => {
+          // Per-callback guard mirrors WindowAttachmentRegistry.fireBlurRefresh:
+          // one failing webview must not starve its siblings of the update.
+          try {
+            cb(radius);
+          } catch (e) {
+            hilog.warn(
+              0x1999,
+              "WebviewSurface",
+              "blur refresh dispatch failed for windowId=%{public}d: %{public}s",
+              windowId,
+              String(e),
+            );
+          }
+        });
       });
     }
   }
@@ -4244,24 +3892,19 @@ class WebviewSurface {
     // Drop THIS webview's blur-refresh callback (sub-window webviews only). The
     // window-keyed slot is only unregistered when the last webview of the window
     // goes away — a sibling in the same window keeps receiving set-blur pushes
-    // (see blurCallbacksBySessionWindow above).
+    // (see blurCallbacksByWindow above).
     const wid = entry.data.windowId ?? 0;
     // Release this webview's claim on the key-forward gate. A sibling webview
     // still focused in the same window keeps the gate open; once the last
     // focused webview of a window is gone, forwarding for it stops.
     releaseWebFocus(entry.data);
     if (wid > 0) {
-      const windowKey = sessionWindowKey(entry.data);
-      const liveCallbacks = blurCallbacksBySessionWindow.get(windowKey);
+      const liveCallbacks = blurCallbacksByWindow.get(wid);
       if (liveCallbacks) {
-        liveCallbacks.delete(id);
+        liveCallbacks.delete(entry.data.nativeTag);
         if (liveCallbacks.size === 0) {
-          blurCallbacksBySessionWindow.delete(windowKey);
-          // The WindowManager slot is process-wide; only release it when no
-          // other session still fans out to the same window.
-          if (!hasBlurCallbacksForWindow(wid, windowKey)) {
-            WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
-          }
+          blurCallbacksByWindow.delete(wid);
+          WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
         }
       }
       // Window-keyed attached-controller cleanup: handleControllerAttached
@@ -4735,24 +4378,6 @@ class WebviewSurface {
     }
   }
 
-  /**
-   * Merges custom-protocol names into the WebView's live https intercept protocol set. The set is
-   * deduplicated. Subsequent `onInterceptRequest` callbacks matching `https://<protocol>.localhost/`
-   * will dispatch through the `https-intercept` bridge event.
-   */
-  registerHttpsIntercept(id: string, protocols: string[]): boolean {
-    const entry = this.entries.get(id);
-    if (!entry) {
-      return false;
-    }
-    for (const protocol of protocols) {
-      if (typeof protocol === "string" && protocol.length > 0) {
-        entry.data.httpsInterceptProtocols.add(protocol);
-      }
-    }
-    return true;
-  }
-
   setViewport(request: WebviewViewportRequest): boolean {
     const entry = this.entries.get(request.id);
     if (!entry) {
@@ -5026,6 +4651,20 @@ class WebviewSurface {
         cleanup();
         return false;
       }
+      // The permission round-trip is an await: a webview removed meanwhile must
+      // not open a print dialog or leave the reservation to its timeout net.
+      if (this.disposed || this.entries.get(id) !== entry) {
+        hilog.warn(
+          PRINT_LOG_DOMAIN,
+          PRINT_LOG_TAG,
+          "printPdf: webview %{public}s was removed while the permission request was in flight; skipping print",
+          id,
+        );
+        releaseReservation();
+        clearTimeout(reservationNet);
+        cleanup();
+        return false;
+      }
 
       // 2) Bare sandbox path → file:// URI (print files overload requires a file URI array).
       const fileUriStr = fileUri.getUriFromPath(path);
@@ -5049,8 +4688,11 @@ class WebviewSurface {
       const task: print.PrintTask = await print.print([fileUriStr], ctx);
       // The print request outlives the webview: re-check liveness AFTER the
       // awaits so a webview removed meanwhile never parks a dead task in the
-      // pending table (the old code kept such a task for 120 seconds).
+      // pending table (the old code kept such a task for 120 seconds). The
+      // reservation owner check runs before releasing: a newer print that took
+      // the slot after this one's 60s net must not be shadowed by this task.
       const stillAlive = !this.disposed && this.entries.get(id) === entry;
+      const ownsReservation = this.pendingPrintIds.get(id) === reservation;
       releaseReservation();
       clearTimeout(reservationNet);
       if (!task) {
@@ -5144,15 +4786,23 @@ class WebviewSurface {
             String(e),
           );
         }
-        if (!stillAlive) {
-          // The webview was removed while the dialog request was in flight.
-          // Never occupy a slot for a webview that no longer exists; the
+        if (!stillAlive || !ownsReservation) {
+          // The webview was removed, or the reservation expired and a newer
+          // print owns the slot while this dialog request was in flight. Never
+          // occupy the slot for a dead webview or shadow the newer task; the
           // listeners above and the 120s net below still clean the temp PDF,
           // but only the task that actually owns the slot may clear it.
           hilog.warn(
             PRINT_LOG_DOMAIN,
             PRINT_LOG_TAG,
-            "printPdf: webview %{public}s was removed while the print dialog was opening; task not tracked",
+            "printPdf: webview %{public}s was removed or a newer print owns the slot while the print dialog was opening; task not tracked",
+            id,
+          );
+        } else if (this.activePrintTasks.has(id)) {
+          hilog.warn(
+            PRINT_LOG_DOMAIN,
+            PRINT_LOG_TAG,
+            "printPdf: another print task already occupies webview %{public}s; task not tracked",
             id,
           );
         } else {
@@ -5691,29 +5341,6 @@ export class WebviewPlugin extends AsyncPluginBase {
       };
     }
 
-    if (action === "register-https-intercept") {
-      if (
-        payload.typeName !== REGISTER_HTTPS_INTERCEPT_REQUEST_TYPE ||
-        payload.value === null ||
-        typeof payload.value !== "object"
-      ) {
-        throw new Error(
-          `ohos.webview.register-https-intercept requires bridge type ${REGISTER_HTTPS_INTERCEPT_REQUEST_TYPE}`,
-        );
-      }
-      const request = payload.value as WebviewRegisterHttpsInterceptPayload;
-      if (!request?.id?.trim()) {
-        throw new Error("WebView register-https-intercept id must not be empty");
-      }
-      if (!Array.isArray(request.protocols)) {
-        throw new Error("WebView register-https-intercept protocols must be an array");
-      }
-      const accepted = surface.registerHttpsIntercept(request.id, request.protocols);
-      return {
-        typeName: ACKNOWLEDGEMENT_TYPE,
-        value: new WebviewAcceptedResponse(accepted),
-      };
-    }
 
     if (action === "print") {
       const request = parsePrintRequest(payload);

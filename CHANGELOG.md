@@ -30,17 +30,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
 - Add WebView `scale-change` and `fullscreen-change` events (page zoom and element fullscreen
   requests) and document both named events in the contract table.
-- Query the ArkWeb engine version through a lazily resolved `dlopen` probe of `libohweb.so`
-  (no new crate feature and no link-time dependency). Systems below API 20 degrade to an error,
-  and the API 23+ evergreen flag only appends an informational suffix.
+- Query the ArkWeb engine version (`arkweb_engine_version`) through
+  `ohos-web-binding`'s `WebEngine` API behind the opt-in `api-20` / `api-23`
+  crate features. Builds without the feature, or devices below API 20, return
+  an error instead of linking newer symbols; the API 23+ evergreen flag only
+  appends an informational suffix.
 - Clear native scheme handlers when a WebView controller is retired or removed, so a recycled
   native tag cannot inherit another controller's protocols.
 - Route key events forwarded from ArkTS `onKeyPreIme` through the main-thread input queue: the
   entry now requires the NAPI main thread and keeps queue ordering instead of re-entering the
   event handler directly.
-- **Breaking**: `WebviewHttpsInterceptRequest` / `WebviewHttpsInterceptResponse` gain optional
-  method/header fields and `WebviewCallbackOptions` gains `scale_change` / `full_screen_change`.
-  Struct literals that enumerate every field must add them; the `Default` impls only cover
+- Route https interception natively: protocols assigned to a WebView (create-time
+  `https_intercept_protocol_list` or late `register_https_intercept`) are served by an ArkWeb
+  `https` scheme handler installed per controller, so `https://<protocol>.localhost[:port]`
+  requests reach the Rust callback synchronously without an ArkTS bridge round trip; all other
+  requests fall through to the network stack.
+- **Breaking**: `WebviewCallbackOptions` gains `scale_change` / `full_screen_change`.
+  Struct literals that enumerate every field must add them; the `Default` impl only covers
   `..Default::default()` construction.
 - Fix WebView layout and lifecycle edge cases: keep the builder wrapper hit-test-transparent and
   visibility-synced, keep viewport-managed webviews positioned by their viewport, ignore

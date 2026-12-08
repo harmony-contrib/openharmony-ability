@@ -888,9 +888,6 @@ mod tests {
             id: "https-decision-test".to_owned(),
             native_tag: "native-old".to_owned(),
             url: "https://stale.example".to_owned(),
-            method: None,
-            header_names: None,
-            header_values: None,
         })
         .unwrap();
         assert!(!stale.handled);
@@ -900,9 +897,6 @@ mod tests {
             id: "https-decision-test".to_owned(),
             native_tag: "native-h1".to_owned(),
             url: "https://current.example".to_owned(),
-            method: None,
-            header_names: None,
-            header_values: None,
         })
         .unwrap();
         assert!(!no_callback.handled);
@@ -921,8 +915,6 @@ mod tests {
                 status: 200,
                 mime_type: "text/html".to_owned(),
                 body: b"<html>".to_vec(),
-                header_names: None,
-                header_values: None,
             })
             .build()
             .unwrap();
@@ -932,9 +924,6 @@ mod tests {
             id: "https-handle-test".to_owned(),
             native_tag: "native-h2".to_owned(),
             url: "https://handled.example".to_owned(),
-            method: None,
-            header_names: None,
-            header_values: None,
         })
         .unwrap();
         assert!(handled.handled);
@@ -942,37 +931,6 @@ mod tests {
         assert_eq!(handled.mime_type, "text/html");
 
         controller::on_removed("https-handle-test", "native-h2").unwrap();
-    }
-
-    #[test]
-    fn https_intercept_response_defaults_without_headers() {
-        // Issue #186: the response gained optional parallel header arrays. A
-        // headerless response keeps both as None and passthrough stays
-        // handled=false with an empty payload. (Field construction/defaults
-        // only - the N-API encoding itself needs an Env and is exercised by
-        // the device suite.)
-        let pt = crate::WebviewHttpsInterceptResponse::passthrough();
-        assert!(!pt.handled);
-        assert_eq!(pt.status, 0);
-        assert!(pt.body.is_empty());
-        assert!(pt.header_names.is_none() && pt.header_values.is_none());
-
-        let explicit = crate::WebviewHttpsInterceptResponse {
-            handled: true,
-            status: 200,
-            mime_type: "text/html".to_owned(),
-            body: Vec::new(),
-            header_names: Some(vec!["Access-Control-Allow-Origin".to_owned()]),
-            header_values: Some(vec!["*".to_owned()]),
-        };
-        assert_eq!(
-            explicit.header_names.as_deref(),
-            Some(&["Access-Control-Allow-Origin".to_owned()][..])
-        );
-        assert_eq!(
-            explicit.header_values.as_deref(),
-            Some(&["*".to_owned()][..])
-        );
     }
 
     #[test]

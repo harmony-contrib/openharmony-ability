@@ -14,6 +14,15 @@ use http::{HeaderName, HeaderValue, Request, Response};
 use napi_ohos::{Error, Result};
 use ohos_web_binding::{ArkWebResponse, CustomProtocol, CustomProtocolHandler, Web};
 
+use crate::{callbacks, WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse};
+
+/// Synthetic scheme handler that serves `https://<protocol>.localhost/...` interception.
+///
+/// ArkWeb accepts a scheme handler for the standard `https` scheme; the handler declines
+/// (`intercept = false`) every request whose host is not `<protocol>.localhost` for a
+/// protocol assigned to that WebView, so ordinary traffic keeps the network stack.
+const HTTPS_INTERCEPT_SCHEME: &str = "https";
+
 type NativeResponse = Response<Cow<'static, [u8]>>;
 type NativeRequest = Request<Vec<u8>>;
 type Responder = Box<dyn FnOnce(NativeResponse)>;
@@ -44,6 +53,12 @@ struct ProtocolState {
     /// stale controller completion to mark its replacement as installed.
     installing_schemes: BTreeMap<String, BTreeSet<String>>,
     installed_schemes: BTreeMap<String, BTreeSet<String>>,
+    /// https-scheme protocols assigned to a WebView through [`bind_https_intercept`].
+    /// The single synthetic `https` scheme handler consults this set at request time, so
+    /// extending the set on an attached controller needs no reinstallation. Like custom
+    /// protocol declarations, assignments survive a controller remove/create cycle for the
+    /// same WebView ID.
+    https_intercepts: BTreeMap<String, BTreeSet<String>>,
 }
 
 static PROTOCOL_STATE: LazyLock<Mutex<ProtocolState>> =
@@ -305,6 +320,46 @@ where
     Ok(())
 }
 
+/// Assigns https-scheme protocols to a WebView for native interception.
+///
+/// A request whose URL is `https://<protocol>.localhost[:port]/...` and whose `<protocol>` is in
+/// the WebView's assigned set is resolved synchronously against the Rust
+/// [`crate::WebviewCallbacksBuilder::on_https_intercept_request`] handler and answered from the
+/// Rust side; every other request falls through to ArkWeb's network stack. The assignment may be
+/// made before the ArkTS node exists; the synthetic `https` scheme handler is installed when the
+/// controller attaches (or immediately when it is already attached). Names are normalized to
+/// lowercase because ArkWeb lowercases URL hosts. Assignments are idempotent and cumulative.
+pub fn bind_https_intercept(webview_id: impl Into<String>, protocols: Vec<String>) -> Result<()> {
+    let webview_id = webview_id.into();
+    validate_webview_id(&webview_id)?;
+    let mut accepted = BTreeSet::new();
+    for protocol in protocols {
+        accepted.insert(normalize_https_protocol(&protocol)?);
+    }
+    if accepted.is_empty() {
+        return Ok(());
+    }
+
+    let install_target = {
+        let mut state = PROTOCOL_STATE
+            .lock()
+            .map_err(|_| Error::from_reason("Failed to lock WebView protocol state"))?;
+        state
+            .https_intercepts
+            .entry(webview_id.clone())
+            .or_default()
+            .extend(accepted);
+        let native_tag = state.attached_webviews.get(&webview_id).cloned();
+        native_tag.filter(|native_tag| {
+            reserve_installation(&mut state, native_tag, HTTPS_INTERCEPT_SCHEME)
+        })
+    };
+    if let Some(native_tag) = install_target {
+        install_https_and_record(&webview_id, &native_tag)?;
+    }
+    Ok(())
+}
+
 /// Flushes queued handlers for a controller whose ArkTS Web component has attached.
 ///
 /// This is called from the scoped named N-API `controller-attached` event. It must complete before
@@ -334,14 +389,28 @@ pub(crate) fn on_controller_attached(webview_id: &str, native_tag: &str) -> Resu
             .get(webview_id)
             .map(|declarations| declarations.values().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
-        declared
-            .into_iter()
-            .filter(|declaration| reserve_installation(&mut state, native_tag, &declaration.scheme))
-            .collect::<Vec<_>>()
+        let install_https = state
+            .https_intercepts
+            .get(webview_id)
+            .is_some_and(|protocols| !protocols.is_empty())
+            && reserve_installation(&mut state, native_tag, HTTPS_INTERCEPT_SCHEME);
+        (
+            declared
+                .into_iter()
+                .filter(|declaration| {
+                    reserve_installation(&mut state, native_tag, &declaration.scheme)
+                })
+                .collect::<Vec<_>>(),
+            install_https,
+        )
     };
 
+    let (declarations, install_https) = declarations;
     for declaration in declarations {
         install_and_record(webview_id, native_tag, declaration)?;
+    }
+    if install_https {
+        install_https_and_record(webview_id, native_tag)?;
     }
     Ok(())
 }
@@ -373,18 +442,23 @@ pub(crate) fn clear_attached() -> Result<()> {
     Ok(())
 }
 
-/// Drops the per-WebView protocol handler declarations for `webview_id`, if any.
+/// Drops the per-WebView protocol handler declarations and https-scheme assignments for
+/// `webview_id`, if any.
 ///
 /// Create-failure rollback path (see `callbacks::remove`): a failed create
 /// attached no controller, so no handler was installed — only the queued
 /// declarations need removing. The PROCESS-GLOBAL scheme set
 /// (`WebviewProtocol::register`) is intentionally untouched: it is shared
 /// across webviews, idempotent to re-declare, and bounded by the app's scheme
-/// list rather than by create attempts. Returns how many schemes were dropped.
+/// list rather than by create attempts. Returns how many custom schemes were
+/// dropped (https assignments are tracked and dropped as one set).
 pub fn remove_declarations(webview_id: &str) -> Result<usize> {
-    let dropped = PROTOCOL_STATE
+    let mut state = PROTOCOL_STATE
         .lock()
-        .map_err(|_| Error::from_reason("Failed to lock WebView protocol state"))?
+        .map_err(|_| Error::from_reason("Failed to lock WebView protocol state"))?;
+    // Drop the https assignment before releasing the lock; the value only feeds the count.
+    state.https_intercepts.remove(webview_id);
+    let dropped = state
         .declarations
         .remove(webview_id)
         .map(|schemes| schemes.len())
@@ -546,6 +620,121 @@ fn responder_for(request_handle: ohos_web_binding::ResourceHandle) -> WebviewPro
     }
 }
 
+fn install_https_and_record(webview_id: &str, native_tag: &str) -> Result<()> {
+    match install_https_declaration(native_tag, webview_id.to_owned()) {
+        Ok(()) => finish_installation(webview_id, native_tag, HTTPS_INTERCEPT_SCHEME, true),
+        Err(error) => {
+            let _ = finish_installation(webview_id, native_tag, HTTPS_INTERCEPT_SCHEME, false);
+            Err(error)
+        }
+    }
+}
+
+fn install_https_declaration(native_tag: &str, webview_id: String) -> Result<()> {
+    let handler = CustomProtocolHandler::new();
+    let native_tag_owned = native_tag.to_owned();
+    handler.on_request_start(move |request, request_handle| {
+        let url = request.url();
+        let Some(protocol) = https_protocol_for_url(&url) else {
+            return false;
+        };
+        let assigned = match PROTOCOL_STATE.lock() {
+            Ok(state) => state
+                .https_intercepts
+                .get(&webview_id)
+                .is_some_and(|protocols| {
+                    protocols
+                        .iter()
+                        .any(|assigned| assigned.eq_ignore_ascii_case(protocol))
+                }),
+            Err(_) => false,
+        };
+        if !assigned {
+            return false;
+        }
+        let decision = match callbacks::https_intercept_decision(WebviewHttpsInterceptRequest {
+            id: webview_id.clone(),
+            native_tag: native_tag_owned.clone(),
+            url,
+        }) {
+            Ok(decision) if decision.handled => decision,
+            _ => return false,
+        };
+        responder_for(request_handle).respond(https_intercept_response(decision));
+        true
+    });
+
+    let attached = Web::new(native_tag.to_owned())
+        .custom_protocol(HTTPS_INTERCEPT_SCHEME, handler)
+        .map_err(|error| {
+            Error::from_reason(format!(
+                "Failed to bind WebView https scheme handler: {error}"
+            ))
+        })?;
+    if attached {
+        Ok(())
+    } else {
+        Err(Error::from_reason(
+            "ArkWeb rejected the https scheme handler for this WebView tag",
+        ))
+    }
+}
+
+/// Returns the `<protocol>` label of `https://<protocol>.localhost[:port]/...`, if any.
+fn https_protocol_for_url(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    // Userinfo is not expected for these URLs, but the host is always the last '@' segment.
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    // An IPv6 literal never ends in `.localhost`; splitting on ':' would corrupt it.
+    if host_port.starts_with('[') {
+        return None;
+    }
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    host.strip_suffix(".localhost")
+        .filter(|protocol| !protocol.is_empty())
+}
+
+fn https_intercept_response(response: WebviewHttpsInterceptResponse) -> WebviewProtocolResponse {
+    let status = if response.status == 0 {
+        http::StatusCode::OK
+    } else {
+        http::StatusCode::from_u16(response.status).unwrap_or(http::StatusCode::OK)
+    };
+    let mime_type = if response.mime_type.is_empty() {
+        "application/octet-stream"
+    } else {
+        response.mime_type.as_str()
+    };
+    let mut builder = Response::builder().status(status);
+    if let Ok(value) = HeaderValue::from_str(mime_type) {
+        builder = builder.header(http::header::CONTENT_TYPE, value);
+    }
+    builder.body(Cow::Owned(response.body)).unwrap_or_else(|_| {
+        let mut fallback = Response::new(Cow::Borrowed(&b"Invalid https intercept response"[..]));
+        *fallback.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
+        fallback
+    })
+}
+
+fn normalize_https_protocol(protocol: &str) -> Result<String> {
+    if protocol.is_empty() {
+        return Err(Error::from_reason(
+            "WebView https intercept protocol must not be empty",
+        ));
+    }
+    if !protocol
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(Error::from_reason(
+            "WebView https intercept protocol must contain only ASCII letters, digits, '-' or '_'",
+        ));
+    }
+    Ok(protocol.to_ascii_lowercase())
+}
+
 fn validate_scheme(scheme: &str) -> Result<()> {
     let mut bytes = scheme.bytes();
     let Some(first) = bytes.next() else {
@@ -578,9 +767,41 @@ fn validate_webview_id(webview_id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_schemes_registered, reserve_installation, scheme_registration_needed,
-        validate_scheme, validate_webview_id, ProtocolState,
+        ensure_schemes_registered, https_protocol_for_url, normalize_https_protocol,
+        reserve_installation, scheme_registration_needed, validate_scheme, validate_webview_id,
+        ProtocolState,
     };
+
+    #[test]
+    fn https_intercept_matches_localhost_subdomain_urls_only() {
+        assert_eq!(
+            https_protocol_for_url("https://asset.localhost/main.js"),
+            Some("asset")
+        );
+        assert_eq!(
+            https_protocol_for_url("https://asset.localhost:8443/main.js?x=1"),
+            Some("asset")
+        );
+        assert_eq!(
+            https_protocol_for_url("https://asset.localhost"),
+            Some("asset")
+        );
+        assert_eq!(https_protocol_for_url("https://example.com/"), None);
+        assert_eq!(https_protocol_for_url("https://localhost/"), None);
+        assert_eq!(https_protocol_for_url("http://asset.localhost/"), None);
+        assert_eq!(https_protocol_for_url("https://[::1]:8443/"), None);
+        assert_eq!(https_protocol_for_url("not a url"), None);
+    }
+
+    #[test]
+    fn https_intercept_protocol_names_normalize_and_validate() {
+        assert_eq!(normalize_https_protocol("Asset").unwrap(), "asset");
+        assert_eq!(normalize_https_protocol("asset-v1").unwrap(), "asset-v1");
+        assert_eq!(normalize_https_protocol("asset_v1").unwrap(), "asset_v1");
+        assert!(normalize_https_protocol("").is_err());
+        assert!(normalize_https_protocol("asset.v1").is_err());
+        assert!(normalize_https_protocol("asset/v1").is_err());
+    }
 
     #[test]
     fn protocol_declarations_validate_scheme_and_webview_tag_before_arkweb() {

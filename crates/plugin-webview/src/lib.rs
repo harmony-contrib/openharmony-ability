@@ -94,7 +94,7 @@ impl BridgePlugin for WebviewBridgePlugin {
                 Self::on_engine_lifecycle_event(&event)
             }
             CONTROLLER_ATTACHED_EVENT | "controller-removed" => Self::on_controller_event(&event),
-            "navigation-request" | "new-window-request" | "download-start" | "https-intercept" => {
+            "navigation-request" | "new-window-request" | "download-start" => {
                 Self::on_callback_decision_event(&event)
             }
             "drag-enter"
@@ -305,22 +305,6 @@ impl WebviewBridgePlugin {
             "download-start" => {
                 let request = event.decode::<WebviewDownloadStartRequest>()?;
                 event.respond(callbacks::download_start_decision(request)?)
-            }
-            "https-intercept" => {
-                let request = event.decode::<WebviewHttpsInterceptRequest>()?;
-                log::debug!(
-                    "[bridge https-intercept] received: id={} native_tag={} url={}",
-                    request.id,
-                    request.native_tag,
-                    request.url
-                );
-                let result = callbacks::https_intercept_decision(request)?;
-                log::debug!(
-                    "[bridge https-intercept] decision: handled={} status={}",
-                    result.handled,
-                    result.status
-                );
-                event.respond(result)
             }
             _ => Err(unsupported_main_thread_event(event)),
         }
@@ -736,12 +720,11 @@ pub struct WebviewCreateRequest {
     /// `OHAbility_SetSurfaceTexture(true)`). Standard `SURFACE`-mode XComponents (including the
     /// current Rust `openharmony-ability` default) render opaquely over underlay content.
     pub underlay: Option<bool>,
-    /// https-scheme protocols to intercept at create time. Seeds the ArkTS
-    /// `httpsInterceptProtocols` Set before the first `loadUrl`, fixing the
-    /// create-vs-register race that left the Set empty and caused `onInterceptRequest`
-    /// to early-return null → ArkWeb fetched the consumer-registered custom protocol for real →
-    /// `arkweb-error://webdata/` → `isSecureContext=false`. Late `register_https_intercept`
-    /// remains as a runtime add path (Set.add is idempotent).
+    /// https-scheme protocols assigned to the WebView at create time. `create` /
+    /// `create_native` record them in the Rust protocol registry before the controller is
+    /// built, so the `https` scheme handler is installed by `controller-attached` and the
+    /// first `loadUrl` is intercepted natively (no ArkTS round trip). Late
+    /// [`WebviewClient::register_https_intercept`] extends the same assignment.
     pub https_intercept_protocol_list: Option<Vec<String>>,
     /// Enables ArkWeb ephemeral/incognito browsing mode (`incognitoMode: true`).
     pub incognito: Option<bool>,
@@ -979,12 +962,11 @@ impl_bridge_napi_type!(
 
 // ── https-intercept ─────────────────────────────────────────────────────────────
 
-/// Synchronous https intercept request delivered from ArkWeb `onInterceptRequest`.
+/// Synchronous https intercept request resolved by the native scheme handler.
 ///
-/// When the request URL matches `https://<protocol>.localhost/<path>` and `<protocol>` is in the
-/// WebView's live protocol set, ArkTS dispatches this event synchronously through
-/// `context.invokeNativeSync`. The Rust handler must produce a response before the NAPI environment
-/// is released, because `onInterceptRequest` is a synchronous ArkWeb callback.
+/// When the request URL matches `https://<protocol>.localhost[:port]/<path>` and `<protocol>` is
+/// assigned to the WebView, the `https` scheme handler installed for that WebView calls the Rust
+/// callback synchronously — the handler must answer before returning to ArkWeb.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewHttpsInterceptRequest {
@@ -994,34 +976,6 @@ pub struct WebviewHttpsInterceptRequest {
     pub native_tag: String,
     /// Full intercepted URL (`https://<protocol>.localhost/<path>` form).
     pub url: String,
-    /// HTTP method of the intercepted request (e.g. "GET"/"POST"), captured by the ArkTS
-    /// interceptor via `WebResourceRequest.getRequestMethod()`. Absent in payloads from
-    /// older ArkTS plugins - consumers fall back to the current default (GET).
-    pub method: Option<String>,
-    /// Request header names captured by the ArkTS interceptor
-    /// (`WebResourceRequest.getRequestHeader()`), same order as [`Self::header_values`].
-    /// Parallel-array wire form (`Vec<String>` - the established `protocols` precedent;
-    /// no nested-map wire exists in this crate). Absent in payloads from older ArkTS
-    /// plugins - consumers fall back to no headers.
-    pub header_names: Option<Vec<String>>,
-    /// Request header values, same order as [`Self::header_names`].
-    pub header_values: Option<Vec<String>>,
-}
-
-impl Default for WebviewHttpsInterceptRequest {
-    /// Empty placeholder (`id` / `native_tag` / `url` empty, no captured method or
-    /// headers). Use the named fields - or [`std::mem::take`] - instead of a
-    /// positional struct literal when future fields are added.
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            native_tag: String::new(),
-            url: String::new(),
-            method: None,
-            header_names: None,
-            header_values: None,
-        }
-    }
 }
 
 impl_bridge_napi_type!(
@@ -1039,20 +993,10 @@ pub struct WebviewHttpsInterceptResponse {
     pub handled: bool,
     /// HTTP status code of the embedded response.
     pub status: u16,
-    /// MIME type of the embedded response (travels outside `header_names`).
+    /// MIME type of the embedded response; the scheme handler sends it as `Content-Type`.
     pub mime_type: String,
-    /// Raw response body bytes transported as `Uint8Array` across the NAPI boundary.
+    /// Raw response body bytes.
     pub body: Vec<u8>,
-    /// Issue #186: response header names the protocol handler attached, same
-    /// order as [`Self::header_values`] (parallel-array wire form - the
-    /// established request-side precedent; no nested-map wire exists in this
-    /// crate). Content-Type has its own `mime_type` channel; handlers normally
-    /// leave it out of these arrays, but nothing filters it. `None` when the
-    /// handler set no other headers, which keeps the wire identical to
-    /// responses without headers.
-    pub header_names: Option<Vec<String>>,
-    /// Response header values, same order as [`Self::header_names`].
-    pub header_values: Option<Vec<String>>,
 }
 
 impl_bridge_napi_type!(
@@ -1063,44 +1007,14 @@ impl_bridge_napi_type!(
 impl WebviewHttpsInterceptResponse {
     /// Returns the passthrough response: ArkWeb continues with its default network stack.
     pub fn passthrough() -> Self {
-        Self::default()
-    }
-}
-
-impl Default for WebviewHttpsInterceptResponse {
-    /// Passthrough defaults (`handled: false`, zero status, empty body, no
-    /// headers). Lets future response fields be added without breaking callers
-    /// that used positional struct literals.
-    fn default() -> Self {
         Self {
             handled: false,
             status: 0,
             mime_type: String::new(),
             body: Vec::new(),
-            header_names: None,
-            header_values: None,
         }
     }
 }
-
-/// Outbound request that registers custom-protocol names for https interception on a WebView.
-///
-/// Rust (typically the webview consumer's `with_webview` hook) sends this async action so ArkTS merges the protocol
-/// names into the WebView's live protocol set. Subsequent `onInterceptRequest` callbacks check this
-/// set before dispatching through the bridge.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct WebviewRegisterHttpsInterceptRequest {
-    /// Module-local WebView id whose live protocol set is extended.
-    pub id: String,
-    /// Scheme names to merge into the WebView's live protocol set.
-    pub protocols: Vec<String>,
-}
-
-impl_bridge_napi_type!(
-    WebviewRegisterHttpsInterceptRequest,
-    "ohos.webview.RegisterHttpsInterceptRequest"
-);
 
 /// Completion notification delivered directly through a named N-API callback.
 #[napi(object)]
@@ -1861,6 +1775,9 @@ impl WebviewClient {
         if request.id != settings.id {
             return Err(Error::from_reason("native settings controller ID mismatch"));
         }
+        if let Some(protocols) = request.https_intercept_protocol_list.clone() {
+            protocol::bind_https_intercept(&request.id, protocols)?;
+        }
         request.event_options = callbacks::options_for(&request.id)?;
         let id = request.id.clone();
         let response: WebviewCreateResponse = self
@@ -1911,6 +1828,11 @@ impl WebviewClient {
     /// mismatched controller id in the response.
     pub async fn create(&self, mut request: WebviewCreateRequest) -> Result<WebviewHandle> {
         request.validate()?;
+        // Record the https assignment before the bridge create so `controller-attached` can
+        // install the scheme handler ahead of the first navigation.
+        if let Some(protocols) = request.https_intercept_protocol_list.clone() {
+            protocol::bind_https_intercept(&request.id, protocols)?;
+        }
         // Callback declarations live solely in Rust. Snapshot their event subscriptions into the
         // named create request so ArkTS can bind ArkWeb hooks without retaining Rust closures.
         request.event_options = callbacks::options_for(&request.id)?;
@@ -1987,24 +1909,19 @@ impl WebviewClient {
         bind_custom_protocol_async(webview_id, scheme, callback)
     }
 
-    /// Registers custom-protocol names for https interception on the given WebView.
+    /// Assigns https-scheme protocols to the given WebView for native interception.
     ///
     /// This is the outbound companion to `WebviewCallbacksBuilder::on_https_intercept_request`.
-    /// Typically called from the webview consumer's `with_webview` hook after the WebView has been created.
+    /// The assignment is recorded in the Rust [`protocol`] registry; the `https` scheme handler
+    /// is installed on the attached controller (or when it attaches) and resolves matching
+    /// requests synchronously without crossing the bridge. The async signature is kept for API
+    /// compatibility with the former bridge action.
     pub async fn register_https_intercept(
         &self,
         webview_id: impl Into<String>,
         protocols: Vec<String>,
     ) -> Result<()> {
-        let id = webview_id.into();
-        self.bridge
-            .call_async::<WebviewBridgePlugin, WebviewRegisterHttpsInterceptRequest, WebviewAcknowledgement>(
-                "register-https-intercept",
-                WebviewRegisterHttpsInterceptRequest { id, protocols },
-                BridgeCallOptions::default(),
-            )
-            .await?
-            .ensure()
+        protocol::bind_https_intercept(webview_id, protocols)
     }
 
     pub async fn resolve_download(&self, request: WebviewResolveDownloadRequest) -> Result<()> {
@@ -2131,79 +2048,27 @@ fn async_script_call_options(js_timeout_ms: u32) -> BridgeCallOptions {
 ///
 /// ArkWeb identifies its engine by kernel generation rather than a semantic
 /// version string - there is no `getWebVersion()`-style API; the public native
-/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+) from
-/// `libohweb.so`, resolved lazily via dlopen+dlsym (same pattern as the
-/// cursor-lock C API in the window module) so systems below API 20 degrade to
-/// an error instead of a load-time link failure. No ArkTS round-trip is
-/// involved: consumers may call this during app bootstrap, while the Rust
-/// main thread is still inside the NAPI `openharmony()` entry and the ArkTS
-/// loop cannot answer a bridge call.
+/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+), which
+/// `ohos-web-binding` wraps as `WebEngine::active_version` behind its `api-20`
+/// feature (enable through this crate's `api-20` / `api-23` features). The
+/// device level is re-checked through `sdk_api_version()` before the call, so
+/// a binary built for newer devices still degrades to an error on older
+/// hardware. No ArkTS round-trip is involved: consumers may call this during
+/// app bootstrap, while the Rust main thread is still inside the NAPI
+/// `openharmony()` entry and the ArkTS loop cannot answer a bridge call.
 pub fn arkweb_engine_version() -> Result<String> {
     arkweb_version_capi::engine_version().map_err(Error::from_reason)
 }
 
 /// `ArkWebEngineVersion` values from `native_interface_arkweb.h`.
 mod arkweb_version_capi {
-    use std::ffi::{c_char, c_int, c_void};
-    use std::sync::OnceLock;
+    #[cfg(feature = "api-20")]
+    use ohos_web_binding::WebEngine;
 
-    type GetActiveWebEngineVersionFn = unsafe extern "C" fn() -> i32;
-    type IsActiveWebEngineEvergreenFn = unsafe extern "C" fn() -> bool;
-
-    struct ArkWebVersionApi {
-        get_active_web_engine_version: GetActiveWebEngineVersionFn,
-        // API 23+; `None` on older systems (the flag is informational only).
-        is_active_web_engine_evergreen: Option<IsActiveWebEngineEvergreenFn>,
-    }
-
-    static ARKWEB_VERSION_API: OnceLock<Option<ArkWebVersionApi>> = OnceLock::new();
-
-    extern "C" {
-        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-
-    /// Resolves the ArkWeb version C API once per process; `Err` when the
-    /// system does not provide it (below API 20). The handle is intentionally
-    /// never closed - the library stays loaded for the process lifetime.
-    fn api() -> Option<&'static ArkWebVersionApi> {
-        ARKWEB_VERSION_API
-            .get_or_init(|| unsafe {
-                // RTLD_NOW | RTLD_LOCAL = 2 on OHOS musl.
-                let handle = dlopen(c"libohweb.so".as_ptr(), 2);
-                if handle.is_null() {
-                    log::warn!("[webview] dlopen libohweb.so failed - ArkWeb version unavailable");
-                    return None;
-                }
-                let get_version = dlsym(
-                    handle,
-                    c"OH_NativeArkWeb_GetActiveWebEngineVersion".as_ptr(),
-                );
-                if get_version.is_null() {
-                    log::warn!(
-                        "[webview] OH_NativeArkWeb_GetActiveWebEngineVersion not exported \
-                         (API < 20) - ArkWeb version unavailable"
-                    );
-                    return None;
-                }
-                let is_evergreen = dlsym(
-                    handle,
-                    c"OH_NativeArkWeb_IsActiveWebEngineEvergreen".as_ptr(),
-                );
-                Some(ArkWebVersionApi {
-                    get_active_web_engine_version: std::mem::transmute::<
-                        *mut c_void,
-                        GetActiveWebEngineVersionFn,
-                    >(get_version),
-                    is_active_web_engine_evergreen: (!is_evergreen.is_null()).then(|| {
-                        std::mem::transmute::<*mut c_void, IsActiveWebEngineEvergreenFn>(
-                            is_evergreen,
-                        )
-                    }),
-                })
-            })
-            .as_ref()
-    }
+    #[cfg(feature = "api-20")]
+    const VERSION_API_LEVEL: i32 = 20;
+    #[cfg(feature = "api-23")]
+    const EVERGREEN_API_LEVEL: i32 = 23;
 
     /// Maps an `ArkWebEngineVersion` enum value to its kernel-generation label.
     ///
@@ -2211,6 +2076,7 @@ mod arkweb_version_capi {
     /// 0 = SYSTEM_DEFAULT, 1 = ARKWEB_M114, 2 = ARKWEB_M132, 3 = ARKWEB_M144
     /// (API 26+), 99999 = ARKWEB_EVERGREEN; anything else is a future
     /// generation, reported losslessly as the raw enum number.
+    #[cfg_attr(not(feature = "api-20"), allow(dead_code))]
     pub(super) fn version_name(version: i32) -> String {
         match version {
             1 => "M114".to_string(),
@@ -2224,18 +2090,30 @@ mod arkweb_version_capi {
         }
     }
 
+    #[cfg(not(feature = "api-20"))]
     pub fn engine_version() -> Result<String, String> {
-        let api = api().ok_or(
-            "libohweb.so does not export OH_NativeArkWeb_GetActiveWebEngineVersion \
-             (device below API 20)"
+        Err(
+            "ArkWeb engine version requires API level 20+ and the `api-20` crate feature"
                 .to_string(),
-        )?;
-        let version = unsafe { (api.get_active_web_engine_version)() };
-        let mut name = version_name(version);
-        if let Some(is_evergreen) = api.is_active_web_engine_evergreen {
-            if unsafe { is_evergreen() } {
-                name.push_str(" (evergreen)");
-            }
+        )
+    }
+
+    #[cfg(feature = "api-20")]
+    pub fn engine_version() -> Result<String, String> {
+        let sdk = openharmony_ability::version::sdk_api_version();
+        if sdk < VERSION_API_LEVEL {
+            return Err(format!(
+                "ArkWeb engine version requires API level {VERSION_API_LEVEL}+ \
+                 (device reports {sdk})"
+            ));
+        }
+        let version = u32::from(WebEngine::active_version());
+        let mut name = version_name(version as i32);
+        #[cfg(feature = "api-23")]
+        if sdk >= EVERGREEN_API_LEVEL && WebEngine::is_evergreen() {
+            // The flag is informational: API 23+ only, and a false value just
+            // means the bundled (non-updatable) engine is pinned.
+            name.push_str(" (evergreen)");
         }
         Ok(name)
     }
@@ -2439,23 +2317,14 @@ impl WebviewHandle {
             .custom_protocol_async(&self.id, scheme, callback)
     }
 
-    /// Registers custom-protocol names for https interception on this WebView.
+    /// Assigns https-scheme protocols to this WebView for native interception.
     ///
-    /// The protocols are merged into the ArkTS-side live protocol set. Subsequent
-    /// `onInterceptRequest` callbacks matching `https://<protocol>.localhost/<path>` will be
-    /// dispatched synchronously through the `https-intercept` bridge event. This is the outbound
-    /// companion to the `WebviewCallbacksBuilder::on_https_intercept_request` Rust handler.
+    /// Requests matching `https://<protocol>.localhost[:port]/<path>` are resolved synchronously
+    /// by the Rust scheme handler installed for the controller; every other request falls through
+    /// to ArkWeb's network stack. This is the outbound companion to the
+    /// `WebviewCallbacksBuilder::on_https_intercept_request` Rust handler.
     pub async fn register_https_intercept(&self, protocols: Vec<String>) -> Result<()> {
-        self.client
-            .call::<_, WebviewAcknowledgement>(
-                "register-https-intercept",
-                WebviewRegisterHttpsInterceptRequest {
-                    id: self.id.clone(),
-                    protocols,
-                },
-            )
-            .await?
-            .ensure()
+        protocol::bind_https_intercept(self.id.clone(), protocols)
     }
 
     /// Registers a native ArkWeb controller-attached callback for the currently attached
@@ -3387,16 +3256,17 @@ mod tests {
     /// the set instead of widening the check to any formatted string (the
     /// fallback format is covered by `arkweb_version_name_*`). Runs via the
     /// ohos-rust-ut device harness (PACKAGE=
-    /// openharmony-ability-plugin-webview); on systems below API 20 the
-    /// dlopen probe finds no symbol and the query degrades to Err by design.
+    /// openharmony-ability-plugin-webview); on systems below API 20 (or
+    /// builds without the `api-20` feature) the query degrades to Err by
+    /// design.
     #[test]
     fn arkweb_engine_version_returns_a_known_generation_label() {
         let Ok(version) = arkweb_engine_version() else {
-            // Below API 20 the capability is absent by design. The error
-            // reason must still name the cause.
+            // Below API 20 / without the `api-20` feature the capability is
+            // absent by design. The error reason must still name the cause.
             let err = arkweb_engine_version().unwrap_err();
             assert!(
-                err.to_string().contains("API 20"),
+                err.to_string().contains("API level 20"),
                 "unexpected error: {err}"
             );
             return;
@@ -3570,10 +3440,6 @@ mod tests {
         assert_eq!(
             <WebviewHttpsInterceptResponse as BridgeNapiType>::TYPE_NAME,
             "ohos.webview.HttpsInterceptResponse"
-        );
-        assert_eq!(
-            <WebviewRegisterHttpsInterceptRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.webview.RegisterHttpsInterceptRequest"
         );
         assert_eq!(
             <WebviewAsyncScriptResponse as BridgeNapiType>::TYPE_NAME,
