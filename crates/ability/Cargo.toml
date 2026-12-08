@@ -14,8 +14,9 @@ keyboard = ["ohos-arkui-binding/api-15"]
 # These features select linked NDK APIs and raise the application's minimum API.
 api-19 = ["ohos-arkui-binding/api-19"]
 # Pointer location (OH_Input_GetPointerLocation, @since 20) via the crates.io
-# ohos-multi-modal-input-binding; opt-in because it links libohinput.
-api-20 = ["api-19", "dep:ohos-multi-modal-input-binding", "ohos-multi-modal-input-binding/api-20"]
+# ohos-multi-modal-input-binding; opt-in because it links libohinput. The gated
+# APIs live in the `window` module, so the feature also selects `window`.
+api-20 = ["window", "api-19", "dep:ohos-multi-modal-input-binding", "ohos-multi-modal-input-binding/api-20"]
 # Pointer style / visibility (OH_Input_SetPointerStyle/SetPointerVisible, @since 22).
 api-22 = ["api-20", "ohos-multi-modal-input-binding/api-22"]
 api-26 = ["api-19", "ohos-ime-binding/api-26"]

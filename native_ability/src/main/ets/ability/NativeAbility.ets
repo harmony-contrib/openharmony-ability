@@ -933,12 +933,9 @@ export class NativeAbility extends UIAbility {
       // Sub-window avoid-area fan-in (#93): WindowManager's sub-window path
       // wraps {windowId, type, area}. Forwarded whole as arg 1 — the Rust
       // callback (make_on_avoid_area_change in crates/ability/src/lifecycle.rs)
-      // reads only the "type"/"area" fields and ignores the rest — with the
-      // windowId as arg 2. The single-arg form degrades windowId to 0 and would
-      // cross-write the primary's avoid_areas cache. Per-window avoid areas
-      // remain primary-window-scoped in Rust (known limitation): a sub-window
-      // (windowId>0) delivery reaches this fan but the Rust closure drops it at
-      // its window_id==0 gate.
+      // reads the payload's "windowId" (falling back to the positional arg 2)
+      // plus "type"/"area" and caches the area per (windowId, type), so a
+      // sub-window delivery no longer overwrites the primary's entry.
       WindowManager.getInstance().registerAvoidAreaChangeCallback(
         (wrapped: WindowAvoidAreaEventWrap) => {
           this.forEachLifecycle((lifecycle) =>
@@ -1033,9 +1030,9 @@ export class NativeAbility extends UIAbility {
           win.on("avoidAreaChange", (options: window.AvoidAreaOptions) => {
             // Rust callback contract (make_on_avoid_area_change,
             // crates/ability/src/lifecycle.rs): the raw system options object
-            // as arg 1 + the windowId as arg 2. The wrap-based single-arg form
-            // degrades the windowId to 0 (known limitation: avoid_areas stays
-            // primary-window-scoped in Rust).
+            // (type/area) as arg 1 + this instance's window id as arg 2. The
+            // callback keys the cached area by (windowId, type), so spawned
+            // UIAbility instances keep their own avoid areas.
             this.forEachLifecycle((lifecycle) =>
               lifecycle.windowStageEventCallback.onAvoidAreaChange(options, this.abilityWindowId),
             );
