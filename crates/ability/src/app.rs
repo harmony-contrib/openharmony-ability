@@ -453,7 +453,10 @@ impl OpenHarmonyAppInner {
     }
 
     pub fn scale(&self) -> f32 {
-        default_display_scaled_density()
+        default_display_scaled_density().unwrap_or_else(|e| {
+            crate::warn!("default_display_scaled_density() failed: {e:?}");
+            1.0
+        })
     }
 
     /// Physical dimensions of the default display, in pixels.
@@ -464,28 +467,38 @@ impl OpenHarmonyAppInner {
     /// otherwise computations like positioner `Center` collapse to ~(0,0) because
     /// the window rect is smaller than itself.
     pub fn display_size(&self) -> (u32, u32) {
-        (
-            default_display_width().max(0) as u32,
-            default_display_height().max(0) as u32,
-        )
+        (self.display_width(), self.display_height())
     }
 
     /// Default display refresh rate (Hz) from OHOS DisplayManager.
     /// See openspec ohos-monitor-real-values.
     pub fn refresh_rate(&self) -> u32 {
-        default_display_refresh_rate() as u32
+        default_display_refresh_rate().unwrap_or_else(|e| {
+            crate::warn!("default_display_refresh_rate() failed: {e:?}");
+            0
+        })
     }
 
     /// Default display physical width (px) from OHOS DisplayManager.
     /// Returns 0 if the query fails (callers should fall back to content_rect).
     pub fn display_width(&self) -> u32 {
-        default_display_width() as u32
+        default_display_width()
+            .unwrap_or_else(|e| {
+                crate::warn!("default_display_width() failed: {e:?}");
+                0
+            })
+            .max(0) as u32
     }
 
     /// Default display physical height (px) from OHOS DisplayManager.
     /// Returns 0 if the query fails (callers should fall back to content_rect).
     pub fn display_height(&self) -> u32 {
-        default_display_height() as u32
+        default_display_height()
+            .unwrap_or_else(|e| {
+                crate::warn!("default_display_height() failed: {e:?}");
+                0
+            })
+            .max(0) as u32
     }
 
     pub fn init_context(&self) -> AbilityInitContext {
