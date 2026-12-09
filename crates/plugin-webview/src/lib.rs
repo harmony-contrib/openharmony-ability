@@ -1699,14 +1699,18 @@ impl WebviewClient {
     /// are intentionally retained: they are shared across webviews, idempotent
     /// to re-declare, and bounded by the app's scheme list, not by create
     /// attempts.
+    ///
+    /// Cookie-store bookkeeping is intentionally left alone: a create that
+    /// never attached a controller never recorded a store mode, and the
+    /// incognito record is keyed by the native tag (derived from the webview
+    /// id), so forgetting it here could delete a live controller's record if
+    /// the id is ever reused. Controller retirement paths (`controller-removed`
+    /// handling, `retire_controller`, and `WebviewHandle::remove`) own that
+    /// cleanup.
     pub fn rollback_registrations(&self, webview_id: &str) -> Result<()> {
         let callbacks_removed = callbacks::remove(webview_id)?;
         let proxies_dropped = js_proxy::remove_declarations(webview_id)?;
         let schemes_dropped = protocol::remove_declarations(webview_id)?;
-        // Only a create that attached a controller recorded a store mode.
-        if let Ok(native_tag) = controller::native_tag_for(webview_id) {
-            cookies::forget_incognito(&native_tag);
-        }
         log::debug!(
             "[webview] rolled back registrations for failed create of '{}': \
              callbacks={}, proxy declarations={}, protocol schemes={}",
