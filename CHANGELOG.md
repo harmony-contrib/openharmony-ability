@@ -23,8 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Removed** the `ohos.process` plugin pair (`openharmony-ability-plugin-process` and
   `@ohos-rs/ability-plugin-process`). Worker-thread restarts are available through
   `AppControlClient::restart` in `ohos.app-control`; the `Env`-based app-control methods are
-  unchanged. The app-control README documents the `Result<i32>` → `Result<()>` migration and the
-  removal of the `recoverable`/`enableAppRecovery` setup.
+  unchanged. `restart` keeps the platform preconditions: the Ability must be in the foreground
+  (on top of the UI, otherwise the call fails with 16000053), and back-to-back restarts within
+  3 seconds fail with 16000064. The app-control README documents the `Result<i32>` →
+  `Result<()>` migration and the removal of the `recoverable`/`enableAppRecovery` setup.
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.
