@@ -564,12 +564,6 @@ fn make_on_window_stage_event<'a>(
     env.create_function_from_closure("window_stage_event", move |ctx| {
         let event_type = ctx.first_arg::<i32>()?;
         let window_id = window_id_arg(&ctx, 1);
-        let _ = window_stage_event_app.dispatch_plugin_lifecycle(
-            PluginLifecycleEvent::WindowStageEvent {
-                window_id,
-                event_type,
-            },
-        );
 
         // Phase 4 (design.md D5): focus dispatches per-window - a spawned
         // instance's ACTIVE/INACTIVE reaches its own tao window (and when it
@@ -580,6 +574,8 @@ fn make_on_window_stage_event<'a>(
         // #221: the conversion is fallible (TryFrom); an unrecognized code
         // (system upgrade / new event) is warned here at the call site and
         // the event is dropped instead of panicking the bridge thread.
+        // Validate before the plugin fan-out so "drop the event" covers plugin
+        // lifecycle observers too, not just the tao event loop.
         let state_event = match StageEventType::try_from(event_type) {
             Ok(e) => e,
             Err(v) => {
@@ -587,6 +583,12 @@ fn make_on_window_stage_event<'a>(
                 return Ok(());
             }
         };
+        let _ = window_stage_event_app.dispatch_plugin_lifecycle(
+            PluginLifecycleEvent::WindowStageEvent {
+                window_id,
+                event_type,
+            },
+        );
         let e = match state_event {
             StageEventType::Active => Event::GainedFocus { window_id },
             StageEventType::Inactive => Event::LostFocus { window_id },
