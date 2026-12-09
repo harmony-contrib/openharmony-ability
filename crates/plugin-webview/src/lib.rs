@@ -2094,10 +2094,14 @@ fn async_script_call_options(js_timeout_ms: u32) -> BridgeCallOptions {
 /// version string - there is no `getWebVersion()`-style API; the public native
 /// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+), which
 /// `ohos-web-binding` wraps as `WebEngine::active_version` behind its `api-20`
-/// feature (enable through this crate's `api-20` / `api-23` features). The
-/// device level is re-checked through `sdk_api_version()` before the call, so
-/// a binary built for newer devices still degrades to an error on older
-/// hardware. No ArkTS round-trip is involved: consumers may call this during
+/// feature (enable through this crate's `api-20` / `api-23` features). Builds
+/// without the feature never reference the symbol and return an error. With
+/// the feature on, the device level is re-checked through `sdk_api_version()`
+/// before the call, so devices below API 20 get an error from this function -
+/// but the symbol is a direct `libohweb` extern, so whether an older system
+/// fails earlier (at load/relocation time) instead of reaching that check is a
+/// property of the platform loader: enable `api-20` only for API 20+ targets.
+/// No ArkTS round-trip is involved: consumers may call this during
 /// app bootstrap, while the Rust main thread is still inside the NAPI
 /// `openharmony()` entry and the ArkTS loop cannot answer a bridge call.
 pub fn arkweb_engine_version() -> Result<String> {
@@ -3305,9 +3309,9 @@ mod tests {
     /// the set instead of widening the check to any formatted string (the
     /// fallback format is covered by `arkweb_version_name_*`). Runs via the
     /// ohos-rust-ut device harness (PACKAGE=
-    /// openharmony-ability-plugin-webview); on systems below API 20 (or
-    /// builds without the `api-20` feature) the query degrades to Err by
-    /// design.
+    /// openharmony-ability-plugin-webview); builds without the `api-20`
+    /// feature return Err by design, and with the feature on the runtime API
+    /// check rejects systems below API 20.
     #[test]
     fn arkweb_engine_version_returns_a_known_generation_label() {
         let Ok(version) = arkweb_engine_version() else {

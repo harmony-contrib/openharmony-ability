@@ -20,8 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   impl only covers `..Default::default()` construction).
 - Name the active ArkWeb engine version (`arkweb_engine_version`), resolved
   through `ohos-web-binding`'s `WebEngine` API behind the opt-in `api-20` /
-  `api-23` crate features, so systems below API 20 (or builds without the
-  feature) return an error instead of failing to link.
+  `api-23` crate features. Builds without the feature never reference the
+  symbol and return an error; with the feature on, the device API level is
+  re-checked before the call. The symbol is a direct `libohweb` extern, so
+  enable `api-20` only for API 20+ targets.
 - Fan out blur callbacks per window and track the focused webview per window
   (`set_web_focused` / `is_web_focused`); synthetic key events are dropped
   before they reach the input queue when the caller is not the main thread.

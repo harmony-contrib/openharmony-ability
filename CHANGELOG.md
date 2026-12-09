@@ -32,9 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests) and document both named events in the contract table.
 - Query the ArkWeb engine version (`arkweb_engine_version`) through
   `ohos-web-binding`'s `WebEngine` API behind the opt-in `api-20` / `api-23`
-  crate features. Builds without the feature, or devices below API 20, return
-  an error instead of linking newer symbols; the API 23+ evergreen flag only
-  appends an informational suffix.
+  crate features. Builds without the feature never reference the symbol and
+  return an error; with the feature on, the device API level is re-checked
+  before the call. The symbol is a direct `libohweb` extern, so enable
+  `api-20` only for API 20+ targets. The API 23+ evergreen flag only appends
+  an informational suffix.
 - Clear native scheme handlers when a WebView controller is retired or removed, so a recycled
   native tag cannot inherit another controller's protocols.
 - Route key events forwarded from ArkTS `onKeyPreIme` through the main-thread input queue: the
