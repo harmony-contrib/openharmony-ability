@@ -269,12 +269,16 @@ function dispatchKeyEvent(
       })
       .catch((err: BusinessError) => {
         hilog.warn(DOMAIN, "KeySynthesis", "runJavaScript failed: %{public}s", String(err));
-        if (Number(err.code) === 17100001 && controllers.get(windowId) === controller) {
+        // A rejection without a BusinessError payload must not throw inside
+        // this handler either; `err?.code` keeps the prune check safe.
+        if (Number(err?.code) === 17100001 && controllers.get(windowId) === controller) {
           controllers.delete(windowId);
         }
       });
   } catch (err) {
-    const errCode = (err as BusinessError).code;
+    // Optional chaining: a payload-less throw must not turn this handler into
+    // a second throw escaping into onKeyPreIme.
+    const errCode = (err as BusinessError)?.code;
     hilog.warn(
       DOMAIN,
       "KeySynthesis",
