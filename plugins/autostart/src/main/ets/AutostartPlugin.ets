@@ -1,5 +1,6 @@
 import { autoStartupManager, Want } from "@kit.AbilityKit";
 import { BusinessError } from "@kit.BasicServicesKit";
+import deviceInfo from "@ohos.deviceInfo";
 import {
   AsyncPluginBase,
   BridgeCallContext,
@@ -81,6 +82,21 @@ export class AutostartPlugin extends AsyncPluginBase {
    * switch to `application_startup_settings` + `pushParams`.
    */
   private async openAutostartSettings(): Promise<boolean> {
+    // The settings URI below is 2in1-only. On other device types startAbility()
+    // still launches the Settings app but lands nowhere useful, and the launch
+    // minimizes this UIAbility (backgrounding the whole app); the resource
+    // scheduler then Doze-freezes the backgrounded process. Refuse before
+    // launching so the caller gets the clean "rejected the requested
+    // operation" instead of a backgrounded app. Only desktop forms keep the
+    // settings-page navigation.
+    if (deviceInfo.deviceType !== "2in1" && deviceInfo.deviceType !== "pc") {
+      // console.warn (not info): console.info does not reach hilog on this
+      // build — the gate must stay observable for device forensics.
+      console.warn(
+        `[Autostart] settings page is PC/2in1-only; refusing startAbility on ${deviceInfo.deviceType} to avoid backgrounding the app`,
+      );
+      return false;
+    }
     const want: Want = {
       bundleName: "com.huawei.hmos.settings",
       abilityName: "com.huawei.hmos.settings.MainAbility",

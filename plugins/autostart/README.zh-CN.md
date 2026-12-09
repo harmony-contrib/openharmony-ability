@@ -55,6 +55,7 @@ export default class EntryAbility extends NativeAbility {
 ## 运行限制
 
 - `enable` 和 `disable` 都是设置入口，成功只表示页面已打开，不保证开关已改变。
+- 启动管理设置页仅在 2in1 / PC 设备上提供：其它设备类型（含手机、平板）上 ArkTS 插件拒绝 `enable`/`disable`，Rust 调用会收到插件的通用拒绝错误。若在手机上打开该页，应用会被置于后台，资源调度器随后冻结进程。
 - 状态查询由 Rust 在 API 21 以下直接返回 `false`；ArkTS 在平台不支持或查询失败时也返回 `false`，不能据此区分所有不可用原因。
 - 设置跳转使用当前实现的 `pc_app_setup_settings` 入口，需在目标设备验证该页面是否可用。
 

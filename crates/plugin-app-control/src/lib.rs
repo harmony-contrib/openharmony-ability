@@ -3,9 +3,12 @@
 use napi_derive_ohos::napi;
 use napi_ohos::{Env, Error, Result};
 use openharmony_ability::{
-    impl_bridge_napi_type, BridgeContextRequirement, BridgePlugin, MainThreadSyncBridge,
+    impl_bridge_napi_type, version, BridgeContextRequirement, BridgePlugin, MainThreadSyncBridge,
     OpenHarmonyApp,
 };
+
+/// Minimum API level for `ApplicationContext.restartApp()`.
+const MIN_RESTART_API_VERSION: i32 = 12;
 
 pub struct AppControlBridgePlugin;
 
@@ -104,6 +107,13 @@ impl_bridge_napi_type!(
 
 /// A synchronous capability must be invoked in an exported N-API callback that owns `Env`.
 pub trait AppControlExt {
+    /// Requests graceful termination of the calling Ability.
+    ///
+    /// Returns once the ArkTS side has acknowledged the request; termination
+    /// is then performed on the next event-loop tick. This is best-effort:
+    /// other UIAbility instances can keep the process alive, and `code` is
+    /// advisory (logged only) because OHOS ability termination has no process
+    /// exit-code channel.
     fn terminate(&self, env: &Env, code: i32) -> Result<()>;
     fn restart_application(&self, env: &Env) -> Result<()>;
     fn hide_ability(&self, env: &Env) -> Result<()>;
@@ -112,6 +122,12 @@ pub trait AppControlExt {
 
 impl AppControlExt for OpenHarmonyApp {
     fn restart_application(&self, env: &Env) -> Result<()> {
+        if version::sdk_api_version() < MIN_RESTART_API_VERSION {
+            return Err(Error::from_reason(format!(
+                "restart requires API level {MIN_RESTART_API_VERSION}+ on OpenHarmony (current: {})",
+                version::sdk_api_version()
+            )));
+        }
         self.with_main_thread_bridge(env, |bridge| {
             let response = bridge
                 .call_sync::<AppControlBridgePlugin, RestartRequest, RestartResponse>(

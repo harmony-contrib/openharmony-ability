@@ -1,4 +1,3 @@
-import process from "@ohos.process";
 import common from "@ohos.app.ability.common";
 import { ConfigurationConstant } from "@kit.AbilityKit";
 import { BusinessError } from "@kit.BasicServicesKit";
@@ -121,14 +120,37 @@ export class AppControlPlugin extends SyncPluginBase {
       };
       // Recovery restart can only exit when no recoverable Ability is foreground
       // or it was used within a minute. Explicit restart reports those failures.
-      ability.getApplicationContext().restartApp(want);
+      const applicationContext = ability.getApplicationContext();
+      if (typeof applicationContext.restartApp !== "function") {
+        throw new Error(
+          "restart requires API level 12+ on OpenHarmony (restartApp is unavailable)",
+        );
+      }
+      applicationContext.restartApp(want);
       return { typeName: RESTART_RESPONSE_TYPE, value: new RestartResponse(true) };
     }
 
     if (action === "terminate") {
       const request = parseTerminateRequest(payload);
-      const manager = new process.ProcessManager();
-      manager.exit(request.code);
+      // Graceful termination via terminateSelf. The exit code is advisory only
+      // (logged): OHOS ability termination has no process exit-code channel.
+      // The previous implementation called process.ProcessManager.exit(code),
+      // which appspawn intercepts and converts to SIGABRT — every terminate
+      // left a cppcrash record. Deferred to the next event-loop tick so the
+      // bridge response unwinds before ability teardown begins.
+      const ctx = context.abilityContext;
+      console.info(`[AppControl] terminateSelf requested (exit code ${request.code} is advisory)`);
+      setTimeout(() => {
+        try {
+          ctx.terminateSelf().catch((e: BusinessError) => {
+            console.error(`[AppControl] terminateSelf failed: ${e.code} ${e.message}`);
+          });
+        } catch (err) {
+          // The ability may have been destroyed between scheduling and
+          // execution; terminateSelf can then throw synchronously.
+          console.error(`[AppControl] terminateSelf threw: ${String(err)}`);
+        }
+      }, 0);
       return { typeName: TERMINATE_RESPONSE_TYPE, value: new TerminateResponse(true) };
     }
 

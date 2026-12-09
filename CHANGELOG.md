@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Breaking**: `StageEventType` no longer implements `From<i32>`; use `TryFrom<i32>` instead.
+  Unknown stage-event codes now return the raw value so the lifecycle dispatcher can log and
+  drop the event instead of panicking.
+- **Breaking (behavioral)**: `ohos.app-control` `terminate` returns `accepted` before requesting
+  `terminateSelf()`; the exit code is no longer delivered to the system (the synchronous process
+  exit was treated as SIGABRT/cppcrash by appspawn). See the plugin package changelogs.
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.

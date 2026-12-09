@@ -46,7 +46,7 @@ export default class EntryAbility extends NativeAbility {
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `add / remove` | `add / remove` | 添加或移除状态栏项。 |
+| `add / remove` | `add / remove` | 添加或移除状态栏项。仅 API 14+：更低版本上等待中的 `AsyncCallback` 重载永不回调，插件对这些 action 立即报错而不是挂起。 |
 | `update_icon / update_menu / update_tips` | `update-icon / update-menu / update-tips` | 更新图标、菜单或提示。 |
 | `execute_predefined` | `execute-predefined` | 执行托盘菜单的预定义动作。 |
 

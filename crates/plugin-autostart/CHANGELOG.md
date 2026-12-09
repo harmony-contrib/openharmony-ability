@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `enable`/`disable` are refused on devices other than 2-in-1 / PC: the
+  startup-management settings page only exists there, and opening it on a
+  phone backgrounds the app, after which the resource scheduler freezes the
+  process.
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-autostart-v1.0.0-beta.5...openharmony-ability-plugin-autostart-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

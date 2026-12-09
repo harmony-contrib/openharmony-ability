@@ -23,7 +23,7 @@
 //! up per Ability session.
 
 use napi_derive_ohos::napi;
-use napi_ohos::{Error, Result};
+use napi_ohos::{Error, Result, Status};
 use serde::{Deserialize, Serialize};
 
 use openharmony_ability::{
@@ -62,13 +62,54 @@ impl_bridge_napi_type!(UpdaterCheckRequest, "ohos.updater.CheckRequest");
 pub struct UpdaterCheckResponse {
     pub update_available: bool,
     pub current_version: String,
-    /// `None` when the device API level is below 20 (`versionName` unavailable).
+    /// `None` when the sender omits the field. The current HAR falls back to
+    /// the string `"unknown"`; older or external senders may omit it.
     pub version: Option<String>,
     pub body: Option<String>,
     pub date: Option<String>,
 }
 
-impl_bridge_napi_type!(UpdaterCheckResponse, "ohos.updater.CheckResponse");
+// Hand-rolled decode instead of `impl_bridge_napi_type!`: the
+// napi-derive-backend-ohos 1.2.0 object getter infers the item type from the
+// assignment target, so a derived `let body: Option<String> = obj.get("body")`
+// compiles as `obj.get::<String>` and explodes with `StringExpected` when a
+// sender writes an explicit `null`. The current HAR omits absent optional
+// properties instead, but a stale or external sender may still write `null`
+// (the OHOS IPC shape allows it); the explicit turbofish + `flatten()` accepts
+// present-null, absent and undefined alike.
+impl BridgeNapiType for UpdaterCheckResponse {
+    const TYPE_NAME: &'static str = "ohos.updater.CheckResponse";
+
+    fn into_bridge_value<'env>(
+        self,
+        env: &'env napi_ohos::Env,
+    ) -> Result<napi_ohos::bindgen_prelude::Unknown<'env>> {
+        <Self as napi_ohos::bindgen_prelude::ToNapiValue>::into_unknown(self, env)
+    }
+
+    fn from_bridge_value(value: napi_ohos::bindgen_prelude::Unknown<'_>) -> Result<Self> {
+        use napi_ohos::bindgen_prelude::{FromNapiValue, Object};
+        let obj = Object::from_unknown(value)?;
+        let missing =
+            |name: &'static str| Error::new(Status::InvalidArg, format!("Missing field `{name}`"));
+        let update_available: bool = obj
+            .get("updateAvailable")?
+            .ok_or_else(|| missing("updateAvailable"))?;
+        let current_version: String = obj
+            .get("currentVersion")?
+            .ok_or_else(|| missing("currentVersion"))?;
+        let version: Option<String> = obj.get::<Option<String>>("version")?.flatten();
+        let body: Option<String> = obj.get::<Option<String>>("body")?.flatten();
+        let date: Option<String> = obj.get::<Option<String>>("date")?.flatten();
+        Ok(Self {
+            update_available,
+            current_version,
+            version,
+            body,
+            date,
+        })
+    }
+}
 
 /// Empty request marker for the `downloadAndInstall` action.
 #[napi(object)]
@@ -101,7 +142,8 @@ impl_bridge_napi_type!(
 #[serde(rename_all = "camelCase")]
 pub struct CheckResult {
     pub current_version: String,
-    /// `None` when the device API level is below 20 (`versionName` unavailable).
+    /// `None` when the sender omits the field. The current HAR falls back to
+    /// the string `"unknown"`; older or external senders may omit it.
     pub version: Option<String>,
     pub body: Option<String>,
     pub date: Option<String>,
@@ -241,7 +283,8 @@ mod tests {
 
     #[test]
     fn check_result_unknown_version_fallback() {
-        // Simulates SDK 12 where versionName is not available (ArkTS returns null)
+        // A sender that could not resolve a version omits it; serialization
+        // must still emit a well-formed payload (null version).
         let result = CheckResult {
             current_version: "1.0.0".into(),
             version: None,

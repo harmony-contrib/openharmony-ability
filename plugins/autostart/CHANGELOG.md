@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Refuse `enable`/`disable` on devices other than 2-in-1 / PC: the
+  startup-management settings page only exists there, and opening it on a
+  phone backgrounds the app, after which the resource scheduler freezes the
+  process.
+
 
 
 

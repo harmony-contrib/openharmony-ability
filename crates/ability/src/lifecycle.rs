@@ -139,11 +139,21 @@ pub fn create_lifecycle_handle<'a>(
     let window_stage_event =
         env.create_function_from_closure("window_stage_event", move |ctx| {
             let event_type = ctx.first_arg::<i32>()?;
+
+            // Unknown codes (a future system event kind) are warned and dropped
+            // instead of panicking the bridge thread. Validate before the plugin
+            // fan-out so "drop the event" covers plugin lifecycle observers too,
+            // not just the tao event loop.
+            let state_event = match StageEventType::try_from(event_type) {
+                Ok(event) => event,
+                Err(value) => {
+                    crate::warn!("[ability] unknown StageEventType value {}, ignoring", value);
+                    return Ok(());
+                }
+            };
             let _ = window_stage_event_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageEvent { event_type });
-
             if let Some(ref mut h) = *window_stage_event_app.event_loop.borrow_mut() {
-                let state_event = StageEventType::from(event_type);
                 let e = match state_event {
                     StageEventType::Shown => Event::Start,
                     StageEventType::Active => Event::GainedFocus,

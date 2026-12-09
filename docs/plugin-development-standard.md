@@ -209,7 +209,7 @@ export { LoginPlugin };
 
 | 插件 / action | request → response | 模式 / context |
 | --- | --- | --- |
-| `ohos.app-control` / `terminate` | `ohos.app_control.TerminateRequest { code }` → `ohos.app_control.TerminateResponse { accepted }` | sync / `ability` |
+| `ohos.app-control` / `terminate` | `ohos.app_control.TerminateRequest { code }` → `ohos.app_control.TerminateResponse { accepted }` | sync / `ability`；先返回 `accepted`，随后异步 `terminateSelf()`；`code` 仅记录日志，不再传给系统（同步 `ProcessManager.exit` 会被 appspawn 判为 SIGABRT/cppcrash） |
 | `ohos.accessibility` / `send-event` | `SendEventRequest { announcement?, elementId? }` → `EventAcknowledgement` | async / ability; exactly one field, API 12 |
 | `ohos.accessibility` / `announce-live` | `LiveAnnouncement { text, assertive }` → `EventAcknowledgement` | async / ability; API 18 |
 | `ohos.accessibility` / `observe-reduce-motion`, `stop-observing-reduce-motion` | `MotionRequest { id }` → `EventAcknowledgement` | async / ability; observation requires API 23 |
@@ -284,7 +284,8 @@ fields remain unchanged. Animation behavior and announcement policy belong to co
 `ui-context-ready`。`DefaultXComponent.aboutToAppear` 中的 attach 保留为同一 module 对象的幂等
 兜底。
 
-`permission` 的结果顺序和失败码 `-1`、`window` 的四个避让区、`app-control` 的主线程同步退出、
+`permission` 的结果顺序和失败码 `-1`、`window` 的四个避让区、`app-control` 的同步
+`terminate` 契约（先返回 `accepted`，再异步 `terminateSelf()`；不得改回同步退出进程）、
 WebView 的 controller ID 都是既有语义，迁移为插件后不得丢失；WebView 的命名 slot 语义已被
 "一棵树 + `parentHandle` 组合"归一化取代。
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `add` / `add-items` / `remove` fail fast below API 14 instead of hanging the
+  bridge call: the awaited `AsyncCallback` overload of these APIs never
+  settles on older systems.
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-statusbar-v1.0.0-beta.5...openharmony-ability-plugin-statusbar-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

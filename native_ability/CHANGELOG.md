@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `WindowManager.setWindowLimits` clamps a zero minimum width/height to 1 px.
+  The system treats 0 as "keep the current value", so an existing minimum
+  could never be lifted.
+- Window teardown releases the focused-window tracker and the legacy
+  key-synthesis controller entry; spawned-UIAbility windows close through
+  `terminateSelf`, which bypasses `removeWindow` and previously leaked one
+  entry per instance.
+
 
 
 

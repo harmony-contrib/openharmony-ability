@@ -3,8 +3,9 @@
 [English](README.md) | 简体中文
 
 这是应用进程控制的 ArkTS HAR，对应 Rust crate
-`openharmony-ability-plugin-app-control`。它实现主线程同步的 `terminate` action，并通过
-`@ohos.process` 的 `ProcessManager.exit(code)` 结束应用进程。
+`openharmony-ability-plugin-app-control`。它实现主线程同步的 `terminate` action，在下一个事件循环
+tick 通过 `AbilityContext.terminateSelf()` 请求优雅结束 Ability。传入的退出码仅作参考（只写日志）：
+OHOS 的 Ability 终止没有进程退出码通道。
 
 ## Install
 
@@ -52,7 +53,8 @@ plugin 未安装或调用方走错异步入口时立即报错。
 ## 行为与安全边界
 
 - `code` 必须是整数；类型或 action 不匹配直接抛错。
-- 成功调用 `ProcessManager.exit(code)` 后，调用方不得假设后续 UI 或 Rust 逻辑仍会运行。
+- `terminate` 只是请求而非保证：调用在终止被排入事件循环后即返回，其他 UIAbility 实例仍存活时进程会继续运行。调用方不得假设后续 UI 或 Rust 逻辑仍会运行。
+- 这里刻意不使用同步的 `process.ProcessManager.exit(code)`：appspawn 会把它转换成 SIGABRT，导致每次调用都留下 cppcrash 记录。
 - 该 HAR 不提供业务层的“确认退出” UI；确认、保存状态和风险提示必须由业务在调用 Rust facade 前完成。
 - request/response 是具名 N-API object，禁止 JSON transport。
 

@@ -1,5 +1,5 @@
 import { statusBarManager } from "@kit.DeskTopExtensionKit";
-import { BusinessError } from "@kit.BasicServicesKit";
+import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
   type AboutMetadataData,
@@ -112,6 +112,19 @@ export class StatusbarPlugin extends AsyncPluginBase {
   readonly id = "ohos.statusbar";
   readonly requires: BridgeContextRequirement[] = ["ability"];
 
+  /**
+   * The awaited `AsyncCallback` overload of addToStatusBar/removeFromStatusBar
+   * is API 14+. Below that the callback never fires and the awaited Promise
+   * never settles, hanging the bridge call forever — fail fast instead.
+   */
+  private ensureApi14(action: string): void {
+    if (deviceInfo.sdkApiVersion < 14) {
+      throw new Error(
+        `${action} requires API level 14+ on OpenHarmony (current: ${deviceInfo.sdkApiVersion})`,
+      );
+    }
+  }
+
   async invokeAsync(
     action: string,
     payload: BridgeTypedValue,
@@ -122,6 +135,7 @@ export class StatusbarPlugin extends AsyncPluginBase {
     }
 
     if (action === "add" || action === "add-items") {
+      this.ensureApi14(action);
       const request = expectBridgeRequestType(
         payload,
         "ohos.statusbar",
@@ -284,6 +298,7 @@ export class StatusbarPlugin extends AsyncPluginBase {
     }
 
     if (action === "remove") {
+      this.ensureApi14(action);
       expectBridgeRequestType(payload, this.id, action, REMOVE_REQUEST_TYPE);
       const abilityContext = context.abilityContext;
       try {

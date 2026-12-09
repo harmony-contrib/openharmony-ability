@@ -16,6 +16,7 @@ import {
   setClipboardEnabled,
   setZoomHotkeysEnabled,
 } from "../helper/window_flags";
+import { unregisterKeySynthesisController } from "../helper/key_synthesis";
 import web_webview from "@ohos.web.webview";
 import { RectThrottle, WindowRectEventWrap, WindowSizeEventWrap } from "./RectThrottle";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
@@ -361,6 +362,24 @@ export class WindowManager {
     this.transparentFlags.delete(wid);
     this.attachments.clearWindow(wid);
     this.rectThrottle.clearWindow(wid);
+    // A spawned UIAbility window closes via terminateSelf, which bypasses
+    // removeWindow — the focus tracker and the key-synthesis controller had no
+    // removal point on the UIAbility teardown path and leaked one entry per
+    // closed instance across create/destroy rounds.
+    // The attachment-backed maps (blur radii, refresh callbacks, deferred
+    // componentRoot callbacks) are cleared by attachments.clearWindow above.
+    if (this.lastFocusedWindowId === wid) {
+      // Clear BOTH the id and the Window reference — keeping the object would
+      // pin the destroyed ability's window and block GC.
+      this.lastFocusedWindowId = -1;
+      this.lastFocusedWindow = null;
+    }
+    // Key-synthesis controllers are registered only for the legacy primary
+    // webview (`usesLegacyWebviewKeyboard` requires window id 0), but this map
+    // has no other removal point. The entry is dropped for window 0 as well:
+    // once its Web binding is gone the controller is a stale pointer, and the
+    // next attach re-registers it (notifyKeySynthesisController is idempotent).
+    unregisterKeySynthesisController(wid);
   }
 
   // Whether the given window is a UIAbility main window.
@@ -899,10 +918,20 @@ export class WindowManager {
     // win.setWindowLimits() is API11+. Params are px (0 = no limit / system default).
     // WindowLimits fields: minWidth/minHeight/maxWidth/maxHeight (NOT minWindowWidth etc.)
     // ⚠️ Triggers OnSizeChange — caller must not invoke frequently on main window (appfreeze risk).
+    //
+    // Min slots 0→1 translation: the system treats minWidth/minHeight = 0 as "keep
+    // the current limits", NOT as "lift them" (verified on HAD-W32 PC / API 23:
+    // setWindowLimits({minWidth: 0, ...}) returns the previous min unchanged, so
+    // tao's set_min_inner_size(None) — which dispatches 0 — could never lift a
+    // previously-set minimum). 1px is clamped by the system to its product-level
+    // absolute minimum (608×136 outer on the reference PC), which IS the semantic
+    // "no app-level minimum" under the intersection-of-limits model. Max slots keep
+    // 0 — the system maps maxWidth/maxHeight = 0 to its own default ceiling
+    // (7296×7296 on the reference PC), so no translation is needed there.
     this.withWindow(windowId, "setWindowLimits", (win: window.Window) => {
       const limits: window.WindowLimits = {
-        minWidth: minW,
-        minHeight: minH,
+        minWidth: Math.max(minW, 1),
+        minHeight: Math.max(minH, 1),
         maxWidth: maxW,
         maxHeight: maxH,
       };
@@ -2407,6 +2436,13 @@ export class WindowManager {
   // any not-yet-attached sub-window — caller falls back to executor.controller.
   getWebviewController(windowId: number): web_webview.WebviewController | undefined {
     return this.attachments.getWebviewController(windowId);
+  }
+
+  // Owner-checked removal counterpart of registerWebviewController: drops
+  // the per-window attached controller only when it is still the caller's, so a
+  // sibling webview's later registration is never cleared by an earlier remove.
+  unregisterWebviewController(windowId: number, controller: web_webview.WebviewController): void {
+    this.attachments.unregisterWebviewController(windowId, controller);
   }
 
   // Register UIContext (main window calls in aboutToAppear, sub-window calls after loadContent)
