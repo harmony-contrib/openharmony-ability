@@ -38,15 +38,19 @@ impl std::fmt::Display for PointerError {
 
 impl std::error::Error for PointerError {}
 
-/// Current mouse pointer location in global screen coordinates (`@since 20`).
+/// Current mouse pointer location on the display it resides on (`@since 20`).
+///
+/// Coordinates are display-local physical px — the same frame the input
+/// subsystem reports, not a virtual desktop spanning all displays. Pair `x`/`y`
+/// with [`display_id`](Self::display_id) to compare against per-display bounds.
 #[cfg(feature = "api-20")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlobalPointerLocation {
     /// Display the pointer currently resides on.
     pub display_id: i32,
-    /// Global X coordinate in physical px.
+    /// X coordinate within that display, in physical px.
     pub x: f64,
-    /// Global Y coordinate in physical px.
+    /// Y coordinate within that display, in physical px.
     pub y: f64,
 }
 
@@ -60,12 +64,16 @@ const MIN_CURSOR_EDIT_API_VERSION: i32 = 22;
 #[cfg(any(feature = "api-20", feature = "api-22"))]
 fn map_input_error(error: ohos_multi_modal_input_binding::InputError) -> PointerError {
     match error.code() {
+        // 801 (capability not supported) is a device/feature limitation, not a
+        // transport failure; surface it as NotSupported so callers can degrade
+        // exactly like they do for the runtime API-level gate.
+        Some(801) => PointerError::NotSupported,
         Some(code) => PointerError::OsCode(i32::try_from(code).unwrap_or(i32::MAX)),
         None => PointerError::Bridge(error.to_string()),
     }
 }
 
-/// Reads the global pointer location (`OH_Input_GetPointerLocation`, `@since 20`).
+/// Reads the pointer location on its current display (`OH_Input_GetPointerLocation`, `@since 20`).
 #[cfg(feature = "api-20")]
 pub fn pointer_location() -> std::result::Result<GlobalPointerLocation, PointerError> {
     if version::sdk_api_version() < MIN_LOCATION_API_VERSION {

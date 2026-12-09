@@ -17,9 +17,9 @@ const WINDOW_PROPERTIES_API_LEVEL: i32 = 15;
 /// WindowManager C API error code for "capability not supported" (`oh_window_comm.h`).
 const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
 
-/// One atomic `getWindowProperties()` snapshot: the WM (outer) rect and the
-/// drawable (system-defined content) rect, both in physical px and relative to
-/// the display's origin.
+/// One atomic `getWindowProperties()` snapshot: the WM (outer) rect in display
+/// coordinates and the drawable (system-defined content) rect relative to the
+/// window's own origin. Both in physical px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowRects {
     /// Window-manager rectangle.

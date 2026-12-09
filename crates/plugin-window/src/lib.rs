@@ -1257,8 +1257,8 @@ impl WindowClient {
             .map_err(|error| window_native_error("set-cursor-icon", error))
     }
 
-    /// Reads the global mouse pointer location (API 20+ fast path):
-    /// `(display_id, x, y)` in global physical px.
+    /// Reads the mouse pointer location (API 20+ fast path):
+    /// `(display_id, x, y)` with `x`/`y` local to that display, in physical px.
     #[cfg(feature = "api-20")]
     pub fn pointer_location_sync(&self) -> Result<(i32, f64, f64)> {
         let location = openharmony_ability::pointer_location()

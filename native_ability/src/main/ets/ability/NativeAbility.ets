@@ -20,7 +20,6 @@ import {
   BridgeWindowStageEventLifecyclePayload,
   DisplayPosition,
   Module,
-  NormalizedConfiguration,
 } from "./type";
 import { getMenuBarPort } from "../components/MenuBarSlot";
 import {
@@ -43,7 +42,6 @@ interface LoadedNativeModule {
 interface NativeModuleRuntime extends LoadedNativeModule {
   lifecycle: ApplicationLifecycle;
   bridgeOwner: string;
-  initialConfiguration: NormalizedConfiguration;
 }
 
 export class NativeAbility extends UIAbility {
@@ -375,6 +373,28 @@ export class NativeAbility extends UIAbility {
     this.assertInitializationActive(generation);
     WindowManager.getInstance().setIndependentWindowAbility(this.independentWindowAbility);
 
+    // D4b owner protection (adversarial review): a second UIAbility instance
+    // that resolves to a window id another live instance already owns must not
+    // reach the shared bridge lifecycle at all. onWindowStageCreate also refuses
+    // and claims the id, but it runs later; refusing here keeps this instance
+    // from resetting the owner's Rust session partition, publishing this want's
+    // URI into the shared stores, or tearing down state under the owner's id.
+    // Refusal is non-destructive on purpose: a stale entry from an instance that
+    // died without onDestroy must not make us terminate a legitimate newcomer.
+    if (
+      WindowManager.getInstance().isStageOwnedByAnotherInstance(this.abilityWindowId, this.context)
+    ) {
+      this.acceptingLifecycle = false;
+      this.stageRegistrationRefused = true;
+      hilog.error(
+        DOMAIN,
+        "NativeAbility",
+        "initializeSession skipped: window id %{public}d is already owned by another UIAbility instance (D4b)",
+        this.abilityWindowId,
+      );
+      return;
+    }
+
     // Transactional duplicate-create re-init (queue skeleton): if this
     // instance already owns a live session — a duplicated platform create
     // (recovery restart / repeated ability-create op) — replace it wholesale
@@ -487,8 +507,6 @@ export class NativeAbility extends UIAbility {
       for (const loaded of loadedModules) {
         const bridgeOwner = `${sessionId}:${loaded.moduleName}`;
         const initContext = this.createInitContext(loaded.moduleName);
-        const initialConfiguration =
-          initContext.configuration ?? ProcessInitializer.normalizeConfiguration(context?.config);
         const lifecycle = loaded.module.init(
           this.createBridgeBindings(sessionId, loaded.moduleName),
           bridgeOwner,
@@ -503,7 +521,6 @@ export class NativeAbility extends UIAbility {
           module: loaded.module,
           lifecycle,
           bridgeOwner,
-          initialConfiguration,
         };
         initializedRuntimes.push(runtime);
         BridgeHostRegistry.configurePlugins(sessionId, loaded.moduleName, lifecycle.bridgePlugins);
@@ -574,20 +591,6 @@ export class NativeAbility extends UIAbility {
             String(e),
           );
         }
-        try {
-          runtime.lifecycle.environmentCallback.onConfigurationUpdated(
-            runtime.initialConfiguration,
-            this.abilityWindowId,
-          );
-        } catch (e) {
-          hilog.error(
-            DOMAIN,
-            "NativeAbility",
-            "initial onConfigurationUpdated failed for %{public}s: %{public}s",
-            runtime.moduleName,
-            String(e),
-          );
-        }
       }
 
       const abilityActivations: Promise<void>[] = [];
@@ -635,7 +638,9 @@ export class NativeAbility extends UIAbility {
     // `AbilityInitContext::from_object` reads `ResourceManager::configuration()`
     // (ohos-resource-manager-binding) inside the same N-API callback. No
     // ArkTS-side override of `context.config` and no synthetic second
-    // onConfigurationUpdate here.
+    // onConfigurationUpdate here: for a same-process session rebuild, Rust's
+    // `on_ability_create` applies the merged init-context configuration after
+    // `AbilityCreated` and emits `ConfigChanged` only when it differs.
   }
 
   private assertInitializationActive(generation: number): void {
@@ -870,14 +875,11 @@ export class NativeAbility extends UIAbility {
       // D4b owner protection (review finding): if another live instance already
       // owns this window id, stop before touching the shared bridge lifecycle.
       // registerUIAbilityStage below re-checks (it is the authoritative write),
-      // but this pre-check keeps the refused instance from dispatching
-      // WindowStageCreated or installing listeners under the owner's id at all.
-      if (
-        WindowManager.getInstance().isStageOwnedByAnotherInstance(
-          this.abilityWindowId,
-          this.context,
-        )
-      ) {
+      // but this claim is synchronous with the check and keeps a racing instance
+      // from dispatching WindowStageCreated or installing listeners under the
+      // owner's id before its own registration would be refused.
+      const windowManager = WindowManager.getInstance();
+      if (!windowManager.claimUIAbilityStage(this.abilityWindowId, this.context)) {
         this.stageRegistrationRefused = true;
         hilog.error(
           DOMAIN,
@@ -888,39 +890,47 @@ export class NativeAbility extends UIAbility {
         return;
       }
 
-      // First inject the ArkTS WindowStage object. Rust readiness is then advanced before ArkTS
-      // plugin installation/lifecycle delivery can emit a synchronous event back into Rust.
-      // D12 note: a joined instance has an empty moduleRuntimes — the loop is a
-      // no-op, which is exactly the contract: the shared session's stage
-      // belongs to the primary instance, and re-injecting this instance's
-      // stage would re-target every shared plugin at the wrong window (R11
-      // cross-talk).
-      const stageAssignments: Promise<void>[] = [];
-      for (const runtime of this.moduleRuntimes) {
-        stageAssignments.push(
-          BridgeHostRegistry.setWindowStage(sessionId, runtime.moduleName, windowStage),
+      // D4b: release the pre-hand-off claim if window-stage creation aborts
+      // before the full stage registration lands. Once registered,
+      // unregisterUIAbilityStage owns the entry.
+      try {
+        // First inject the ArkTS WindowStage object. Rust readiness is then advanced before ArkTS
+        // plugin installation/lifecycle delivery can emit a synchronous event back into Rust.
+        // D12 note: a joined instance has an empty moduleRuntimes — the loop is a
+        // no-op, which is exactly the contract: the shared session's stage
+        // belongs to the primary instance, and re-injecting this instance's
+        // stage would re-target every shared plugin at the wrong window (R11
+        // cross-talk).
+        const stageAssignments: Promise<void>[] = [];
+        for (const runtime of this.moduleRuntimes) {
+          stageAssignments.push(
+            BridgeHostRegistry.setWindowStage(sessionId, runtime.moduleName, windowStage),
+          );
+        }
+        await Promise.all(stageAssignments);
+        this.assertWindowStageActive(generation);
+        // windowId threading (design.md D3): every callback carries THIS
+        // instance's window id so the Rust-side registry opens the session
+        // partition for this window (bridge/mod.rs dispatch_lifecycle →
+        // WindowStageCreated). For a joined instance forEachLifecycle falls
+        // through to ProcessInitializer.getLifecycles() (dual source) and fires
+        // the shared modules' NAPI callbacks with this window id.
+        this.forEachLifecycle((lifecycle) =>
+          lifecycle.windowStageEventCallback.onWindowStageCreate(this.abilityWindowId),
         );
+        this.windowStageActive = true;
+        // ArkTS-host delivery: notifyBridgeLifecycle iterates this.moduleRuntimes,
+        // so a joined instance (empty runtimes) delivers nothing — only the NAPI
+        // fan above fires, which is the D12 contract.
+        await this.notifyBridgeLifecycle({
+          kind: "window-stage-create",
+          payload: new BridgeEmptyLifecyclePayload(),
+        });
+        this.assertWindowStageActive(generation);
+      } catch (error) {
+        windowManager.releaseStageClaim(this.abilityWindowId, this.context);
+        throw error as Error;
       }
-      await Promise.all(stageAssignments);
-      this.assertWindowStageActive(generation);
-      // windowId threading (design.md D3): every callback carries THIS
-      // instance's window id so the Rust-side registry opens the session
-      // partition for this window (bridge/mod.rs dispatch_lifecycle →
-      // WindowStageCreated). For a joined instance forEachLifecycle falls
-      // through to ProcessInitializer.getLifecycles() (dual source) and fires
-      // the shared modules' NAPI callbacks with this window id.
-      this.forEachLifecycle((lifecycle) =>
-        lifecycle.windowStageEventCallback.onWindowStageCreate(this.abilityWindowId),
-      );
-      this.windowStageActive = true;
-      // ArkTS-host delivery: notifyBridgeLifecycle iterates this.moduleRuntimes,
-      // so a joined instance (empty runtimes) delivers nothing — only the NAPI
-      // fan above fires, which is the D12 contract.
-      await this.notifyBridgeLifecycle({
-        kind: "window-stage-create",
-        payload: new BridgeEmptyLifecyclePayload(),
-      });
-      this.assertWindowStageActive(generation);
 
       // ── OHOS platform wiring (adaptation line) ──
       // Everything in this block must run after the bridge window-stage assignment +
@@ -930,12 +940,17 @@ export class NativeAbility extends UIAbility {
       // component attaches. windowId/transparent are re-threaded from this instance
       // (design.md D3): the hardcoded 0/false form would key a spawned instance's
       // stage onto the primary's window.
-      this.windowStageRegistered = WindowManager.getInstance().registerUIAbilityStage(
+      this.windowStageRegistered = windowManager.registerUIAbilityStage(
         this.abilityWindowId,
         windowStage,
         this.context,
         this.abilityTransparent,
       );
+      if (!this.windowStageRegistered) {
+        // Another instance slipped in despite the claim (defensive): drop our
+        // reservation and let the refusal branch below keep the owner intact.
+        windowManager.releaseStageClaim(this.abilityWindowId, this.context);
+      }
       hilog.info(
         DOMAIN,
         "NativeAbility",
@@ -987,8 +1002,8 @@ export class NativeAbility extends UIAbility {
         // D4b corrosion guard: another instance already owns this window id.
         // The owner-scoped Map.set would overwrite that instance's fans and this
         // instance's teardown would then delete them; skip both sides.
-        // Race fallback: the pre-check above normally catches this before any
-        // bridge dispatch; a concurrent registration can still land in between.
+        // The claim above normally makes this unreachable; it stays as a
+        // defensive net because registerUIAbilityStage is also a public entry.
         this.stageRegistrationRefused = true;
         hilog.error(
           DOMAIN,

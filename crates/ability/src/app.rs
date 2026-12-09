@@ -745,6 +745,25 @@ impl OpenHarmonyApp {
         self.inner.read().unwrap().init_context()
     }
 
+    /// Applies the merged cold-start configuration carried by the current init context onto the
+    /// cached app configuration, returning the new snapshot when it changed.
+    ///
+    /// `set_init_context` seeds this only while no event loop is installed; a same-process
+    /// Ability rebuild leaves the cache untouched so the caller can diff here and emit
+    /// `Event::ConfigChanged` after the new session is active. The ArkTS side no longer pushes
+    /// its `context.config` snapshot, which would overwrite the authoritative
+    /// `ResourceManager::configuration()` values with stale fields.
+    pub(crate) fn apply_init_context_configuration(&self) -> Option<Configuration> {
+        let update = self.init_context().configuration?;
+        let mut inner = self.inner.write().ok()?;
+        let next = update.apply_to(&inner.configuration);
+        if inner.configuration == next {
+            return None;
+        }
+        inner.configuration = next.clone();
+        Some(next)
+    }
+
     /// Returns the HAP module name, when the ArkTS entry provided one.
     pub fn module_name(&self) -> Option<String> {
         self.init_context().module_name
@@ -2305,6 +2324,38 @@ pub fn window_id_for_label(label: &str) -> i64 {
         .unwrap_or(0)
 }
 
+/// Rolls back a failed spawn's label binding in one critical section.
+///
+/// The binding is undone only while `window_id` is still the label's current
+/// owner (compare-and-swap): a newer spawn of the same label must not be
+/// orphaned by a late rollback. On a match, the label is removed when
+/// `previous_id` is `None` (fresh label — otherwise the dead id would leak
+/// until process exit) or restored to `previous_id` when a different,
+/// still-live window owned it before this spawn. Compare and write happen under
+/// the same lock, closing the check-then-write race between concurrent
+/// spawn/rollback threads. Returns `true` when the binding was rolled back.
+pub fn rollback_window_label(label: &str, window_id: i64, previous_id: Option<i64>) -> bool {
+    let mut labels = match WINDOW_ID_BY_LABEL.lock() {
+        Ok(labels) => labels,
+        Err(e) => {
+            crate::error!("WINDOW_ID_BY_LABEL mutex poisoned in rollback: {}", e);
+            return false;
+        }
+    };
+    if labels.get(label).copied() != Some(window_id) {
+        return false;
+    }
+    match previous_id.filter(|previous| *previous != window_id) {
+        Some(previous) => {
+            labels.insert(label.to_owned(), previous);
+        }
+        None => {
+            labels.remove(label);
+        }
+    }
+    true
+}
+
 /// Removes the label -> id entry for a destroyed UIAbility instance (design.md
 /// D13). The map is keyed by label, so scan for our id -- the registry holds at
 /// most one entry per live spawned window.
@@ -2688,6 +2739,31 @@ mod tests {
         super::unregister_window_label(11);
         assert_eq!(window_id_for_label("d13-spawned"), 0);
         assert_eq!(window_id_for_label("d13-other"), 12);
+    }
+
+    #[test]
+    fn rollback_window_label_replaces_or_clears_only_the_failed_binding() {
+        use super::{register_window_label, rollback_window_label, unregister_window_label};
+        use crate::window_id_for_label;
+
+        // Fresh label: the failed spawn's binding is removed, not leaked.
+        assert_eq!(register_window_label("rb-fresh", 41), None);
+        assert!(rollback_window_label("rb-fresh", 41, None));
+        assert_eq!(window_id_for_label("rb-fresh"), 0);
+
+        // Displaced binding: the surviving predecessor is restored.
+        register_window_label("rb-restore", 41);
+        register_window_label("rb-restore", 42);
+        assert!(rollback_window_label("rb-restore", 42, Some(41)));
+        assert_eq!(window_id_for_label("rb-restore"), 41);
+
+        // A newer spawn owns the label now: a stale rollback is a no-op.
+        register_window_label("rb-restore", 43);
+        assert!(!rollback_window_label("rb-restore", 42, Some(41)));
+        assert_eq!(window_id_for_label("rb-restore"), 43);
+
+        unregister_window_label(41);
+        unregister_window_label(43);
     }
 
     #[test]
@@ -3317,5 +3393,33 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(app.config().color_mode, crate::ColorMode::Light);
+
+        // After an Ability rebuild the merged init-context configuration is applied on the
+        // primary AbilityCreated (Rust), not by an ArkTS `context.config` push.
+        let changed = app
+            .apply_init_context_configuration()
+            .expect("rebuild applies the merged init-context configuration");
+        assert_eq!(changed.color_mode, crate::ColorMode::Dark);
+        assert_eq!(app.config().color_mode, crate::ColorMode::Dark);
+        assert!(
+            app.apply_init_context_configuration().is_none(),
+            "a second apply must not report a change"
+        );
+    }
+
+    #[test]
+    fn apply_init_context_configuration_is_a_noop_after_cold_start_seeding() {
+        let app = OpenHarmonyApp::new();
+        app.set_init_context(super::AbilityInitContext {
+            configuration: Some(super::AbilityInitConfiguration {
+                color_mode: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(app.config().color_mode, crate::ColorMode::Light);
+        // Cold start already seeded the cache in `set_init_context`; the AbilityCreated
+        // hook must not emit a synthetic ConfigChanged for unchanged values.
+        assert!(app.apply_init_context_configuration().is_none());
     }
 }

@@ -248,6 +248,23 @@ pub fn create_lifecycle_handle<'a>(
                 if let Some(ref mut h) = *on_ability_create_app.event_loop.borrow_mut() {
                     h(Event::Create)
                 }
+                // #181 follow-up: the primary's newly merged init-context configuration (which
+                // includes the ResourceManager cold-start values) is applied here instead of
+                // being pushed from ArkTS, whose `context.config` snapshot can carry stale
+                // fields. Cold start found the cache already seeded by `set_init_context`
+                // (no event loop yet) and therefore reports no change; a same-process Ability
+                // rebuild diffs against the previous session and dispatches the update while
+                // the new bridge session is active.
+                if let Some(configuration) =
+                    on_ability_create_app.apply_init_context_configuration()
+                {
+                    let _ = on_ability_create_app.dispatch_plugin_lifecycle(
+                        PluginLifecycleEvent::ConfigurationUpdated { window_id: 0 },
+                    );
+                    if let Some(ref mut h) = *on_ability_create_app.event_loop.borrow_mut() {
+                        h(Event::ConfigChanged(configuration))
+                    }
+                }
             }
             Ok(())
         })?;

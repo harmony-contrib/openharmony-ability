@@ -340,6 +340,41 @@ export class WindowManager {
     return existingContext !== undefined && existingContext !== context;
   }
 
+  // Synchronously reserves windowId for this context ahead of the async bridge
+  // hand-off in NativeAbility's window-stage-create operation. The ownership
+  // pre-check and the authoritative registerUIAbilityStage write are separated
+  // by awaits; two instances racing the same id could otherwise both pass the
+  // check, and the loser would dispatch WindowStageCreated for the owner's id
+  // before its registration was refused. ArkTS runs these calls on one main
+  // thread, so checking and claiming in this single call closes that window.
+  // Same-context re-entry (warm re-create) is not a conflict. The claim is
+  // released by releaseStageClaim when the hand-off aborts, or folded into the
+  // full stage entry when registerUIAbilityStage later succeeds.
+  claimUIAbilityStage(windowId: number, context: common.UIAbilityContext): boolean {
+    const wid = Number(windowId);
+    if (this.isStageOwnedByAnotherInstance(wid, context)) {
+      return false;
+    }
+    if (!this.uiAbilityContexts.has(wid)) {
+      this.uiAbilityContexts.set(wid, context);
+    }
+    return true;
+  }
+
+  // Drops a claim taken by claimUIAbilityStage when the window-stage-create
+  // hand-off failed before registration. A full registration (stage entry or
+  // window kind recorded) is left for unregisterUIAbilityStage, and an id now
+  // owned by a different context is never touched.
+  releaseStageClaim(windowId: number, context: common.UIAbilityContext): void {
+    const wid = Number(windowId);
+    if (this.uiAbilityStages.has(wid) || this.windowKinds.has(wid)) {
+      return;
+    }
+    if (this.uiAbilityContexts.get(wid) === context) {
+      this.uiAbilityContexts.delete(wid);
+    }
+  }
+
   // Returns false when the D4b guard refuses the registration (the id is already
   // owned by a different live instance); true otherwise. Callers that keep
   // per-instance teardown state use the result so they only unregister an entry

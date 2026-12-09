@@ -14,7 +14,8 @@ default = []
 # OH_WindowManager_GetWindowProperties (@since 15): get_window_rects_sync.
 api-15 = ["openharmony-ability/window"]
 # OH_Input_GetPointerLocation (@since 20): pointer_location_sync.
-api-20 = ["openharmony-ability/api-20"]
+# Cumulative ladder: selecting a newer API level keeps the older fast paths.
+api-20 = ["api-15", "openharmony-ability/api-20"]
 # OH_Input_SetPointerStyle / OH_Input_SetPointerVisible (@since 22):
 # set_cursor_icon_sync / set_cursor_visible_sync (and the native first-try
 # inside set_cursor_visible / try_set_cursor_visible).

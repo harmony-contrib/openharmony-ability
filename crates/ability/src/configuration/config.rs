@@ -203,4 +203,49 @@ mod tests {
         assert_eq!(merged.screen_density, ScreenDensity::XLDPI);
         assert!(merged.has_pointer_device);
     }
+
+    #[test]
+    fn apply_device_configuration_overrides_stale_arkts_fields() {
+        use ohos_resource_manager_binding::{
+            ColorMode as DeviceColorMode, DeviceType, Direction as DeviceDirection,
+            ScreenDensity as DeviceScreenDensity,
+        };
+
+        let device = ohos_resource_manager_binding::Configuration {
+            direction: DeviceDirection::Vertical,
+            locale: Some("zh_Hans_CN".to_string()),
+            device_type: DeviceType::Phone,
+            screen_density: Some(DeviceScreenDensity::ScreenSDPI),
+            raw_screen_density: 1,
+            color_mode: DeviceColorMode::Dark,
+            mcc: 0,
+            mnc: 0,
+        };
+        let mut update = AbilityInitConfiguration {
+            color_mode: Some(1),
+            direction: Some(1),
+            screen_density: Some(160),
+            mcc: Some("460".to_string()),
+            mnc: Some("01".to_string()),
+            ..Default::default()
+        };
+
+        update.apply_device_configuration(&device);
+        // The ResourceManager snapshot is authoritative for these keys on cold start.
+        assert_eq!(update.color_mode, Some(0));
+        assert_eq!(update.direction, Some(0));
+        assert_eq!(update.screen_density, Some(120));
+        assert_eq!(update.language.as_deref(), Some("zh-Hans-CN"));
+        // mcc/mnc 0 mean "not reported" and must not overwrite delivered values.
+        assert_eq!(update.mcc.as_deref(), Some("460"));
+        assert_eq!(update.mnc.as_deref(), Some("01"));
+
+        // A language delivered by ArkTS (BCP-47) wins over the ICU-form locale.
+        let mut keep = AbilityInitConfiguration {
+            language: Some("zh-Hans-CN".to_string()),
+            ..Default::default()
+        };
+        keep.apply_device_configuration(&device);
+        assert_eq!(keep.language.as_deref(), Some("zh-Hans-CN"));
+    }
 }

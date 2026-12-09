@@ -726,12 +726,35 @@ export class WindowPlugin extends AsyncPluginBase {
   // set-decorations). WindowManager never learns these windows' kind, so its
   // resize/limit chrome compensation classifies them as undecorated sub-windows
   // (chrome 0). A decorated plugin window must not take that shortcut when its
-  // drawableRect is unreadable (review finding).
+  // drawableRect is unreadable (review finding). Every live plugin window has
+  // an entry: it is written on creation and dropped on plugin- and
+  // system-initiated destruction (windowEvent WINDOW_DESTROYED), so a missing
+  // entry really means "not a live plugin window" rather than "unknown".
   private readonly decorationsByWindow: Map<number, boolean> = new Map();
   private removeCloseInterceptor?: () => void;
 
   private isPluginWindowDecorated(windowId: number): boolean {
     return this.decorationsByWindow.get(Number(windowId)) === true;
+  }
+
+  // Degraded chrome for a decorated window whose precise outer−drawable
+  // snapshot is unreadable: the system title-bar height (vp → px). Unlike the
+  // chrome-0 shortcut (reserved for decorEnabled:false sub-windows, where it is
+  // exact by construction) this is quantized to whole vp, but it keeps the
+  // compensation nonzero so inner limits are not silently treated as outer
+  // ones. Returns 0 when the API is unavailable (801) or the content is not
+  // loaded yet (1300002); callers keep the chrome-0 degradation and say so.
+  private decoratedChromeHeightPx(win: window.Window): number {
+    try {
+      const decorVp = win.getWindowDecorHeight();
+      if (!Number.isFinite(decorVp) || decorVp <= 0) {
+        return 0;
+      }
+      return Math.round(win.getUIContext().vp2px(decorVp));
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, "title-bar height fallback failed: %{public}s", String(error));
+      return 0;
+    }
   }
 
   onComponentTouch(event: BridgeComponentTouchEvent, context: BridgePluginContext): void {
@@ -983,6 +1006,30 @@ export class WindowPlugin extends AsyncPluginBase {
         }
         this.windows.set(windowId, created);
         this.decorationsByWindow.set(windowId, request.decorations);
+        // Track system-initiated destruction (the title-bar close button):
+        // without this the `windows` / `decorationsByWindow` entries would
+        // leak, and a later resize-inner/set-limits on a reused id would
+        // misclassify the window as undecorated. The identity guard keeps a
+        // replacement window that took the same id from losing its entries.
+        try {
+          created.on("windowEvent", (eventType: window.WindowEventType): void => {
+            if (
+              eventType === window.WindowEventType.WINDOW_DESTROYED &&
+              this.windows.get(windowId) === created
+            ) {
+              this.windows.delete(windowId);
+              this.decorationsByWindow.delete(windowId);
+            }
+          });
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            TAG,
+            "create-os-window %{public}d: windowEvent listener unavailable: %{public}s",
+            windowId,
+            String(error),
+          );
+        }
         return { typeName: CREATE_RESPONSE_TYPE, value: new WindowCreateResponse(windowId) };
       } catch (error) {
         if (created !== undefined) {
@@ -1501,6 +1548,9 @@ export class WindowPlugin extends AsyncPluginBase {
       // the caller's business — same accepted limitation as resize-inner.
       const request = parseLimitsRequest(payload);
       const win = await this.requireWindow(request.windowId, context);
+      const decoratedWindow =
+        WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) ||
+        this.isPluginWindowDecorated(request.windowId);
       let chromeWidth = 0;
       let chromeHeight = 0;
       try {
@@ -1521,46 +1571,47 @@ export class WindowPlugin extends AsyncPluginBase {
               `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
             );
           }
-        } else if (
-          !WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) &&
-          !this.isPluginWindowDecorated(request.windowId)
-        ) {
+        } else if (!decoratedWindow) {
           // Undecorated sub-window (a plain tao window or a plugin-created
           // window without system decorations) with an unreadable/degenerate
           // drawableRect — created with decorEnabled:false, so chrome 0 is
           // exact BY CONSTRUCTION (same reasoning as the resize-inner branch
           // above; keyed on the window kind, not the id, per the issue #97
-          // review finding). A spawned UIAbility instance's window and a
-          // decorated plugin window both have nonzero chrome, so they fall
-          // into the arm below and degrade with a WARN instead of silently
-          // approximating.
+          // review finding).
         } else {
           // UIAbility main window or decorated plugin window with an
-          // unreadable drawableRect (content not loaded /
-          // abnormal state — e.g. the builder-time limits dispatch races
-          // content load). Degrade rather than fail: limits are boundaries,
-          // not targets — inner-sized limits still bound the window (off by
-          // the chrome, exactly the pre-R12 behavior), while failing would
-          // leave it completely unconstrained.
+          // unreadable drawableRect (content not loaded / abnormal state —
+          // e.g. the builder-time limits dispatch races content load). Do NOT
+          // take the chrome-0 shortcut here: fall back to the system
+          // title-bar height so the vertical chrome stays compensated.
+          chromeHeight = this.decoratedChromeHeightPx(win);
           hilog.warn(
             DOMAIN,
             TAG,
-            "set-limits %{public}d: no precise decor (outer=%{public}dx%{public}d drawable=%{public}dx%{public}d) — chrome compensation skipped, limits remain inner-sized",
+            "set-limits %{public}d: no precise decor (outer=%{public}dx%{public}d drawable=%{public}dx%{public}d) — using title-bar height fallback chrome=%{public}dx%{public}d",
             request.windowId,
             outer.width,
             outer.height,
             drawable.width,
             drawable.height,
+            chromeWidth,
+            chromeHeight,
           );
         }
       } catch (error) {
-        // Snapshot threw / was abnormal — same degradation as above.
+        // Snapshot threw / was abnormal — same degradation as above, but
+        // decorated windows still get the title-bar-height fallback.
+        if (decoratedWindow) {
+          chromeHeight = this.decoratedChromeHeightPx(win);
+        }
         hilog.warn(
           DOMAIN,
           TAG,
-          "set-limits %{public}d: chrome compensation skipped (%{public}s) — limits remain inner-sized",
+          "set-limits %{public}d: chrome compensation degraded (%{public}s) — chrome=%{public}dx%{public}d",
           request.windowId,
           String(error),
+          chromeWidth,
+          chromeHeight,
         );
       }
       const minW = request.minWidth > 0 ? request.minWidth + chromeWidth : 0;
@@ -2109,6 +2160,10 @@ export class WindowPlugin extends AsyncPluginBase {
       this.assertCallActive(context);
       const existing = this.windows.get(request.windowId);
       if (manager.isUIAbilityMainWindow(request.windowId) || existing === undefined) {
+        // Either a system-managed window (never decoration-tracked) or a
+        // plugin window already destroyed via the title-bar close button —
+        // drop any stale decoration entry so a reused id cannot inherit it.
+        this.decorationsByWindow.delete(request.windowId);
         await manager.destroyWindow(request.windowId);
       } else {
         await existing.destroyWindow();

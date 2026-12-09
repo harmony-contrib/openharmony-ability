@@ -27,9 +27,9 @@ impl BridgePlugin for AppControlBridgePlugin {
 
     /// ArkTS → Rust reverse events for work that completes after the bridge
     /// response already returned (`startAbility`/`setColorMode` both run on a
-    /// deferred tick — see AppControlPlugin.ets). Routed through the sanctioned
-    /// `BridgeHostRegistry.invokeNativeSyncProcessWide` port instead of the
-    /// plugin reaching into the native module through AppStorage.
+    /// deferred tick — see AppControlPlugin.ets). ArkTS delivers them through
+    /// the instance-scoped `BridgePluginContext.invokeNativeSync` captured in
+    /// `onInstall`, so only this plugin's own registration receives them.
     fn on_main_thread_event<'env>(
         &self,
         event: BridgeMainThreadEvent<'env>,
@@ -62,60 +62,54 @@ impl BridgePlugin for AppControlBridgePlugin {
     }
 }
 
-/// Label → id binding a failed spawn overwrote (the pre-existing binding, if
-/// any). Keyed by the spawned window id; removed on rollback, superseded by a
-/// later spawn of the same id, or pruned once the spawn's D7 handshake marks
-/// the id ready.
+/// Label → displaced id binding a failed spawn must undo (the pre-existing
+/// binding, if any; `None` for a fresh label). Keyed by the spawned window id;
+/// removed on rollback, superseded by a later spawn of the same id, or pruned
+/// once the spawn's D7 handshake marks the id ready.
 ///
 /// Background: `register_window_label` is a one-entry-per-label map. Spawning a
 /// window with an existing label overwrites the live window's binding, so a
 /// failure rollback that only removed the failed id would silently lose the
 /// still-alive window's label. The snapshot lets both the synchronous failure
-/// legs and the deferred ArkTS failure event restore it.
-static PENDING_LABEL_ROLLBACK: LazyLock<Mutex<HashMap<i64, (String, i64)>>> =
+/// legs and the deferred ArkTS failure event restore it. A fresh label records
+/// `None` so rollback also removes the dead binding instead of leaking it.
+static PENDING_LABEL_ROLLBACK: LazyLock<Mutex<HashMap<i64, (String, Option<i64>)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn pending_label_rollback() -> std::sync::MutexGuard<'static, HashMap<i64, (String, i64)>> {
+fn pending_label_rollback() -> std::sync::MutexGuard<'static, HashMap<i64, (String, Option<i64>)>> {
     PENDING_LABEL_ROLLBACK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Restores the binding a failed spawn displaced, then forgets the snapshot.
-/// `label` comes from the deferred event (the ArkTS side still has it); the
-/// snapshot is authoritative when present because it also records the id of the
-/// still-alive window.
+/// Restores the binding a failed spawn displaced (or removes a fresh label's
+/// dead binding), then forgets the snapshot. `label` comes from the deferred
+/// event (the ArkTS side still has it); the snapshot is authoritative when
+/// present because it also records the id of the still-alive window.
 ///
 /// `WINDOW_ID_BY_LABEL` is last-writer-wins per label while the snapshots are
 /// keyed per spawned id, so two in-flight spawns of the same label can fail out
 /// of order. A stale rollback must not overwrite the newer spawn's binding, and
 /// a newer spawn whose predecessor failed must restore the predecessor's
 /// predecessor — snapshots chaining through the failed id are rewritten
-/// accordingly. The binding itself is only undone while this spawn is still the
-/// label's current owner (compare-and-swap); otherwise the failure rollback
-/// would orphan the still-alive newer window.
+/// accordingly. The app-side rollback compares and writes under its own lock;
+/// this mutex stays held across it (lock order: plugin → app, the same order
+/// the spawn path takes) so no concurrent spawn/rollback can interleave its
+/// chain rewrite with this label write.
 fn rollback_label(window_id: i64, _event_label: Option<&str>) {
     let mut pending = pending_label_rollback();
-    // No displaced binding: the pending-registry rollback also scans the
-    // label map by id, so there is nothing extra to restore.
     let Some((label, previous_id)) = pending.remove(&window_id) else {
         return;
     };
     for (_, (_, previous)) in pending.iter_mut() {
-        if *previous == window_id {
+        if *previous == Some(window_id) {
             *previous = previous_id;
         }
     }
+    // A newer spawn of the same label is the current owner: the app-side CAS
+    // leaves its binding (and the snapshots already rewritten above) untouched.
+    ::openharmony_ability::rollback_window_label(&label, window_id, previous_id);
     drop(pending);
-    // A newer spawn of the same label is the current owner: leave its binding
-    // (and the snapshots already rewritten above) untouched.
-    if ::openharmony_ability::window_id_for_label(&label) != window_id {
-        return;
-    }
-    ::openharmony_ability::unregister_window_label(window_id);
-    if previous_id != window_id {
-        ::openharmony_ability::register_window_label(&label, previous_id);
-    }
 }
 
 /// ArkTS → Rust event: `startAbility` was rejected after the bridge response
@@ -393,9 +387,11 @@ pub async fn start_ui_ability(
     // Record the label→id pairing so deep-link's per-window resolution can map a
     // calling Window's label back to its instance's want-URI storage (design D9).
     // The previous binding (if the label is already live) is snapshotted so a
-    // failure restores it instead of orphaning the still-alive window.
+    // failure restores it instead of orphaning the still-alive window; a fresh
+    // label snapshots `None` so a failure removes the dead binding.
     let previous_label_id = ::openharmony_ability::register_window_label(&label, window_id);
-    if let Some(previous) = previous_label_id.filter(|previous| *previous != window_id) {
+    let previous_label_id = previous_label_id.filter(|previous| *previous != window_id);
+    {
         let mut pending = pending_label_rollback();
         // Drop snapshots of spawns that have since completed: once the D7
         // handshake marks the id ready, no deferred failure event can arrive
@@ -403,7 +399,7 @@ pub async fn start_ui_ability(
         // would otherwise linger until the process exits. This bounds the map
         // to in-flight spawns without needing a success notification.
         pending.retain(|id, _| !::openharmony_ability::is_ui_ability_stage_ready(*id));
-        pending.insert(window_id, (label.clone(), previous));
+        pending.insert(window_id, (label.clone(), previous_label_id));
     }
     let (width, height) = match inner_size {
         Some((w, h)) => (Some(w), Some(h)),
@@ -730,9 +726,9 @@ mod tests {
         // map diverge.
         assert_eq!(register_window_label(LABEL, 1), None);
         register_window_label(LABEL, 905);
-        pending_label_rollback().insert(905, (LABEL.to_string(), 1));
+        pending_label_rollback().insert(905, (LABEL.to_string(), Some(1)));
         register_window_label(LABEL, 906);
-        pending_label_rollback().insert(906, (LABEL.to_string(), 905));
+        pending_label_rollback().insert(906, (LABEL.to_string(), Some(905)));
 
         // The older spawn fails first: the newer spawn still owns the label,
         // so its binding must survive the stale rollback.
@@ -746,5 +742,21 @@ mod tests {
 
         ::openharmony_ability::unregister_window_label(1);
         assert_eq!(window_id_for_label(LABEL), 0);
+    }
+
+    #[test]
+    fn rollback_label_removes_a_fresh_labels_dead_binding() {
+        use super::{pending_label_rollback, rollback_label};
+        use openharmony_ability::{register_window_label, window_id_for_label};
+
+        const LABEL: &str = "rollback-fresh-label";
+        // The label had no predecessor; the snapshot still records the spawn so
+        // the failure leg removes the dead binding instead of leaking it.
+        assert_eq!(register_window_label(LABEL, 907), None);
+        pending_label_rollback().insert(907, (LABEL.to_string(), None));
+
+        rollback_label(907, None);
+        assert_eq!(window_id_for_label(LABEL), 0);
+        assert!(pending_label_rollback().get(&907).is_none());
     }
 }
