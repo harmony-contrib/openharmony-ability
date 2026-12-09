@@ -20,9 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of silently targeting a cookie store. The `incognito` mode is recorded
   when the controller attaches, keyed by the process-unique controller tag, so a
   first-navigation cookie call already resolves the right store and a same-id
-  replacement cannot mix the two stores. The id-to-tag registry stays
-  process-global per WebView id: Abilities that share this native library must
-  keep their ids unique.
+  replacement cannot mix the two stores. The id-to-tag registry is a static
+  inside the loaded native library: process-wide within that library, keyed by
+  the business WebView id. Per-Ability isolation comes from the platform rule
+  that a native module never serves two Abilities at once (sharing one is
+  rejected when the second session claims it), so separate Abilities may reuse
+  ids; only an unsupported shared-module configuration would need process-wide
+  unique ids.
 - `set_cookie` passes `includeHttpOnly` only on API 14+, preserving the former
   ArkTS overload behavior below API 14.
 - `clear_all_browsing_data` keeps wiping cookies first (now natively); a native
