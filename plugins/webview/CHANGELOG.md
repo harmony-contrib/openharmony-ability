@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fan out blur callbacks per window with per-window web focus tracking
 - fix: bound print waits and make print task cleanup owner-checked; keep
   `fullScreenExitHandler` out of per-webview state (logged only)
+- refactor: HTTPS interception is resolved entirely in Rust through
+  `Web::custom_protocol("https", ...)`; the ArkTS `WebResourceResponse` bridge
+  types and their N-API handler are removed, and runtime viewport changes now
+  refresh the wrapper's geometry and hit region through the attribute modifier
 
 ## [1.0.0-beta.8] - 2026-12-02
 

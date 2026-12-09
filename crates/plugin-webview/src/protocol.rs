@@ -364,6 +364,18 @@ pub fn bind_https_intercept(webview_id: impl Into<String>, protocols: Vec<String
         let mut state = PROTOCOL_STATE
             .lock()
             .map_err(|_| Error::from_reason("Failed to lock WebView protocol state"))?;
+        // An empty assignment (a plain `register_https_intercept(id, vec![])`, whose
+        // `record_https_intercept` call already returned early) must not install the
+        // synthetic `https` handler at all — mirror `on_controller_attached`, which
+        // only reserves the installation for a non-empty protocol set. Otherwise a
+        // cleared assignment leaves a leaked, permanently installed scheme handler.
+        if !state
+            .https_intercepts
+            .get(&webview_id)
+            .is_some_and(|protocols| !protocols.is_empty())
+        {
+            return Ok(());
+        }
         let native_tag = state.attached_webviews.get(&webview_id).cloned();
         native_tag.filter(|native_tag| {
             reserve_installation(&mut state, native_tag, HTTPS_INTERCEPT_SCHEME)
@@ -624,10 +636,23 @@ fn responder_for(request_handle: ohos_web_binding::ResourceHandle) -> WebviewPro
         responder: Box::new(move |response| {
             let (parts, body) = response.into_parts();
             let response = ArkWebResponse::new();
+            let mut content_type: Option<String> = None;
             for (name, value) in &parts.headers {
-                response.set_header(name.as_str(), value.to_str().unwrap_or_default(), true);
+                let value = value.to_str().unwrap_or_default();
+                if name == http::header::CONTENT_TYPE {
+                    content_type = Some(value.to_owned());
+                }
+                response.set_header(name.as_str(), value, true);
             }
             response.set_status(parts.status.as_u16() as _);
+            // ArkWeb classifies a native protocol response by its explicit MIME
+            // type, not by sniffing the content-type header alone. The removed
+            // ArkTS `WebResourceResponse` path always set it; mirror that so
+            // HTML/JS/CSS/WASM from custom-scheme handlers keep the same engine
+            // treatment (richerfu review round 2).
+            if let Some(content_type) = content_type {
+                response.set_mime_type(content_type);
+            }
             request_handle.receive_response(response);
             request_handle.receive_data(body.as_ref());
             request_handle.finish();
@@ -840,9 +865,10 @@ fn validate_webview_id(webview_id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_schemes_registered, https_intercept_response, https_protocol_for_url,
-        normalize_https_protocol, request_header_arrays, reserve_installation,
-        scheme_registration_needed, validate_scheme, validate_webview_id, ProtocolState,
+        bind_https_intercept, ensure_schemes_registered, https_intercept_response,
+        https_protocol_for_url, normalize_https_protocol, request_header_arrays,
+        reserve_installation, scheme_registration_needed, validate_scheme, validate_webview_id,
+        ProtocolState, PROTOCOL_STATE,
     };
     use crate::WebviewHttpsInterceptResponse;
 
@@ -943,6 +969,30 @@ mod tests {
         assert!(normalize_https_protocol("").is_err());
         assert!(normalize_https_protocol("asset.v1").is_err());
         assert!(normalize_https_protocol("asset/v1").is_err());
+    }
+
+    #[test]
+    fn empty_https_assignment_never_installs_a_scheme_handler() {
+        const WEBVIEW: &str = "empty-assignment-webview";
+        const TAG: &str = "empty-assignment-native-tag";
+        {
+            let mut state = PROTOCOL_STATE.lock().unwrap();
+            state
+                .attached_webviews
+                .insert(WEBVIEW.to_owned(), TAG.to_owned());
+        }
+        // A plain register with no protocols is a no-op: it must not reserve or
+        // install the synthetic "https" handler (richerfu review round 2).
+        bind_https_intercept(WEBVIEW, Vec::new()).unwrap();
+        {
+            let mut state = PROTOCOL_STATE.lock().unwrap();
+            assert!(!state.https_intercepts.contains_key(WEBVIEW));
+            assert!(!state.installing_schemes.contains_key(TAG));
+            assert!(!state.installed_schemes.contains_key(TAG));
+            state.attached_webviews.remove(WEBVIEW);
+            state.installing_schemes.remove(TAG);
+            state.installed_schemes.remove(TAG);
+        }
     }
 
     #[test]

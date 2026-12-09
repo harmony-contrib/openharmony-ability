@@ -495,13 +495,14 @@ function webviewComponentId(data: ManagedWebview): string {
  * Runtime geometry refresher for a webview's outer Stack wrapper
  * The wrapper is the single geometry carrier for the webview.
  *
- * BuilderNode.update re-runs the builder but does not refresh chained component
- * attributes (the same limitation handled by the vibrancy backdropBlur path),
- * so the set-bounds bridge action drives the wrapper geometry through this
- * AttributeUpdater: `attribute?.position/width/height` writes go straight to the
- * native attribute instead of waiting for a builder re-run. `initializeModifier`
- * stays empty on purpose -- the build-time chained attributes (style-driven,
- * see BuildWebview) must keep their values.
+ * A builder re-run (BuilderNode.update) alone is not relied on to refresh the
+ * wrapper's chained geometry/hit attributes (the same limitation handled by the
+ * vibrancy backdropBlur path), so the set-bounds and set-viewport bridge actions
+ * drive the wrapper through this AttributeUpdater: `attribute?.position/width/
+ * height` and `attribute?.mouseResponseRegion` writes go straight to the native
+ * attribute instead of waiting for a builder re-run. `initializeModifier` stays
+ * empty on purpose -- the build-time chained attributes (style-driven, see
+ * BuildWebview) must keep their values until a runtime action writes them.
  */
 class WebviewGeometryModifier extends AttributeUpdater<CommonAttribute> {
   initializeModifier(_instance: CommonAttribute): void {}
@@ -542,6 +543,21 @@ class WebviewGeometryModifier extends AttributeUpdater<CommonAttribute> {
     if (height !== null) {
       attribute.height(height);
     }
+  }
+
+  /**
+   * Applies the wrapper's hit-test region (the mouse focus gate stand-in).
+   * setViewport changes the input regions at runtime; a builder re-run alone is
+   * not relied on to refresh this chained attribute, so the regions are written
+   * through the same native attribute path as the geometry. Empty input regions
+   * arrive as the zero-size "no hit testing" region (see viewportRegions).
+   */
+  applyHitRegion(regions: Rectangle[]): void {
+    const attribute = this.attribute;
+    if (!attribute) {
+      return;
+    }
+    attribute.mouseResponseRegion(regions);
   }
 }
 
@@ -4427,6 +4443,14 @@ class WebviewSurface {
         .height(request.frame.height);
     }
     entry.node.update(entry.data);
+    // The wrapper is a pass-through 100% layer in viewport mode (the Web and its
+    // container carry the frame), so runtime viewport changes reset any
+    // geometry a previous set_bounds wrote through the modifier. The focus-gate
+    // hit region follows the new inputRegions; both go through the modifier
+    // because a builder re-run alone is not relied on to refresh chained
+    // attributes (richerfu review round 2 — the old code only called update()).
+    entry.data.geometryModifier.applyGeometry(0, 0, "100%", "100%");
+    entry.data.geometryModifier.applyHitRegion(wrapperViewportRegions(entry.data));
     this.syncSurfaceHitExclusions(entry);
     return true;
   }

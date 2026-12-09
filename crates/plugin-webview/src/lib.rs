@@ -553,7 +553,8 @@ impl_bridge_napi_type!(
 #[derive(Clone, Debug)]
 /// One custom-scheme declaration registered with the ArkWeb engine.
 pub struct WebviewSchemeDeclaration {
-    /// Scheme name (the `<protocol>` of `https://<protocol>.localhost`).
+    /// Scheme name of the custom declaration (its URLs appear as
+    /// `<scheme>://<host>/<path>`; ArkWeb lowercases the host part).
     pub scheme: String,
     /// Raw OHOS `WebSchemeOption` flag bits (`isSupportFetch`, ...).
     pub options: u32,
@@ -2101,6 +2102,8 @@ fn async_script_call_options(js_timeout_ms: u32) -> BridgeCallOptions {
 /// but the symbol is a direct `libohweb` extern, so whether an older system
 /// fails earlier (at load/relocation time) instead of reaching that check is a
 /// property of the platform loader: enable `api-20` only for API 20+ targets.
+/// The `api-23` feature's `WebEngine::is_evergreen` probe follows the same
+/// load-time rule, so enable `api-23` only for API 23+ targets.
 /// No ArkTS round-trip is involved: consumers may call this during
 /// app bootstrap, while the Rust main thread is still inside the NAPI
 /// `openharmony()` entry and the ArkTS loop cannot answer a bridge call.
