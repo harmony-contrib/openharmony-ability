@@ -40,8 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clear native scheme handlers when a WebView controller is retired or removed, so a recycled
   native tag cannot inherit another controller's protocols.
 - Route key events forwarded from ArkTS `onKeyPreIme` through the main-thread input queue: the
-  entry now requires the NAPI main thread and keeps queue ordering instead of re-entering the
-  event handler directly.
+  entry requires the NAPI main thread and keeps queue ordering instead of re-entering the
+  event handler directly. The forward travels over
+  `ApplicationLifecycle.keyboardEventCallback.onKeyEvent` (optional on the ArkTS side for older
+  `.so` builds) instead of a dedicated macro-generated `notify_key_event` free function, so
+  `#[ability]` modules gain no extra top-level N-API export.
 - Route https interception natively: protocols assigned to a WebView (create-time
   `https_intercept_protocol_list` or late `register_https_intercept`) are served by an ArkWeb
   `https` scheme handler installed per controller, so `https://<protocol>.localhost[:port]`

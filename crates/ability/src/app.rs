@@ -1671,16 +1671,19 @@ impl OpenHarmonyApp {
     /// Dispatch a key event into the tao event loop from the ArkTS pre-IME
     /// handler (issue Eulogizethesun/tauri#109).
     ///
-    /// The NDK XComponent key callback is structurally unreachable in webview
-    /// apps: the render node created by `render()` is never in the ArkUI focus
-    /// chain (no `focusable(true)` -- official NAPI XComponent samples require
-    /// it -- and the Web component grabs focus on load while overlaying the
-    /// render surface), so `WindowEvent::KeyboardInput` never fired. ArkTS
-    /// `onKeyPreIme` sees every key the web sees; this entry feeds them to
-    /// the exact same `Event::Input` dispatch the NDK path uses
+    /// The NDK XComponent key callback never sees web keys: the render node
+    /// created by `render()` is focusable (it sets `set_focusable` /
+    /// `set_default_focus` / `set_focus_on_touch` in `render/xcomponent.rs`),
+    /// but the `Web` component mounted above it takes focus on load, and ArkUI
+    /// bubbles its keys up through the parent `MainPage` instead of delivering
+    /// them to the sibling `ContentSlot(XComponent)` node — so
+    /// `WindowEvent::KeyboardInput` never fired. ArkTS `onKeyPreIme` sees every
+    /// key the web sees; this entry (reached through
+    /// `ApplicationLifecycle::keyboard_event_callback.on_key_event`) feeds them
+    /// to the exact same `Event::Input` dispatch the NDK path uses
     /// (xcomponent.rs `on_key_event`), so tao's repeat detection, modifier
     /// tracking and keycode mapping all apply unchanged.
-    pub fn dispatch_key_event(&self, data: KeyEventData) {
+    pub(crate) fn dispatch_key_event(&self, data: KeyEventData) {
         // ArkTS `onKeyPreIme` runs on the N-API/UI thread; anything else would
         // touch the non-`Send` event loop and input-callback state, so refuse
         // instead of risking UB through the `unsafe impl Send + Sync`.

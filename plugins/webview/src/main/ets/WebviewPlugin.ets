@@ -2017,8 +2017,9 @@ function managedWebviewAttributes(data: ManagedWebview) {
   .onTouch((event: TouchEvent) => data.pointerEvents.touch(event))
   .onScaleChange((event) => data.onScaleChange(event.oldScale, event.newScale))
   // Web focus tracking (issue Eulogizethesun/tauri#109): gates the
-  // MainPage.onKeyPreIme → Rust key forward. Web focused ⇒ the NDK XComponent
-  // key path is structurally silent ⇒ the forward is exclusive; unfocused ⇒
+  // MainPage.onKeyPreIme → Rust key forward. Web focused ⇒ the key bubbles
+  // through MainPage instead of reaching the sibling ContentSlot(XComponent),
+  // so the NDK path never sees it ⇒ the forward is exclusive; unfocused ⇒
   // gate closed. focusOnTouch covers the touch-screen path, onFocus/onBlur the
   // Tab-navigation path (mouse clicks focus ArkWeb's internal secure_field
   // node, so component-level onFocus never fires for them — the mouse path

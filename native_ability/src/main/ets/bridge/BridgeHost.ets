@@ -25,6 +25,7 @@ import {
   BridgeDispatchHook,
   BridgePluginFactory,
   BridgePluginHookContext,
+  KeyEventPayload,
 } from "../ability/type";
 import { SerialTaskQueue } from "../runtime/SerialTaskQueue";
 import { CancellableTaskScope } from "../runtime/CancellableTaskScope";
@@ -1177,6 +1178,23 @@ class BridgeHost {
     }
   }
 
+  /**
+   * Forward a pre-IME key from MainPage to Rust through the attached lifecycle
+   * channel (Eulogizethesun/tauri#109). Best-effort: a not-yet-active, closing
+   * or disposed host drops the event; `onKeyEvent` is optional because an older
+   * native `.so` does not provide it.
+   */
+  dispatchKeyEvent(event: KeyEventPayload): void {
+    if (!this.abilityReady || this.closing || this.disposed) {
+      return;
+    }
+    try {
+      this.applicationLifecycle?.keyboardEventCallback.onKeyEvent?.(event);
+    } catch (error) {
+      console.error(`[BridgeHost:${this.moduleName}] key event forward failed: ${String(error)}`);
+    }
+  }
+
   private invokeNativeSync(
     pluginId: string,
     event: string,
@@ -2167,6 +2185,14 @@ export class BridgeHostRegistry {
     event: BridgeComponentTouchEvent,
   ): void {
     BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.dispatchComponentTouch(event);
+  }
+
+  /**
+   * Fire-and-forget pre-IME key forward for a loaded module. A stale session or
+   * module name resolves to `undefined` and the event is dropped.
+   */
+  static dispatchKeyEvent(sessionId: string, moduleName: string, event: KeyEventPayload): void {
+    BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.dispatchKeyEvent(event);
   }
 
   static async invokeAsync(

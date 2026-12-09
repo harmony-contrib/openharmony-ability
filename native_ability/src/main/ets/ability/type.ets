@@ -26,6 +26,21 @@ export interface EnvironmentCallback {
 
 export interface KeyboardCallback {
   onKeyboardHeightChange: (height: number) => void;
+  /**
+   * Pre-IME key forward consumed by Rust (Eulogizethesun/tauri#109). Optional so
+   * this HAR keeps working against a native `.so` built before the field existed.
+   */
+  onKeyEvent?: (event: KeyEventPayload) => void;
+}
+
+/**
+ * Payload of `KeyboardCallback.onKeyEvent`. `action`: 0 = Down, 1 = Up
+ * (KeyType has no other values that map to the NDK action domain).
+ */
+export interface KeyEventPayload {
+  keyCode: number;
+  action: number;
+  deviceId: number;
 }
 
 // NewWantData payload for onNewWant. Optional continuation fields are read with
@@ -223,10 +238,6 @@ export interface Module {
   readContinueSnapshot?: () => string;
   /** `update_cursor_position` — MainPage onMouse cursor tracking. */
   updateCursorPosition?: (x: number, y: number) => void;
-  /** `notify_key_event` — MainPage onKeyPreIme Rust key forward
-   *  (Eulogizethesun/tauri#109).
-   *  action: 0 = Down, 1 = Up. */
-  notifyKeyEvent?: (keyCode: number, action: number, deviceId: number) => void;
   /** `register_create_sub_window_tsfn` — legacy create_os_window path hookup. */
   registerCreateSubWindowTsfn?: (createSubWindow: (config: ESObject) => Promise<number>) => void;
   /**

@@ -49,11 +49,12 @@ const controllers: Map<number, web_webview.WebviewController> = new Map();
 /**
  * windowId -> Web component focused (fed by WebviewPlugin's Web.onFocus/onBlur).
  * Gate for the Rust key forward (issue Eulogizethesun/tauri#109): while the
- * main-window Web is focused the NDK XComponent key path is structurally
- * silent (the render node is not in the ArkUI focus chain), so forwarding
- * from onKeyPreIme cannot double-dispatch; while it is unfocused the gate
- * closes and the NDK path (if ever alive) stays exclusive. Also keeps
- * webview-less (GL-style) apps unchanged: no Web ⇒ no forward.
+ * main-window Web is focused the NDK XComponent key path never receives the
+ * key (the focused Web bubbles it up through MainPage instead of delivering it
+ * to the sibling ContentSlot(XComponent)), so forwarding from onKeyPreIme
+ * cannot double-dispatch; while it is unfocused the gate closes and the NDK
+ * path (if alive) stays exclusive. Also keeps webview-less (GL-style) apps
+ * unchanged: no Web ⇒ no forward.
  */
 const webFocused: Map<number, boolean> = new Map();
 

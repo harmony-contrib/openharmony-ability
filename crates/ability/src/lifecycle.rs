@@ -37,6 +37,11 @@ pub struct WindowStageEventCallback<'a> {
 #[napi(object)]
 pub struct KeyboardCallback<'a> {
     pub on_keyboard_height_change: Function<'a, i32, ()>,
+    /// ArkTS pre-IME key forward (issue Eulogizethesun/tauri#109) with the
+    /// payload `{ keyCode, action, deviceId }` (`action`: 0 = Down, 1 = Up).
+    /// Named-object payload so later fields can be added without changing the
+    /// callback signature.
+    pub on_key_event: Function<'a, Object<'a>, ()>,
 }
 
 #[napi(object)]
@@ -343,6 +348,46 @@ pub fn create_lifecycle_handle<'a>(
             Ok(())
         })?;
 
+    // ArkTS pre-IME key forward (issue Eulogizethesun/tauri#109): MainPage
+    // hands keys to BridgeHostRegistry, whose host invokes this closure with
+    // `{ keyCode, action, deviceId }`. Mapping and main-thread/input-queue
+    // dispatch stay in `OpenHarmonyApp::dispatch_key_event`.
+    let key_event_app = app.clone();
+    let key_event = env.create_function_from_closure("key_event", move |ctx| {
+        use crate::xcomponent::{Action, EventSource, KeyCode, KeyEventData};
+        let data = ctx.first_arg::<Object>()?;
+        let key_code = data.get_named_property::<i32>("keyCode")?;
+        let action = data.get_named_property::<i32>("action")?;
+        let device_id = data.get_named_property::<i64>("deviceId")?;
+        // try_from_raw, NOT From: EnumFrom's generated From hits unreachable!()
+        // on key codes absent from the binding's enum, and the ArkTS InputKit
+        // keycode table may be newer — a panic here would cross the NAPI
+        // boundary. The raw type is i32 (OH_NativeXComponent_KeyCode;
+        // KEY_UNKNOWN = -1).
+        let code = KeyCode::try_from_raw(key_code).unwrap_or(KeyCode::Unknown);
+        // `action`: 0 = Down, 1 = Up (KeyType only has Down/Up); any other
+        // value has no NDK counterpart and is reported as Unknown.
+        let action = match action {
+            0 => Action::Down,
+            1 => Action::Up,
+            _ => Action::Unknown,
+        };
+        key_event_app.dispatch_key_event(KeyEventData {
+            code,
+            action,
+            device_id,
+            source: EventSource::Keyboard,
+            // `timestamp: 0` is a placeholder, harmless today: tao's
+            // OHOS backend never reads this field — repeat detection is
+            // keycode-based (pressed-keys set), and the winit-level KeyEvent
+            // it dispatches carries no time. (The ArkTS KeyEvent does expose
+            // `timestamp` — ns since boot, same unit as the NDK field — so
+            // forward it here if a consumer ever appears.)
+            timestamp: 0,
+        });
+        Ok(())
+    })?;
+
     let on_new_want_app = app.clone();
     let on_new_want = env.create_function_from_closure("on_new_want", move |ctx| {
         let data = ctx.first_arg::<Object>()?;
@@ -404,6 +449,7 @@ pub fn create_lifecycle_handle<'a>(
         },
         keyboard_event_callback: KeyboardCallback {
             on_keyboard_height_change: keyboard_event_callback,
+            on_key_event: key_event,
         },
     })
 }
