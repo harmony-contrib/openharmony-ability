@@ -79,10 +79,7 @@ thread, where the async round-trip would deadlock:
 `WebviewPlugin` maintains: entries are keyed by `${sessionId}:${id}`, registered on attach, and
 dropped on attach failure, removal, and `onClosing` of the owning surface. One Ability session
 covers every native module bound to that Ability, so WebView IDs must be unique within an
-Ability session (across modules). They must also stay unique across Abilities of one process
-that load this native library: the Rust cookie helpers resolve an ID through a process-global
-controller registry, so two Abilities reusing the same ID would overwrite each other's entry,
-even though the ArkTS index itself is per session.
+Ability session (across modules); separate Abilities get separate sessions and may reuse IDs.
 A second live controller registered under the same key replaces the first (with a warning),
 and `get-url` then resolves the newer controller.
 
@@ -107,8 +104,8 @@ Each component needs a distinct native module, including components in different
 There are no `windowKey`/`surfaceKey` routes. A module/component may host multiple WebViews by ID.
 IDs are opaque facade-local business identifiers, not node keys or process-global ArkWeb tags.
 The HAR combines session identity with a process counter for unique native tags, so a business ID
-may be reused once its previous controller is gone; concurrent reuse across Abilities of one
-process still overwrites the process-global controller entry described above.
+may be reused once its previous controller is gone; within one Ability session the uniqueness
+rule above still applies.
 
 No timer is required for mounting: the module root exists before `ui-context-ready`.
 On Ability/session disposal, the HAR removes its nodes and controller state through

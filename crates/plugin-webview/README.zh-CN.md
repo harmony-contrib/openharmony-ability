@@ -69,9 +69,10 @@ clear_cookies}` 通过 `BridgeRuntime::main_thread()` 把 `fetch_cookie_sync` /
 时按进程内唯一的 ArkWeb native tag（`ohos.webview.<sessionId>.<n>`）记录其 `incognito`，因此这些
 调用无需回查 ArkTS。按 tag 键控使每个记录的模式绑定到确切的 controller 实例：同 ID 替换后，旧
 controller 的滞后移除只会删除它自己 tag 的记录，不会抹掉新 controller 已记录的模式。把 ID 解析
-为 tag 的 controller
-登记表仍是进程全局、按 WebView ID 索引，因此共享同一个 native 库的多个 Ability 复用同一 ID 时
-仍会互相覆盖；共享时必须让进程内各 Ability 的 ID 保持唯一。基于 handle 的 Cookie
+为 tag 的登记表是加载后 native 库内的 static：在该库内进程全局、按 WebView ID 索引。Ability
+之间的隔离来自平台规则——一个 native module 不会同时服务两个 Ability，每个 Ability 加载自己的
+module（共享同一 module 会在第二个 session 认领时被拒）——因此各 Ability 可以复用 ID；只有共享
+同一 module 的配置才需要进程内唯一 ID。基于 handle 的 Cookie
 调用会先解析存活 controller；controller 已移除或从未 attach 时直接报错，不会静默回落到持久存储。
 对应登记项在 `controller-removed`/`native-controller-removed` 事件与 Ability 销毁时清除。
 `set_cookie` 仅在 API 14+ 传入 `includeHttpOnly`，与旧 ArkTS 重载边界一致。

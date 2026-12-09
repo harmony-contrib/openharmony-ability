@@ -482,7 +482,7 @@ pub struct NativeWebviewControllerEvent {
     pub target_id: u32,
     pub native_tag: String,
     /// Cookie store mode of the attaching controller. The removal event carries the same field
-    /// but ignores it; retirement is keyed by `native_tag` alone.
+    /// but ignores it; the recorded store entry is retired by `native_tag` alone.
     pub incognito: Option<bool>,
 }
 impl_bridge_napi_type!(

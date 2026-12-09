@@ -36,11 +36,13 @@ use crate::controller;
 /// The key is the process-unique ArkWeb native tag (`ohos.webview.<sessionId>.<n>`), not the
 /// module-local WebView id, so the store choice follows the exact controller instance: a delayed
 /// removal of a controller that a same-id replacement already superseded drops only that
-/// controller's own entry and cannot erase the mode recorded for the replacement. The controller
-/// registry this crate resolves ids to tags through is still process-global and keyed by the
-/// business WebView id, so two Abilities that share this native library and reuse the same id
-/// overwrite each other's entry; ids must stay unique across the Abilities of one process when
-/// they share it.
+/// controller's own entry and cannot erase the mode recorded for the replacement. The id -> tag
+/// registry this crate resolves through is a static inside the loaded native library: it is
+/// process-wide within that library and keyed by the business WebView id. Per-Ability isolation
+/// comes from the platform rule that a native module never serves two Abilities at once (each
+/// Ability loads its own module, and sharing one is rejected when the second session claims it),
+/// not from the registry itself; only such a shared-module configuration would need
+/// process-wide unique ids.
 /// Entries are dropped when the controller is removed (the `controller-removed` /
 /// `native-controller-removed` events) and as a safety net when the Ability tears down.
 static INCOGNITO_BY_TAG: LazyLock<RwLock<HashMap<String, bool>>> =

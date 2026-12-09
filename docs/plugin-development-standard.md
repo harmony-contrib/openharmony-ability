@@ -611,9 +611,11 @@ WebView 的 callback builder 必须在 `WebviewClient::create` 前按 facade-loc
    ArkTS 必须在调用 `initializeWebEngine()` 前确定性中止。
 3. 业务在 `WebviewClient::create` 前按 tag 调用 `custom_protocol`、注册 JS proxy 和 callback；Rust
    只保存业务 ID/scheme/closure 声明，不能保存 ArkTS controller。业务 ID 只需在当前 facade
-   内唯一；ArkTS host 必须为每次 controller 创建生成包含 session 与进程计数器的唯一 native tag，
-   并通过具名 `ControllerEvent { id, nativeTag }` 让 Rust 用 native tag 安装 ArkWeb protocol/proxy。
-   平台回调继续向业务暴露原 ID，禁止把 native tag 泄漏成公共 controller ID。
+   内唯一（使用 `ohos.webview-url` 的存活索引时，同一 Ability session 内的 ID 还需跨 module
+   唯一，见该插件 README）；ArkTS host 必须为每次 controller 创建生成包含 session 与进程
+   计数器的唯一 native tag，并通过具名 `ControllerEvent { id, nativeTag }` 让 Rust 用 native
+   tag 安装 ArkWeb protocol/proxy。平台回调继续向业务暴露原 ID，禁止把 native tag 泄漏成公共
+   controller ID。
 4. controller attach 后先通过 scoped direct event 安装 protocol、proxy 与 delegate，再开始首次
    `loadUrl`。若 handler 在 controller 存在后增量注册，应立即绑定；JS proxy 如需重新生效则刷新页面。
 

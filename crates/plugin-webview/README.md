@@ -73,11 +73,12 @@ controller attaches, keyed by the process-unique ArkWeb native tag
 (`ohos.webview.<sessionId>.<n>`), so those calls never ask ArkTS for the store back. Keying by
 the tag keeps each recorded mode bound to the exact controller instance: a delayed removal of a
 controller that a same-id replacement already superseded drops only that controller's own entry
-and cannot erase the mode recorded for the replacement. The controller registry that resolves ids
-to tags is
-still process-global and keyed by the WebView id, so Abilities that share this native library
-and reuse the same id overwrite each other's entry; keep ids unique across the Abilities of one
-process when they share it. Handle-based cookie calls first resolve the live controller and fail
+and cannot erase the mode recorded for the replacement. The registry that resolves ids to tags is
+a static inside the loaded native library: it is process-wide within that library and keyed by
+the WebView id. Per-Ability isolation comes from the platform rule that one native module never
+serves two Abilities at once — each Ability loads its own module (sharing one is rejected when
+the second session claims it) — so Abilities may reuse ids; only a configuration that shared one
+module would need process-wide unique ids. Handle-based cookie calls first resolve the live controller and fail
 when it is gone (removed, or never attached) instead of silently falling back to the persistent
 jar; the registry entry is dropped on `controller-removed`/`native-controller-removed` and at
 Ability teardown. `set_cookie` passes `includeHttpOnly` only on API 14+, matching the former
