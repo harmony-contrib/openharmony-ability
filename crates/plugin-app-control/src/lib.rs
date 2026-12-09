@@ -73,10 +73,13 @@ impl BridgePlugin for AppControlBridgePlugin {
 /// still-alive window's label. The snapshot lets both the synchronous failure
 /// legs and the deferred ArkTS failure event restore it. A fresh label records
 /// `None` so rollback also removes the dead binding instead of leaking it.
-static PENDING_LABEL_ROLLBACK: LazyLock<Mutex<HashMap<i64, (String, Option<i64>)>>> =
+static PENDING_LABEL_ROLLBACK: LazyLock<Mutex<PendingLabelRollbackMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn pending_label_rollback() -> std::sync::MutexGuard<'static, HashMap<i64, (String, Option<i64>)>> {
+/// Snapshots of the label binding a spawn displaced, keyed by spawned window id.
+type PendingLabelRollbackMap = HashMap<i64, (String, Option<i64>)>;
+
+fn pending_label_rollback() -> std::sync::MutexGuard<'static, PendingLabelRollbackMap> {
     PENDING_LABEL_ROLLBACK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -101,7 +104,7 @@ fn rollback_label(window_id: i64, _event_label: Option<&str>) {
     let Some((label, previous_id)) = pending.remove(&window_id) else {
         return;
     };
-    for (_, (_, previous)) in pending.iter_mut() {
+    for (_, previous) in pending.values_mut() {
         if *previous == Some(window_id) {
             *previous = previous_id;
         }
