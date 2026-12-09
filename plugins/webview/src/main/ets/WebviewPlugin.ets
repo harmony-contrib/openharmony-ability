@@ -498,11 +498,12 @@ function webviewComponentId(data: ManagedWebview): string {
  * A builder re-run (BuilderNode.update) alone is not relied on to refresh the
  * wrapper's chained geometry/hit attributes (the same limitation handled by the
  * vibrancy backdropBlur path), so the set-bounds and set-viewport bridge actions
- * drive the wrapper through this AttributeUpdater: `attribute?.position/width/
- * height` and `attribute?.mouseResponseRegion` writes go straight to the native
- * attribute instead of waiting for a builder re-run. `initializeModifier` stays
- * empty on purpose -- the build-time chained attributes (style-driven, see
- * BuildWebview) must keep their values until a runtime action writes them.
+ * drive the wrapper through this AttributeUpdater: `attribute?.position/width/height`
+ * from set-bounds and `attribute?.mouseResponseRegion` from set-viewport go
+ * straight to the native attribute instead of waiting for a builder re-run.
+ * `initializeModifier` stays empty on purpose -- the build-time chained
+ * attributes (style-driven, see BuildWebview) must keep their values until a
+ * runtime action writes them.
  */
 class WebviewGeometryModifier extends AttributeUpdater<CommonAttribute> {
   initializeModifier(_instance: CommonAttribute): void {}
@@ -2253,10 +2254,12 @@ function BuildWebview(data: ManagedWebview) {
     // hit-testing and drag coverage == the web area. Explicit bounds render at
     // the requested size; a natural-layout webview (no explicit width/height at
     // create) keeps "100%" and follows its container. Runtime set_bounds
-    // refreshes through the modifier -- BuilderNode.update re-runs the builder but
-    // does not refresh chained attributes. A viewport webview is placed by its
-    // viewport (frame + container FrameNode), so the wrapper stays a pass-through
-    // 100% layer instead of re-applying style offsets on top of it.
+    // refreshes the wrapper through the modifier: a BuilderNode.update re-run
+    // refreshes the attributes the builder declares on the Web child, but the
+    // root Stack wrapper's chained geometry attributes were not observed to
+    // re-apply, so the modifier writes them directly. A viewport webview is
+    // placed by its viewport (frame + container FrameNode), so the wrapper stays
+    // a pass-through 100% layer instead of re-applying style offsets on top of it.
     .width(data.viewport !== undefined ? "100%" : (data.style.width ?? "100%"))
     .height(data.viewport !== undefined ? "100%" : (data.style.height ?? "100%"))
     .position({
@@ -2311,7 +2314,8 @@ function BuildWebview(data: ManagedWebview) {
     // natural-layout webview keeps "100%" and follows its container, and a
     // viewport webview stays a pass-through 100% layer positioned by its
     // viewport. Runtime set_bounds refreshes through the modifier
-    // (BuilderNode.update does not refresh chained attributes).
+    // (BuilderNode.update does not re-apply the wrapper root's chained
+    // geometry attributes).
     .width(data.viewport !== undefined ? "100%" : (data.style.width ?? "100%"))
     .height(data.viewport !== undefined ? "100%" : (data.style.height ?? "100%"))
     .position({
@@ -4447,8 +4451,9 @@ class WebviewSurface {
     // container carry the frame), so runtime viewport changes reset any
     // geometry a previous set_bounds wrote through the modifier. The focus-gate
     // hit region follows the new inputRegions; both go through the modifier
-    // because a builder re-run alone is not relied on to refresh chained
-    // attributes (richerfu review round 2 — the old code only called update()).
+    // because a builder re-run alone is not relied on to re-apply the wrapper
+    // root's chained geometry/hit attributes (richerfu review round 2 — the old
+    // code only called update()).
     entry.data.geometryModifier.applyGeometry(0, 0, "100%", "100%");
     entry.data.geometryModifier.applyHitRegion(wrapperViewportRegions(entry.data));
     this.syncSurfaceHitExclusions(entry);
@@ -4579,8 +4584,10 @@ class WebviewSurface {
     if (applyHeight) {
       style.height = height;
     }
-    // The modifier is the actual refresh driver (BuilderNode.update does not
-    // refresh chained attributes); node.update stays for
+    // The modifier is the actual refresh driver for the wrapper's runtime
+    // geometry (BuilderNode.update does not re-apply the root Stack wrapper's
+    // chained geometry attributes); the underlay hit region is refreshed
+    // separately by syncSurfaceHitExclusions() below. node.update stays for
     // the non-geometry attributes the builder re-run owns (visibility, colors).
     // Underlay hit-test region: keep the underlay bounds in sync
     // with the wrapper geometry. Sentinel components mean "keep", not a value,
