@@ -324,7 +324,7 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   controller: WebviewController;
   /** Process-unique ArkWeb controller tag; distinct from the module-local public ID. */
   nativeTag: string;
-  /** Owning bridge session; scopes the live-controller index for `ohos.webview-url`. */
+  /** Owning bridge session; scopes the live-controller index for `ohos.webview-sync`. */
   sessionId: string;
   /**
    * True once the owning surface began closing. A late `onControllerAttached`
@@ -2142,7 +2142,7 @@ function keySynthesisScripts(data: ManagedWebview): WebviewInitializationScript[
 // --- Live controller index for the main-thread sync bridge -------------------
 // `WebviewController.getUrl()` is a synchronous ArkTS API, but the async bridge
 // cannot serve it to a main-thread caller (the TSFN round-trip needs that same
-// thread to pump - deadlock). The dedicated `WebviewUrlPlugin` (sync main
+// thread to pump - deadlock). The dedicated `WebviewSyncPlugin` (sync main
 // thread) serves it instead; the per-session `WebviewSurface` instance is not
 // reachable from another plugin class, so attached controllers are indexed here
 // at module scope. Register on attach, unregister on remove (which `dispose()`
@@ -2293,7 +2293,7 @@ function handleControllerAttached(data: ManagedWebview): void {
     }
     data.markControllerReady();
     // Index the attached controller for the main-thread sync bridge
-    // (WebviewUrlPlugin.get-url). Only the success path registers - a failed
+    // (WebviewSyncPlugin.get-url). Only the success path registers - a failed
     // attach leaves no controller to resolve.
     registerLiveWebviewController(
       data.sessionId,
@@ -4417,7 +4417,7 @@ class WebviewSurface {
     this.disposed = true;
     // `onClosing` must drop every sync-bridge index entry owned by this closing
     // surface, not just native-attached ones: a component-root WebView would
-    // otherwise stay resolvable by `WebviewUrlPlugin` after the session ends.
+    // otherwise stay resolvable by `WebviewSyncPlugin` after the session ends.
     for (const entry of this.entries.values()) {
       entry.data.surfaceRetired = true;
       unregisterLiveWebviewController(entry.data.sessionId, entry.data.id, entry.data.controller);

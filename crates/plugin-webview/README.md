@@ -25,24 +25,26 @@ under an `ohos.node` container and compose WebView, XComponent and custom ArkUI 
 Outbound actions and inbound ArkWeb events use named N-API contracts, without JSON.
 `create` returns a controller ID; use `WebviewHandle` rather than keeping ArkTS objects across threads.
 
-## Synchronous cookie and URL reads
+## Synchronous cookie and WebView reads
 
 `WebviewController.getUrl()` is a synchronous ArkTS API that must run on the UI thread. A
 main-thread caller cannot await the async round-trip (the TSFN response needs that same thread
-to pump), so this crate hosts a `MainThreadSyncBridge` facade, `ohos.webview-url`, exposed as
-`WebviewUrlSyncExt::get_url_sync(&env, id)`. Register `WebviewUrlBridgePlugin` on the app and
-list `WebviewUrlPlugin` in the Ability's `bridgePlugins`; `BridgeHost` rejects a Rust-declared
+to pump), so this crate hosts a general `MainThreadSyncBridge` facade, `ohos.webview-sync`,
+exposed as `WebviewSyncExt`. It currently carries one action, `get-url`
+(`get_url_sync(&env, id)`); other synchronous WebView reads belong there too rather than in new
+plugins. Register `WebviewSyncBridgePlugin` on the app and
+list `WebviewSyncPlugin` in the Ability's `bridgePlugins`; `BridgeHost` rejects a Rust-declared
 plugin that has no matching ArkTS factory.
 
 ```rust
 use napi_ohos::Env;
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_plugin_webview::{
-    fetch_cookies_sync, WebviewUrlBridgePlugin, WebviewUrlSyncExt,
+    fetch_cookies_sync, WebviewSyncBridgePlugin, WebviewSyncExt,
 };
 
 fn install(app: &OpenHarmonyApp) -> napi_ohos::Result<()> {
-    app.register_plugin(WebviewUrlBridgePlugin)
+    app.register_plugin(WebviewSyncBridgePlugin)
 }
 
 // Must run inside a main-thread N-API callback (for example a `#[napi]` function).
@@ -55,8 +57,8 @@ fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> 
 }
 ```
 
-`ohos.webview-url` uses `ohos.webview-url.UrlGetRequest { id }` →
-`ohos.webview-url.UrlGetResponse { url }`. `WebviewPlugin` maintains the live-controller index
+`ohos.webview-sync` uses `ohos.webview_sync.UrlGetRequest { id }` →
+`ohos.webview_sync.UrlGetResponse { url }`. `WebviewPlugin` maintains the live-controller index
 per bridge session: entries are keyed by `${sessionId}:${id}`, registered on controller attach,
 and dropped on attach failure, removal, and `onClosing` of the owning surface. Because one
 Ability session covers every native module bound to that Ability, WebView IDs must be unique
@@ -68,13 +70,12 @@ All synchronous cookie operations go through the native `CookieManager` as well:
 `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies, clear_all_browsing_data}` and
 `WebviewDefaultStoreClient::{set_cookie, clear_cookies}` schedule
 `fetch_cookie_sync` / `config_cookie_sync` / `clear_all_cookies_sync` onto the UI thread with
-`BridgeRuntime::main_thread()`. The crate records each controller's `incognito` flag when the
-controller attaches, keyed by the process-unique ArkWeb native tag
-(`ohos.webview.<sessionId>.<n>`), so those calls never ask ArkTS for the store back. Keying by
-the tag keeps each recorded mode bound to the exact controller instance: a delayed removal of a
-controller that a same-id replacement already superseded drops only that controller's own entry
-and cannot erase the mode recorded for the replacement. The registry that resolves ids to tags is
-a static inside the loaded native library: it is process-wide within that library and keyed by
+`BridgeRuntime::main_thread()`. The controller registry records each controller's `incognito`
+flag together with its process-unique ArkWeb native tag (`ohos.webview.<sessionId>.<n>`) when
+the controller attaches, so those calls never ask ArkTS for the store back. Both values live in
+the same per-id entry, so a delayed removal of a controller that a same-id replacement already
+superseded matches nothing and cannot erase the mode recorded for the replacement. The registry
+that resolves ids to controllers is a static inside the loaded native library: it is process-wide within that library and keyed by
 the WebView id. Per-Ability isolation comes from the platform rule that one native module never
 serves two Abilities at once — each Ability loads its own module (sharing one is rejected when
 the second session claims it) — so Abilities may reuse ids; only a configuration that shared one
@@ -88,7 +89,7 @@ ArkTS wipes follow, and a failure of the native wipe aborts before them. The pro
 store has no WebView whose create would initialize the engine, so its cookie calls first run the
 host's `before-engine-init` flow through the `ensure-web-engine` action. Only the structured
 cookie listings — `WebviewHandle::cookies_details` and the default store's `cookies()`
-(`default-cookies`), both backed by API 23+ `fetchAllCookies` — and `WebviewUrlPlugin`
+(`default-cookies`), both backed by API 23+ `fetchAllCookies` — and `WebviewSyncPlugin`
 (`WebviewController.getUrl()`) stay in ArkTS, because the NDK exposes no equivalent.
 `fetch_cookies_sync` is the only main-thread-safe synchronous cookie entry point; writes and
 clears are always UI-thread-routed through `BridgeRuntime::main_thread()`.
@@ -118,12 +119,12 @@ Add the HAR to `oh-package.json5` and create fresh instances through `LazyPlugin
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin, WebviewUrlPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
   public bridgePlugins = [
     new LazyPlugin(() => new WebviewPlugin()),
-    new LazyPlugin(() => new WebviewUrlPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
   ];
 }
 ```

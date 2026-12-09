@@ -135,8 +135,7 @@ impl BridgePlugin for WebviewBridgePlugin {
                 })?;
                 NativeAttachment::dispatch(target_id, || {
                     if event.name() == "native-controller-attached" {
-                        controller::on_attached(&id, &tag)?;
-                        cookies::remember_incognito(&tag, incognito);
+                        controller::on_attached(&id, &tag, incognito)?;
                         protocol::on_controller_attached(&id, &tag)?;
                         js_proxy::on_controller_attached(&id, &tag)
                     } else {
@@ -175,11 +174,11 @@ impl BridgePlugin for WebviewBridgePlugin {
                     );
                 }
                 let (webview_id, native_tag) = controller_identity(controller)?;
-                controller::on_attached(&webview_id, &native_tag)?;
-                // Record the cookie store mode together with the attachment. ArkTS may start its
-                // first navigation before this event is answered, so a post-create write would
-                // either miss those calls or race a same-ID replacement onto the wrong tag.
-                cookies::remember_incognito(&native_tag, incognito);
+                // Record the tag and the cookie store mode together with the attachment. ArkTS
+                // may start its first navigation before this event is answered, so a post-create
+                // write would either miss those calls or race a same-ID replacement onto the
+                // wrong tag.
+                controller::on_attached(&webview_id, &native_tag, incognito)?;
                 // Both registries own Rust closures only. Flush them on the scoped main-thread
                 // event after ArkWeb has created its BrowserContext and before ArkTS begins the
                 // first navigation.
@@ -190,9 +189,6 @@ impl BridgePlugin for WebviewBridgePlugin {
             "controller-removed" => {
                 let controller = event.decode::<WebviewControllerEvent>()?;
                 let (webview_id, native_tag) = controller_identity(controller)?;
-                // Drop the store mode before the removal attempts: a failing registry teardown
-                // must not leave the mode behind for a later controller reusing this tag.
-                cookies::forget_incognito(&native_tag);
                 protocol::on_controller_removed(&webview_id, &native_tag)?;
                 js_proxy::on_controller_removed(&webview_id, &native_tag)?;
                 controller::on_removed(&webview_id, &native_tag)?;
@@ -332,9 +328,6 @@ impl BridgePlugin for WebviewBridgePlugin {
 }
 
 fn clear_attached_webview_state() -> Result<()> {
-    // The cookie-store registry follows the controller registry: both are process-global
-    // and cleared together when the owning Ability tears down.
-    cookies::clear_all();
     let mut first_error = None;
     for result in [
         controller::clear_attached(),
@@ -351,7 +344,6 @@ fn clear_attached_webview_state() -> Result<()> {
 }
 
 fn retire_controller(id: &str, native_tag: &str) -> Result<()> {
-    cookies::forget_incognito(native_tag);
     [
         protocol::on_controller_removed(id, native_tag),
         js_proxy::on_controller_removed(id, native_tag),
@@ -1934,23 +1926,26 @@ pub fn fetch_cookies_sync(url: &str, incognito: bool, include_http_only: bool) -
     cookies::fetch_cookies_native(url, incognito, include_http_only)
 }
 
-// ── Synchronous URL read (ohos.webview-url) ──────────────────────────────────────
+// ── Synchronous WebView reads (ohos.webview-sync) ────────────────────────────────
 
-/// `MainThreadSync` companion plugin for reading a webview's live URL.
+/// `MainThreadSync` companion plugin for WebView reads that only ArkTS exposes
+/// synchronously.
 ///
 /// `WebviewController.getUrl()` is a synchronous ArkTS API, but the async
 /// bridge cannot serve it to a main-thread caller (its TSFN round-trip needs
-/// that same thread to pump - deadlock). This sync plugin carries the read
+/// that same thread to pump - deadlock). This sync plugin carries such reads
 /// instead - invoked through [`OpenHarmonyApp::with_main_thread_bridge`], the
-/// call always executes on the UI thread. The ArkTS counterpart
-/// (`WebviewUrlPlugin`, action `get-url`) must be listed in the host Ability's
-/// `bridgePlugins` when `WebviewUrlBridgePlugin` is registered.
-pub struct WebviewUrlBridgePlugin;
+/// call always executes on the UI thread. The plugin is the general sync
+/// surface for the WebView domain; `get-url` is currently its only action and
+/// future synchronous reads belong here rather than in new plugins. The ArkTS
+/// counterpart (`WebviewSyncPlugin`) must be listed in the host Ability's
+/// `bridgePlugins` when `WebviewSyncBridgePlugin` is registered.
+pub struct WebviewSyncBridgePlugin;
 
-impl BridgePlugin for WebviewUrlBridgePlugin {
+impl BridgePlugin for WebviewSyncBridgePlugin {
     type Mode = MainThreadSyncBridge;
 
-    const ID: &'static str = "ohos.webview-url";
+    const ID: &'static str = "ohos.webview-sync";
     const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] = &[];
 }
 
@@ -1960,26 +1955,29 @@ impl BridgePlugin for WebviewUrlBridgePlugin {
 /// owning Ability session.
 #[napi(object)]
 #[derive(Clone, Debug)]
-pub struct WebviewUrlGetRequest {
+pub struct WebviewSyncGetUrlRequest {
     /// WebView id, unique within the owning Ability session, whose live URL is read.
     pub id: String,
 }
 
-impl_bridge_napi_type!(WebviewUrlGetRequest, "ohos.webview-url.UrlGetRequest");
+impl_bridge_napi_type!(WebviewSyncGetUrlRequest, "ohos.webview_sync.UrlGetRequest");
 
 /// Response for the `get-url` action: the controller's current URL, exactly as
 /// `WebviewController.getUrl()` reports it.
 #[napi(object)]
 #[derive(Clone, Debug)]
-pub struct WebviewUrlGetResponse {
+pub struct WebviewSyncGetUrlResponse {
     /// Current URL as `WebviewController.getUrl()` reports it.
     pub url: String,
 }
 
-impl_bridge_napi_type!(WebviewUrlGetResponse, "ohos.webview-url.UrlGetResponse");
+impl_bridge_napi_type!(
+    WebviewSyncGetUrlResponse,
+    "ohos.webview_sync.UrlGetResponse"
+);
 
-/// Synchronous URL read scoped to an N-API `Env` on the main thread.
-pub trait WebviewUrlSyncExt {
+/// Synchronous WebView reads scoped to an N-API `Env` on the main thread.
+pub trait WebviewSyncExt {
     /// Reads the live URL synchronously on the main thread.
     ///
     /// # Errors
@@ -1995,14 +1993,14 @@ fn validate_webview_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-impl WebviewUrlSyncExt for OpenHarmonyApp {
+impl WebviewSyncExt for OpenHarmonyApp {
     fn get_url_sync(&self, env: &Env, id: &str) -> Result<String> {
         validate_webview_id(id)?;
         self.with_main_thread_bridge(env, |bridge| {
             let response = bridge
-                .call_sync::<WebviewUrlBridgePlugin, WebviewUrlGetRequest, WebviewUrlGetResponse>(
+                .call_sync::<WebviewSyncBridgePlugin, WebviewSyncGetUrlRequest, WebviewSyncGetUrlResponse>(
                     "get-url",
-                    WebviewUrlGetRequest { id: id.to_string() },
+                    WebviewSyncGetUrlRequest { id: id.to_string() },
                 )?;
             Ok(response.url)
         })
@@ -2191,15 +2189,7 @@ impl WebviewHandle {
     }
 
     pub async fn remove(&self) -> Result<()> {
-        // Resolve the controller tag before ArkTS retires it: the removal events drop
-        // the recorded cookie store, and this covers a retried remove of a stale handle.
-        let native_tag = controller::native_tag_for(&self.id).ok();
-        self.acknowledge("remove", self.controller_request())
-            .await?;
-        if let Some(native_tag) = native_tag {
-            cookies::forget_incognito(&native_tag);
-        }
-        Ok(())
+        self.acknowledge("remove", self.controller_request()).await
     }
 
     /// Returns the URL currently owned by this WebView controller.
@@ -2298,7 +2288,7 @@ impl WebviewHandle {
             .bridge
             .main_thread()
             .run(move || {
-                let incognito = cookies::incognito_for_live(&id)?;
+                let incognito = controller::incognito_for(&id)?;
                 cookies::fetch_cookies_native(&url, incognito, false)
             })
             .await?
@@ -2341,7 +2331,7 @@ impl WebviewHandle {
             .bridge
             .main_thread()
             .run(move || {
-                let incognito = cookies::incognito_for_live(&id)?;
+                let incognito = controller::incognito_for(&id)?;
                 cookies::clear_all_cookies_native(incognito)
             })
             .await?
@@ -2358,7 +2348,7 @@ impl WebviewHandle {
             .bridge
             .main_thread()
             .run(move || {
-                let incognito = cookies::incognito_for_live(&id)?;
+                let incognito = controller::incognito_for(&id)?;
                 cookies::clear_all_cookies_native(incognito)
             })
             .await??;
@@ -2399,7 +2389,7 @@ impl WebviewHandle {
             .bridge
             .main_thread()
             .run(move || {
-                let incognito = cookies::incognito_for_live(&id)?;
+                let incognito = controller::incognito_for(&id)?;
                 cookies::config_cookie_native(&url, &value, incognito)
             })
             .await?
@@ -3236,18 +3226,18 @@ mod bridge_contract_tests {
         // The whole point of the facade is the main-thread execution mode; a
         // regression to AsyncBridge keeps every other assertion green.
         assert_eq!(
-            <<WebviewUrlBridgePlugin as BridgePlugin>::Mode as BridgePluginMode>::EXECUTION,
+            <<WebviewSyncBridgePlugin as BridgePlugin>::Mode as BridgePluginMode>::EXECUTION,
             BridgeExecution::MainThreadSync
         );
-        assert_eq!(WebviewUrlBridgePlugin::ID, "ohos.webview-url");
-        assert!(<WebviewUrlBridgePlugin as BridgePlugin>::REQUIRED_CONTEXTS.is_empty());
+        assert_eq!(WebviewSyncBridgePlugin::ID, "ohos.webview-sync");
+        assert!(<WebviewSyncBridgePlugin as BridgePlugin>::REQUIRED_CONTEXTS.is_empty());
         assert_eq!(
-            WebviewUrlGetRequest::TYPE_NAME,
-            "ohos.webview-url.UrlGetRequest"
+            WebviewSyncGetUrlRequest::TYPE_NAME,
+            "ohos.webview_sync.UrlGetRequest"
         );
         assert_eq!(
-            WebviewUrlGetResponse::TYPE_NAME,
-            "ohos.webview-url.UrlGetResponse"
+            WebviewSyncGetUrlResponse::TYPE_NAME,
+            "ohos.webview_sync.UrlGetResponse"
         );
     }
 

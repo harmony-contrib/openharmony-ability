@@ -25,23 +25,24 @@ ArkWeb delegate；Rust 只持有 controller ID、具名 N-API 数据及 Rust-own
 所有出站 action 和所有 ArkWeb 反向事件都是具名 N-API 契约，不使用 JSON。`create` 返回 controller
 ID；之后通过 `WebviewHandle` 操作控制器，而不是跨线程保存 ArkTS controller/object。
 
-## 同步 Cookie 与 URL 读取
+## 同步 Cookie 与 WebView 读取
 
 `WebviewController.getUrl()` 是必须在 UI 线程执行的同步接口。主线程调用方无法等待异步往返
-（TSFN 响应需要同一线程泵消息），因此本 crate 提供一个 `MainThreadSyncBridge` facade
-`ohos.webview-url`，通过 `WebviewUrlSyncExt::get_url_sync(&env, id)` 使用。在 app 上注册
-`WebviewUrlBridgePlugin`，并在 Ability 的 `bridgePlugins` 中列出 `WebviewUrlPlugin`：
+（TSFN 响应需要同一线程泵消息），因此本 crate 提供一个通用的 `MainThreadSyncBridge`
+facade `ohos.webview-sync`，即 `WebviewSyncExt`。目前只承载 `get-url` 一个 action
+（`get_url_sync(&env, id)`）；其它同步 WebView 读取也应放在这里，而不是新建插件。在 app 上注册
+`WebviewSyncBridgePlugin`，并在 Ability 的 `bridgePlugins` 中列出 `WebviewSyncPlugin`：
 `BridgeHost` 会拒绝没有对应 ArkTS factory 的 Rust 插件。
 
 ```rust
 use napi_ohos::Env;
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_plugin_webview::{
-    fetch_cookies_sync, WebviewUrlBridgePlugin, WebviewUrlSyncExt,
+    fetch_cookies_sync, WebviewSyncBridgePlugin, WebviewSyncExt,
 };
 
 fn install(app: &OpenHarmonyApp) -> napi_ohos::Result<()> {
-    app.register_plugin(WebviewUrlBridgePlugin)
+    app.register_plugin(WebviewSyncBridgePlugin)
 }
 
 // 必须在主线程 N-API 回调内执行（例如 `#[napi]` 函数）。
@@ -54,8 +55,8 @@ fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> 
 }
 ```
 
-`ohos.webview-url` 使用 `ohos.webview-url.UrlGetRequest { id }` →
-`ohos.webview-url.UrlGetResponse { url }`。`WebviewPlugin` 按 bridge session 维护存活 controller
+`ohos.webview-sync` 使用 `ohos.webview_sync.UrlGetRequest { id }` →
+`ohos.webview_sync.UrlGetResponse { url }`。`WebviewPlugin` 按 bridge session 维护存活 controller
 索引：键为 `${sessionId}:${id}`，在 controller 挂载成功时登记，在挂载失败、移除以及所属 surface
 的 `onClosing` 时删除。一个 Ability session 覆盖绑定到该 Ability 的所有 native module，因此
 WebView ID 必须在**同一 Ability session 内**唯一（跨 module 也不得重复）；不同 Ability 各自
@@ -65,11 +66,11 @@ WebView ID 必须在**同一 Ability session 内**唯一（跨 module 也不得�
 所有同步 Cookie 操作同样走原生 `CookieManager`：`WebviewHandle::{cookies_with_url, set_cookie,
 clear_cookies, clear_all_browsing_data}` 与 `WebviewDefaultStoreClient::{set_cookie,
 clear_cookies}` 通过 `BridgeRuntime::main_thread()` 把 `fetch_cookie_sync` /
-`config_cookie_sync` / `clear_all_cookies_sync` 调度到 UI 线程执行。crate 在 controller attach
-时按进程内唯一的 ArkWeb native tag（`ohos.webview.<sessionId>.<n>`）记录其 `incognito`，因此这些
-调用无需回查 ArkTS。按 tag 键控使每个记录的模式绑定到确切的 controller 实例：同 ID 替换后，旧
-controller 的滞后移除只会删除它自己 tag 的记录，不会抹掉新 controller 已记录的模式。把 ID 解析
-为 tag 的登记表是加载后 native 库内的 static：在该库内进程全局、按 WebView ID 索引。Ability
+`config_cookie_sync` / `clear_all_cookies_sync` 调度到 UI 线程执行。controller 登记表在
+controller attach 时把进程内唯一的 ArkWeb native tag（`ohos.webview.<sessionId>.<n>`）与该
+controller 的 `incognito` 一起记录在同一按 ID 索引的条目里，因此 Cookie 调用无需回查 ArkTS；
+同 ID 替换后，旧 controller 的滞后移除匹配不到任何条目，不会抹掉新 controller 已记录的模式。
+id 到 controller 的登记表是加载后 native 库内的 static：在该库内进程全局、按 WebView ID 索引。Ability
 之间的隔离来自平台规则——一个 native module 不会同时服务两个 Ability，每个 Ability 加载自己的
 module（共享同一 module 会在第二个 session 认领时被拒）——因此各 Ability 可以复用 ID；只有共享
 同一 module 的配置才需要进程内唯一 ID。基于 handle 的 Cookie
@@ -80,7 +81,7 @@ module（共享同一 module 会在第二个 session 认领时被拒）——因
 进程默认存储没有 WebView，create 不会替它初始化引擎，所以其 Cookie 调用会先通过
 `ensure-web-engine` action 触发宿主的 `before-engine-init` 流程。只有结构化 Cookie 列表
 —— `WebviewHandle::cookies_details` 与进程默认存储的 `cookies()`（`default-cookies`），二者
-都基于 API 23+ `fetchAllCookies` —— 以及 `WebviewUrlPlugin`（`WebviewController.getUrl()`）
+都基于 API 23+ `fetchAllCookies` —— 以及 `WebviewSyncPlugin`（`WebviewController.getUrl()`）
 保留在 ArkTS，因为 NDK 没有等价接口。`fetch_cookies_sync` 是唯一可在主线程同步调用的 Cookie
 入口；写入与清除始终通过 `BridgeRuntime::main_thread()` 调度到 UI 线程。
 
@@ -110,12 +111,12 @@ fn configure_ability(app: OpenHarmonyApp) {
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin, WebviewUrlPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
   public bridgePlugins = [
     new LazyPlugin(() => new WebviewPlugin()),
-    new LazyPlugin(() => new WebviewUrlPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
   ];
 }
 ```

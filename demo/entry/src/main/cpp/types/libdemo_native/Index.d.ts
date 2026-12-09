@@ -287,7 +287,7 @@ export declare function demoOpenUrl(): Promise<void>;
 export declare function demoWebviewSyncCookies(url: string, incognito: boolean): string;
 
 /**
- * Demo: main-thread synchronous URL read through the `ohos.webview-url` sync
+ * Demo: main-thread synchronous URL read through the `ohos.webview-sync` sync
  * facade (`WebviewController.getUrl()`); `id` is the WebView ID passed to
  * `WebviewCreateRequest`.
  */

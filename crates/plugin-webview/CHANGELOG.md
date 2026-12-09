@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- add the `ohos.webview-url` main-thread-sync facade
-  (`WebviewUrlBridgePlugin` + `WebviewUrlSyncExt::get_url_sync`)
+- add the `ohos.webview-sync` main-thread-sync facade
+  (`WebviewSyncBridgePlugin` + `WebviewSyncExt::get_url_sync`)
 - add `fetch_cookies_sync`, a native synchronous cookie read through
   `ohos-web-binding`'s `CookieManager` (no ArkTS bridge round trip)
 

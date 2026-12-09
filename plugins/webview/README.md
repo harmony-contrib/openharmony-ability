@@ -28,12 +28,12 @@ ohpm install @ohos-rs/ability-plugin-webview
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin, WebviewUrlPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
   public bridgePlugins = [
     new LazyPlugin(() => new WebviewPlugin()),
-    new LazyPlugin(() => new WebviewUrlPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
   ];
 }
 ```
@@ -42,8 +42,8 @@ Register `WebviewBridgePlugin` in the Rust `#[ability]` initializer and declare 
 there with `WebviewProtocol::register`. See the
 [Rust facade README](../../crates/plugin-webview/README.md).
 
-`WebviewUrlPlugin` is required next to `WebviewPlugin` whenever the Rust side registers the
-main-thread sync URL facade: `BridgeHost` rejects a Rust-declared plugin that has no matching
+`WebviewSyncPlugin` is required next to `WebviewPlugin` whenever the Rust side registers the
+main-thread sync facade (`WebviewSyncBridgePlugin`): `BridgeHost` rejects a Rust-declared plugin that has no matching
 ArkTS factory (Ability construction fails). Cookies need no bridge plugin for reads, writes, or
 clearing: the Rust facade issues them through the native ArkWeb `CookieManager` from
 `ohos-web-binding` directly. The process-default store has no WebView whose create would
@@ -69,13 +69,15 @@ load startup; it does not return success merely after scheduling future renderin
 ## Main-thread sync companion
 
 The HAR also exports a `sync-main-thread` plugin for callers that run on the N-API main
-thread, where the async round-trip would deadlock:
+thread, where the async round-trip would deadlock. It is the general sync surface for the
+WebView domain; `get-url` is currently its only action, and future synchronous reads belong
+there rather than in a new plugin:
 
 | Plugin id | Action | Contract |
 | --- | --- | --- |
-| `ohos.webview-url` | `get-url` | `ohos.webview-url.UrlGetRequest { id }` → `ohos.webview-url.UrlGetResponse { url }` |
+| `ohos.webview-sync` | `get-url` | `ohos.webview_sync.UrlGetRequest { id }` → `ohos.webview_sync.UrlGetResponse { url }` |
 
-`WebviewUrlPlugin` resolves the controller from a per-session live-controller index that
+`WebviewSyncPlugin` resolves the controller from a per-session live-controller index that
 `WebviewPlugin` maintains: entries are keyed by `${sessionId}:${id}`, registered on attach, and
 dropped on attach failure, removal, and `onClosing` of the owning surface. One Ability session
 covers every native module bound to that Ability, so WebView IDs must be unique within an
