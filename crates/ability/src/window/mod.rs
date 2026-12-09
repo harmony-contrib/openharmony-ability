@@ -1014,7 +1014,7 @@ pub fn get_last_ui_ability_window_id() -> i64 {
 //
 // A privacy-mode window's content is excluded from screenshots, screen
 // recording, and casting (tao `set_content_protection`, issue #115). The call
-// is forwarded to crates.io `ohos-window-manager-binding` 0.1.4
+// is forwarded to the crates.io `ohos-window-manager-binding` binding
 // (`Window::from_id(..).set_privacy_mode(..)`, `api-15` feature, enabled by
 // this crate's `api-22` feature) instead of a hand-written dlopen/dlsym pair.
 //
