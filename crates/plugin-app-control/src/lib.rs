@@ -1,10 +1,11 @@
-//! Main-thread-only application-control plugin facade.
+//! Application-control plugin facade: main-thread synchronous actions plus a
+//! worker-safe [`AppControlClient`] for `restart`.
 
 use napi_derive_ohos::napi;
 use napi_ohos::{Env, Error, Result};
 use openharmony_ability::{
-    impl_bridge_napi_type, version, BridgeContextRequirement, BridgePlugin, MainThreadSyncBridge,
-    OpenHarmonyApp,
+    impl_bridge_napi_type, version, BridgeContextRequirement, BridgePlugin, BridgeRuntime,
+    MainThreadSyncBridge, OpenHarmonyApp,
 };
 
 /// Minimum API level for `ApplicationContext.restartApp()`.
@@ -105,6 +106,58 @@ impl_bridge_napi_type!(
     "ohos.app_control.SetColorModeResponse"
 );
 
+/// Worker-safe handle for application control, obtained with
+/// [`AppControlExt::app_control`].
+///
+/// The synchronous methods on [`AppControlExt`] need the N-API main thread and
+/// an [`Env`]; this handle can be created once and held across `.await` points
+/// on a Rust worker. It provides the worker-callable `restart` entry point that
+/// the removed `ohos.process` facade used to offer.
+#[derive(Clone)]
+pub struct AppControlClient {
+    bridge: BridgeRuntime,
+}
+
+impl AppControlClient {
+    /// Binds to the bridge session active at construction. Re-obtain the
+    /// client after the session closes.
+    pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
+        Ok(Self {
+            bridge: app.bridge()?,
+        })
+    }
+
+    /// Restarts the application into the calling Ability.
+    ///
+    /// Callable from a Rust worker thread; the ArkTS handler still runs
+    /// synchronously on the N-API main thread through
+    /// [`BridgeRuntime::call_sync_from_worker`], which rejects a call made on
+    /// the main thread itself (it would deadlock on its own queue). Use
+    /// [`AppControlExt::restart_application`] from the main thread.
+    ///
+    /// `Ok(())` means the restart request was accepted. The ArkTS handler calls
+    /// `ApplicationContext.restartApp` synchronously, so failures the platform
+    /// reports there — for example 16000053 when the Ability is not on top of
+    /// the UI, or 16000064 when restarting within 3 seconds of the previous
+    /// restart — surface as `Err`. Once accepted the system restarts and
+    /// reclaims the process, so callers should stop doing work and must not
+    /// expect a second callback; if the process exits before the worker's
+    /// response arrives, the awaiting future simply never resumes.
+    pub async fn restart(&self) -> Result<()> {
+        let response = self
+            .bridge
+            .call_sync_from_worker::<AppControlBridgePlugin, RestartRequest, RestartResponse>(
+                "restart",
+                RestartRequest {},
+            )
+            .await?;
+        if !response.accepted {
+            return Err(Error::from_reason("App-control plugin rejected restart"));
+        }
+        Ok(())
+    }
+}
+
 /// A synchronous capability must be invoked in an exported N-API callback that owns `Env`.
 pub trait AppControlExt {
     /// Requests graceful termination of the calling Ability.
@@ -118,9 +171,19 @@ pub trait AppControlExt {
     fn restart_application(&self, env: &Env) -> Result<()>;
     fn hide_ability(&self, env: &Env) -> Result<()>;
     fn show_ability(&self, env: &Env) -> Result<()>;
+    /// Worker-safe handle for application control (currently `restart`).
+    ///
+    /// Unlike the methods above it needs no [`Env`] and can be used from a
+    /// Rust worker thread — this is the replacement for the removed
+    /// `ohos.process` async facade.
+    fn app_control(&self) -> Result<AppControlClient>;
 }
 
 impl AppControlExt for OpenHarmonyApp {
+    fn app_control(&self) -> Result<AppControlClient> {
+        AppControlClient::new(self)
+    }
+
     fn restart_application(&self, env: &Env) -> Result<()> {
         if version::sdk_api_version() < MIN_RESTART_API_VERSION {
             return Err(Error::from_reason(format!(
@@ -222,11 +285,22 @@ impl ColorModeExt for OpenHarmonyApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        HideAbilityRequest, HideAbilityResponse, RestartRequest, RestartResponse,
+        AppControlClient, HideAbilityRequest, HideAbilityResponse, RestartRequest, RestartResponse,
         SetColorModeRequest, SetColorModeResponse, ShowAbilityRequest, ShowAbilityResponse,
         TerminateRequest, TerminateResponse,
     };
     use openharmony_ability::BridgeNapiType;
+
+    #[test]
+    fn app_control_client_is_send_for_worker_use() {
+        fn assert_send<T: Send>() {}
+        fn assert_sync<T: Sync>() {}
+        assert_send::<AppControlClient>();
+        // `async fn restart(&self)` moves `&AppControlClient` into the future;
+        // pinning Sync/Send<&T> here keeps that future Send by construction.
+        assert_sync::<AppControlClient>();
+        assert_send::<&AppControlClient>();
+    }
 
     #[test]
     fn restart_uses_a_stable_named_napi_contract() {

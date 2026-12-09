@@ -107,7 +107,6 @@ dependencies = [
  "openharmony-ability-plugin-deep-link",
  "openharmony-ability-plugin-fault-injection",
  "openharmony-ability-plugin-files",
- "openharmony-ability-plugin-global-shortcut",
  "openharmony-ability-plugin-permission",
  "openharmony-ability-plugin-resource",
  "openharmony-ability-plugin-url",
@@ -918,16 +917,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openharmony-ability-plugin-global-shortcut"
-version = "1.0.0-beta.6"
-dependencies = [
- "crossbeam-channel",
- "napi-derive-ohos",
- "napi-ohos",
- "openharmony-ability",
-]
-
-[[package]]
 name = "openharmony-ability-plugin-menu"
 version = "1.0.0-beta.6"
 dependencies = [
@@ -960,15 +949,6 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-permission"
-version = "1.0.0-beta.6"
-dependencies = [
- "napi-derive-ohos",
- "napi-ohos",
- "openharmony-ability",
-]
-
-[[package]]
-name = "openharmony-ability-plugin-process"
 version = "1.0.0-beta.6"
 dependencies = [
  "napi-derive-ohos",

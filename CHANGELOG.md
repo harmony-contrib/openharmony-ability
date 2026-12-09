@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking (behavioral)**: `ohos.app-control` `terminate` returns `accepted` before requesting
   `terminateSelf()`; the exit code is no longer delivered to the system (the synchronous process
   exit was treated as SIGABRT/cppcrash by appspawn). See the plugin package changelogs.
+- **Removed** the global-shortcut plugin pair (`openharmony-ability-plugin-global-shortcut` and
+  `@ohos-rs/ability-plugin-global-shortcut`). The facade had no UIAbility/window/UIContext or
+  N-API `Env` dependency and only wrapped the system hotkey API; Rust callers can use
+  `ohos-multi-modal-input-binding`'s `HotkeySpec` / `HotkeyMonitor` / `system_hotkeys()` directly
+  (enable its `api-14` feature only in builds whose minimum API is 14 or higher), and ArkTS
+  callers can use `inputConsumer` from `@kit.InputKit` directly. The `ohos.global-shortcut`
+  bridge protocol, including its operation-generation wire fields, is gone.
+- **Removed** the `ohos.process` plugin pair (`openharmony-ability-plugin-process` and
+  `@ohos-rs/ability-plugin-process`). Worker-thread restarts are available through
+  `AppControlClient::restart` in `ohos.app-control`; the `Env`-based app-control methods are
+  unchanged. `restart` keeps the platform preconditions: the Ability must be in the foreground
+  (on top of the UI, otherwise the call fails with 16000053), and back-to-back restarts within
+  3 seconds fail with 16000064. The app-control README documents the `Result<i32>` →
+  `Result<()>` migration and the removal of the `recoverable`/`enableAppRecovery` setup.
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.
@@ -42,7 +56,7 @@ Package changelogs below contain capability-specific notes and existing release 
 ### Plugins
 
 - Add accessibility, Huawei Account, startup settings, clipboard, deep-link, fault-injection,
-  global-shortcut, menu, notification, process, status-bar, system-state and AppGallery updater
+  menu, notification, status-bar, system-state and AppGallery updater
   packages, plus Rust continuation and screenshot facades.
 - Expand WebView support with DOM storage, initialization scripts, URL/header/HTML loading,
   controller settings, HTTPS interception, async custom protocols, page/drag/window callbacks,
@@ -103,11 +117,9 @@ Package changelogs below contain capability-specific notes and existing release 
 | deep-link | [crate](crates/plugin-deep-link/CHANGELOG.md) | [HAR](plugins/deep-link/CHANGELOG.md) |
 | fault-injection | [crate](crates/plugin-fault-injection/CHANGELOG.md) | [HAR](plugins/faultinjection/CHANGELOG.md) |
 | files | [crate](crates/plugin-files/CHANGELOG.md) | [HAR](plugins/files/CHANGELOG.md) |
-| global-shortcut | [crate](crates/plugin-global-shortcut/CHANGELOG.md) | [HAR](plugins/global-shortcut/CHANGELOG.md) |
 | menu | [crate](crates/plugin-menu/CHANGELOG.md) | [HAR](plugins/menu/CHANGELOG.md) |
 | notification | [crate](crates/plugin-notification/CHANGELOG.md) | [HAR](plugins/notification/CHANGELOG.md) |
 | permission | [crate](crates/plugin-permission/CHANGELOG.md) | [HAR](plugins/permission/CHANGELOG.md) |
-| process | [crate](crates/plugin-process/CHANGELOG.md) | [HAR](plugins/process/CHANGELOG.md) |
 | resource | [crate](crates/plugin-resource/CHANGELOG.md) | [HAR](plugins/resource/CHANGELOG.md) |
 | screenshot | [crate](crates/plugin-screenshot/CHANGELOG.md) | Uses [WebView HAR](plugins/webview/CHANGELOG.md) |
 | statusbar | [crate](crates/plugin-statusbar/CHANGELOG.md) | [HAR](plugins/statusbar/CHANGELOG.md) |

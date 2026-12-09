@@ -109,10 +109,6 @@ name = "openharmony-ability-plugin-files"
 changelog_path = "crates/plugin-files/CHANGELOG.md"
 
 [[package]]
-name = "openharmony-ability-plugin-global-shortcut"
-changelog_path = "crates/plugin-global-shortcut/CHANGELOG.md"
-
-[[package]]
 name = "openharmony-ability-plugin-menu"
 changelog_path = "crates/plugin-menu/CHANGELOG.md"
 
@@ -127,10 +123,6 @@ changelog_path = "crates/plugin-notification/CHANGELOG.md"
 [[package]]
 name = "openharmony-ability-plugin-permission"
 changelog_path = "crates/plugin-permission/CHANGELOG.md"
-
-[[package]]
-name = "openharmony-ability-plugin-process"
-changelog_path = "crates/plugin-process/CHANGELOG.md"
 
 [[package]]
 name = "openharmony-ability-plugin-resource"

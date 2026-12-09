@@ -6,7 +6,6 @@ import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
 import { AccountPlugin } from "@ohos-rs/ability-plugin-account";
 import { AccessibilityPlugin } from "@ohos-rs/ability-plugin-accessibility";
 import { UpdaterPlugin } from "@ohos-rs/ability-plugin-updater";
-import { GlobalShortcutPlugin } from "@ohos-rs/ability-plugin-global-shortcut";
 import { DeepLinkPlugin } from "@ohos-rs/ability-plugin-deep-link";
 import { FaultInjectionPlugin } from "@ohos-rs/ability-plugin-fault-injection";
 import { AutostartPlugin } from "@ohos-rs/ability-plugin-autostart";
@@ -18,7 +17,6 @@ import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
 import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
 import { MenuPlugin } from "@ohos-rs/ability-plugin-menu";
 import { StatusbarPlugin } from "@ohos-rs/ability-plugin-statusbar";
-import { ProcessPlugin } from "@ohos-rs/ability-plugin-process";
 import {
   DemoLoginPlugin,
   DemoIdentityProvider,
@@ -47,7 +45,6 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new WebviewPlugin()),
     new LazyPlugin(() => new UrlPlugin()),
     new LazyPlugin(() => new ClipboardPlugin()),
-    new LazyPlugin(() => new GlobalShortcutPlugin()),
     new LazyPlugin(() => new DeepLinkPlugin()),
     new LazyPlugin(() => new FaultInjectionPlugin()),
     new LazyPlugin(() => new AutostartPlugin()),
@@ -56,7 +53,6 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new AccountPlugin()),
     new LazyPlugin(() => new AccessibilityPlugin()),
     new LazyPlugin(() => new UpdaterPlugin()),
-    new LazyPlugin(() => new ProcessPlugin()),
     new LazyPlugin(() => new DemoLoginPlugin(new DemoIdentityProvider())),
     new LazyPlugin(() => new DemoMainThreadPlugin()),
     new LazyPlugin(() => new DemoTypedPlugin()),
