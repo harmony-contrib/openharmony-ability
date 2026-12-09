@@ -722,7 +722,17 @@ export class WindowPlugin extends AsyncPluginBase {
   private readonly prompts: PromptDialogs = new PromptDialogs();
   private readonly promptChoices: PromptChoices = new PromptChoices();
   private readonly windows: Map<number, window.Window> = new Map();
+  // System-decoration state of plugin-owned windows (create-os-window and
+  // set-decorations). WindowManager never learns these windows' kind, so its
+  // resize/limit chrome compensation classifies them as undecorated sub-windows
+  // (chrome 0). A decorated plugin window must not take that shortcut when its
+  // drawableRect is unreadable (review finding).
+  private readonly decorationsByWindow: Map<number, boolean> = new Map();
   private removeCloseInterceptor?: () => void;
+
+  private isPluginWindowDecorated(windowId: number): boolean {
+    return this.decorationsByWindow.get(Number(windowId)) === true;
+  }
 
   onComponentTouch(event: BridgeComponentTouchEvent, context: BridgePluginContext): void {
     if (
@@ -972,6 +982,7 @@ export class WindowPlugin extends AsyncPluginBase {
           await replaced.destroyWindow();
         }
         this.windows.set(windowId, created);
+        this.decorationsByWindow.set(windowId, request.decorations);
         return { typeName: CREATE_RESPONSE_TYPE, value: new WindowCreateResponse(windowId) };
       } catch (error) {
         if (created !== undefined) {
@@ -996,6 +1007,7 @@ export class WindowPlugin extends AsyncPluginBase {
         } catch (error) {
           throw new Error(`set-decorations failed: window ${request.windowId}: ${String(error)}`);
         }
+        this.decorationsByWindow.set(request.windowId, request.decorations);
         if (deviceInfo.sdkApiVersion >= 14) {
           try {
             pluginWindow.setWindowTitleButtonVisible(
@@ -1372,10 +1384,20 @@ export class WindowPlugin extends AsyncPluginBase {
           throw new Error(
             `no precise decor available (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
           );
+        } else if (this.isPluginWindowDecorated(request.windowId)) {
+          // Plugin-owned window created through create-os-window with system
+          // decorations ON: unlike the decorEnabled:false sub-windows below,
+          // its chrome is real, so the chrome-0 shortcut would resize it to an
+          // inner size off by the title-bar height. No precise value — fail
+          // loud instead of guessing (same policy as the main-window arm).
+          throw new Error(
+            `no precise decor available for decorated window ${request.windowId} (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
+          );
         }
-        // else: float sub-window (WindowKind.Float) with degenerate drawableRect —
-        // sub-windows are created with decorEnabled:false, so chrome 0 is exact BY
-        // CONSTRUCTION (not an estimate): outer = inner directly.
+        // else: undecorated sub-window (WindowKind.Float, or a plugin-created
+        // window without system decorations) with degenerate drawableRect —
+        // created with decorEnabled:false, so chrome 0 is exact BY CONSTRUCTION
+        // (not an estimate): outer = inner directly.
         // Positive evidence for issue #97 verification: the exact chrome used.
         hilog.info(
           DOMAIN,
@@ -1499,17 +1521,22 @@ export class WindowPlugin extends AsyncPluginBase {
               `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
             );
           }
-        } else if (!WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
-          // Sub-window (a plain tao window, not any UIAbility main window) with
-          // an unreadable/degenerate drawableRect — sub-windows are created
-          // with decorEnabled:false, so chrome 0 is exact BY CONSTRUCTION (same
-          // reasoning as the resize-inner branch above; keyed on the window
-          // kind, not the id, per the issue #97 review finding). A spawned
-          // UIAbility instance's window is OS-managed with nonzero chrome, so
-          // it falls into the main-window arm below and degrades with a WARN
-          // instead of silently approximating.
+        } else if (
+          !WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) &&
+          !this.isPluginWindowDecorated(request.windowId)
+        ) {
+          // Undecorated sub-window (a plain tao window or a plugin-created
+          // window without system decorations) with an unreadable/degenerate
+          // drawableRect — created with decorEnabled:false, so chrome 0 is
+          // exact BY CONSTRUCTION (same reasoning as the resize-inner branch
+          // above; keyed on the window kind, not the id, per the issue #97
+          // review finding). A spawned UIAbility instance's window and a
+          // decorated plugin window both have nonzero chrome, so they fall
+          // into the arm below and degrade with a WARN instead of silently
+          // approximating.
         } else {
-          // Main window with an unreadable drawableRect (content not loaded /
+          // UIAbility main window or decorated plugin window with an
+          // unreadable drawableRect (content not loaded /
           // abnormal state — e.g. the builder-time limits dispatch races
           // content load). Degrade rather than fail: limits are boundaries,
           // not targets — inner-sized limits still bound the window (off by
@@ -2087,6 +2114,7 @@ export class WindowPlugin extends AsyncPluginBase {
         await existing.destroyWindow();
         if (this.windows.get(request.windowId) === existing) {
           this.windows.delete(request.windowId);
+          this.decorationsByWindow.delete(request.windowId);
         }
       }
       this.assertCallActive(context);

@@ -85,14 +85,36 @@ fn pending_label_rollback() -> std::sync::MutexGuard<'static, HashMap<i64, (Stri
 /// `label` comes from the deferred event (the ArkTS side still has it); the
 /// snapshot is authoritative when present because it also records the id of the
 /// still-alive window.
+///
+/// `WINDOW_ID_BY_LABEL` is last-writer-wins per label while the snapshots are
+/// keyed per spawned id, so two in-flight spawns of the same label can fail out
+/// of order. A stale rollback must not overwrite the newer spawn's binding, and
+/// a newer spawn whose predecessor failed must restore the predecessor's
+/// predecessor — snapshots chaining through the failed id are rewritten
+/// accordingly. The binding itself is only undone while this spawn is still the
+/// label's current owner (compare-and-swap); otherwise the failure rollback
+/// would orphan the still-alive newer window.
 fn rollback_label(window_id: i64, _event_label: Option<&str>) {
+    let mut pending = pending_label_rollback();
     // No displaced binding: the pending-registry rollback also scans the
     // label map by id, so there is nothing extra to restore.
-    if let Some((label, previous_id)) = pending_label_rollback().remove(&window_id) {
-        ::openharmony_ability::unregister_window_label(window_id);
-        if previous_id != window_id {
-            ::openharmony_ability::register_window_label(&label, previous_id);
+    let Some((label, previous_id)) = pending.remove(&window_id) else {
+        return;
+    };
+    for (_, (_, previous)) in pending.iter_mut() {
+        if *previous == window_id {
+            *previous = previous_id;
         }
+    }
+    drop(pending);
+    // A newer spawn of the same label is the current owner: leave its binding
+    // (and the snapshots already rewritten above) untouched.
+    if ::openharmony_ability::window_id_for_label(&label) != window_id {
+        return;
+    }
+    ::openharmony_ability::unregister_window_label(window_id);
+    if previous_id != window_id {
+        ::openharmony_ability::register_window_label(&label, previous_id);
     }
 }
 
@@ -695,5 +717,34 @@ mod tests {
         assert!(unset.width.is_none() && unset.height.is_none());
         assert!(unset.left.is_none() && unset.top.is_none());
         assert!(StartUiAbilityResponse { accepted: true }.accepted);
+    }
+
+    #[test]
+    fn rollback_label_keeps_the_newest_same_label_binding() {
+        use super::{pending_label_rollback, rollback_label};
+        use openharmony_ability::{register_window_label, window_id_for_label};
+
+        const LABEL: &str = "rollback-chain-label";
+        // Label live on id 1; spawns 905 and 906 are both in flight for the
+        // same label, so the per-id snapshots and the last-writer-wins label
+        // map diverge.
+        assert_eq!(register_window_label(LABEL, 1), None);
+        register_window_label(LABEL, 905);
+        pending_label_rollback().insert(905, (LABEL.to_string(), 1));
+        register_window_label(LABEL, 906);
+        pending_label_rollback().insert(906, (LABEL.to_string(), 905));
+
+        // The older spawn fails first: the newer spawn still owns the label,
+        // so its binding must survive the stale rollback.
+        rollback_label(905, None);
+        assert_eq!(window_id_for_label(LABEL), 906);
+
+        // The newer spawn fails later: the snapshot chain was rewritten to the
+        // surviving predecessor, not the dead intermediate id.
+        rollback_label(906, None);
+        assert_eq!(window_id_for_label(LABEL), 1);
+
+        ::openharmony_ability::unregister_window_label(1);
+        assert_eq!(window_id_for_label(LABEL), 0);
     }
 }

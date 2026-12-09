@@ -91,6 +91,16 @@ interface PendingAbilityWindow {
   reject: (error: Error) => void;
   claimed: boolean;
   canceled: boolean;
+  // The spawned instance's own UIAbilityContext, recorded by
+  // attachAbilityWindow as soon as it arrives (before registration), so a
+  // failed creation terminates that instance — never a different live
+  // instance that happens to own the same window id (D4b refusal path).
+  spawnContext?: common.UIAbilityContext;
+  // Whether attachAbilityWindow's registerUIAbilityStage call actually
+  // installed this spawn's stage entry. Only then may the rollback remove the
+  // window entry / unregister the stage; on a refusal those belong to the
+  // live owner.
+  registered: boolean;
 }
 
 export interface WindowOperationOptions {
@@ -320,6 +330,16 @@ export class WindowManager {
     );
   }
 
+  // Whether windowId is currently registered by a *different* UIAbility
+  // instance. Same-context re-registration (warm re-create paths) is not
+  // "another instance". Pure read: NativeAbility checks this before touching
+  // the shared bridge lifecycle so a refused instance never installs listeners
+  // or dispatches create/destroy for the owner's id (D4b).
+  isStageOwnedByAnotherInstance(windowId: number, context: common.UIAbilityContext): boolean {
+    const existingContext = this.uiAbilityContexts.get(Number(windowId));
+    return existingContext !== undefined && existingContext !== context;
+  }
+
   // Returns false when the D4b guard refuses the registration (the id is already
   // owned by a different live instance); true otherwise. Callers that keep
   // per-instance teardown state use the result so they only unregister an entry
@@ -341,8 +361,7 @@ export class WindowManager {
     // design: a broken window is diagnosable, silent corrosion is not. The
     // NativeAbility onCreate D4b guard prevents reaching this state; this is
     // defense-in-depth for any future caller.
-    const existingContext = this.uiAbilityContexts.get(wid);
-    if (existingContext !== undefined && existingContext !== context) {
+    if (this.isStageOwnedByAnotherInstance(wid, context)) {
       hilog.error(
         DOMAIN,
         "WindowManager",
@@ -1903,6 +1922,7 @@ export class WindowManager {
         reject,
         claimed: false,
         canceled: false,
+        registered: false,
       });
     });
     const pending = this.pendingAbilityWindows.get(opts.windowId);
@@ -1962,10 +1982,15 @@ export class WindowManager {
       return opts.windowId;
     } catch (error) {
       pending.canceled = true;
-      const context = this.uiAbilityContexts.get(opts.windowId);
-      if (context) {
+      // Roll back THIS spawn only. The spawned instance's own context is
+      // recorded by attachAbilityWindow; uiAbilityContexts.get(id) must not be
+      // used here: when the registration was refused (D4b), that map holds the
+      // legitimate owner and terminating it would kill the live window while
+      // the intruder stays up (review finding).
+      const spawnContext = pending.spawnContext;
+      if (spawnContext) {
         try {
-          await context.terminateSelf();
+          await spawnContext.terminateSelf();
         } catch (cleanupError) {
           hilog.warn(
             DOMAIN,
@@ -1974,8 +1999,17 @@ export class WindowManager {
             String(cleanupError),
           );
         }
-        this.removeWindow(opts.windowId);
-        this.unregisterUIAbilityStage(opts.windowId, context);
+        if (pending.registered) {
+          this.removeWindow(opts.windowId);
+          this.unregisterUIAbilityStage(opts.windowId, spawnContext);
+        } else {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "Ability window %{public}d rollback: registration was refused by another instance — leaving its window/stage entries untouched",
+            opts.windowId,
+          );
+        }
       }
       throw error as Error;
     } finally {
@@ -2043,6 +2077,9 @@ export class WindowManager {
       throw new Error(`No pending creation for Ability window ${windowId}`);
     }
     pending.claimed = true;
+    // Record the spawn's own context before registering: the creation rollback
+    // terminates THIS instance, never the id's current owner (D4b refusal).
+    pending.spawnContext = context;
     try {
       // The shared content initializer owns this window's listeners. The new
       // UIAbility supplies a separate termination callback, not another Rust app.
@@ -2056,6 +2093,7 @@ export class WindowManager {
       if (!registered) {
         throw new Error(`Ability window ${windowId} is already registered by another instance`);
       }
+      pending.registered = true;
       await this.initializeSubWindow(stage.getMainWindowSync(), pending.options);
       if (pending.canceled) {
         throw new Error(`Ability window ${windowId} creation was canceled`);

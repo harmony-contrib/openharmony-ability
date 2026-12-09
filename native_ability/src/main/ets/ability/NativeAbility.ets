@@ -79,6 +79,14 @@ export class NativeAbility extends UIAbility {
   // A refused stage registration must not overwrite the owning instance's fans
   // with Map.set, and teardown must then not delete them (D4b corrosion guard).
   private windowFansRegistered: boolean = false;
+  // Set when this instance's window id is already owned by a different live
+  // UIAbility instance (D4b). A refused instance must not install per-window
+  // listeners that feed the owner's id into the shared Rust lifecycle, and it
+  // must not dispatch WindowStageDestroy / AbilityDestroy for that id on
+  // teardown — in Rust those calls are not session-checked (WindowDestroy closes
+  // the id's tao window; AbilityDestroyed clears the id's handshake/want/label
+  // state), so the owner would be torn down instead.
+  private stageRegistrationRefused: boolean = false;
   // D12 join model (openspec multi-uiability-windows): true when this instance's
   // modules were already owned by a live bridge session and prepare() returned
   // that shared session instead of creating a new one. A joined instance skips
@@ -859,6 +867,27 @@ export class NativeAbility extends UIAbility {
         throw new Error("Bridge session is unavailable during window-stage-create");
       }
 
+      // D4b owner protection (review finding): if another live instance already
+      // owns this window id, stop before touching the shared bridge lifecycle.
+      // registerUIAbilityStage below re-checks (it is the authoritative write),
+      // but this pre-check keeps the refused instance from dispatching
+      // WindowStageCreated or installing listeners under the owner's id at all.
+      if (
+        WindowManager.getInstance().isStageOwnedByAnotherInstance(
+          this.abilityWindowId,
+          this.context,
+        )
+      ) {
+        this.stageRegistrationRefused = true;
+        hilog.error(
+          DOMAIN,
+          "NativeAbility",
+          "onWindowStageCreate skipped: window id %{public}d is already owned by another UIAbility instance (D4b)",
+          this.abilityWindowId,
+        );
+        return;
+      }
+
       // First inject the ArkTS WindowStage object. Rust readiness is then advanced before ArkTS
       // plugin installation/lifecycle delivery can emit a synchronous event back into Rust.
       // D12 note: a joined instance has an empty moduleRuntimes — the loop is a
@@ -958,11 +987,21 @@ export class NativeAbility extends UIAbility {
         // D4b corrosion guard: another instance already owns this window id.
         // The owner-scoped Map.set would overwrite that instance's fans and this
         // instance's teardown would then delete them; skip both sides.
+        // Race fallback: the pre-check above normally catches this before any
+        // bridge dispatch; a concurrent registration can still land in between.
+        this.stageRegistrationRefused = true;
         hilog.error(
           DOMAIN,
           "NativeAbility",
           "onWindowStageCreate: stage registration refused by WindowManager; skipping window fans",
         );
+      }
+
+      if (this.stageRegistrationRefused) {
+        // No window listeners, no display listeners, no content load: this
+        // instance does not own the window and must not drive it or the
+        // owner's Rust-side per-window state.
+        return;
       }
 
       try {
@@ -1544,6 +1583,16 @@ export class NativeAbility extends UIAbility {
     // shared modules' NAPI callbacks with THIS instance's window id — Rust
     // closes this window's session partition. The windowId arg is required by
     // the merged callback contract (design.md D3).
+    // D4b: a refused instance does not own this id — dispatching here would
+    // make Rust close the real owner's window and per-window partition.
+    if (this.stageRegistrationRefused) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "destroyWindowStageIfActive: skipping onWindowStageDestroy dispatch (stage registration was refused, id belongs to another instance)",
+      );
+      return;
+    }
     this.forEachLifecycle((lifecycle) =>
       lifecycle.windowStageEventCallback.onWindowStageDestroy(this.abilityWindowId),
     );
@@ -1822,7 +1871,16 @@ export class NativeAbility extends UIAbility {
     // exit chain; joined windows still rely on the creator's sinks, so the
     // dispatch is deferred to the last joined participant below, immediately
     // before the owner teardown.
-    if (!this.joinedExistingSession && sessionId !== "" && remainingParticipants > 0) {
+    if (this.stageRegistrationRefused) {
+      // D4b: the id belongs to another live instance. Rust's AbilityDestroyed
+      // is not session-checked — it would unregister the owner's handshake /
+      // want / label / rect state and drop its bridge session partition.
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy: stage registration was refused (D4b) — skipping onAbilityDestroy dispatch (the window id belongs to another instance)",
+      );
+    } else if (!this.joinedExistingSession && sessionId !== "" && remainingParticipants > 0) {
       hilog.info(
         DOMAIN,
         "NativeAbility",
