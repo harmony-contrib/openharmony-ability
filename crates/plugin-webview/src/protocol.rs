@@ -369,10 +369,10 @@ pub fn bind_https_intercept(webview_id: impl Into<String>, protocols: Vec<String
         // synthetic `https` handler at all — mirror `on_controller_attached`, which
         // only reserves the installation for a non-empty protocol set. Otherwise a
         // cleared assignment leaves a leaked, permanently installed scheme handler.
-        if !state
+        if state
             .https_intercepts
             .get(&webview_id)
-            .is_some_and(|protocols| !protocols.is_empty())
+            .is_none_or(|protocols| protocols.is_empty())
         {
             return Ok(());
         }
@@ -649,9 +649,27 @@ fn responder_for(request_handle: ohos_web_binding::ResourceHandle) -> WebviewPro
             // type, not by sniffing the content-type header alone. The removed
             // ArkTS `WebResourceResponse` path always set it; mirror that so
             // HTML/JS/CSS/WASM from custom-scheme handlers keep the same engine
-            // treatment (richerfu review round 2).
+            // treatment (richerfu review round 2). Split off any parameters so
+            // `text/html; charset=utf-8` reports the bare MIME type and passes
+            // the charset through the dedicated ArkWeb field instead.
             if let Some(content_type) = content_type {
-                response.set_mime_type(content_type);
+                let mut parts = content_type.split(';');
+                let mime = parts.next().unwrap_or_default().trim();
+                if !mime.is_empty() {
+                    response.set_mime_type(mime);
+                }
+                for param in parts {
+                    let Some((name, value)) = param.split_once('=') else {
+                        continue;
+                    };
+                    if !name.trim().eq_ignore_ascii_case("charset") {
+                        continue;
+                    }
+                    let charset = value.trim().trim_matches('"');
+                    if !charset.is_empty() {
+                        response.set_charset(charset);
+                    }
+                }
             }
             request_handle.receive_response(response);
             request_handle.receive_data(body.as_ref());

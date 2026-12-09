@@ -973,7 +973,7 @@ impl_bridge_napi_type!(
 /// callback synchronously — the handler must answer before returning to ArkWeb. The request never
 /// crosses N-API: the handler is installed and dispatched inside Rust, so this is a Rust callback
 /// contract only (no ArkTS wire type).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct WebviewHttpsInterceptRequest {
     /// Module-local WebView id that issued the intercepted request.
     pub id: String,
@@ -991,24 +991,11 @@ pub struct WebviewHttpsInterceptRequest {
     pub header_values: Option<Vec<String>>,
 }
 
-impl Default for WebviewHttpsInterceptRequest {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            native_tag: String::new(),
-            url: String::new(),
-            method: None,
-            header_names: None,
-            header_values: None,
-        }
-    }
-}
-
 /// Synchronous https intercept response. `handled: false` lets ArkWeb fall through to its default
 /// network stack; `handled: true` returns the embedded response to ArkWeb. Like the request, this
 /// is a Rust callback contract: the native scheme handler consumes it in-process (no N-API wire
 /// type).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct WebviewHttpsInterceptResponse {
     /// `true` returns the embedded response; `false` falls through to ArkWeb's
     /// default network stack.
@@ -1025,19 +1012,6 @@ pub struct WebviewHttpsInterceptResponse {
     pub header_names: Option<Vec<String>>,
     /// Response header values, same order as [`Self::header_names`].
     pub header_values: Option<Vec<String>>,
-}
-
-impl Default for WebviewHttpsInterceptResponse {
-    fn default() -> Self {
-        Self {
-            handled: false,
-            status: 0,
-            mime_type: String::new(),
-            body: Vec::new(),
-            header_names: None,
-            header_values: None,
-        }
-    }
 }
 
 impl WebviewHttpsInterceptResponse {
