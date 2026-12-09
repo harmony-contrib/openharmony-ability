@@ -71,9 +71,10 @@ All synchronous cookie operations go through the native `CookieManager` as well:
 `BridgeRuntime::main_thread()`. The crate records each controller's `incognito` flag when the
 controller attaches, keyed by the process-unique ArkWeb native tag
 (`ohos.webview.<sessionId>.<n>`), so those calls never ask ArkTS for the store back. Keying by
-the tag keeps the store bound to the exact controller instance: replacing a WebView under the
-same id inside this module, or a delayed removal of the replaced controller, cannot move a
-handle onto the new controller's store. The controller registry that resolves ids to tags is
+the tag keeps each recorded mode bound to the exact controller instance: a delayed removal of a
+controller that a same-id replacement already superseded drops only that controller's own entry
+and cannot erase the mode recorded for the replacement. The controller registry that resolves ids
+to tags is
 still process-global and keyed by the WebView id, so Abilities that share this native library
 and reuse the same id overwrite each other's entry; keep ids unique across the Abilities of one
 process when they share it. Handle-based cookie calls first resolve the live controller and fail

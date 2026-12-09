@@ -34,12 +34,13 @@ use crate::controller;
 /// [`crate::WebviewHandle`] cookie methods read the mode without asking ArkTS back.
 ///
 /// The key is the process-unique ArkWeb native tag (`ohos.webview.<sessionId>.<n>`), not the
-/// module-local WebView id, so the store choice follows the exact controller instance: a same-id
-/// replacement inside this module, or a delayed removal of the replaced controller, cannot move an
-/// old handle onto the new controller's store. The controller registry this crate resolves tags
-/// through is still process-global and keyed by the business WebView id, so two Abilities that
-/// share this native library and reuse the same id overwrite each other's entry; ids must stay
-/// unique across the Abilities of one process when they share it.
+/// module-local WebView id, so the store choice follows the exact controller instance: a delayed
+/// removal of a controller that a same-id replacement already superseded drops only that
+/// controller's own entry and cannot erase the mode recorded for the replacement. The controller
+/// registry this crate resolves ids to tags through is still process-global and keyed by the
+/// business WebView id, so two Abilities that share this native library and reuse the same id
+/// overwrite each other's entry; ids must stay unique across the Abilities of one process when
+/// they share it.
 /// Entries are dropped when the controller is removed (the `controller-removed` /
 /// `native-controller-removed` events) and as a safety net when the Ability tears down.
 static INCOGNITO_BY_TAG: LazyLock<RwLock<HashMap<String, bool>>> =

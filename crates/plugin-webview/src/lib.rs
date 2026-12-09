@@ -120,6 +120,13 @@ impl BridgePlugin for WebviewBridgePlugin {
             "native-controller-attached" | "native-controller-removed" => {
                 let receipt = event.decode::<NativeWebviewControllerEvent>()?;
                 let incognito = receipt.incognito == Some(true);
+                if event.name() == "native-controller-attached" && receipt.incognito.is_none() {
+                    log::warn!(
+                        "[webview] controller '{}' attached without a cookie store mode; \
+                         falling back to the persistent store",
+                        receipt.native_tag
+                    );
+                }
                 let target_id = receipt.target_id;
                 let (id, tag) = controller_identity(WebviewControllerEvent {
                     id: receipt.id,
@@ -160,6 +167,13 @@ impl BridgePlugin for WebviewBridgePlugin {
             CONTROLLER_ATTACHED_EVENT => {
                 let controller = event.decode::<WebviewControllerEvent>()?;
                 let incognito = controller.incognito == Some(true);
+                if controller.incognito.is_none() {
+                    log::warn!(
+                        "[webview] WebView '{}' attached without a cookie store mode; \
+                         falling back to the persistent store",
+                        controller.id
+                    );
+                }
                 let (webview_id, native_tag) = controller_identity(controller)?;
                 controller::on_attached(&webview_id, &native_tag)?;
                 // Record the cookie store mode together with the attachment. ArkTS may start its
@@ -467,7 +481,8 @@ pub struct NativeWebviewControllerEvent {
     pub id: String,
     pub target_id: u32,
     pub native_tag: String,
-    /// Cookie store mode of the attaching controller; unset on removal.
+    /// Cookie store mode of the attaching controller. The removal event carries the same field
+    /// but ignores it; retirement is keyed by `native_tag` alone.
     pub incognito: Option<bool>,
 }
 impl_bridge_napi_type!(
@@ -2368,8 +2383,8 @@ impl WebviewHandle {
 
     /// Sets a cookie for the given URL through ArkWeb's native
     /// `CookieManager.configCookieSync` on the UI thread, using the incognito
-    /// mode recorded at create time. `value` should be a Set-Cookie formatted
-    /// string (RFC 6265).
+    /// mode recorded when its controller attached. `value` should be a
+    /// Set-Cookie formatted string (RFC 6265).
     pub async fn set_cookie(&self, url: impl Into<String>, value: impl Into<String>) -> Result<()> {
         let url = url.into();
         cookies::validate_cookie_url(&url)?;
