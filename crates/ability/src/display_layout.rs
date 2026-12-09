@@ -11,8 +11,9 @@
 //! 2. **Positions** (x/y): the native C API only exposes `display_position`
 //!    from API 20 (`@since 20`). On API 14–19 positions come from the ArkTS
 //!    `display.getAllDisplays()` + `Display.x`/`Display.y` (@since 19, optional
-//!    fields). `NativeAbility.ets` pushes the whole layout via the
-//!    `set_display_layout` NAPI function at window-stage creation and on every
+//!    fields). `NativeAbility.ets` pushes the whole layout through the
+//!    `ApplicationLifecycle.environmentCallback.onDisplayLayoutChange`
+//!    callback when display listeners are registered and on every
 //!    `display.on('add'|'remove'|'change')` event; a missing/absent entry
 //!    degrades to (0,0).
 //!
@@ -54,14 +55,14 @@ pub struct DisplayPosition {
     pub y: i32,
 }
 
-/// NAPI function called from ArkTS with the full display layout (one
-/// [`DisplayPosition`] per display, physical px). Pushed at window-stage
-/// creation and on `display.on('add'|'remove'|'change')`. Replaces the previous
-/// layout so unplugged displays disappear. `x`/`y` are 0 when the device is
-/// below API 19 (`Display.x`/`y` undefined) — no worse than the pre-fix
-/// constant (0,0).
-#[napi]
-pub fn set_display_layout(layout: Vec<DisplayPosition>) {
+/// Called from the `ApplicationLifecycle.environmentCallback`
+/// (`onDisplayLayoutChange`) with the full display layout (one
+/// [`DisplayPosition`] per display, physical px). Pushed after display
+/// listeners are registered and on `display.on('add'|'remove'|'change')`.
+/// Replaces the previous layout so unplugged displays disappear. `x`/`y` are
+/// 0 when the device is below API 19 (`Display.x`/`y` undefined) — no worse
+/// than the pre-fix constant (0,0).
+pub(crate) fn set_display_layout(layout: Vec<DisplayPosition>) {
     let next = layout_into_positions(layout);
     match DISPLAY_POSITIONS.lock() {
         Ok(mut positions) => *positions = next,

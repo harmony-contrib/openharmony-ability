@@ -253,9 +253,9 @@ export class AppControlPlugin extends SyncPluginBase {
       const request = parseSetColorModeRequest(payload);
       // accepted=true means "queued", not "executed": the actual setColorMode
       // runs on a deferred tick (deadlock avoidance, ohos-constraints 4.3), so
-      // its outcome cannot ride on this response. The deferred tick reports
-      // both outcomes out-of-band via notifySetColorModeFailed /
-      // notifySetColorModeSucceeded (issue Eulogizethesun/tauri#222).
+      // its outcome cannot ride on this response. The plugin's Rust-side
+      // main-thread event handler reports both outcomes out-of-band (issue
+      // Eulogizethesun/tauri#222).
       this.setAppColorMode(request.colorMode, context);
       return { typeName: SET_COLOR_MODE_RESPONSE_TYPE, value: new SetColorModeResponse(true) };
     }

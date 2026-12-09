@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key-synthesis controller entry; spawned-UIAbility windows close through
   `terminateSelf`, which bypasses `removeWindow` and previously leaked one
   entry per instance.
+- Multi-display positions and legacy `createSubWindow` settlement now travel
+  through the `ApplicationLifecycle` callback bundles
+  (`environmentCallback.onDisplayLayoutChange`,
+  `windowStageEventCallback.onFloatWindowRegistered`) instead of top-level
+  native-module exports. Sub-window focus transitions reuse
+  `WindowManager.registerFocusTracking`; the pending sub-window/UIAbility
+  registries run unconditionally, so the capability-handshake members are
+  gone.
 
 
 

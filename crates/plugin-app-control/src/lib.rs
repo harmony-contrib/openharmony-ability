@@ -9,8 +9,7 @@ use napi_ohos::bindgen_prelude::Unknown;
 use napi_ohos::{Env, Error, Result};
 use openharmony_ability::{
     impl_bridge_napi_type, version, BridgeContextRequirement, BridgeMainThreadEvent, BridgePlugin,
-    BridgeRuntime,
-    MainThreadSyncBridge, OpenHarmonyApp,
+    BridgeRuntime, MainThreadSyncBridge, OpenHarmonyApp,
 };
 
 /// Minimum API level for `ApplicationContext.restartApp()`.

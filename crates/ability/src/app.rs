@@ -2181,77 +2181,6 @@ pub fn drain_pending_window_status() -> Vec<(i32, i32)> {
         .unwrap_or_default()
 }
 
-/// Global queue for pending window focus transitions from ArkTS (#180(1):
-/// `win.on('windowEvent')` WINDOW_ACTIVE/WINDOW_INACTIVE collection --
-/// `windowFocusChange` is absent from the local DevEco SDK `@ohos.window.d.ts`
-/// overload table, so the `WindowEventType` enum behind the `'windowEvent'`
-/// event (@since 10; @since 11 crossplatform/atomicservice) is the equivalent
-/// signal). The runtime event loop drains this queue and feeds each
-/// (window_id, focused) transition into tao's `LAST_FOCUSED_WINDOW_ID`
-/// change-edge guard, which forwards to the existing focus paths and the
-/// WindowStateMirror focused bit (p2 #173 write face).
-/// Bound on the focus-transition queue. A non-Tauri consumer can run without
-/// an event loop draining this queue; without a cap it would grow forever.
-/// Focus states are level signals: if the cap is hit, keep the newest
-/// transition of each window and drop older duplicates.
-const MAX_PENDING_WINDOW_FOCUS: usize = 256;
-
-static PENDING_WINDOW_FOCUS: Mutex<Vec<(i64, bool)>> = Mutex::new(Vec::new());
-
-/// Push a focus transition into `queue`, preserving order while keeping the
-/// newest state for each window when the cap is reached. Split from the NAPI
-/// entry so the bounding contract is unit-testable.
-fn push_pending_window_focus(queue: &mut Vec<(i64, bool)>, window_id: i64, focused: bool) {
-    if queue.len() >= MAX_PENDING_WINDOW_FOCUS {
-        // Focus is state, not an event stream: drop every queued transition
-        // for this window (the new value supersedes them) before appending.
-        queue.retain(|(id, _)| *id != window_id);
-        // Still full of distinct windows: drop the oldest entry so the newest
-        // state always lands.
-        if queue.len() >= MAX_PENDING_WINDOW_FOCUS {
-            let overflow = queue.len() + 1 - MAX_PENDING_WINDOW_FOCUS;
-            queue.drain(..overflow);
-        }
-    }
-    queue.push((window_id, focused));
-}
-
-/// NAPI function called from ArkTS `windowEvent` handlers to report a window
-/// focus transition (wire name `notifyWindowFocus` -- `#[napi]` camelCase,
-/// mirroring `notify_window_status`). Queues (window_id, focused) for the Rust
-/// event loop; de-duplication happens on the tao side (edge guard), this layer
-/// only transports the raw transition.
-#[napi]
-pub fn notify_window_focus(window_id: i64, focused: bool) {
-    match PENDING_WINDOW_FOCUS.lock() {
-        Ok(mut queue) => push_pending_window_focus(&mut queue, window_id, focused),
-        Err(poisoned) => {
-            crate::warn!(
-                "[OHOS] PENDING_WINDOW_FOCUS mutex poisoned, recovering. window_id={} focused={}",
-                window_id,
-                focused
-            );
-            push_pending_window_focus(&mut poisoned.into_inner(), window_id, focused);
-        }
-    }
-    // Wake the embedding runtime's event loop so the queued focus transition
-    // drains promptly (see `notify_window_status` above) — otherwise a
-    // sub-window focus edge arriving while the loop is idle leaves a stale
-    // focused mirror until the next unrelated event.
-    crate::waker::wake_installed_app();
-}
-
-/// Drain all pending window focus transitions.
-/// Called by the tao OHOS event loop (alongside `drain_pending_window_status`)
-/// so sub-window focus edges reach the same mirror bits the stage path
-/// uses (spec ohos-window-focus-state: both paths share one de-dup guard).
-pub fn drain_pending_window_focus() -> Vec<(i64, bool)> {
-    PENDING_WINDOW_FOCUS
-        .lock()
-        .map(|mut q| q.drain(..).collect())
-        .unwrap_or_default()
-}
-
 /// Save-side handle passed with [`Event::SaveState`]; the handler stores the
 /// state bytes the system should persist for this ability instance.
 #[derive(Clone)]
@@ -2706,7 +2635,7 @@ mod tests {
     #[test]
     #[cfg(feature = "window")]
     fn d13_teardown_drops_per_window_registry_entries() {
-        let _guard = crate::window::lock_window_registry_test();
+        let _guard = crate::window::tests::lock_window_registry_test();
         use crate::window::{
             is_ui_ability_stage_ready, register_pending_ui_ability, unregister_pending_ui_ability,
         };

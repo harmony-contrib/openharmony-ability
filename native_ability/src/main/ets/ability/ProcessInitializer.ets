@@ -176,18 +176,28 @@ export class ProcessInitializer {
     const wm = WindowManager.getInstance();
     for (const module of ProcessInitializer.nativeModules) {
       if (typeof module.registerCreateSubWindowTsfn === "function") {
-        // SubWindow creation-race fix (doc/OHOS窗口遗留问题.md issue-7 addendum).
-        // Capability handshake (review V1) — arm the Rust-side pending registry
-        // BEFORE any create_os_window can run. A stale HAR lacks these members
-        // entirely, so the Rust side never gates sub-window ops and behavior stays
-        // exactly the pre-fix fire-and-forget semantics; a fresh HAR on an old
-        // .so is covered by the typeof probes in notifySettled below.
-        if (typeof module.enableFloatPendingTracking === "function") {
-          module.enableFloatPendingTracking();
-        }
-        const notifySettled = (windowId: number, registered: boolean): void => {
-          if (typeof module.notifyFloatWindowRegistered === "function") {
-            module.notifyFloatWindowRegistered(windowId, registered);
+        // Settlement of the sub-window creation race (doc/OHOS窗口遗留问题.md
+        // issue-7 addendum): report (windowId, registered) to every loaded
+        // module's lifecycle so the owning .so releases the pending entry
+        // opened by create_os_window. A module that never opened an entry for
+        // this id treats the report as a no-op, so fanning out under the D12
+        // shared-lifecycle model is safe.
+        const settle = (windowId: number, registered: boolean): void => {
+          let delivered = false;
+          for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
+            const callback = lifecycle.windowStageEventCallback.onFloatWindowRegistered;
+            if (typeof callback === "function") {
+              callback(windowId, registered);
+              delivered = true;
+            }
+          }
+          if (!delivered) {
+            hilog.warn(
+              DOMAIN,
+              "ProcessInitializer",
+              "createSubWindow settle dropped: no lifecycle exposes onFloatWindowRegistered: id=%{public}d",
+              windowId,
+            );
           }
         };
         module.registerCreateSubWindowTsfn((config: ESObject): Promise<number> => {
@@ -201,7 +211,7 @@ export class ProcessInitializer {
               // at promise END on purpose — an earlier notify would let
               // replayed ops race the chain's trailing
               // resize/moveWindowTo/showWindow (review V10).
-              notifySettled(windowId, true);
+              settle(windowId, true);
               return id;
             })
             .catch((err: ESObject) => {
@@ -209,7 +219,7 @@ export class ProcessInitializer {
               // replayed ops then fail loudly at the ArkTS registry
               // (today's "Unknown OS sub-window" warn) instead of being
               // held forever.
-              notifySettled(windowId, false);
+              settle(windowId, false);
               // arkts-limited-throw: ESObject cannot be rethrown as-is.
               // Preserve Error identity; wrap everything else.
               throw err instanceof Error ? err : new Error(String(err));
@@ -217,17 +227,6 @@ export class ProcessInitializer {
         });
         hilog.info(DOMAIN, "ProcessInitializer", "Registered createSubWindow TSFN");
         break;
-      }
-    }
-
-    // UIAbility spawn pending-registry handshake (multi-uiability D7): arm the
-    // Rust-side gate before any start_ui_ability can be dispatched. A stale HAR
-    // lacks this member entirely, so the Rust side never opens pending entries
-    // and spawned-window ops keep fire-and-forget dispatch (no queue wedge —
-    // same degrade contract as enableFloatPendingTracking above).
-    for (const module of ProcessInitializer.nativeModules) {
-      if (typeof module.enableUiAbilityPendingTracking === "function") {
-        module.enableUiAbilityPendingTracking();
       }
     }
 

@@ -1474,7 +1474,8 @@ export class NativeAbility extends UIAbility {
   }
 
   // Multi-display layout push (issue Eulogizethesun/tauri#106): push the full
-  // id/position list from getAllDisplays to Rust (set_display_layout NAPI).
+  // id/position list from getAllDisplays to Rust through each module's
+  // ApplicationLifecycle environment callback (`onDisplayLayoutChange`).
   // Positions come from Display.x/y (API 19+; on lower versions undefined → 0,
   // no worse than before the fix). The Rust side overlays it onto the C API
   // CreateAllDisplays display list (the C struct has no x/y fields).
@@ -1486,16 +1487,28 @@ export class NativeAbility extends UIAbility {
       display
         .getAllDisplays()
         .then((displays: Array<display.Display>) => {
-          const nativeModule: Module | undefined =
-            AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-          if (!nativeModule || typeof nativeModule.setDisplayLayout !== "function") {
-            return;
-          }
           const layout: Array<DisplayPosition> = [];
           for (const d of displays) {
             layout.push({ id: d.id, x: d.x ?? 0, y: d.y ?? 0 });
           }
-          nativeModule.setDisplayLayout(layout);
+          // Fan out through each module's process-level lifecycle (D12 join
+          // model): the push is process-scoped, so a joined instance whose
+          // own runtime is empty must still deliver it.
+          let delivered = false;
+          for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
+            const callback = lifecycle.environmentCallback.onDisplayLayoutChange;
+            if (typeof callback === "function") {
+              callback(layout);
+              delivered = true;
+            }
+          }
+          if (!delivered) {
+            hilog.warn(
+              DOMAIN,
+              "NativeAbility",
+              "display layout dropped: no lifecycle exposes onDisplayLayoutChange",
+            );
+          }
         })
         .catch((err: ESObject) => {
           hilog.warn(DOMAIN, "NativeAbility", "getAllDisplays rejected: %{public}s", String(err));

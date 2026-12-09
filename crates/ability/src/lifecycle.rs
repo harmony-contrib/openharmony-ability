@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use napi_derive_ohos::napi;
 use napi_ohos::{
-    bindgen_prelude::{Function, FunctionCallContext, JsObjectValue, Object},
+    bindgen_prelude::{FnArgs, Function, FunctionCallContext, JsObjectValue, Object},
     Env, Result,
 };
 
 use crate::{
-    AvoidArea, AvoidAreaInfo, AvoidAreaType, BridgePluginDeclaration, ContentRect, Event,
-    OpenHarmonyApp, PluginLifecycleEvent, Rect, SaveLoader, SaveSaver, Size, StageEventType, WAKER,
+    AvoidArea, AvoidAreaInfo, AvoidAreaType, BridgePluginDeclaration, ContentRect, DisplayPosition,
+    Event, OpenHarmonyApp, PluginLifecycleEvent, Rect, SaveLoader, SaveSaver, Size, StageEventType,
+    WAKER,
 };
 
 #[napi(object)]
@@ -18,6 +19,10 @@ pub struct EnvironmentCallback<'a> {
     pub on_configuration_updated: Function<'a, (), ()>,
     /// Invoked when the system memory level changes.
     pub on_memory_level: Function<'a, i32, ()>,
+    /// Invoked with the current multi-display layout (`[{ id, x, y }]`) when
+    /// the app registers display listeners and on every display
+    /// add/remove/change event.
+    pub on_display_layout_change: Function<'a, Vec<DisplayPosition>, ()>,
 }
 
 #[napi(object)]
@@ -45,6 +50,10 @@ pub struct WindowStageEventCallback<'a> {
     pub on_window_focus_change: Function<'a, Object<'a>, ()>,
     /// Invoked when an avoid area changes; receives the wrapped area object.
     pub on_avoid_area_change: Function<'a, Object<'a>, ()>,
+    /// Invoked when a legacy `createSubWindow` dispatches settles; receives
+    /// `(windowId, registered)` — success and failure both settle the pending
+    /// sub-window entry opened by `create_os_window`.
+    pub on_float_window_registered: Function<'a, FnArgs<(i64, bool)>, ()>,
     /// Invoked on `onNewWant` (deep link); receives the wrapped want object.
     pub on_new_want: Function<'a, Object<'a>, ()>,
     /// Invoked on ability create; receives the full want object.
@@ -72,7 +81,7 @@ pub struct KeyboardCallback<'a> {
 pub struct ApplicationLifecycle<'a> {
     /// Plugin declarations to register into the bridge registry.
     pub bridge_plugins: Vec<BridgePluginDeclaration>,
-    /// Environment callback pair (configuration / memory level).
+    /// Environment callback bundle (configuration / memory level / display layout).
     pub environment_callback: EnvironmentCallback<'a>,
     /// Ability / window-stage callback bundle.
     pub window_stage_event_callback: WindowStageEventCallback<'a>,
@@ -198,6 +207,31 @@ pub fn create_lifecycle_handle<'a>(
             if let Some(ref mut handler) = *window_focus_app.event_loop.borrow_mut() {
                 handler(Event::WindowFocusChanged { window_id, focused });
             }
+            Ok(())
+        })?;
+
+    // ArkTS pushes the multi-display layout (display.getAllDisplays() mapped to
+    // `[{ id, x, y }]`) after registering display listeners and on every
+    // display add/remove/change event. The table feeds window placement on
+    // secondary displays.
+    let display_layout = env.create_function_from_closure("display_layout", move |ctx| {
+        let layout = ctx.first_arg::<Vec<DisplayPosition>>()?;
+        crate::display_layout::set_display_layout(layout);
+        Ok(())
+    })?;
+
+    // Settlement of the legacy createSubWindow TSFN path: ProcessInitializer
+    // resolves the createSubWindow promise and reports (windowId, registered)
+    // to each loaded module's lifecycle. Removes the pending entry opened by
+    // create_os_window and wakes queued window ops.
+    let float_registered =
+        env.create_function_from_closure("float_window_registered", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            let registered = ctx.get::<Option<bool>>(1).ok().flatten().unwrap_or(false);
+            #[cfg(feature = "window")]
+            crate::window::notify_float_window_registered(window_id, registered);
+            #[cfg(not(feature = "window"))]
+            let _ = (window_id, registered);
             Ok(())
         })?;
 
@@ -463,6 +497,7 @@ pub fn create_lifecycle_handle<'a>(
         environment_callback: EnvironmentCallback {
             on_configuration_updated,
             on_memory_level,
+            on_display_layout_change: display_layout,
         },
         window_stage_event_callback: WindowStageEventCallback {
             on_window_stage_create,
@@ -475,6 +510,7 @@ pub fn create_lifecycle_handle<'a>(
             on_window_focus_change: window_focus_change,
             on_window_size_change: window_resize,
             on_avoid_area_change: avoid_area_change,
+            on_float_window_registered: float_registered,
             on_window_stage_event: window_stage_event,
             on_new_want,
             on_ability_create_with_want,

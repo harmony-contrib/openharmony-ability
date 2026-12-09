@@ -55,8 +55,6 @@ struct FloatPage {
 
   // Prevent double NAPI notification when window is closed via multiple paths
   private closeNotified: boolean = false;
-  // One-shot guard for the stale-HAR structured warn in onWindowEvent below.
-  private focusNotifyWarned: boolean = false;
 
   private onWindowStatusChange = (status: arkWindow.WindowStatusType): void => {
     // System/tao transitions drive the restore icon, including changes that did
@@ -78,30 +76,10 @@ struct FloatPage {
     } else if (event === arkWindow.WindowEventType.WINDOW_INACTIVE) {
       this.windowFocused = false;
     }
-    // Sub-window focus transitions reach tao through the PENDING_WINDOW_FOCUS
-    // queue (notifyWindowFocus -> event-loop drain with edge dedup +
-    // paired-blur synthesis). The windowFocused state above drives the
-    // title-bar visuals; this notify drives the Rust-side Focused/Blurred
-    // events -- two consumers, one handler.
-    const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-    if (nativeModule && typeof nativeModule.notifyWindowFocus === "function") {
-      if (event === arkWindow.WindowEventType.WINDOW_ACTIVE) {
-        nativeModule.notifyWindowFocus(this.windowId, true);
-      } else if (event === arkWindow.WindowEventType.WINDOW_INACTIVE) {
-        nativeModule.notifyWindowFocus(this.windowId, false);
-      }
-    } else if (!this.focusNotifyWarned) {
-      // A stale HAR (native module without notifyWindowFocus) used to silently
-      // drop focus transitions. One-time structured warn per FloatPage
-      // instance instead.
-      this.focusNotifyWarned = true;
-      hilog.warn(
-        DOMAIN,
-        "FloatPage",
-        "windowEvent dropped: native module notifyWindowFocus unavailable (stale HAR?): id=%{public}d",
-        this.windowId,
-      );
-    }
+    // The windowFocused state above drives the title-bar visuals. Rust gets
+    // the same transition from WindowManager.registerFocusTracking (every
+    // window, sub-windows included), which reaches the lifecycle
+    // onWindowFocusChange callback -- no per-page notify is needed.
   };
 
   private detachWindowListeners(): void {

@@ -17,15 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(window_id, area_type)` and readable through `avoid_area_for`; `avoid_area`
   still returns the primary window's area.
 - Native UIAbility window spawning: pending-instance tracking and wakers,
-  spawn-rejection reporting, label→window-id registry, color-mode completion
-  reporting, and `onPrepareToTerminate` (`Event::PrepareToTerminate`,
-  `TerminateAnswer`).
+  label→window-id registry, color-mode completion reporting, and
+  `onPrepareToTerminate` (`Event::PrepareToTerminate`, `TerminateAnswer`).
+- `ApplicationLifecycle` callbacks: `environmentCallback.onDisplayLayoutChange`
+  (multi-display position overlay) and
+  `windowStageEventCallback.onFloatWindowRegistered` (legacy `createSubWindow`
+  settlement).
 - Per-window drawable rect (`set_window_rects` with an optional `drawable`
   rect, read through `inner_rect_for`), replacing the latched decoration-height
   heuristic with the system's own `drawableRect` snapshot.
 - Multi-display enumeration (`all_displays`, `default_display`) with position
-  overlay pushed from ArkTS as a typed `DisplayPosition` array
-  (`set_display_layout`), plus `virtual_pixel_ratio`.
+  overlay pushed from ArkTS through the lifecycle
+  `onDisplayLayoutChange` callback as a typed `DisplayPosition` array, plus
+  `virtual_pixel_ratio`.
 - Window privacy mode (`set_window_privacy_mode`, `WindowPrivacyError`).
 
 ### Changed

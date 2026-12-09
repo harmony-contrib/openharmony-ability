@@ -12,7 +12,7 @@ export interface WindowAvoidAreaInfo {
   area: Object;
 }
 
-/** One display's position in physical pixels (`set_display_layout` wire type). */
+/** One display's position in physical pixels (`onDisplayLayoutChange` payload). */
 export interface DisplayPosition {
   id: number;
   x: number;
@@ -33,6 +33,10 @@ export interface ApplicationLifecycle {
 export interface EnvironmentCallback {
   onConfigurationUpdated: (arg: object, windowId: number) => void;
   onMemoryLevel: (arg: number, windowId: number) => void;
+  // Multi-display layout (display.getAllDisplays() → one entry per display,
+  // physical px). Pushed after display listeners are registered and on every
+  // display add/remove/change event.
+  onDisplayLayoutChange?: (layout: Array<DisplayPosition>) => void;
 }
 
 export interface KeyboardCallback {
@@ -86,6 +90,11 @@ export interface WindowStageEventCallback {
   // WindowManager registry fans these out per window; the wrap carries the
   // windowId inside (WindowFocusEventWrap/WindowAvoidAreaEventWrap).
   onWindowFocusChange: (arg: object) => void;
+  // Settlement of a legacy createSubWindow dispatch: called with
+  // (windowId, registered=true) once the sub-window is registered, or
+  // registered=false when creation rejected. Releases the pending-window
+  // gate so queued window ops replay.
+  onFloatWindowRegistered?: (windowId: number, registered: boolean) => void;
   // PC/2in1 pre-close probe (onPrepareToTerminateAsync). Return true to CANCEL
   // this termination, false to allow it (normal destroy chain follows). The
   // windowId identifies the instance routing the probe; implementations that
@@ -260,15 +269,6 @@ export interface Module {
   notifyWindowClose?: (windowId: number) => void;
   /** `notify_window_status` — NativeAbility windowStatusChange fan-in. */
   notifyWindowStatus?: (windowId: number, status: number) => void;
-  /** `notify_window_focus` -- FloatPage windowEvent ACTIVE/INACTIVE fan-in
-   *  (#180(1): sub-window focus transitions reach tao through the
-   *  PENDING_WINDOW_FOCUS queue; camelCase wire, typeof-probed like the other
-   *  optional exports so stale HARs degrade to a structured warn). */
-  notifyWindowFocus?: (windowId: number, focused: boolean) => void;
-  /** `set_display_layout` — display.getAllDisplays() position overlay push
-   *  (multi-monitor, issue Eulogizethesun/tauri#106). One `{ id, x, y }` entry
-   *  per display. */
-  setDisplayLayout?: (layout: Array<DisplayPosition>) => void;
   /** `read_continue_snapshot` — onContinue source-side snapshot read. */
   readContinueSnapshot?: () => string;
   /** `update_cursor_position` -- onMouse cursor tracking (MainPage AND
@@ -277,38 +277,6 @@ export interface Module {
   updateCursorPosition?: (x: number, y: number) => void;
   /** `register_create_sub_window_tsfn` — legacy create_os_window path hookup. */
   registerCreateSubWindowTsfn?: (createSubWindow: (config: ESObject) => Promise<number>) => void;
-  /** `notify_float_window_registered` — sub-window creation-chain settle signal (success or
-   *  failure); drains the Rust-side ops queued against the pre-registration race window
-   *  (doc/OHOS窗口遗留问题.md issue-7 addendum). */
-  notifyFloatWindowRegistered?: (windowId: number, registered: boolean) => void;
-  /** `enable_float_pending_tracking` — sub-window pending-registry capability handshake
-   *  (review V1); arms the Rust-side gate only when present, so a stale HAR keeps the
-   *  pre-fix fire-and-forget semantics. */
-  enableFloatPendingTracking?: () => void;
-  /** `notify_ui_ability_start_failed` — start-ui-ability deferred-catch rollback
-   *  (AppControlPlugin): AMS rejected the spawn after the bridge response already
-   *  returned accepted; drops the pending D7 handshake entry and the label→id
-   *  pairing so a rejected spawn cannot strand them (review G15). */
-  notifyUiAbilityStartFailed?: (windowId: number) => void;
-  /** `notify_set_color_mode_failed` — set-color-mode deferred-catch failure
-   *  surfacing (AppControlPlugin): setColorMode runs on a later tick than the
-   *  bridge response (deadlock avoidance, ohos-constraints 4.3), so an
-   *  execution failure (e.g. 16000011 context-gone teardown race) arrives
-   *  after accepted=true already returned; this notify records it on the
-   *  Rust side instead of swallowing it (issue Eulogizethesun/tauri#222). */
-  notifySetColorModeFailed?: (code: number, message: string) => void;
-  /** `notify_set_color_mode_succeeded` — set-color-mode deferred-tick success
-   *  surfacing (AppControlPlugin): closes the completion loop opened by
-   *  notifySetColorModeFailed — the Rust slot can only distinguish "failed"
-   *  from "nothing reported yet" if the success path also notifies (issue
-   *  Eulogizethesun/tauri#222). Optional export: typeof-probed at the call
-   *  site, so a stale .so keeps the pre-fix silent-success semantics. */
-  notifySetColorModeSucceeded?: () => void;
-  /** `enable_ui_ability_pending_tracking` — UIAbility spawn pending-registry
-   *  capability handshake (mirrors enableFloatPendingTracking); arms the Rust-side
-   *  gate only when present, so a stale HAR keeps the pre-registry fire-and-forget
-   *  semantics instead of wedging ops against entries no ArkTS code would settle. */
-  enableUiAbilityPendingTracking?: () => void;
   /**
    * Synchronous ArkTS platform callback -> Rust plugin decision. The value is a named N-API
    * object and must be returned before the platform callback resumes. `windowId` identifies the
