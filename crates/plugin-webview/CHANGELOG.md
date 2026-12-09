@@ -17,9 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies,
   clear_all_browsing_data}` now run on the UI thread through ArkWeb's native
   `CookieManager` and fail when the WebView no longer has an attached controller
-  instead of silently targeting a cookie store. The recorded `incognito` mode is
-  keyed by the process-unique controller tag, so WebView ids reused by separate
-  Ability sessions cannot select each other's store.
+  instead of silently targeting a cookie store. The `incognito` mode is recorded
+  when the controller attaches, keyed by the process-unique controller tag, so a
+  first-navigation cookie call already resolves the right store and a same-id
+  replacement cannot mix the two stores. The id-to-tag registry stays
+  process-global per WebView id: Abilities that share this native library must
+  keep their ids unique.
 - `set_cookie` passes `includeHttpOnly` only on API 14+, preserving the former
   ArkTS overload behavior below API 14.
 - `clear_all_browsing_data` keeps wiping cookies first (now natively); a native

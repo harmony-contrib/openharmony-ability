@@ -30,12 +30,16 @@ use ohos_web_binding::CookieManager;
 
 use crate::controller;
 
-/// `native tag -> incognito` recorded at create time, so [`crate::WebviewHandle`] cookie methods
-/// read the mode without asking ArkTS back.
+/// `native tag -> incognito` recorded when the controller attaches, so
+/// [`crate::WebviewHandle`] cookie methods read the mode without asking ArkTS back.
 ///
 /// The key is the process-unique ArkWeb native tag (`ohos.webview.<sessionId>.<n>`), not the
-/// module-local WebView id: ids are only unique within one Ability session and separate Abilities
-/// may reuse them, while the cookie store choice must follow the exact controller instance.
+/// module-local WebView id, so the store choice follows the exact controller instance: a same-id
+/// replacement inside this module, or a delayed removal of the replaced controller, cannot move an
+/// old handle onto the new controller's store. The controller registry this crate resolves tags
+/// through is still process-global and keyed by the business WebView id, so two Abilities that
+/// share this native library and reuse the same id overwrite each other's entry; ids must stay
+/// unique across the Abilities of one process when they share it.
 /// Entries are dropped when the controller is removed (the `controller-removed` /
 /// `native-controller-removed` events) and as a safety net when the Ability tears down.
 static INCOGNITO_BY_TAG: LazyLock<RwLock<HashMap<String, bool>>> =
@@ -47,21 +51,8 @@ fn incognito_map() -> Result<std::sync::RwLockWriteGuard<'static, HashMap<String
         .map_err(|_| Error::from_reason("Failed to update WebView cookie store registry"))
 }
 
-/// Records the incognito mode of the controller that attached for `webview_id`.
-///
-/// A WebView whose controller never attached logs a warning instead of failing the create; its
-/// cookie calls will report the missing store instead of guessing one.
-pub(crate) fn remember_incognito_for(webview_id: &str, incognito: bool) {
-    match controller::native_tag_for(webview_id) {
-        Ok(native_tag) => remember_incognito(&native_tag, incognito),
-        Err(error) => log::warn!(
-            "[webview] WebView '{webview_id}' has no controller to record a cookie store for: \
-             {error}"
-        ),
-    }
-}
-
-fn remember_incognito(native_tag: &str, incognito: bool) {
+/// Records the cookie store mode of the controller that just attached under `native_tag`.
+pub(crate) fn remember_incognito(native_tag: &str, incognito: bool) {
     match incognito_map() {
         Ok(mut map) => {
             map.insert(native_tag.to_string(), incognito);

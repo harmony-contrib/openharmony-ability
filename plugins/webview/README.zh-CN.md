@@ -45,7 +45,10 @@ Rust 侧必须在 `#[ability]` 初始化器注册 `WebviewBridgePlugin`；自定
 只要 Rust 侧注册了主线程同步 URL facade，就必须在 `WebviewPlugin` 旁边列出 `WebviewUrlPlugin`：
 `BridgeHost` 会拒绝没有对应 ArkTS factory 的 Rust 插件（Ability 构建失败）。Cookie 读取不需要桥接
 插件：Cookie 的读取、写入与清理都由 Rust facade 直接使用 `ohos-web-binding` 封装的原生 ArkWeb
-`CookieManager` 完成；只有 API 23+ 的 `cookiesDetails` 与 `get-url` 保留在 ArkTS。
+`CookieManager` 完成；进程默认存储没有自己的 WebView 可触达引擎初始化，因此其 Cookie 调用会先
+要求宿主执行 `ensure-web-engine`，由宿主跑完 `before-engine-init` 流程（自定义 scheme 必须在任何
+Cookie 调用前声明）。只有 API 23+ 的 `default-cookies` 列表，以及 `cookiesDetails` 与 `get-url`
+保留在 ArkTS。
 
 ## Plugin 与 action
 

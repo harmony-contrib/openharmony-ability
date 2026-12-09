@@ -226,6 +226,7 @@ interface NativeControllerEvent {
   id: string;
   targetId: number;
   nativeTag: string;
+  incognito?: boolean;
 }
 
 interface WebviewEventOptions {
@@ -715,10 +716,12 @@ class WebviewEngineLifecycleEvent {
 class WebviewControllerEvent {
   readonly id: string;
   readonly nativeTag: string;
+  readonly incognito: boolean;
 
-  constructor(id: string, nativeTag: string) {
+  constructor(id: string, nativeTag: string, incognito: boolean = false) {
     this.id = id;
     this.nativeTag = nativeTag;
+    this.incognito = incognito;
   }
 }
 
@@ -3177,6 +3180,7 @@ class WebviewSurface {
           id: data.id,
           targetId: nativeTarget,
           nativeTag: data.nativeTag,
+          incognito: data.incognito === true,
         };
         const response = this.pluginContext.invokeNativeSync(
           "native-controller-attached",
@@ -3193,7 +3197,7 @@ class WebviewSurface {
         this.pluginContext,
         "controller-attached",
         CONTROLLER_EVENT_TYPE,
-        new WebviewControllerEvent(data.id, data.nativeTag) as ESObject,
+        new WebviewControllerEvent(data.id, data.nativeTag, data.incognito === true) as ESObject,
       );
     };
     data.markControllerReady = (): void => entry.markControllerReady();
@@ -3304,7 +3308,9 @@ class WebviewSurface {
       } else {
         // A synchronous onControllerAttached during the build may already have
         // indexed the controller before this throw; drop it so a failed create
-        // cannot leave a resolvable entry behind.
+        // cannot leave a resolvable entry behind. Retire the surface first so a
+        // late attach during node.dispose() cannot index it again.
+        data.surfaceRetired = true;
         unregisterLiveWebviewController(
           data.sessionId,
           data.id,
@@ -4362,6 +4368,7 @@ class WebviewSurface {
           id: entry.data.id,
           targetId: entry.data.nativeTarget!,
           nativeTag: entry.data.nativeTag,
+          incognito: entry.data.incognito === true,
         };
         const response = context.invokeNativeSync(
           "native-controller-removed",

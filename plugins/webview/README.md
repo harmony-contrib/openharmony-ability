@@ -46,7 +46,10 @@ there with `WebviewProtocol::register`. See the
 main-thread sync URL facade: `BridgeHost` rejects a Rust-declared plugin that has no matching
 ArkTS factory (Ability construction fails). Cookies need no bridge plugin for reads, writes, or
 clearing: the Rust facade issues them through the native ArkWeb `CookieManager` from
-`ohos-web-binding` directly. Only API-23+ `cookiesDetails` and `get-url` stay in ArkTS.
+`ohos-web-binding` directly. The process-default store has no WebView whose create would
+initialize the engine, so its cookie calls ask the host for `ensure-web-engine` first, which runs
+the `before-engine-init` flow (custom schemes must be declared before any cookie call). Only the
+API-23+ `default-cookies` listing — along with `cookiesDetails` and `get-url` — stays in ArkTS.
 
 ## Plugin and actions
 
