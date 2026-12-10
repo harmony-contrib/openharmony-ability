@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   direct `libohweb` extern and OpenHarmony's musl loader resolves it eagerly,
   so enable `api-20` only for API 20+ targets.
 - Fan out blur callbacks per window and track the focused webview per window
-  (`set_web_focused` / `is_web_focused`); synthetic key events are dropped
-  before they reach the input queue when the caller is not the main thread.
+  (`setWebFocused` / `isWebFocused` in the `native_ability` HAR); synthetic
+  key events are dropped before they reach the input queue when the caller is
+  not the main thread.
 
 ### Changed
 - `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies,
@@ -83,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their own ArkTS `ohos.webview` plugin must drop these handlers.
 - the `WebviewSetCookieRequest` and `WebviewDefaultSetCookieRequest` N-API
   request types: `set_cookie` runs natively and no longer crosses the bridge.
+- the `WebviewRegisterHttpsInterceptRequest` N-API request type and the
+  `register-https-intercept` bridge action: https interception is installed by
+  the Rust scheme handler, and protocols assigned at create time travel on the
+  create request instead.
 
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.8...openharmony-ability-plugin-webview-v1.0.0-beta.9) - 2026-12-08
 

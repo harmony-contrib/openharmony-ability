@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window-attached controller instead of leaving a stale registration.
 - feat: export `WebviewSyncPlugin` (`ohos.webview-sync`, sync-main-thread `get-url`) backed by a per-session live-controller index
 - feat: hand cookie reads, writes and clearing to the Rust facade's native ArkWeb `CookieManager`
-  (incognito mode recorded when the controller attaches); ArkTS keeps only API 23+ `cookies-details` and `get-url`
+  (incognito mode recorded when the controller attaches); ArkTS keeps only the API 23+ `cookies-details` / `default-cookies` queries and `get-url`
 - fix: `clearAllBrowsingData` clears cookies natively first and propagates every failure, without
   the availability probe or swallowed errors
 - **Breaking:** remove the `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies`
