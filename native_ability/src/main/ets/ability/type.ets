@@ -12,6 +12,13 @@ export interface WindowAvoidAreaInfo {
   area: Object;
 }
 
+/** One display's position in physical pixels (`onDisplayLayoutChange` payload). */
+export interface DisplayPosition {
+  id: number;
+  x: number;
+  y: number;
+}
+
 export interface ApplicationLifecycle {
   bridgePlugins: BridgePluginDeclaration[];
   environmentCallback: EnvironmentCallback;
@@ -22,6 +29,7 @@ export interface ApplicationLifecycle {
 export interface EnvironmentCallback {
   onConfigurationUpdated: (arg: object) => void;
   onMemoryLevel: (arg: number) => void;
+  onDisplayLayoutChange?: (layout: Array<DisplayPosition>) => void;
 }
 
 export interface KeyboardCallback {
@@ -61,7 +69,7 @@ export interface CreateWithWantData {
 
 export interface WindowStageEventCallback {
   onWindowStageCreate: () => void;
-  onWindowStageDestroy: () => void;
+  onWindowStageDestroy: (windowId?: number) => void;
   onAbilityCreate: (arg: string) => void;
   onAbilityCreateWithWant: (data: CreateWithWantData) => void;
   onAbilityDestroy: () => void;
@@ -71,7 +79,10 @@ export interface WindowStageEventCallback {
   onWindowRectChange: (arg: object) => void;
   onWindowFocusChange: (arg: object) => void;
   onAvoidAreaChange: (arg: object) => void;
+  onFloatWindowRegistered?: (windowId: number, registered: boolean) => void;
+  onSubWindowClosed?: (windowId: number) => void;
   onNewWant: (data: NewWantData) => void;
+  onPrepareToTerminate?: () => boolean;
 }
 
 export interface WebViewComponentEventCallback {
@@ -145,6 +156,8 @@ export interface AbilityInitContext {
   prefPath?: string;
   preferredLocales?: string;
   moduleName?: string;
+  /** HAP module name from `currentHapModuleInfo.name`, distinct from `.so` `moduleName`. */
+  hapModuleName?: string;
   resourceManager?: resourceManager.ResourceManager;
   configuration?: NormalizedConfiguration;
 }

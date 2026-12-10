@@ -1,20 +1,61 @@
 use std::fmt::{self, Debug, Formatter};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     AvoidAreaInfo, Configuration, ContentRect, InputEvent, IntervalInfo, SaveLoader, SaveSaver,
     Size,
 };
 
+/// Answer slot for the PC/2in1 prepare-to-terminate probe
+/// ([`Event::PrepareToTerminate`]).
+///
+/// Wraps `AtomicBool` with value-based `PartialEq` / `Clone` so downstream
+/// event enums embedding `&TerminateAnswer` keep their derives.
+#[derive(Debug, Default)]
+pub struct TerminateAnswer(AtomicBool);
+
+impl TerminateAnswer {
+    /// Creates a slot with termination not prevented.
+    pub fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// Marks the termination as prevented — the app wants to keep running.
+    pub fn prevent(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether prevention was requested during the synchronous handler call.
+    pub fn is_prevented(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl PartialEq for TerminateAnswer {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_prevented() == other.is_prevented()
+    }
+}
+
+impl Clone for TerminateAnswer {
+    fn clone(&self) -> Self {
+        Self(AtomicBool::new(self.is_prevented()))
+    }
+}
+
 #[derive(Clone)]
 pub enum Event<'a> {
     /// window stage create event
     /// alias onWindowStageCreate
-    /// https://developer.huawei.com/consumer/cn/doc/harmonyos-references-V5/js-apis-app-ability-abilitylifecyclecallback-V5#abilitylifecyclecallbackonwindowstagecreate
+    /// <https://developer.huawei.com/consumer/cn/doc/harmonyos-references-V5/js-apis-app-ability-abilitylifecyclecallback-V5#abilitylifecyclecallbackonwindowstagecreate>
     WindowCreate,
     /// window stage destroy event
     /// alias onWindowStageDestroy
-    /// https://developer.huawei.com/consumer/cn/doc/harmonyos-references-V5/js-apis-app-ability-abilitylifecyclecallback-V5#abilitylifecyclecallbackonwindowstagedestroy
-    WindowDestroy,
+    /// <https://developer.huawei.com/consumer/cn/doc/harmonyos-references-V5/js-apis-app-ability-abilitylifecyclecallback-V5#abilitylifecyclecallbackonwindowstagedestroy>
+    WindowDestroy {
+        /// Window stage being torn down (`0` = primary Ability window).
+        window_id: i64,
+    },
 
     WindowRedraw(IntervalInfo),
     /// Frame callback from a native XComponent in a Float sub-window.
@@ -60,10 +101,16 @@ pub enum Event<'a> {
     Start,
     /// window stage focus event
     /// alias WindowStageEventType.ACTIVE
-    GainedFocus,
+    GainedFocus {
+        /// Originating window id (`0` = primary Ability window).
+        window_id: i64,
+    },
     /// window stage unfocus event
     /// alias WindowStageEventType.INAVTIVE
-    LostFocus,
+    LostFocus {
+        /// Originating window id (`0` = primary Ability window).
+        window_id: i64,
+    },
     /// Focus change for a specific OHOS window (0 = main window).
     WindowFocusChanged {
         window_id: i64,
@@ -123,9 +170,17 @@ pub enum Event<'a> {
 
     /// ability new want event (deep link / URL scheme)
     /// alias onNewWant
-    /// https://developer.huawei.com/consumer/cn/doc/harmonyos-references-V5/js-apis-app-ability-uiAbility-V5#uiabilityonnewwant
+    /// <https://developer.huawei.com/consumer/cn/doc/harmonyos-references-V5/js-apis-app-ability-uiAbility-V5#uiabilityonnewwant>
     NewWant {
         uri: String,
+    },
+
+    /// ability prepare-to-terminate event (PC/2in1 pre-close interception, API 15+)
+    /// alias UIAbility.onPrepareToTerminateAsync
+    /// <https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-app-ability-uiability#onpreparetoterminateasync15>
+    PrepareToTerminate {
+        /// Answer slot on which the synchronous handler records prevention.
+        answer: &'a TerminateAnswer,
     },
 
     UserEvent,
@@ -135,7 +190,7 @@ impl<'a> Event<'a> {
     pub fn as_str(&self) -> &'static str {
         match self {
             Event::WindowCreate => "WindowCreate",
-            Event::WindowDestroy => "WindowDestroy",
+            Event::WindowDestroy { .. } => "WindowDestroy",
             Event::WindowRedraw(_) => "WindowRedraw",
             Event::SubWindowRedraw { .. } => "SubWindowRedraw",
             Event::WindowResize { .. } => "WindowResize",
@@ -144,8 +199,8 @@ impl<'a> Event<'a> {
             Event::ConfigChanged(_) => "ConfigChanged",
             Event::LowMemory => "LowMemory",
             Event::Start => "Start",
-            Event::GainedFocus => "GainedFocus",
-            Event::LostFocus => "LostFocus",
+            Event::GainedFocus { .. } => "GainedFocus",
+            Event::LostFocus { .. } => "LostFocus",
             Event::WindowFocusChanged { .. } => "WindowFocusChanged",
             Event::Resume(_) => "Resume",
             Event::Pause => "Pause",
@@ -164,6 +219,7 @@ impl<'a> Event<'a> {
             Event::UserEvent => "UserEvent",
             Event::KeyboardEvent(_) => "KeyboardEvent",
             Event::NewWant { .. } => "NewWant",
+            Event::PrepareToTerminate { .. } => "PrepareToTerminate",
         }
     }
 }

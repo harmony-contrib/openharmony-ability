@@ -15,6 +15,21 @@ export interface WindowRectEventWrap {
   windowId: number;
   reason: window.RectChangeReason;
   rect: window.Rect;
+  /**
+   * Synchronous `getWindowProperties().drawableRect` snapshot (position relative
+   * to the window, size = drawable content area, physical px). Omitted when
+   * unreadable before content load.
+   */
+  drawable?: window.Rect;
+}
+
+/**
+ * Atomic `getWindowProperties()` snapshot carrying both the outer WM rect and
+ * the window-relative drawable rect (both deep-copied).
+ */
+export interface WindowRectSnapshot {
+  rect: window.Rect;
+  drawable: window.Rect;
 }
 
 /**

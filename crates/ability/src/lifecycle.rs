@@ -2,19 +2,23 @@ use std::sync::Arc;
 
 use napi_derive_ohos::napi;
 use napi_ohos::{
-    bindgen_prelude::{Function, JsObjectValue, Object},
+    bindgen_prelude::{FnArgs, Function, FunctionCallContext, JsObjectValue, Object},
     Env, Result,
 };
 
 use crate::{
-    AvoidArea, AvoidAreaInfo, AvoidAreaType, BridgePluginDeclaration, ContentRect, Event,
-    OpenHarmonyApp, PluginLifecycleEvent, Rect, SaveLoader, SaveSaver, Size, StageEventType, WAKER,
+    AvoidArea, AvoidAreaInfo, AvoidAreaType, BridgePluginDeclaration, ContentRect, DisplayPosition,
+    Event, OpenHarmonyApp, PluginLifecycleEvent, Rect, SaveLoader, SaveSaver, Size, StageEventType,
+    WAKER,
 };
 
 #[napi(object)]
 pub struct EnvironmentCallback<'a> {
     pub on_configuration_updated: Function<'a, (), ()>,
     pub on_memory_level: Function<'a, i32, ()>,
+    /// Invoked with the current multi-display layout (`[{ id, x, y }]`) when
+    /// display listeners are registered and on display `add`/`remove`/`change`.
+    pub on_display_layout_change: Function<'a, Vec<DisplayPosition>, ()>,
 }
 
 #[napi(object)]
@@ -30,8 +34,15 @@ pub struct WindowStageEventCallback<'a> {
     pub on_window_rect_change: Function<'a, Object<'a>, ()>,
     pub on_window_focus_change: Function<'a, Object<'a>, ()>,
     pub on_avoid_area_change: Function<'a, Object<'a>, ()>,
+    /// Settles a pending [`crate::window::create_os_window`] entry (`(windowId, registered)`).
+    pub on_float_window_registered: Function<'a, FnArgs<(i64, bool)>, ()>,
+    /// Prunes per-window rect and avoid-area caches when a non-main window (`windowId > 0`) closes.
+    pub on_sub_window_closed: Function<'a, i64, ()>,
     pub on_new_want: Function<'a, Object<'a>, ()>,
     pub on_ability_create_with_want: Function<'a, Object<'a>, ()>,
+    /// PC/2in1 pre-close probe (`UIAbility.onPrepareToTerminateAsync`). Returns
+    /// `true` to cancel termination, `false` to allow it.
+    pub on_prepare_to_terminate: Function<'a, (), bool>,
 }
 
 #[napi(object)]
@@ -63,6 +74,10 @@ fn parse_rect(rect: Object<'_>) -> Result<Rect> {
         width,
         height,
     })
+}
+
+fn window_id_arg(ctx: &FunctionCallContext<'_>, index: usize) -> i64 {
+    ctx.get::<Option<i64>>(index).ok().flatten().unwrap_or(0)
 }
 
 /// create lifecycle object and return to arkts
@@ -161,8 +176,8 @@ pub fn create_lifecycle_handle<'a>(
             if let Some(ref mut h) = *window_stage_event_app.event_loop.borrow_mut() {
                 let e = match state_event {
                     StageEventType::Shown => Event::Start,
-                    StageEventType::Active => Event::GainedFocus,
-                    StageEventType::Inactive => Event::LostFocus,
+                    StageEventType::Active => Event::GainedFocus { window_id: 0 },
+                    StageEventType::Inactive => Event::LostFocus { window_id: 0 },
                     StageEventType::Hidden => Event::Stop,
                     StageEventType::Resumed => Event::Resume(SaveLoader {
                         app: &window_stage_event_app,
@@ -196,23 +211,21 @@ pub fn create_lifecycle_handle<'a>(
         Ok(())
     })?;
 
-    // TODO: we may can remove it
-    // Phase 2 (design.md D2/D4): the ArkTS side wraps windowRectChange options as
-    // { windowId, reason, rect }. We read windowId here and route the rect into the
-    // per-window HashMap (set_window_rect) instead of the old shared single field.
-    // windowId is read with a fallback to 0 (main window): some registration points may
-    // not yet wrap the options (e.g. a path added later) — degrading to the old main-
-    // window behavior is preferable to erroring out the whole callback.
+    // ArkTS wraps windowRectChange options as `{ windowId, reason, rect, drawable? }`.
+    // Both outer and drawable rects are stored atomically under one lock via
+    // `set_window_rects` so concurrent `inner_rect_for` reads never tear.
     let window_rect_app = app.clone();
     let window_rect_change =
         env.create_function_from_closure("window_rect_change", move |ctx| {
             let options = ctx.first_arg::<Object>()?;
             let reason = options.get_named_property::<i32>("reason")?;
             let rect = parse_rect(options.get_named_property::<Object>("rect")?)?;
-            // windowId is optional-with-fallback: missing or wrong type degrades to 0
-            // (main window) rather than failing the callback.
             let window_id = options.get_named_property::<i64>("windowId").unwrap_or(0);
-            window_rect_app.set_window_rect(window_id, rect);
+            let drawable = options
+                .get_named_property::<Object>("drawable")
+                .ok()
+                .and_then(|drawable| parse_rect(drawable).ok());
+            window_rect_app.set_window_rects(window_id, rect, drawable);
 
             if let Some(ref mut h) = *window_rect_app.event_loop.borrow_mut() {
                 h(Event::ContentRectChange(ContentRect {
@@ -239,7 +252,9 @@ pub fn create_lifecycle_handle<'a>(
     let avoid_area_change_app = app.clone();
     let avoid_area_change = env.create_function_from_closure("avoid_area_change", move |ctx| {
         let options = ctx.first_arg::<Object>()?;
-        let window_id = options.get_named_property::<i64>("windowId")?;
+        let window_id = options
+            .get_named_property::<i64>("windowId")
+            .unwrap_or_else(|_| window_id_arg(&ctx, 1));
         let area_type = AvoidAreaType::from(options.get_named_property::<i32>("type")?);
         let area = options.get_named_property::<Object>("area")?;
         let visible = area.get_named_property::<bool>("visible")?;
@@ -266,9 +281,34 @@ pub fn create_lifecycle_handle<'a>(
         Ok(())
     })?;
 
+    let display_layout = env.create_function_from_closure("display_layout", move |ctx| {
+        let layout = ctx.first_arg::<Vec<DisplayPosition>>()?;
+        crate::display_layout::set_display_layout(layout);
+        Ok(())
+    })?;
+
+    let float_registered =
+        env.create_function_from_closure("float_window_registered", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            let registered = ctx.get::<Option<bool>>(1).ok().flatten().unwrap_or(false);
+            #[cfg(feature = "window")]
+            crate::window::notify_float_window_registered(window_id, registered);
+            #[cfg(not(feature = "window"))]
+            let _ = (window_id, registered);
+            Ok(())
+        })?;
+
+    let sub_window_closed_app = app.clone();
+    let on_sub_window_closed: Function<'_, i64, ()> =
+        env.create_function_from_closure("sub_window_closed", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            sub_window_closed_app.clear_window_caches(window_id);
+            Ok(())
+        })?;
+
     let on_window_stage_create_app = app.clone();
     let on_window_stage_create =
-        env.create_function_from_closure("on_ability_create", move |_ctx| {
+        env.create_function_from_closure("on_window_stage_create", move |_ctx| {
             let _ = on_window_stage_create_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageCreated);
             if let Some(ref mut h) = *on_window_stage_create_app.event_loop.borrow_mut() {
@@ -279,11 +319,12 @@ pub fn create_lifecycle_handle<'a>(
 
     let on_window_stage_destroy_app = app.clone();
     let on_window_stage_destroy =
-        env.create_function_from_closure("on_window_stage_destroy", move |_ctx| {
+        env.create_function_from_closure("on_window_stage_destroy", move |ctx| {
+            let window_id = window_id_arg(&ctx, 0);
             let _ = on_window_stage_destroy_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageDestroyed);
             if let Some(ref mut h) = *on_window_stage_destroy_app.event_loop.borrow_mut() {
-                h(Event::WindowDestroy)
+                h(Event::WindowDestroy { window_id })
             }
             Ok(())
         })?;
@@ -297,6 +338,15 @@ pub fn create_lifecycle_handle<'a>(
             if let Some(ref mut h) = *on_ability_create_app.event_loop.borrow_mut() {
                 h(Event::Create)
             }
+            // Apply merged init-context configuration (seeded with ResourceManager values)
+            // when a same-process Ability rebuild differs from the previous session.
+            if let Some(configuration) = on_ability_create_app.apply_init_context_configuration() {
+                let _ = on_ability_create_app
+                    .dispatch_plugin_lifecycle(PluginLifecycleEvent::ConfigurationUpdated);
+                if let Some(ref mut h) = *on_ability_create_app.event_loop.borrow_mut() {
+                    h(Event::ConfigChanged(configuration))
+                }
+            }
             Ok(())
         })?;
 
@@ -309,6 +359,18 @@ pub fn create_lifecycle_handle<'a>(
                 h(Event::Destroy)
             }
             Ok(())
+        })?;
+
+    let on_prepare_to_terminate_app = app.clone();
+    let on_prepare_to_terminate: Function<'_, (), bool> =
+        env.create_function_from_closure("prepare_to_terminate", move |_ctx| {
+            let answer = crate::TerminateAnswer::new();
+            if let Ok(mut handler) = on_prepare_to_terminate_app.event_loop.try_borrow_mut() {
+                if let Some(h) = handler.as_mut() {
+                    h(Event::PrepareToTerminate { answer: &answer })
+                }
+            }
+            Ok(answer.is_prevented())
         })?;
 
     let on_ability_restore_state_app = app.clone();
@@ -431,6 +493,7 @@ pub fn create_lifecycle_handle<'a>(
         environment_callback: EnvironmentCallback {
             on_configuration_updated,
             on_memory_level,
+            on_display_layout_change: display_layout,
         },
         window_stage_event_callback: WindowStageEventCallback {
             on_window_stage_create,
@@ -443,9 +506,12 @@ pub fn create_lifecycle_handle<'a>(
             on_window_focus_change: window_focus_change,
             on_window_size_change: window_resize,
             on_avoid_area_change: avoid_area_change,
+            on_float_window_registered: float_registered,
+            on_sub_window_closed,
             on_window_stage_event: window_stage_event,
             on_new_want,
             on_ability_create_with_want,
+            on_prepare_to_terminate,
         },
         keyboard_event_callback: KeyboardCallback {
             on_keyboard_height_change: keyboard_event_callback,

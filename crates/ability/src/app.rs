@@ -4,13 +4,16 @@ use std::{
     fmt::Debug,
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, AtomicI64},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex, RwLock,
     },
 };
 
 use napi_derive_ohos::napi;
-use napi_ohos::{bindgen_prelude::Object, Env, Error, Result};
+use napi_ohos::{
+    bindgen_prelude::{Object, Unknown},
+    Env, Error, Result,
+};
 use ohos_arkui_binding::component::attribute::ArkUIGesture;
 use ohos_arkui_binding::gesture::inner_gesture::Gesture;
 use ohos_arkui_binding::XComponent;
@@ -29,8 +32,6 @@ use crate::{
 };
 
 static ID: AtomicI64 = AtomicI64::new(0);
-
-pub(crate) static HAS_EVENT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Default)]
 struct RenderGestures {
@@ -59,6 +60,10 @@ pub struct AbilityInitContext {
     pub pref_path: Option<String>,
     pub preferred_locales: Option<String>,
     pub module_name: Option<String>,
+    /// HAP module name (`currentHapModuleInfo.name`, e.g. `entry_desktop`),
+    /// distinct from [`Self::module_name`] (which carries the `.so` library name).
+    #[napi(js_name = "hapModuleName")]
+    pub hap_module_name: Option<String>,
     pub configuration: Option<AbilityInitConfiguration>,
 }
 
@@ -67,16 +72,31 @@ impl AbilityInitContext {
         let Some(context) = context else {
             return Ok(Self::default());
         };
-        let configuration = context
+        let mut configuration = context
             .get::<Object>("configuration")?
             .map(|raw| AbilityInitConfiguration::from_object(&raw))
             .transpose()?;
+        // Cold-start device configuration: `onConfigurationUpdate` only fires on
+        // change, so `context.config` can lag live theme/device values on launch.
+        // Merge the authoritative native `ResourceManager::configuration()` snapshot.
+        if let Some(raw_manager) = context.get::<Unknown>("resourceManager")? {
+            if let Ok(manager) =
+                ohos_resource_manager_binding::ResourceManager::from_napi_value(raw_manager)
+            {
+                if let Ok(device) = manager.configuration() {
+                    configuration
+                        .get_or_insert_with(AbilityInitConfiguration::default)
+                        .apply_device_configuration(&device);
+                }
+            }
+        }
 
         Ok(Self {
             base_path: context.get("basePath")?,
             pref_path: context.get("prefPath")?,
             preferred_locales: context.get("preferredLocales")?,
             module_name: context.get("moduleName")?,
+            hap_module_name: context.get("hapModuleName")?,
             configuration,
         })
     }
@@ -101,34 +121,13 @@ pub struct OpenHarmonyAppInner {
     id: i64,
     pub(crate) configuration: Configuration,
     pub(crate) rect: Rect,
-    /// Per-window rect cache keyed by windowId (0 = main window, >0 = Float sub-window).
-    /// Written by the `window_rect_change` lifecycle closure (lifecycle.rs) from ArkTS
-    /// windowRectChange callbacks; read by tao's inner_size/outer_position/etc via
-    /// `window_rect_for(window_id)`. See design.md D1/D4 (openspec change
-    /// p1-window-state-per-window-rect).
+    /// Per-window outer (WM) rect cache keyed by `windowId` (`0` = main window,
+    /// `>0` = sub-window or independent `NativeWindowAbility` window).
     pub(crate) window_rects: HashMap<i64, Rect>,
-    /// Cached main-window decoration (title bar) height, physical px, ≥0.
-    /// Latched ONLY on surface events (`latch_decor_height`) where the
-    /// XComponent rect is fresh and the WM rect has already been delivered.
-    /// Consumers (tao inner_size/set_inner_size/inner_position) must use
-    /// `decor_height()` instead of live-diffing window_rect − content_rect:
-    /// the WM rect (windowRectChange) and the surface rect (XComponent
-    /// onSurfaceChanged) update ASYNCHRONOUSLY — a read in the gap between
-    /// them computes a garbage decor (observed 824/770/292 instead of the
-    /// real 146), which corrupted inner_size reads and compounded through
-    /// save/restore cycles into the shrinking-window bug.
-    pub(crate) decor_height: i32,
-    /// Listeners fired by `latch_decor_height` whenever the latched decor value
-    /// actually changes. Each listener returns `false` to have itself removed
-    /// after the call. tao uses this for event-driven set_inner_size
-    /// self-correction (startup decor convergence) instead of polling.
-    ///
-    /// INVARIANT: listeners run while the app RwLock is HELD (write) — they
-    /// must not re-enter any OpenHarmonyApp API (deadlock). Keep them lock-free:
-    /// channel sends / atomics only. Expected to stay LOW-COUNT (one per tao
-    /// window); every listener runs on every decor change under the lock.
-    pub(crate) decor_change_callbacks: Vec<(u64, DecorChangeListener)>,
-    next_decor_cb_id: u64,
+    /// Per-window drawable (content-area) rect in physical px, pushed alongside
+    /// the WM rect by `windowRectChange` (`win.getWindowProperties().drawableRect`,
+    /// left/top relative to the window origin).
+    pub(crate) inner_rects: HashMap<i64, Rect>,
     pub(crate) avoid_areas: HashMap<(i64, AvoidAreaType), AvoidArea>,
     pub(crate) init_context: AbilityInitContext,
     // ─── Session state (migrated from module-level statics, issue #87 major-9) ───
@@ -214,9 +213,7 @@ impl OpenHarmonyAppInner {
             configuration: Default::default(),
             rect: Default::default(),
             window_rects: HashMap::new(),
-            decor_height: 0,
-            decor_change_callbacks: Vec::new(),
-            next_decor_cb_id: 0,
+            inner_rects: HashMap::new(),
             avoid_areas: HashMap::new(),
             init_context: AbilityInitContext::default(),
             want_parameters: String::new(),
@@ -298,44 +295,6 @@ impl OpenHarmonyAppInner {
         self.render_owner.as_deref() == Some(owner)
     }
 
-    /// Latch the main-window decoration (title bar) height estimate.
-    ///
-    /// Called only from surface events (activate/update), the one point where
-    /// the XComponent rect is guaranteed fresh. The WM rect (windowRectChange)
-    /// is delivered before the surface relayout completes (observed ordering on
-    /// every resize in the DBG-D2 probe logs), so window_rects[0] is also
-    /// current here — the diff is the real title-bar inset. Out-of-range diffs
-    /// (surface mid-relayout, or window_rect not yet delivered) are rejected so
-    /// the cache keeps the last plausible value instead of transient garbage.
-    fn latch_decor_height(&mut self) {
-        // Physically impossible title-bar ceiling: real decor is ~146 px on the
-        // 2in1 reference device. Anything larger is a stale-rect diff.
-        const DECOR_HEIGHT_MAX: i32 = 320;
-        let Some(window) = self.window_rects.get(&0) else {
-            return;
-        };
-        let diff = window.height - self.rect.height;
-        let new_decor = if diff == 0 {
-            // Decorations hidden (fullscreen / setDecorations(false)): the
-            // surface fills the window exactly.
-            0
-        } else if diff > 0 && diff <= DECOR_HEIGHT_MAX {
-            diff
-        } else {
-            // diff < 0 or diff > MAX: transient — keep the previous estimate
-            // (and don't notify listeners).
-            return;
-        };
-        if new_decor == self.decor_height {
-            return;
-        }
-        self.decor_height = new_decor;
-        // Notify listeners (lock-free by contract — see field docs). Returning
-        // false removes the listener after this call.
-        self.decor_change_callbacks
-            .retain_mut(|(_, cb)| cb(new_decor));
-    }
-
     fn activate_surface(&mut self, owner: &str, raw_window: Option<RawWindow>, rect: Rect) -> bool {
         if !self.owns_render(owner) || self.surface_active {
             return false;
@@ -343,7 +302,6 @@ impl OpenHarmonyAppInner {
         self.raw_window = raw_window;
         self.rect = rect;
         self.surface_active = true;
-        self.latch_decor_height();
         true
     }
 
@@ -352,7 +310,6 @@ impl OpenHarmonyAppInner {
             return false;
         }
         self.rect = rect;
-        self.latch_decor_height();
         true
     }
 
@@ -388,6 +345,7 @@ impl OpenHarmonyAppInner {
         // NOTE: deactivate_surface intentionally does NOT reset window_rects — that
         // preserves the asymmetric semantics (only full release clears the rect cache).
         self.window_rects.remove(&0);
+        self.inner_rects.remove(&0);
         self.avoid_areas.retain(|(window_id, _), _| *window_id != 0);
         Some(surface_was_active)
     }
@@ -396,9 +354,8 @@ impl OpenHarmonyAppInner {
         self.rect
     }
 
-    /// Per-window rect lookup. Returns Rect::default() for an unregistered window id
-    /// (e.g. before the first windowRectChange callback fires) — same fallback semantics
-    /// as the old single-field window_rect (design.md D4).
+    /// Per-window outer-rect lookup. Returns `Rect::default()` before the first
+    /// `windowRectChange` callback fires.
     pub fn window_rect_for(&self, window_id: i64) -> Rect {
         self.window_rects
             .get(&window_id)
@@ -406,10 +363,83 @@ impl OpenHarmonyAppInner {
             .unwrap_or_default()
     }
 
-    /// Per-window rect setter. Called by the `window_rect_change` lifecycle closure
-    /// (lifecycle.rs) with the windowId parsed from the ArkTS-wrapped options.
+    /// Per-window outer-rect setter.
     pub fn set_window_rect(&mut self, window_id: i64, rect: Rect) {
         self.window_rects.insert(window_id, rect);
+    }
+
+    /// Per-window drawable-rect setter.
+    pub fn set_inner_rect(&mut self, window_id: i64, rect: Rect) {
+        self.inner_rects.insert(window_id, rect);
+    }
+
+    /// Stores one rect-change event's outer and drawable rects under a single
+    /// write lock so concurrent [`Self::inner_rect_for`] reads never tear.
+    ///
+    /// When `drawable` is `None` (unreadable or omitted by an older HAR host),
+    /// `window_rects` is still updated. If a previous drawable snapshot exists
+    /// and the outer dimensions changed, the cached drawable size is adjusted
+    /// by the last observed chrome inset (`prev_outer - prev_drawable`) — or
+    /// dropped if the new outer rect is smaller than that chrome — so
+    /// [`Self::inner_rect_for`] can never report an inner area larger than the
+    /// outer window.
+    pub fn set_window_rects(&mut self, window_id: i64, outer: Rect, drawable: Option<Rect>) {
+        let prev_outer = self.window_rects.insert(window_id, outer);
+        match drawable {
+            Some(rect) => {
+                self.inner_rects.insert(window_id, rect);
+            }
+            None => {
+                if let (Some(prev_outer), Some(prev_drawable)) =
+                    (prev_outer, self.inner_rects.get(&window_id).copied())
+                {
+                    if prev_outer.width != outer.width || prev_outer.height != outer.height {
+                        let chrome_w = prev_outer.width - prev_drawable.width;
+                        let chrome_h = prev_outer.height - prev_drawable.height;
+                        if chrome_w >= 0
+                            && chrome_h >= 0
+                            && outer.width > chrome_w
+                            && outer.height > chrome_h
+                        {
+                            self.inner_rects.insert(
+                                window_id,
+                                Rect {
+                                    left: prev_drawable.left,
+                                    top: prev_drawable.top,
+                                    width: outer.width - chrome_w,
+                                    height: outer.height - chrome_h,
+                                },
+                            );
+                        } else {
+                            self.inner_rects.remove(&window_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Composes the outer WM rect with the window-relative drawable snapshot.
+    /// Falls back to the outer rect when no drawable snapshot is present.
+    pub fn inner_rect_for(&self, window_id: i64) -> Rect {
+        let window = self.window_rect_for(window_id);
+        match self.inner_rects.get(&window_id) {
+            Some(drawable) => Rect {
+                left: window.left + drawable.left,
+                top: window.top + drawable.top,
+                width: drawable.width,
+                height: drawable.height,
+            },
+            None => window,
+        }
+    }
+
+    pub(crate) fn clear_window_caches(&mut self, window_id: i64) {
+        if window_id > 0 {
+            self.window_rects.remove(&window_id);
+            self.inner_rects.remove(&window_id);
+            self.avoid_areas.retain(|(id, _), _| *id != window_id);
+        }
     }
 
     pub fn avoid_area(&self, area_type: AvoidAreaType) -> Option<AvoidArea> {
@@ -552,7 +582,6 @@ impl OpenHarmonyAppInner {
 type EventLoop = Arc<RefCell<Option<Box<dyn FnMut(Event)>>>>;
 type PostInputQueue = Arc<RefCell<Vec<Box<dyn FnOnce()>>>>;
 type BackPressInterceptor = Arc<RefCell<Option<Box<dyn FnMut() -> bool>>>>;
-type DecorChangeListener = std::sync::Arc<dyn Fn(i32) -> bool + Send + Sync>;
 
 /// Transport endpoints owned by one NativeAbility/module session. This lifetime is deliberately
 /// independent from the module's optional DefaultXComponent render surface.
@@ -566,6 +595,7 @@ struct ActiveBridgeSession {
 pub struct OpenHarmonyApp {
     pub(crate) inner: Arc<RwLock<OpenHarmonyAppInner>>,
     pub(crate) event_loop: EventLoop,
+    pub(crate) event_loop_installed: Arc<AtomicBool>,
     post_input: PostInputQueue,
     pub(crate) input_queue: Arc<crate::input::queue::InputQueue<crate::InputEvent>>,
     pub(crate) waker: Arc<RwLock<Option<Arc<crate::waker::InputWake>>>>,
@@ -621,13 +651,13 @@ impl OpenHarmonyApp {
             inner: Arc::new(RwLock::new(OpenHarmonyAppInner::new())),
             #[allow(clippy::arc_with_non_send_sync)]
             event_loop: Arc::new(RefCell::new(None)),
+            event_loop_installed: Arc::new(AtomicBool::new(false)),
             // Native drag can reenter XComponent input synchronously. Run it
             // only after the current event-loop handler releases its borrow.
             #[allow(clippy::arc_with_non_send_sync)]
             post_input: Arc::new(RefCell::new(Vec::new())),
             input_queue: Arc::default(),
             waker: Arc::new(RwLock::new(None)),
-            #[allow(clippy::arc_with_non_send_sync)]
             ime_sources: Arc::default(),
             #[allow(clippy::arc_with_non_send_sync)]
             back_press_interceptor: Arc::new(RefCell::new(None)),
@@ -695,8 +725,28 @@ impl OpenHarmonyApp {
         self.inner.read().unwrap().init_context()
     }
 
+    /// Applies the merged init-context configuration onto the cached app
+    /// configuration on a same-process Ability rebuild, returning the updated
+    /// snapshot when it changed.
+    pub(crate) fn apply_init_context_configuration(&self) -> Option<Configuration> {
+        let update = self.init_context().configuration?;
+        let mut inner = self.inner.write().ok()?;
+        let next = update.apply_to(&inner.configuration);
+        if inner.configuration == next {
+            return None;
+        }
+        inner.configuration = next.clone();
+        Some(next)
+    }
+
     pub fn module_name(&self) -> Option<String> {
         self.init_context().module_name
+    }
+
+    /// HAP module name (e.g. `entry_desktop`), distinct from the `.so` library
+    /// name returned by [`Self::module_name`].
+    pub fn hap_module_name(&self) -> Option<String> {
+        self.init_context().hap_module_name
     }
 
     pub fn base_path(&self) -> Option<String> {
@@ -1139,10 +1189,11 @@ impl OpenHarmonyApp {
                     .native_xcomponent()
                     .unregister_callbacks();
                 inner.window_rects.remove(&id);
-                inner.frame_input_delivery.remove(&id);
+                inner.inner_rects.remove(&id);
                 inner
                     .avoid_areas
                     .retain(|(window_id, _), _| *window_id != id);
+                inner.frame_input_delivery.remove(&id);
                 Some((id, surface.active))
             }
         });
@@ -1165,8 +1216,15 @@ impl OpenHarmonyApp {
         }
     }
 
+    pub(crate) fn clear_window_caches(&self, window_id: i64) {
+        if let Ok(mut inner) = self.inner.write() {
+            inner.clear_window_caches(window_id);
+        }
+    }
+
     #[doc(hidden)]
     pub fn dispatch_sub_window_closed(&self, window_id: i64) {
+        self.clear_window_caches(window_id);
         if let Some(ref mut handler) = *self.event_loop.borrow_mut() {
             handler(Event::SubWindowClosed(window_id));
         }
@@ -1441,113 +1499,44 @@ impl OpenHarmonyApp {
         self.inner.read().unwrap().content_rect()
     }
 
-    /// Cached main-window decoration (title bar) height in physical px.
-    /// Latched on surface events only — see `OpenHarmonyAppInner::decor_height`.
-    /// tao's inner_size/set_inner_size/inner_position must read this instead of
-    /// live-diffing window_rect − content_rect (async update race).
-    pub fn decor_height(&self) -> i32 {
-        self.inner
-            .read()
-            .map(|inner| inner.decor_height)
-            .unwrap_or(0)
-    }
-
-    /// Register a listener fired whenever the latched main-window decor height
-    /// changes (see `OpenHarmonyAppInner::decor_change_callbacks`). Returns an
-    /// id for `remove_decor_change_callback`. The listener runs on the thread
-    /// that latched the decor, with the app RwLock held — it must not call back
-    /// into OpenHarmonyApp APIs (deadlock); channel sends / atomics only.
-    pub fn register_decor_change_callback(&self, listener: DecorChangeListener) -> u64 {
-        self.inner
-            .write()
-            .map(|mut inner| {
-                let id = inner.next_decor_cb_id;
-                inner.next_decor_cb_id += 1;
-                inner.decor_change_callbacks.push((id, listener));
-                id
-            })
-            .unwrap_or(u64::MAX)
-    }
-
-    /// Remove a previously registered decor-change listener by id.
-    pub fn remove_decor_change_callback(&self, id: u64) {
-        if let Ok(mut inner) = self.inner.write() {
-            inner
-                .decor_change_callbacks
-                .retain(|(cb_id, _)| *cb_id != id);
-        }
-    }
-
-    /// Per-window rect lookup (key = windowId; 0 = main window). See
-    /// OpenHarmonyAppInner::window_rect_for. Used by tao's inner_size/outer_position/etc
-    /// so each window reads its own rect instead of sharing a single field.
+    /// Per-window outer-rect lookup (`key = windowId`, `0` = main window).
     pub fn window_rect_for(&self, window_id: i64) -> Rect {
         self.inner.read().unwrap().window_rect_for(window_id)
     }
 
-    /// Per-window rect setter. Called from the lifecycle closure with the windowId
-    /// parsed from the ArkTS-wrapped windowRectChange options.
-    pub fn set_window_rect(&self, window_id: i64, rect: Rect) {
-        self.inner.write().unwrap().set_window_rect(window_id, rect);
+    /// Stores one rect-change event's outer and drawable-rect snapshots for a
+    /// window atomically under a single `RwLock` write acquisition.
+    pub fn set_window_rects(&self, window_id: i64, outer: Rect, drawable: Option<Rect>) {
+        self.inner
+            .write()
+            .unwrap()
+            .set_window_rects(window_id, outer, drawable);
     }
 
-    /// Last known cursor position in physical px (vp stored by the ArkTS
-    /// `MainPage.onMouse` handler × current scale). Issue #87 major-10: the
-    /// f64-bit-packed `CURSOR_POSITION_X/Y` statics are an implementation
-    /// detail — consumers read them through this method instead of unpacking
-    /// the bits by hand.
-    pub fn cursor_position(&self) -> (f64, f64) {
-        let scale = self.scale() as f64;
-        (
-            f64::from_bits(CURSOR_POSITION_X.load(std::sync::atomic::Ordering::Relaxed)) * scale,
-            f64::from_bits(CURSOR_POSITION_Y.load(std::sync::atomic::Ordering::Relaxed)) * scale,
+    /// Last known cursor position in physical px (screen-global `vp` fed by the
+    /// ArkTS `onMouse` handlers multiplied by [`crate::virtual_pixel_ratio`]).
+    ///
+    /// Returns [`CursorUntracked`] until at least one mouse feed has been
+    /// recorded, distinguishing "untracked" from a real `(0, 0)` screen-origin
+    /// coordinate. Uses [`crate::virtual_pixel_ratio`] (`densityPixels`) rather
+    /// than [`Self::scale`] (`scaledDensity`) so system accessibility font-size
+    /// scaling never shifts pointer coordinates.
+    pub fn cursor_position(&self) -> std::result::Result<(f64, f64), CursorUntracked> {
+        let ever_fed = EVER_FED.load(Ordering::Acquire);
+        cursor_position_with(
+            ever_fed,
+            f64::from_bits(CURSOR_POSITION_X.load(Ordering::Relaxed)),
+            f64::from_bits(CURSOR_POSITION_Y.load(Ordering::Relaxed)),
+            crate::virtual_pixel_ratio(),
         )
     }
 
-    /// Decor (title-bar) height to compensate for the given window, in physical px.
-    ///
-    /// Invariant: window 0 is the one UIAbility main window; every id > 0 is a
-    /// Float sub-window (created via `create_os_window`, ids handed out from 1).
-    /// Float sub-windows ship their own title bar (FloatPage) and have no system
-    /// title bar, so their compensation is 0; the main window gets the cached
-    /// latched decor (see [`Self::decor_height`]).
-    pub fn decor_height_for(&self, window_id: i64) -> i32 {
-        if window_id == 0 {
-            self.decor_height().max(0)
-        } else {
-            0
-        }
-    }
-
-    /// Inner (content-area) rect for the given window, in physical px, with the
-    /// decor compensation applied internally (issue #87 major-10 — consumers no
-    /// longer hand-roll it). The window rect comes from the WM
-    /// (`windowRectChange`), the content offset from the XComponent surface,
-    /// and the title-bar inset from the cached decor — all read under ONE lock
-    /// so the three can't tear.
-    ///
-    /// Semantics:
-    /// - `left/top` = window position + content offset (+ decor on the main window)
-    /// - `width` = window width (the title bar only affects height)
-    /// - `height` = window height − decor, saturating (≥ 0)
+    /// Inner (content-area) rect for `window_id` in physical px, composed from
+    /// the outer WM rect and the system `drawableRect` snapshot under one lock.
     pub fn inner_rect_for(&self, window_id: i64) -> Rect {
         self.inner
             .read()
-            .map(|inner| {
-                let window = inner.window_rect_for(window_id);
-                let content = inner.content_rect();
-                let decor = if window_id == 0 {
-                    inner.decor_height
-                } else {
-                    0
-                };
-                Rect {
-                    left: window.left + content.left,
-                    top: window.top + content.top + decor,
-                    width: window.width,
-                    height: (window.height as u32).saturating_sub(decor.max(0) as u32) as i32,
-                }
-            })
+            .map(|inner| inner.inner_rect_for(window_id))
             .unwrap_or_default()
     }
 
@@ -1654,18 +1643,15 @@ impl OpenHarmonyApp {
     }
 
     pub fn run_loop<F: FnMut(Event) + 'static>(&self, event_handle: F) {
-        if HAS_EVENT.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.event_loop_installed.swap(true, Ordering::SeqCst) {
+            crate::error!(
+                "run_loop called twice on the same OpenHarmonyApp — keeping the first handler"
+            );
             return;
         }
 
-        // The handler is required to be `'static` (no borrows of `self` or other
-        // non-'static data), so it can be stored in the `Box<dyn FnMut(Event)>`
-        // slot without any lifetime erasure. The `HAS_EVENT` guard ensures
-        // `run_loop` is called exactly once and the app outlives all event
-        // dispatch.
         let static_handler: Box<dyn FnMut(Event) + 'static> = Box::new(event_handle);
         self.event_loop.replace(Some(static_handler));
-        HAS_EVENT.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Dispatch a key event into the tao event loop from the ArkTS pre-IME
@@ -1728,8 +1714,10 @@ impl Default for OpenHarmonyApp {
 
 // SAFETY: `OpenHarmonyApp` is logically main-thread-affine. The `!Send`/`!Sync`
 // auto-derivation comes solely from `OpenHarmonyAppInner`'s native handle fields
-// (`raw_window: Option<RawWindow>`, `xcomponent: Option<XComponent>`) and
-// `ime: Arc<RefCell<Option<IME>>>`. Soundness invariants upheld:
+// (`raw_window: Option<RawWindow>`, `xcomponent: Option<XComponent>`) and the
+// input/IME state: the `RefCell` maps (`ime`, `sub_ime`, `ime_sources`) and
+// `attached_ime: Arc<Cell<Option<i64>>>` (every `attached_ime` access runs only
+// after `ensure_input_main_thread()`). Soundness invariants upheld:
 //
 // 1. The `OpenHarmonyApp` is wrapped in an `Arc`; clones may be moved to and
 //    shared across threads, but the native handle fields are only ever
@@ -1741,23 +1729,12 @@ impl Default for OpenHarmonyApp {
 //    never touch native handles directly.
 // 3. All interior mutability is provided by `Arc<RwLock>`/`Arc<RefCell>`/
 //    `Arc<Mutex>` guards — there is no `&mut` aliasing of `OpenHarmonyAppInner`.
-//
-// This impl cannot be removed yet: `tauri/crates/tauri/src/ohos.rs:18` holds a
-// `static APP: Mutex<Option<OpenHarmonyApp>>` (requires `Send`), and
-// `crates/derive/src/lib.rs:85` constructs a `LazyLock<OpenHarmonyApp>` (requires
-// `Send + Sync`). Fully eliminating the unsafe impl would require splitting the
-// native handles out of `OpenHarmonyAppInner` into a main-thread-only /
-// thread-local structure — tracked as future work.
 unsafe impl Send for OpenHarmonyApp {}
 unsafe impl Sync for OpenHarmonyApp {}
 
 #[napi]
 pub fn is_desktop_device() -> bool {
-    cfg!(desktop)
-        || crate::version::device_type().is_some_and(|kind| {
-            let kind = kind.trim();
-            kind.eq_ignore_ascii_case("2in1") || kind.eq_ignore_ascii_case("pc")
-        })
+    crate::is_desktop_form()
 }
 
 // ─── Native-module globals (NAPI-entry-point state) ────────────────────────────
@@ -1827,27 +1804,53 @@ pub fn drain_pending_window_closes() -> Vec<i32> {
 }
 
 // ─── Cursor position tracking ─────────────────────────────────────────────
-// ArkTS `MainPage.onMouse` calls `update_cursor_position` via NAPI because the
-// NDK `DispatchMouseEvent` path does not fire while the cursor is over the
-// WebView (which covers the window). tao's `cursor_position()` reads these
-// atomics. Dropped during the pluginize refactor (restored from 5941dfb).
+// ArkTS `onMouse` handlers (MainPage and FloatPage) call `update_cursor_position`
+// via NAPI because the NDK `DispatchMouseEvent` path does not fire while the
+// cursor is over a WebView.
 
-/// Last known cursor X position, in vp relative to the MainPage component
-/// (f64 stored as u64 bits). Read through [`OpenHarmonyApp::cursor_position`].
+/// Last known cursor X position in screen-global `vp` (`f64` stored as `u64` bits).
 pub(crate) static CURSOR_POSITION_X: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// Last known cursor Y position, in vp relative to the MainPage component
-/// (f64 stored as u64 bits). Read through [`OpenHarmonyApp::cursor_position`].
+/// Last known cursor Y position in screen-global `vp` (`f64` stored as `u64` bits).
 pub(crate) static CURSOR_POSITION_Y: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// NAPI function called from the ArkTS `onMouse` handler (Move/Press) to
-/// update the tracked cursor position. Coordinates are MainPage-relative vp.
+/// Whether at least one mouse feed has been recorded.
+pub(crate) static EVER_FED: AtomicBool = AtomicBool::new(false);
+
+/// NAPI function called from ArkTS `onMouse` handlers (`Move`/`Press`) with
+/// screen-global `vp` coordinates (`displayX`/`globalDisplayX`).
 #[napi]
 pub fn update_cursor_position(x: f64, y: f64) {
-    CURSOR_POSITION_X.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    CURSOR_POSITION_Y.store(y.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    CURSOR_POSITION_X.store(x.to_bits(), Ordering::Relaxed);
+    CURSOR_POSITION_Y.store(y.to_bits(), Ordering::Relaxed);
+    EVER_FED.store(true, Ordering::Release);
+}
+
+/// Typed "no mouse feed ever recorded" error for [`OpenHarmonyApp::cursor_position`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorUntracked;
+
+impl std::fmt::Display for CursorUntracked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cursor position is untracked (no mouse event observed)")
+    }
+}
+
+impl std::error::Error for CursorUntracked {}
+
+pub(crate) fn cursor_position_with(
+    ever_fed: bool,
+    x_vp: f64,
+    y_vp: f64,
+    vp_ratio: f32,
+) -> std::result::Result<(f64, f64), CursorUntracked> {
+    if !ever_fed {
+        return Err(CursorUntracked);
+    }
+    let ratio = vp_ratio as f64;
+    Ok((x_vp * ratio, y_vp * ratio))
 }
 
 /// Global queue for pending window status changes from ArkTS
@@ -2123,8 +2126,8 @@ mod want_parameters_tests {
 mod tests {
     use super::{OpenHarmonyApp, OpenHarmonyAppInner};
     use crate::{
-        update_cursor_position, AvoidArea, AvoidAreaType, Rect, TouchInputDelivery,
-        CURSOR_POSITION_X, CURSOR_POSITION_Y,
+        cursor_position_with, update_cursor_position, AvoidArea, AvoidAreaType, CursorUntracked,
+        Rect, TouchInputDelivery, CURSOR_POSITION_X, CURSOR_POSITION_Y,
     };
 
     #[test]
@@ -2250,84 +2253,193 @@ mod tests {
     }
 
     #[test]
-    fn decor_height_latches_only_plausible_surface_diffs() {
+    fn inner_rect_for_composes_outer_position_with_drawable_offset() {
         let mut inner = OpenHarmonyAppInner::new();
-        inner.claim_render_owner("owner").unwrap();
-        inner.window_rects.insert(
+        inner.set_window_rects(
+            0,
+            Rect {
+                top: 76,
+                left: 76,
+                width: 2090,
+                height: 1394,
+            },
+            Some(Rect {
+                top: 146,
+                left: 0,
+                width: 2090,
+                height: 1248,
+            }),
+        );
+        assert_eq!(
+            inner.inner_rect_for(0),
+            Rect {
+                top: 76 + 146,
+                left: 76,
+                width: 2090,
+                height: 1248,
+            }
+        );
+    }
+
+    #[test]
+    fn inner_rect_for_falls_back_to_outer_rect_before_first_drawable() {
+        let mut inner = OpenHarmonyAppInner::new();
+        inner.set_window_rects(
+            3,
+            Rect {
+                top: 10,
+                left: 20,
+                width: 800,
+                height: 600,
+            },
+            None,
+        );
+        assert_eq!(
+            inner.inner_rect_for(3),
+            Rect {
+                top: 10,
+                left: 20,
+                width: 800,
+                height: 600,
+            }
+        );
+        assert_eq!(inner.inner_rect_for(7), Rect::default());
+    }
+
+    #[test]
+    fn set_window_rects_with_missing_drawable_preserves_chrome_and_never_exceeds_outer() {
+        let mut inner = OpenHarmonyAppInner::new();
+        inner.set_window_rects(
+            2,
+            Rect {
+                top: 76,
+                left: 76,
+                width: 2090,
+                height: 1394,
+            },
+            Some(Rect {
+                top: 146,
+                left: 0,
+                width: 2090,
+                height: 1248,
+            }),
+        );
+
+        // Pure move without drawable: keeps exact drawable size and updates origin.
+        inner.set_window_rects(
+            2,
+            Rect {
+                top: 100,
+                left: 200,
+                width: 2090,
+                height: 1394,
+            },
+            None,
+        );
+        assert_eq!(
+            inner.inner_rect_for(2),
+            Rect {
+                top: 100 + 146,
+                left: 200,
+                width: 2090,
+                height: 1248,
+            }
+        );
+
+        // Resize shrink without drawable: adjusts inner size by last known chrome (146px)
+        // so inner never exceeds outer.
+        inner.set_window_rects(
+            2,
+            Rect {
+                top: 100,
+                left: 200,
+                width: 640,
+                height: 480,
+            },
+            None,
+        );
+        assert_eq!(
+            inner.inner_rect_for(2),
+            Rect {
+                top: 100 + 146,
+                left: 200,
+                width: 640,
+                height: 480 - 146,
+            }
+        );
+
+        // Collapsed outer smaller than previous chrome: drops stale drawable and falls back to outer.
+        inner.set_window_rects(
+            2,
+            Rect {
+                top: 100,
+                left: 200,
+                width: 120,
+                height: 100,
+            },
+            None,
+        );
+        assert_eq!(
+            inner.inner_rect_for(2),
+            Rect {
+                top: 100,
+                left: 200,
+                width: 120,
+                height: 100,
+            }
+        );
+    }
+
+    #[test]
+    fn clear_window_caches_prunes_non_main_rects_and_avoid_areas() {
+        let mut inner = OpenHarmonyAppInner::new();
+        inner.set_window_rects(
             0,
             Rect {
                 top: 0,
                 left: 0,
-                width: 2090,
-                height: 1394,
+                width: 1000,
+                height: 800,
             },
+            Some(Rect {
+                top: 40,
+                left: 0,
+                width: 1000,
+                height: 760,
+            }),
         );
-        // Surface event: content 146px shorter than the window → latch 146.
-        assert!(inner.activate_surface(
-            "owner",
-            None,
+        inner.set_window_rects(
+            5,
             Rect {
+                top: 20,
+                left: 30,
+                width: 600,
+                height: 400,
+            },
+            Some(Rect {
                 top: 0,
                 left: 0,
-                width: 2090,
-                height: 1248,
-            }
-        ));
-        assert_eq!(inner.decor_height, 146);
+                width: 600,
+                height: 400,
+            }),
+        );
+        inner
+            .avoid_areas
+            .insert((5, AvoidAreaType::Keyboard), AvoidArea::default());
 
-        // Garbage diffs (surface mid-relayout while the WM rect already moved, or
-        // vice versa) are rejected — the cache keeps the last plausible value.
-        assert!(inner.update_surface_rect(
-            "owner",
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 570,
-            }
-        ));
-        assert_eq!(inner.decor_height, 146, "824px diff must be rejected");
-        assert!(inner.update_surface_rect(
-            "owner",
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 1468,
-            }
-        ));
-        assert_eq!(inner.decor_height, 146, "negative diff must be rejected");
-
-        // Decorations hidden (fullscreen / setDecorations(false)): surface fills
-        // the window exactly → latch 0.
-        assert!(inner.update_surface_rect(
-            "owner",
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 1394,
-            }
-        ));
-        assert_eq!(inner.decor_height, 0);
-
-        // No main-window rect yet (before the first windowRectChange): the latch
-        // is a no-op and keeps the previous value.
-        inner.window_rects.remove(&0);
-        assert!(inner.update_surface_rect(
-            "owner",
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 1248,
-            }
-        ));
-        assert_eq!(inner.decor_height, 0);
+        // Main window (id 0) is untouched by clear_window_caches; non-main id 5 is removed.
+        inner.clear_window_caches(0);
+        assert!(inner.window_rects.contains_key(&0));
+        inner.clear_window_caches(5);
+        assert!(!inner.window_rects.contains_key(&5));
+        assert!(!inner.inner_rects.contains_key(&5));
+        assert!(inner.avoid_area_for(5, AvoidAreaType::Keyboard).is_none());
+        assert!(inner.window_rects.contains_key(&0));
+        assert!(inner.inner_rects.contains_key(&0));
     }
 
     #[test]
-    fn update_cursor_position_stores_vp_coordinates() {
+    fn update_cursor_position_and_cursor_position_with_contract() {
         use std::sync::atomic::Ordering;
         update_cursor_position(10.5, 20.25);
         assert_eq!(
@@ -2338,111 +2450,15 @@ mod tests {
             f64::from_bits(CURSOR_POSITION_Y.load(Ordering::Relaxed)),
             20.25
         );
-    }
-
-    #[test]
-    fn decor_change_callbacks_fire_only_on_real_changes() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::{Arc, Mutex};
-        let mut inner = OpenHarmonyAppInner::new();
-        inner.claim_render_owner("owner").unwrap();
-        inner.window_rects.insert(
-            0,
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 1394,
-            },
-        );
-
-        let seen: Arc<Mutex<Vec<i32>>> = Arc::new(Mutex::new(vec![]));
-        // Listener A: stays registered, records every value.
-        let calls_a = Arc::new(AtomicUsize::new(0));
-        let seen_a = seen.clone();
-        let a = {
-            let calls_a = calls_a.clone();
-            Arc::new(move |decor: i32| -> bool {
-                calls_a.fetch_add(1, Ordering::SeqCst);
-                seen_a.lock().unwrap().push(decor);
-                true
-            })
-        };
-        // Listener B: one-shot — removes itself after the first fire.
-        let calls_b = Arc::new(AtomicUsize::new(0));
-        let seen_b = seen.clone();
-        let b = {
-            let calls_b = calls_b.clone();
-            Arc::new(move |decor: i32| -> bool {
-                calls_b.fetch_add(1, Ordering::SeqCst);
-                seen_b.lock().unwrap().push(decor);
-                false
-            })
-        };
-        inner.decor_change_callbacks.push((0, a));
-        inner.decor_change_callbacks.push((1, b));
-        inner.next_decor_cb_id = 2;
-
-        // Latch 146 → both listeners fire once with the new value.
-        assert!(inner.activate_surface(
-            "owner",
-            None,
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 1248
-            },
-        ));
-        assert_eq!(inner.decor_height, 146);
-        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
-        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
-
-        // Same value again (surface rect re-delivered with the same diff): no
-        // listener fires, one-shot B is already gone.
-        assert!(inner.update_surface_rect(
-            "owner",
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 1248
-            },
-        ));
-        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
-        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
-
-        // Transient garbage (824px diff): rejected, no notification.
-        assert!(inner.update_surface_rect(
-            "owner",
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 570
-            },
-        ));
-        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
-
-        // Real change (decorations hidden → 0): only A remains and fires.
-        assert!(inner.update_surface_rect(
-            "owner",
-            Rect {
-                top: 0,
-                left: 0,
-                width: 2090,
-                height: 1394
-            },
-        ));
-        assert_eq!(inner.decor_height, 0);
-        assert_eq!(calls_a.load(Ordering::SeqCst), 2);
-        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
-        assert_eq!(*seen.lock().unwrap(), vec![146, 146, 0]);
         assert_eq!(
-            inner.decor_change_callbacks.len(),
-            1,
-            "one-shot listener must be removed"
+            cursor_position_with(false, 0.0, 0.0, 2.0),
+            Err(CursorUntracked)
         );
+        assert_eq!(
+            cursor_position_with(true, 100.5, 50.25, 2.0),
+            Ok((201.0, 100.5))
+        );
+        assert_eq!(cursor_position_with(true, 0.0, 0.0, 2.0), Ok((0.0, 0.0)));
     }
 
     #[test]
@@ -2478,5 +2494,26 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(app.config().color_mode, crate::ColorMode::Light);
+
+        let changed = app
+            .apply_init_context_configuration()
+            .expect("rebuild applies the merged init-context configuration");
+        assert_eq!(changed.color_mode, crate::ColorMode::Dark);
+        assert_eq!(app.config().color_mode, crate::ColorMode::Dark);
+        assert!(app.apply_init_context_configuration().is_none());
+    }
+
+    #[test]
+    fn apply_init_context_configuration_is_a_noop_after_cold_start_seeding() {
+        let app = OpenHarmonyApp::new();
+        app.set_init_context(super::AbilityInitContext {
+            configuration: Some(super::AbilityInitConfiguration {
+                color_mode: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(app.config().color_mode, crate::ColorMode::Light);
+        assert!(app.apply_init_context_configuration().is_none());
     }
 }

@@ -10,6 +10,7 @@ import {
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { synthesizeDomKeyEvent, isWebFocused } from "../helper/key_synthesis";
+import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { WindowManager } from "../window/WindowManager";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { invokeNativeBackPressInterceptor } from "../runtime/BackPress";
@@ -193,13 +194,7 @@ struct MainPage {
     // so we use ArkTS onMouse which bubbles from all children.
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
-        try {
-          if (typeof this.nativeModule?.updateCursorPosition === "function") {
-            this.nativeModule.updateCursorPosition(event.x, event.y);
-          }
-        } catch (e) {
-          // Silently ignore — cursor tracking is best-effort
-        }
+        feedCursorFromMouse(this.nativeModule, event);
       }
     });
   }

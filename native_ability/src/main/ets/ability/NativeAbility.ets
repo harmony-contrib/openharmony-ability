@@ -1,6 +1,7 @@
 import { AbilityConstant, Configuration, UIAbility, Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
+import display from "@ohos.display";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import * as Entry from "../components/MainPage";
 import { BridgeHostRegistry } from "../bridge/BridgeHost";
@@ -17,8 +18,8 @@ import {
   BridgeMemoryLevelLifecyclePayload,
   BridgePluginFactory,
   BridgeWindowStageEventLifecyclePayload,
+  DisplayPosition,
   Module,
-  NormalizedConfiguration,
 } from "./type";
 import { getMenuBarPort } from "../components/MenuBarSlot";
 import {
@@ -41,7 +42,6 @@ interface LoadedNativeModule {
 interface NativeModuleRuntime extends LoadedNativeModule {
   lifecycle: ApplicationLifecycle;
   bridgeOwner: string;
-  initialConfiguration: NormalizedConfiguration;
 }
 
 export class NativeAbility extends UIAbility {
@@ -225,19 +225,17 @@ export class NativeAbility extends UIAbility {
       for (const loaded of loadedModules) {
         const bridgeOwner = `${sessionId}:${loaded.moduleName}`;
         const initContext = this.createInitContext(loaded.moduleName);
-        const initialConfiguration =
-          initContext.configuration ?? ProcessInitializer.normalizeConfiguration(context?.config);
         const lifecycle = loaded.module.init(
           this.createBridgeBindings(sessionId, loaded.moduleName),
           bridgeOwner,
           initContext,
         );
+        ProcessInitializer.rememberLifecycle(loaded.moduleName, lifecycle);
         const runtime: NativeModuleRuntime = {
           moduleName: loaded.moduleName,
           module: loaded.module,
           lifecycle,
           bridgeOwner,
-          initialConfiguration,
         };
         initializedRuntimes.push(runtime);
         BridgeHostRegistry.configurePlugins(sessionId, loaded.moduleName, lifecycle.bridgePlugins);
@@ -295,19 +293,6 @@ export class NativeAbility extends UIAbility {
             DOMAIN,
             "NativeAbility",
             "onAbilityCreateWithWant failed for %{public}s: %{public}s",
-            runtime.moduleName,
-            String(e),
-          );
-        }
-        try {
-          runtime.lifecycle.environmentCallback.onConfigurationUpdated(
-            runtime.initialConfiguration,
-          );
-        } catch (e) {
-          hilog.error(
-            DOMAIN,
-            "NativeAbility",
-            "initial onConfigurationUpdated failed for %{public}s: %{public}s",
             runtime.moduleName,
             String(e),
           );
@@ -479,6 +464,9 @@ export class NativeAbility extends UIAbility {
         );
       }
     }
+    if (runtimes.length > 0) {
+      ProcessInitializer.forgetLifecycles(runtimes.map((runtime) => runtime.moduleName));
+    }
   }
 
   protected async notifyBridgeLifecycle(event: BridgeLifecycleEvent): Promise<void> {
@@ -577,6 +565,13 @@ export class NativeAbility extends UIAbility {
           );
         },
       );
+      WindowManager.getInstance().registerWindowClosedCallback((closedWindowId: number) => {
+        this.forEachLifecycle((lifecycle) => {
+          if (typeof lifecycle.windowStageEventCallback.onSubWindowClosed === "function") {
+            lifecycle.windowStageEventCallback.onSubWindowClosed(closedWindowId);
+          }
+        });
+      });
 
       try {
         this.observedWindowStage = windowStage;
@@ -627,6 +622,7 @@ export class NativeAbility extends UIAbility {
               width: options.rect.width,
               height: options.rect.height,
             },
+            drawable: WindowManager.readDrawableRect(win),
           };
           WindowManager.getInstance().throttledRectDispatch(
             0,
@@ -692,6 +688,8 @@ export class NativeAbility extends UIAbility {
         );
       }
 
+      this.registerDisplayListeners();
+
       // Transparent window background/container color is applied in
       // DefaultXComponent.aboutToAppear (window fully ready there). The transparent
       // flag is stored in WindowManager.registerUIAbilityStage and applied via
@@ -704,6 +702,33 @@ export class NativeAbility extends UIAbility {
 
       await this.loadWindowStageContent(windowStage);
       this.assertWindowStageActive(generation);
+
+      // Seed outer + drawable rect caches right after content load (drawableRect
+      // only becomes readable after loadContent in Stage model).
+      try {
+        const seedWindow = await windowStage.getMainWindow();
+        const snapshot = WindowManager.readWindowRectSnapshot(seedWindow);
+        if (snapshot) {
+          const wrapped: WindowRectEventWrap = {
+            windowId: 0,
+            reason: window.RectChangeReason.UNDEFINED,
+            rect: snapshot.rect,
+            drawable: snapshot.drawable,
+          };
+          WindowManager.getInstance().throttledRectDispatch(
+            0,
+            wrapped,
+            (w: object) => {
+              this.forEachLifecycle((lifecycle) =>
+                lifecycle.windowStageEventCallback.onWindowRectChange(w),
+              );
+            },
+            "rect",
+          );
+        }
+      } catch (e) {
+        hilog.warn(DOMAIN, "NativeAbility", "rect cache seed failed: %{public}s", String(e));
+      }
     });
   }
 
@@ -738,12 +763,144 @@ export class NativeAbility extends UIAbility {
     void this.onWindowStageCreate(windowStage);
   }
 
+  private static displayAddListener?: (displayId: number) => void;
+  private static displayRemoveListener?: (displayId: number) => void;
+  private static displayChangeListener?: (displayId: number) => void;
+  private static displayListenerInstanceCount: number = 0;
+  private displayListenersRegistered: boolean = false;
+
+  private registerDisplayListeners(): void {
+    NativeAbility.pushDisplayLayout();
+    if (NativeAbility.displayListenerInstanceCount > 0 && NativeAbility.displayAddListener) {
+      if (!this.displayListenersRegistered) {
+        NativeAbility.displayListenerInstanceCount += 1;
+        this.displayListenersRegistered = true;
+      }
+      return;
+    }
+    try {
+      NativeAbility.displayAddListener = (displayId: number): void =>
+        NativeAbility.onDisplayLayoutEvent("add", displayId);
+      NativeAbility.displayRemoveListener = (displayId: number): void =>
+        NativeAbility.onDisplayLayoutEvent("remove", displayId);
+      NativeAbility.displayChangeListener = (displayId: number): void =>
+        NativeAbility.onDisplayLayoutEvent("change", displayId);
+      display.on("add", NativeAbility.displayAddListener);
+      display.on("remove", NativeAbility.displayRemoveListener);
+      display.on("change", NativeAbility.displayChangeListener);
+      if (!this.displayListenersRegistered) {
+        NativeAbility.displayListenerInstanceCount += 1;
+        this.displayListenersRegistered = true;
+      }
+    } catch (e) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "display.on(add/remove/change) registration failed: %{public}s",
+        String(e),
+      );
+      if (NativeAbility.displayAddListener) {
+        try {
+          display.off("add", NativeAbility.displayAddListener);
+        } catch {}
+      }
+      if (NativeAbility.displayRemoveListener) {
+        try {
+          display.off("remove", NativeAbility.displayRemoveListener);
+        } catch {}
+      }
+      if (NativeAbility.displayChangeListener) {
+        try {
+          display.off("change", NativeAbility.displayChangeListener);
+        } catch {}
+      }
+      NativeAbility.displayAddListener = undefined;
+      NativeAbility.displayRemoveListener = undefined;
+      NativeAbility.displayChangeListener = undefined;
+    }
+  }
+
+  private unregisterDisplayListeners(): void {
+    if (this.displayListenersRegistered) {
+      this.displayListenersRegistered = false;
+      NativeAbility.displayListenerInstanceCount -= 1;
+    }
+    if (NativeAbility.displayListenerInstanceCount > 0) {
+      return;
+    }
+    NativeAbility.displayListenerInstanceCount = 0;
+    if (NativeAbility.displayAddListener) {
+      try {
+        display.off("add", NativeAbility.displayAddListener);
+      } catch {}
+      NativeAbility.displayAddListener = undefined;
+    }
+    if (NativeAbility.displayRemoveListener) {
+      try {
+        display.off("remove", NativeAbility.displayRemoveListener);
+      } catch {}
+      NativeAbility.displayRemoveListener = undefined;
+    }
+    if (NativeAbility.displayChangeListener) {
+      try {
+        display.off("change", NativeAbility.displayChangeListener);
+      } catch {}
+      NativeAbility.displayChangeListener = undefined;
+    }
+  }
+
+  private static onDisplayLayoutEvent(type: string, displayId: number): void {
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "display on(%s) id=%{public}d — refresh layout",
+      type,
+      displayId,
+    );
+    NativeAbility.pushDisplayLayout();
+  }
+
+  private static pushDisplayLayout(): void {
+    try {
+      display
+        .getAllDisplays()
+        .then((displays: Array<display.Display>) => {
+          const layout: Array<DisplayPosition> = [];
+          for (const d of displays) {
+            layout.push({ id: d.id, x: d.x ?? 0, y: d.y ?? 0 });
+          }
+          for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
+            const callback = lifecycle.environmentCallback.onDisplayLayoutChange;
+            if (typeof callback === "function") {
+              try {
+                callback(layout);
+              } catch (e) {
+                const error = e as Error;
+                hilog.error(
+                  DOMAIN,
+                  "NativeAbility",
+                  "onDisplayLayoutChange callback error: %{public}s",
+                  `${String(e)}\n${error.stack ?? ""}`,
+                );
+              }
+            }
+          }
+        })
+        .catch((err: ESObject) => {
+          hilog.warn(DOMAIN, "NativeAbility", "getAllDisplays rejected: %{public}s", String(err));
+        });
+    } catch (e) {
+      hilog.warn(DOMAIN, "NativeAbility", "pushDisplayLayout failed: %{public}s", String(e));
+    }
+  }
+
   onWindowStageDestroy(): void {
     if (!this.acceptingLifecycle) {
       return;
     }
     this.windowStageGeneration += 1;
     this.detachWindowListeners();
+    this.unregisterDisplayListeners();
     try {
       WindowManager.getInstance().unregisterUIAbilityStage(0);
     } catch (e) {
@@ -798,12 +955,17 @@ export class NativeAbility extends UIAbility {
         runtime.module.disposeAllRenders();
       } catch {}
     }
-    this.forEachLifecycle((lifecycle) => lifecycle.windowStageEventCallback.onWindowStageDestroy());
+    this.forEachLifecycle((lifecycle) =>
+      lifecycle.windowStageEventCallback.onWindowStageDestroy(MAIN_WINDOW_ID),
+    );
   }
 
   private detachWindowListeners(): void {
-    WindowManager.getInstance().unregisterFocusChangeCallback();
-    WindowManager.getInstance().unregisterAvoidAreaChangeCallback();
+    const wm = WindowManager.getInstance();
+    wm.unregisterFocusChangeCallback();
+    wm.unregisterAvoidAreaChangeCallback();
+    wm.unregisterRectChangeCallback();
+    wm.unregisterWindowClosedCallback();
     const windowStage = this.observedWindowStage;
     this.observedWindowStage = undefined;
     if (windowStage !== undefined) {
@@ -863,13 +1025,46 @@ export class NativeAbility extends UIAbility {
     });
   }
 
+  async onPrepareToTerminateAsync(): Promise<boolean> {
+    if (!this.acceptingLifecycle || !this.windowStageActive) {
+      return false;
+    }
+    const wm = WindowManager.getInstance();
+    if (typeof wm.requestWindowClose === "function" && wm.requestWindowClose(MAIN_WINDOW_ID)) {
+      return true;
+    }
+    let prevent = false;
+    this.forEachLifecycle((lifecycle) => {
+      const probe = lifecycle.windowStageEventCallback.onPrepareToTerminate;
+      if (typeof probe === "function") {
+        try {
+          if (probe()) {
+            prevent = true;
+          }
+        } catch (e) {
+          hilog.error(
+            DOMAIN,
+            "NativeAbility",
+            "onPrepareToTerminate (module probe) failed: %{public}s",
+            String(e),
+          );
+        }
+      }
+    });
+    return prevent;
+  }
+
   onPrepareToTerminate(): boolean {
     if (!this.acceptingLifecycle || !this.windowStageActive) {
       return false;
     }
+    const wm = WindowManager.getInstance();
+    if (typeof wm.requestWindowClose !== "function") {
+      return false;
+    }
     // System shortcuts and dock close requests bypass windowWillClose. Defer
     // termination to the same native close handler so the app can prompt first.
-    return WindowManager.getInstance().requestWindowClose(MAIN_WINDOW_ID);
+    return wm.requestWindowClose(MAIN_WINDOW_ID);
   }
 
   onDestroy(): Promise<void> {
@@ -877,6 +1072,7 @@ export class NativeAbility extends UIAbility {
     this.abilityGeneration += 1;
     this.windowStageGeneration += 1;
     this.detachWindowListeners();
+    this.unregisterDisplayListeners();
     if (this.bridgeSessionId) {
       // Reject new calls and cancel an active plugin hook immediately; the queued teardown below
       // still preserves lifecycle ordering for state mutation and platform callbacks.

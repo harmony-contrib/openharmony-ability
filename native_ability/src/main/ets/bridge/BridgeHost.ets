@@ -651,6 +651,7 @@ class BridgeHost {
             width: options.rect.width,
             height: options.rect.height,
           },
+          drawable: WindowManager.readDrawableRect(componentWindow),
         };
         WindowManager.getInstance().throttledRectDispatch(
           0,
@@ -704,6 +705,32 @@ class BridgeHost {
     } catch {}
     try {
       componentWindow.on("keyboardHeightChange", onKeyboardHeightChange);
+    } catch {}
+
+    // Seed outer + drawable rect caches once the component's UIContext is attached.
+    try {
+      if (this.component === state && !this.closing && !this.disposed) {
+        const snapshot = WindowManager.readWindowRectSnapshot(componentWindow);
+        if (snapshot) {
+          const wrapped: WindowRectEventWrap = {
+            windowId: 0,
+            reason: window.RectChangeReason.UNDEFINED,
+            rect: snapshot.rect,
+            drawable: snapshot.drawable,
+          };
+          WindowManager.getInstance().throttledRectDispatch(
+            0,
+            wrapped,
+            (w: object) => {
+              if (this.component !== state || this.closing || this.disposed) {
+                return;
+              }
+              this.applicationLifecycle?.windowStageEventCallback.onWindowRectChange(w);
+            },
+            "rect",
+          );
+        }
+      }
     } catch {}
   }
 

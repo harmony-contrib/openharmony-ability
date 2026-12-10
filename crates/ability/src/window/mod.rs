@@ -3,7 +3,9 @@
 //! Window operations go through the typed bridge facade `WindowClient` in the
 //! `plugin-window` crate (e.g. `app.window()?.focus_window(id).await`). Window
 //! creation uses `create_os_window` / `WindowCreateParams` — a runtime
-//! integration-layer API consumed directly by the embedding runtime.
+//! integration-layer API consumed directly by the embedding runtime for both
+//! floating sub-windows (`independent: false`) and independent `NativeWindowAbility`
+//! windows (`independent: true`).
 
 use napi_derive_ohos::napi;
 use napi_ohos::bindgen_prelude::*;
@@ -11,20 +13,22 @@ use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi_ohos::Env;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// Global window ID generator to ensure unique IDs across Rust and ArkTS.
 static NEXT_WINDOW_ID: AtomicI64 = AtomicI64::new(1);
 
 /// Parameters for creating a new OS-level window on OpenHarmony.
 ///
-/// `windowId` is not included — it is auto-generated internally by `create_os_window`
-/// via `NEXT_WINDOW_ID` to ensure global uniqueness.
+/// `windowId` is auto-generated internally by [`create_os_window`] via
+/// `NEXT_WINDOW_ID` to ensure global uniqueness.
 pub struct WindowCreateParams {
     /// Window label/name, used as the ArkTS sub-window name.
     pub name: String,
-    /// Native module to render into this Float window. Empty keeps the WebView-only path.
+    /// Native module to render into this window. Empty keeps the WebView-only path;
+    /// required when `independent` is `true` so `NativeWindowAbility` resolves the module.
     pub native_module_name: Option<String>,
     /// OHOS window type enum value (0=App, 8=Float, etc.)
     pub window_type: i32,
@@ -36,21 +40,20 @@ pub struct WindowCreateParams {
     pub x: i32,
     /// Initial window Y position in px. Default: 100.
     pub y: i32,
-    /// Target display for a floating sub-window. None uses the current display.
+    /// Target display for window placement. None uses the current display.
     pub display_id: Option<i64>,
     /// Whether to show window decorations (title bar, drag area, close button).
-    /// Phase 2: controls FloatPage conditional rendering via LocalStorage.
     pub decorations: bool,
-    /// Allow normal windows to stack independently of their parent on API 26+.
+    /// When `true` on supported desktop/tablet hosts with an configured
+    /// `independentWindowAbility` (`NativeWindowAbility`), spawns an independent
+    /// OS-level UIAbility window instead of a child sub-window.
     pub independent: bool,
     pub show: bool,
     pub focus: bool,
     pub modal: bool,
     /// Whether the window background should be fully transparent.
-    /// Phase 3: when true, overrides background_color with 0x00000000.
     pub transparent: bool,
-    /// Window background color in 0xAARRGGBB format.
-    /// Phase 3: ignored when transparent is true.
+    /// Window background color in `0xAARRGGBB` format (ignored when `transparent` is `true`).
     pub background_color: Option<u32>,
 }
 
@@ -76,28 +79,14 @@ impl Default for WindowCreateParams {
     }
 }
 
-/// Generates a unique window ID for use when creating sub-windows
-/// outside of `create_os_window` (e.g., from `handleWindowNew` when
-/// `window_kind == "window"`). Uses the same `NEXT_WINDOW_ID` counter to
-/// ensure no collision with Rust-created windows.
+/// Creates a new OS-level window on OpenHarmony (either a sub-window or an
+/// independent `NativeWindowAbility` window when `params.independent` is `true`).
 ///
-/// Currently unused — reserved for future when `OnWindowNewResult` carries
-/// a pre-generated window ID for ArkTS-side sub-window creation.
-#[allow(dead_code)]
-pub fn generate_window_id() -> i64 {
-    NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst)
-}
-
-/// Creates a new OS-level window on OpenHarmony.
-///
-/// Uses `WindowCreateParams` to pass all window attributes (geometry, decorations,
-/// transparent, background_color) in a single struct, avoiding signature bloat
-/// as Phase 2/3 add more parameters.
-///
-/// Pre-allocates a unique window ID, then fires a TSFN to trigger async sub-window
-/// creation on the ArkTS main thread (fire-and-forget). The sub-window is guaranteed
-/// to be ready before the webview bridge create arrives, since both operations are
-/// serialized on the ArkTS UI thread and createSubWindow is dispatched first.
+/// Pre-allocates a unique window ID, opens a pending readiness entry gated by
+/// [`is_window_ready`], and dispatches the creation request asynchronously to
+/// the ArkTS UI thread via TSFN. `ProcessInitializer` settles the pending entry
+/// through `windowStageEventCallback.onFloatWindowRegistered` once the ArkTS
+/// creation promise resolves or rejects.
 pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst);
     crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
@@ -111,6 +100,8 @@ pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
             return Err(Error::from_reason("create_sub_window TSFN not initialized"));
         }
     };
+
+    register_pending_float(id);
 
     let status = tsfn.call(
         (
@@ -134,6 +125,7 @@ pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
     );
 
     if status != Status::Ok {
+        unregister_pending_float(id);
         crate::error!("create_os_window: TSFN dispatch failed: {:?}", status);
         return Err(Error::from_reason(format!(
             "TSFN call failed: {:?}",
@@ -148,18 +140,6 @@ pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
     Ok(id)
 }
 
-// ─── TSFN for cross-thread vibrancy calls (threadsafe, no main-thread Env needed) ───
-// Fire-and-forget (NonBlocking, no return value wait): applyWindowBlur queues pendingBlurs
-// (build-time inject via registerController) or calls setAllWebviewsBlurRadius (runtime
-// modifier refresh), both idempotent, so no synchronous result needed.
-
-// ─── TSFN for cross-thread sub-window creation (fire-and-forget) ───
-// ArkTS registers WindowManager.createSubWindow wrapper via register_create_sub_window_tsfn
-// during ProcessInitializer.initialize(). create_os_window calls this TSFN to trigger
-// async sub-window creation on the ArkTS main thread, returning the pre-allocated ID
-// immediately without waiting for ArkTS to finish (the sub-window is guaranteed to be
-// ready before the webview bridge create arrives, since both are serialized on the
-// ArkTS UI thread event loop and createSubWindow is dispatched first).
 type CreateSubWindowParams = (
     String,
     Option<String>,
@@ -181,14 +161,7 @@ type CreateSubWindowTsfn =
     ThreadsafeFunction<CreateSubWindowParams, (), FnArgs<(Object<'static>,)>, Status, false>;
 static TSFN_CREATE_SUB_WINDOW: OnceLock<CreateSubWindowTsfn> = OnceLock::new();
 
-/// Register the ArkTS `createSubWindow` wrapper as a ThreadsafeFunction.
-///
-/// Called from `ProcessInitializer.initialize()` after native modules are loaded.
-/// The ArkTS wrapper is an arrow function that captures `WindowManager.getInstance()`
-/// and calls `createSubWindow(config)`, returning a `Promise<number>`.
-///
-/// After registration, `create_os_window` can fire-and-forget sub-window creation
-/// from any thread (TSFN is threadsafe).
+/// Registers the ArkTS `createSubWindow` wrapper as a `ThreadsafeFunction`.
 #[napi(ts_args_type = "createFn: (config: ESObject) => Promise<number>")]
 pub fn register_create_sub_window_tsfn(
     _env: Env,
@@ -209,8 +182,6 @@ pub fn register_create_sub_window_tsfn(
     Ok(())
 }
 
-/// TSFN callback helper (runs on ArkTS main thread).
-/// Builds a WindowConfig Object from the flattened parameter tuple.
 fn build_create_sub_window_args(
     env: Env,
     value: CreateSubWindowParams,
@@ -259,56 +230,273 @@ fn build_create_sub_window_args(
     Ok((config,))
 }
 
-// ─── Group A: fullscreen ──────────────────────────────────────
-// Multi-arg (2+) parameters must be wrapped with FnArgs (a bare tuple is
-// passed as a single argument; see napi-ohos JsValuesTupleIntoVec blanket
-// impl). Single-arg func.call(id) is unaffected.
+// ─── Window creation pending registry (covers sub-windows & independent NativeWindowAbility) ─
 
-/// Allocates the next global window ID without creating a window.
-///
-/// Used by the windowing backend when a subsequent UIAbility is created: the windowing backend
-/// pre-allocates an ID, passes it to the new EntryAbility instance via
-/// `want.parameters`, then calls `start_ui_ability`. The new instance's
-/// `onWindowStageCreate` registers its WindowStage against this ID via
-/// `register_ui_ability_stage`.
-pub fn next_window_id() -> i64 {
-    NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst)
+struct PendingFloat {
+    waker: Option<crate::OpenHarmonyWaker>,
 }
 
-/// Global record of the last windowId reported by a subsequent EntryAbility
-/// instance via `register_ui_ability_stage`. Used by automated tests
-/// (get_last_ui_ability_window_id command) to verify that want.parameters
-/// survived the startAbility call to the new instance.
-static LAST_UI_ABILITY_WINDOW_ID: AtomicI64 = AtomicI64::new(-1);
+static PENDING_FLOAT_WINDOWS: Mutex<Option<HashMap<i64, PendingFloat>>> = Mutex::new(None);
 
-/// NAPI: Called by the new EntryAbility instance's `onWindowStageCreate` (via
-/// ArkTS `WindowManager.registerUIAbilityStage`) to report the windowId
-/// it received from want.parameters. Records the id globally so automated tests
-/// can poll `get_last_ui_ability_window_id` and verify want-parameter forwarding.
-#[napi]
-pub fn register_ui_ability_stage(window_id: i64) {
+fn pending_float_windows() -> std::sync::MutexGuard<'static, Option<HashMap<i64, PendingFloat>>> {
+    PENDING_FLOAT_WINDOWS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Opens the pending readiness entry for an OS window id pre-allocated by
+/// [`create_os_window`].
+pub fn register_pending_float(id: i64) {
+    pending_float_windows()
+        .get_or_insert_with(HashMap::new)
+        .insert(id, PendingFloat { waker: None });
     crate::info!(
-        "register_ui_ability_stage: id={} (ArkTS-side registration triggered replay)",
-        window_id
+        "register_pending_float: id={} (createSubWindow dispatched, awaiting ArkTS settlement)",
+        id
     );
-    LAST_UI_ABILITY_WINDOW_ID.store(window_id, Ordering::SeqCst);
 }
 
-/// Reads the last windowId reported by a subsequent instance. Returns -1 if no
-/// subsequent instance has registered yet. Used by automated tests.
-#[napi]
-pub fn get_last_ui_ability_window_id() -> i64 {
-    LAST_UI_ABILITY_WINDOW_ID.load(Ordering::SeqCst)
+/// Whether the ArkTS creation chain for window `id` has settled.
+/// Unknown ids (including main window `0`) read as `true`.
+pub fn is_float_window_ready(id: i64) -> bool {
+    pending_float_windows()
+        .as_ref()
+        .map(|m| !m.contains_key(&id))
+        .unwrap_or(true)
 }
 
-// ─── Cursor grab ─────────────────────────────────────────────────────────────
-// Cursor lock is pure NDK FFI (OH_WindowManager_LockCursor/UnlockCursor,
-// libnative_window_manager.so, API 22+) via the crates.io
-// `ohos-window-manager-binding` crate (ohos-rs binding family, PR #82
-// review). Re-exported here so `openharmony_ability::window::set_cursor_grab`
-// (tao's call path) and the crate-root glob (`pub use window::*`) both keep
-// resolving.
+/// Readiness gate for window-operation queuing: `true` unless `id` is currently
+/// awaiting [`create_os_window`] settlement on the ArkTS side.
+pub fn is_window_ready(id: i64) -> bool {
+    is_float_window_ready(id)
+}
+
+/// Attaches an event-loop waker to a pending window creation. If creation has
+/// already settled (or `id` was never pending), wakes immediately so queued
+/// operations drain on the next pass.
+pub fn set_float_window_waker(id: i64, waker: crate::OpenHarmonyWaker) {
+    let mut waker = Some(waker);
+    let wake_now = {
+        let mut map = pending_float_windows();
+        match map.as_mut().and_then(|m| m.get_mut(&id)) {
+            Some(pending) => {
+                pending.waker = waker.take();
+                false
+            }
+            None => true,
+        }
+    };
+    if let (true, Some(waker)) = (wake_now, waker) {
+        waker.wake();
+    }
+}
+
+/// Settles a pending window creation from `windowStageEventCallback.onFloatWindowRegistered`.
+pub(crate) fn notify_float_window_registered(window_id: i64, registered: bool) {
+    let waker = {
+        let mut guard = pending_float_windows();
+        let mut waker = None;
+        let mut empty = false;
+        if let Some(map) = guard.as_mut() {
+            match map.remove(&window_id) {
+                Some(pending) => {
+                    crate::info!(
+                        "notify_float_window_registered: id={} registered={} (draining queued window ops)",
+                        window_id,
+                        registered
+                    );
+                    waker = pending.waker;
+                }
+                None => {
+                    crate::debug!(
+                        "notify_float_window_registered: id={} registered={} (already settled)",
+                        window_id,
+                        registered
+                    );
+                }
+            }
+            empty = map.is_empty();
+        }
+        if empty {
+            *guard = None;
+        }
+        waker
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// Removes the pending entry for a destroyed or dropped window handle.
+pub fn unregister_pending_float(id: i64) {
+    let waker = {
+        let mut guard = pending_float_windows();
+        let mut waker = None;
+        let mut empty = false;
+        if let Some(map) = guard.as_mut() {
+            waker = map.remove(&id).and_then(|p| p.waker);
+            empty = map.is_empty();
+        }
+        if empty {
+            *guard = None;
+        }
+        waker
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+// ─── Content protection (OH_WindowManager_SetWindowPrivacyMode, API 15+) ─────
+
+#[cfg(feature = "api-15")]
+const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
+
+/// Typed error for [`set_window_privacy_mode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowPrivacyError {
+    /// System does not support window privacy mode (missing `api-15` feature or
+    /// error code `801`).
+    NotSupported,
+    /// Platform error code (`201` missing `ohos.permission.PRIVACY_WINDOW`,
+    /// `1300002` abnormal window state, etc.).
+    OsCode(i32),
+    /// Caller-provided real window id is invalid (`<= 0`) or non-code failure.
+    Bridge(String),
+}
+
+impl std::fmt::Display for WindowPrivacyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WindowPrivacyError::NotSupported => {
+                write!(f, "window privacy mode not supported on this device")
+            }
+            WindowPrivacyError::OsCode(code) => write!(f, "window manager error code {code}"),
+            WindowPrivacyError::Bridge(reason) => {
+                write!(f, "window privacy mode bridge failure: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WindowPrivacyError {}
+
+/// Marks a window as privacy mode (content excluded from screenshots, recording
+/// and casting) or clears the flag.
+///
+/// `real_window_id` is the native OHOS window id (`getWindowProperties().id`).
+/// Requires `ohos.permission.PRIVACY_WINDOW` in the host app's `module.json5`.
+pub fn set_window_privacy_mode(
+    real_window_id: i32,
+    is_privacy: bool,
+) -> std::result::Result<(), WindowPrivacyError> {
+    if real_window_id <= 0 {
+        return Err(WindowPrivacyError::Bridge(format!(
+            "invalid real window id {real_window_id}"
+        )));
+    }
+    #[cfg(not(feature = "api-15"))]
+    {
+        let _ = is_privacy;
+        Err(WindowPrivacyError::NotSupported)
+    }
+    #[cfg(feature = "api-15")]
+    {
+        ohos_window_manager_binding::Window::from_id(real_window_id)
+            .set_privacy_mode(is_privacy)
+            .map_err(|error| match error.code() {
+                Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowPrivacyError::NotSupported,
+                Some(code) => WindowPrivacyError::OsCode(i32::try_from(code).unwrap_or(i32::MAX)),
+                None => WindowPrivacyError::Bridge(error.to_string()),
+            })
+    }
+}
+
+// ─── Submodules ──────────────────────────────────────────────────────────────
+
 mod cursor_grab;
+mod pointer;
+mod properties;
 mod snapshot;
+
 pub use cursor_grab::{set_cursor_grab, CursorGrabError};
+pub use pointer::PointerError;
+#[cfg(feature = "api-20")]
+pub use pointer::{pointer_location, GlobalPointerLocation};
+#[cfg(feature = "api-22")]
+pub use pointer::{set_pointer_style, set_pointer_visible};
+pub use properties::{get_window_rects, WindowPropertiesError, WindowRects};
 pub use snapshot::{snapshot_window, WindowSnapshot, WindowSnapshotError};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static WINDOW_REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_registry() -> std::sync::MutexGuard<'static, ()> {
+        WINDOW_REGISTRY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    const A: i64 = 9_000_001;
+    const B: i64 = 9_000_002;
+    const C: i64 = 9_000_003;
+
+    #[test]
+    fn register_gates_and_notify_settles() {
+        let _guard = lock_registry();
+        register_pending_float(A);
+        assert!(!is_float_window_ready(A));
+        assert!(!is_window_ready(A));
+        notify_float_window_registered(A, true);
+        assert!(is_float_window_ready(A));
+        assert!(is_window_ready(A));
+    }
+
+    #[test]
+    fn notify_failure_also_settles() {
+        let _guard = lock_registry();
+        register_pending_float(B);
+        assert!(!is_window_ready(B));
+        notify_float_window_registered(B, false);
+        assert!(is_window_ready(B));
+    }
+
+    #[test]
+    fn unknown_ids_read_ready_and_unregister_is_idempotent() {
+        let _guard = lock_registry();
+        assert!(is_window_ready(0));
+        assert!(is_window_ready(9_000_004));
+
+        register_pending_float(C);
+        assert!(!is_window_ready(C));
+        unregister_pending_float(C);
+        unregister_pending_float(C);
+        assert!(is_window_ready(C));
+        notify_float_window_registered(C, true);
+        assert!(is_window_ready(C));
+    }
+
+    #[test]
+    fn privacy_mode_rejects_invalid_ids_before_ffi() {
+        assert!(matches!(
+            set_window_privacy_mode(0, true),
+            Err(WindowPrivacyError::Bridge(_))
+        ));
+        assert!(matches!(
+            set_window_privacy_mode(-1, false),
+            Err(WindowPrivacyError::Bridge(_))
+        ));
+    }
+
+    #[cfg(not(feature = "api-15"))]
+    #[test]
+    fn privacy_mode_reports_not_supported_without_api15() {
+        assert_eq!(
+            set_window_privacy_mode(1, true),
+            Err(WindowPrivacyError::NotSupported)
+        );
+    }
+}

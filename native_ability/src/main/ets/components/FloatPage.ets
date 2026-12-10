@@ -14,6 +14,7 @@ import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { window as arkWindow, CursorController } from "@kit.ArkUI";
 import { display } from "@kit.ArkUI";
 import { WindowManager } from "../window/WindowManager";
+import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
 
 export const RouteName = "FloatWindow";
@@ -277,7 +278,11 @@ struct FloatPage {
         // maximized Float window to its saved floating bounds.
         WindowManager.getInstance().recoverWindow(this.windowId);
       } else {
-        WindowManager.getInstance().maximizeWindow(this.windowId);
+        WindowManager.getInstance()
+          .maximizeWindow(this.windowId)
+          .catch((error: ESObject) => {
+            hilog.warn(DOMAIN, "FloatPage", "maximize failed: %{public}s", String(error));
+          });
       }
       // The system status callback updates the icon after the operation succeeds.
     } catch (error) {
@@ -549,6 +554,12 @@ struct FloatPage {
             String(e),
           );
         }
+      }
+    })
+    .onMouse((event: MouseEvent) => {
+      if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
+        const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
+        feedCursorFromMouse(nativeModule, event);
       }
     });
   }

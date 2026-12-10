@@ -12,8 +12,30 @@ window = ["dep:ohos-window-manager-binding", "dep:ohos-image-native-binding"]
 # ArkUI keyboard snapshots and consumption are opt-in; raw XComponent keys remain available.
 keyboard = ["ohos-arkui-binding/api-15"]
 # These features select linked NDK APIs and raise the application's minimum API.
-api-19 = ["ohos-arkui-binding/api-19"]
-api-26 = ["api-19", "ohos-ime-binding/api-26"]
+# Display enumeration (OH_NativeDisplayManager_CreateAllDisplays, @since 14) used
+# by the multi-display layout; without it the layout falls back to the single
+# default-display snapshot built from the API 12 queries and ArkTS-pushed positions.
+api-14 = ["ohos-display-binding/api-14"]
+# Window geometry / privacy mode (OH_WindowManager_GetWindowProperties and
+# OH_WindowManager_SetWindowPrivacyMode, @since 15). Without it those entry
+# points are compiled out and return `NotSupported` so ArkTS bridge fallbacks stay in charge.
+api-15 = ["api-14", "window"]
+# Cumulative ladder: each level implies its predecessors, so `cfg(feature = "api-15")`
+# covers every higher level too. ArkUI keyboard snapshots are @since 19.
+api-19 = ["api-15", "ohos-arkui-binding/api-19"]
+# Pointer location (OH_Input_GetPointerLocation, @since 20) via
+# ohos-multi-modal-input-binding (opt-in because it links libohinput), plus the
+# API 20 display position query.
+api-20 = [
+    "api-19",
+    "dep:ohos-multi-modal-input-binding",
+    "ohos-multi-modal-input-binding/api-20",
+    "ohos-display-binding/api-20",
+]
+# Pointer style / visibility (OH_Input_SetPointerStyle/SetPointerVisible, @since 22).
+api-22 = ["api-20", "ohos-multi-modal-input-binding/api-22"]
+# IME queries (@since 26), cumulative over the api-22 ladder.
+api-26 = ["api-22", "ohos-ime-binding/api-26"]
 # API-18 mouse cancellation is opt-in; basic XComponent mouse input remains available.
 mouse = ["ohos-xcomponent-binding/api-18", "ohos-arkui-binding/api-17"]
 stylus = ["ohos-arkui-binding/api-17"]
@@ -50,3 +72,4 @@ ohos-resource-manager-binding = { workspace = true }
 # OH_WindowManager_Snapshot / OH_WindowManager_GetWindowProperties.
 ohos-window-manager-binding = { workspace = true, optional = true, features = ["api-22"] }
 ohos-image-native-binding = { workspace = true, optional = true }
+ohos-multi-modal-input-binding = { workspace = true, optional = true }

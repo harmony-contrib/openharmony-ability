@@ -78,6 +78,10 @@ export class NativeWindowAbility extends UIAbility {
       });
   }
 
+  async onPrepareToTerminateAsync(): Promise<boolean> {
+    return this.onPrepareToTerminate();
+  }
+
   onPrepareToTerminate(): boolean {
     return (
       this.windowId !== undefined && WindowManager.getInstance().requestWindowClose(this.windowId)

@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key-synthesis controller entry; spawned-UIAbility windows close through
   `terminateSelf`, which bypasses `removeWindow` and previously leaked one
   entry per instance.
+- Forward multi-display layout updates (`onDisplayLayoutChange`), `createSubWindow`
+  settlement (`onFloatWindowRegistered`), non-main window cache cleanup
+  (`onSubWindowClosed`) and PC/2in1 `onPrepareToTerminateAsync` probes through
+  `ApplicationLifecycle`, seed `drawableRect` snapshots post-load, and feed
+  screen-global cursor positions from both `MainPage` and `FloatPage`.
 
 
 
