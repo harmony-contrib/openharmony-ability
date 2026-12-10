@@ -13,7 +13,7 @@ import { FilesPlugin } from "@ohos-rs/ability-plugin-files";
 import { PermissionPlugin } from "@ohos-rs/ability-plugin-permission";
 import { ResourcePlugin } from "@ohos-rs/ability-plugin-resource";
 import { UrlPlugin } from "@ohos-rs/ability-plugin-url";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
 import { MenuPlugin } from "@ohos-rs/ability-plugin-menu";
 import { StatusbarPlugin } from "@ohos-rs/ability-plugin-statusbar";
@@ -43,6 +43,7 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new ResourcePlugin()),
     new LazyPlugin(() => new WindowPlugin()),
     new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
     new LazyPlugin(() => new UrlPlugin()),
     new LazyPlugin(() => new ClipboardPlugin()),
     new LazyPlugin(() => new DeepLinkPlugin()),

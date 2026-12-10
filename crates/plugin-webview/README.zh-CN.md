@@ -25,6 +25,66 @@ ArkWeb delegate；Rust 只持有 controller ID、具名 N-API 数据及 Rust-own
 所有出站 action 和所有 ArkWeb 反向事件都是具名 N-API 契约，不使用 JSON。`create` 返回 controller
 ID；之后通过 `WebviewHandle` 操作控制器，而不是跨线程保存 ArkTS controller/object。
 
+## 同步 Cookie 与 WebView 读取
+
+`WebviewController.getUrl()` 是必须在 UI 线程执行的同步接口。主线程调用方无法等待异步往返
+（TSFN 响应需要同一线程泵消息），因此本 crate 提供一个通用的 `MainThreadSyncBridge`
+facade `ohos.webview-sync`，即 `WebviewSyncExt`。目前只承载 `get-url` 一个 action
+（`get_url_sync(&env, id)`）；其它同步 WebView 读取也应放在这里，而不是新建插件。在 app 上注册
+`WebviewSyncBridgePlugin`，并在 Ability 的 `bridgePlugins` 中列出 `WebviewSyncPlugin`：
+`BridgeHost` 会拒绝没有对应 ArkTS factory 的 Rust 插件。
+
+```rust
+use napi_ohos::Env;
+use openharmony_ability::OpenHarmonyApp;
+use openharmony_ability_plugin_webview::{
+    fetch_cookies_sync, WebviewSyncBridgePlugin, WebviewSyncExt,
+};
+
+fn install(app: &OpenHarmonyApp) -> napi_ohos::Result<()> {
+    app.register_plugin(WebviewSyncBridgePlugin)
+}
+
+// 必须在主线程 N-API 回调内执行（例如 `#[napi]` 函数）。
+fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> {
+    // Cookie 直接走原生 ArkWeb C API（`ohos-web-binding`
+    // `CookieManager::fetch_cookie_sync`）：不经过桥接往返，也不需要 `Env`。
+    let cookies = fetch_cookies_sync("https://example.com", false, false)?;
+    let url = app.get_url_sync(env, "article")?;
+    Ok((cookies, url))
+}
+```
+
+`ohos.webview-sync` 使用 `ohos.webview_sync.UrlGetRequest { id }` →
+`ohos.webview_sync.UrlGetResponse { url }`。`WebviewPlugin` 按 bridge session 维护存活 controller
+索引：键为 `${sessionId}:${id}`，在 controller 挂载成功时登记，在挂载失败、移除以及所属 surface
+的 `onClosing` 时删除。一个 Ability session 覆盖绑定到该 Ability 的所有 native module，因此
+WebView ID 必须在**同一 Ability session 内**唯一（跨 module 也不得重复）；不同 Ability 各自
+拥有独立 session，可以复用 ID。同一 `${sessionId}:${id}` 键登记第二个存活 controller 时会覆盖
+前一个（并打印 warning），`get-url` 此后解析到较新的 controller。
+
+所有同步 Cookie 操作同样走原生 `CookieManager`：`WebviewHandle::{cookies_with_url, set_cookie,
+clear_cookies, clear_all_browsing_data}` 与 `WebviewDefaultStoreClient::{set_cookie,
+clear_cookies}` 通过 `BridgeRuntime::main_thread()` 把 `fetch_cookie_sync` /
+`config_cookie_sync` / `clear_all_cookies_sync` 调度到 UI 线程执行。controller 登记表在
+controller attach 时把进程内唯一的 ArkWeb native tag（`ohos.webview.<sessionId>.<n>`）与该
+controller 的 `incognito` 一起记录在同一按 ID 索引的条目里，因此 Cookie 调用无需回查 ArkTS；
+同 ID 替换后，旧 controller 的滞后移除匹配不到任何条目，不会抹掉新 controller 已记录的模式。
+id 到 controller 的登记表是加载后 native 库内的 static：在该库内进程全局、按 WebView ID 索引。Ability
+之间的隔离来自平台规则——一个 native module 不会同时服务两个 Ability，每个 Ability 加载自己的
+module（共享同一 module 会在第二个 session 认领时被拒）——因此各 Ability 可以复用 ID；只有共享
+同一 module 的配置才需要进程内唯一 ID。基于 handle 的 Cookie
+调用会先解析存活 controller；controller 已移除或从未 attach 时直接报错，不会静默回落到持久存储。
+对应登记项在 `controller-removed`/`native-controller-removed` 事件与 Ability 销毁时清除。
+`set_cookie` 仅在 API 14+ 传入 `includeHttpOnly`，与旧 ArkTS 重载边界一致。
+`clear_all_browsing_data` 由本 crate 先清 Cookie，再由 ArkTS 执行其余清理；原生清理失败即中止。
+进程默认存储没有 WebView，create 不会替它初始化引擎，所以其 Cookie 调用会先通过
+`ensure-web-engine` action 触发宿主的 `before-engine-init` 流程。只有结构化 Cookie 列表
+—— `WebviewHandle::cookies_details` 与进程默认存储的 `cookies()`（`default-cookies`），二者
+都基于 API 23+ `fetchAllCookies` —— 以及 `WebviewSyncPlugin`（`WebviewController.getUrl()`）
+保留在 ArkTS，因为 NDK 没有等价接口。`fetch_cookies_sync` 是唯一可在主线程同步调用的 Cookie
+入口；写入与清除始终通过 `BridgeRuntime::main_thread()` 调度到 UI 线程。
+
 ## 接入与注册
 
 在 `#[ability]` 初始化期间注册 Rust facade；如需自定义 scheme，必须在 Web engine 初始化之前调用
@@ -51,10 +111,13 @@ fn configure_ability(app: OpenHarmonyApp) {
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
+  ];
 }
 ```
 
@@ -111,15 +174,17 @@ user agent、autoplay、document-start initialization scripts、headers 和 `tra
 
 `WebviewHandle` 提供 `set_visible`、`set_background_color`、`load_url`、
 `load_url_with_headers`、`load_html`、`url`、`set_zoom`、`reload`、`focus`、`cookies_with_url`、
-`clear_all_browsing_data`、`remove`/`dispose` 和 `evaluate_script`。这些都是异步控制器 action。
+`clear_all_browsing_data`、`remove`/`dispose` 和 `evaluate_script`。它们都是异步方法；其中 Cookie
+方法在 UI 线程原生执行，其余分发控制器 action。
 
 ## 挂载与生命周期
 
 - 一个 `DefaultXComponent` 对应一个 native module；跨窗口的第二个组件必须使用另一个 module，
   `WebviewCreateRequest` 不接受 window/surface key。
 - 同一个 module/component 可用不同 WebView ID 同时创建多个实例；每个实例拥有独立 mount key 和
-  controller，同 ID recreate 才替换旧实例。ID 只在当前 module 内唯一；ArkTS 会生成进程唯一的
-  内部 ArkWeb tag，跨 module 使用相同业务 ID 不会冲突。
+  controller，同 ID recreate 才替换旧实例。ID 必须在解析它的 Ability session 内唯一（一个 session
+  覆盖绑定到该 Ability 的所有 native module，跨 module 也不得重复）；ArkTS 会生成进程唯一的内部
+  ArkWeb tag，因此跨 module 的同 ID 实例不会共享同一个 native tag。
 - 默认全屏挂入当前 component 根树；需要组合时用 `parent_node(container)` 把 WebView 挂到
   `ohos.node` 容器之下（容器最终也由 Rust 决定挂不挂根）。
 - 异步 `create` 等待 controller attach 和首次导航启动；等待由 lifecycle/cancel 驱动，不使用
@@ -198,4 +263,4 @@ custom protocol 时使用 `custom_protocol_async` / `WebviewProtocolResponder`�
 
 ## Toolkit contract additions
 
-嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；`clear-cookies` 不删除存储或缓存。全量清理针对普通存储并包含 Cookie。
+嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；Cookie 读写与清理走原生 ArkWeb `CookieManager`。全量清理针对普通存储并包含 Cookie。

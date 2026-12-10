@@ -37,9 +37,9 @@ use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionEx
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_webview::{
-    WebviewBridgePlugin, WebviewCallbacksBuilder, WebviewClient, WebviewCreateRequest,
-    WebviewDownloadStartResponse, WebviewExt, WebviewJavascriptProxyBuilder, WebviewProtocol,
-    WebviewProtocolOptions, WebviewStyle,
+    fetch_cookies_sync, WebviewBridgePlugin, WebviewCallbacksBuilder, WebviewClient,
+    WebviewCreateRequest, WebviewDownloadStartResponse, WebviewExt, WebviewJavascriptProxyBuilder,
+    WebviewProtocol, WebviewProtocolOptions, WebviewStyle, WebviewSyncBridgePlugin, WebviewSyncExt,
 };
 use openharmony_ability_plugin_window::{WindowBridgePlugin, WindowClient, WindowStatusBarRequest};
 
@@ -209,6 +209,20 @@ pub async fn demo_plugin_login() -> Result<String> {
 #[napi]
 pub fn demo_plugin_sync_context(env: &Env) -> Result<String> {
     main_thread_bridge::inspect_from_napi_main_thread(&current_app()?, env)
+}
+
+/// Demo: native synchronous cookie read (`WebCookieManager.fetchCookieSync`
+/// through `ohos-web-binding`). No ArkTS bridge round trip and no `Env` needed.
+#[napi]
+pub fn demo_webview_sync_cookies(url: String, incognito: bool) -> Result<String> {
+    fetch_cookies_sync(&url, incognito, false)
+}
+
+/// Demo: main-thread synchronous URL read through the `ohos.webview-sync` sync
+/// facade (`WebviewController.getUrl()`).
+#[napi]
+pub fn demo_webview_sync_url(env: &Env, id: String) -> Result<String> {
+    current_app()?.get_url_sync(env, &id)
 }
 
 /// Worker -> TSFN -> ArkTS sync plugin -> Rust future. The same `demo.main-thread` plugin is
@@ -473,6 +487,12 @@ fn openharmony_app(app: OpenHarmonyApp) {
         .expect("demo app-control facade must be registered");
     app.register_plugin(WebviewBridgePlugin::new())
         .expect("demo WebView facade must be registered");
+    // Register the main-thread-sync WebView facade the same way an embedding
+    // runtime does. The demo ability lists the matching `WebviewSyncPlugin`
+    // ArkTS factory; cookie reads use the native `ohos-web-binding` API and
+    // need no bridge plugin at all.
+    app.register_plugin(WebviewSyncBridgePlugin)
+        .expect("demo WebView sync facade must be registered");
     app.register_plugin(WindowBridgePlugin)
         .expect("demo Window facade must be registered");
     if let Err(error) = app.register_plugin(DeepLinkBridgePlugin) {

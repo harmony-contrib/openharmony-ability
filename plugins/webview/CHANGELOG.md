@@ -12,11 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   form and fails closed.
 - Removing a WebView while its window lives drops or re-points the
   window-attached controller instead of leaving a stale registration.
-
-
-
-
-
+- feat: export `WebviewSyncPlugin` (`ohos.webview-sync`, sync-main-thread `get-url`) backed by a per-session live-controller index
+- feat: hand cookie reads, writes and clearing to the Rust facade's native ArkWeb `CookieManager`
+  (incognito mode recorded when the controller attaches); ArkTS keeps only API 23+ `cookies-details` and `get-url`
+- fix: `clearAllBrowsingData` clears cookies natively first and propagates every failure, without
+  the availability probe or swallowed errors
+- **Breaking:** remove the `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies`
+  and `default-clear-cookies` actions; the Rust facade serves cookie reads, writes and clears
+  natively. Hosts that talk to these actions directly must drop them.
 
 ## [1.0.0-beta.8] - 2026-12-02
 

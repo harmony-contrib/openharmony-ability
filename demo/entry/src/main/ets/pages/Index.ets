@@ -24,6 +24,8 @@ import {
   demoFaultInjectionCheck,
   demoPluginString,
   demoOpenUrl,
+  demoWebviewSyncCookies,
+  demoWebviewSyncUrl,
   demoFileDialogOpen,
   demoFileDialogSave,
   demoResourceManagerReady,
@@ -35,6 +37,8 @@ import {
 import { DemoButton, DemoCard } from "../components/DemoCard";
 
 const MODULE_NAME = "demo_native";
+/** WebView ID used by `createDemoWebview()` in the native module. */
+const DEMO_WEBVIEW_TAG = "demo_webview";
 
 @Entry
 @Component
@@ -331,6 +335,30 @@ struct Index {
     }
   }
 
+  async handleSyncCookies() {
+    this.busyKey = "webview";
+    try {
+      const cookies = demoWebviewSyncCookies("https://example.com", false);
+      this.webviewStatus = `✓ cached cookies: ${cookies}`;
+    } catch (error) {
+      this.webviewStatus = `✗ ${String(error)}`;
+    } finally {
+      this.busyKey = "";
+    }
+  }
+
+  async handleSyncUrl() {
+    this.busyKey = "webview";
+    try {
+      const url = demoWebviewSyncUrl(DEMO_WEBVIEW_TAG);
+      this.webviewStatus = `✓ getUrl(): ${url}`;
+    } catch (error) {
+      this.webviewStatus = `✗ ${String(error)}`;
+    } finally {
+      this.busyKey = "";
+    }
+  }
+
   async handleOpenUrl() {
     this.busyKey = "url";
     this.urlResult = "";
@@ -612,6 +640,12 @@ struct Index {
           }),
           new DemoButton("run JavaScript", (): void => {
             this.handleWebviewScript();
+          }),
+          new DemoButton("sync cookies (native)", (): void => {
+            this.handleSyncCookies();
+          }),
+          new DemoButton("sync getUrl", (): void => {
+            this.handleSyncUrl();
           }),
           new DemoButton(this.webviewVisible ? "hide webview" : "show webview", (): void => {
             this.handleToggleWebviewVisible();

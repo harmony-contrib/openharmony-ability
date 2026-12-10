@@ -28,16 +28,28 @@ ohpm install @ohos-rs/ability-plugin-webview
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
+  ];
 }
 ```
 
 Rust 侧必须在 `#[ability]` 初始化器注册 `WebviewBridgePlugin`；自定义 scheme 也必须在该阶段通过
 `WebviewProtocol::register` 声明。完整 Rust 用法见
 [Rust facade README](../../crates/plugin-webview/README.zh-CN.md)。
+
+只要 Rust 侧注册了主线程同步 facade（`WebviewSyncBridgePlugin`），就必须在 `WebviewPlugin`
+旁边列出 `WebviewSyncPlugin`：
+`BridgeHost` 会拒绝没有对应 ArkTS factory 的 Rust 插件（Ability 构建失败）。Cookie 读取不需要桥接
+插件：Cookie 的读取、写入与清理都由 Rust facade 直接使用 `ohos-web-binding` 封装的原生 ArkWeb
+`CookieManager` 完成；进程默认存储没有自己的 WebView 可触达引擎初始化，因此其 Cookie 调用会先
+要求宿主执行 `ensure-web-engine`，由宿主跑完 `before-engine-init` 流程（自定义 scheme 必须在任何
+Cookie 调用前声明）。只有 API 23+ 的 `default-cookies` 列表，以及 `cookiesDetails` 与 `get-url`
+保留在 ArkTS。
 
 ## Plugin 与 action
 
@@ -48,11 +60,29 @@ Rust 侧必须在 `#[ability]` 初始化器注册 `WebviewBridgePlugin`；自定
 | `requires`       | `["ui-context"]`                                                                                                                                                                     |
 | 挂载             | 当前 module/component 根树（默认全屏）；可选 `parentHandle`（`ohos.node` 容器）                                                                                                    |
 | 创建             | `create`：`CreateRequest { id, parentHandle? }` → `CreateResponse { id }`                                                                                                            |
-| 控制器操作       | `set-visible`、`set-background-color`、`remove`、`load-url`、`load-html`、`set-zoom`、`reload`、`focus`、`get-url`、`cookies-with-url`、`clear-all-browsing-data`、`evaluate-script` |
+| 控制器操作       | `set-visible`、`set-background-color`、`remove`、`load-url`、`load-html`、`set-zoom`、`reload`、`focus`、`get-url`、`cookies-details`、`clear-all-browsing-data`、`evaluate-script` |
 
 所有 action 都校验 `BridgeTypedValue.typeName`，并只返回对应的具名 response。创建会等待
 controller attach、delegate/protocol/proxy 安装和首次 load 启动；它不是“提交一个未来渲染任务”后
 立刻成功。
+
+## 主线程同步配套插件
+
+本 HAR 还导出一个 `sync-main-thread` 插件，供运行在 N-API 主线程上的调用方使用——此时异步往返
+需要同一线程泵消息，会死锁。它也是 WebView 域的通用同步入口：目前只承载 `get-url` 一个 action，
+后续同步读取也应加在这里，而不是新建插件：
+
+| 插件 ID             | action    | 契约                                                                               |
+| ------------------- | --------- | ---------------------------------------------------------------------------------- |
+| `ohos.webview-sync`  | `get-url` | `ohos.webview_sync.UrlGetRequest { id }` → `ohos.webview_sync.UrlGetResponse { url }` |
+
+`WebviewSyncPlugin` 从 `WebviewPlugin` 按 session 维护的存活 controller 索引解析 controller：
+键为 `${sessionId}:${id}`，attach 成功后登记，attach 失败、remove 以及所属 surface 的
+`onClosing` 时移除。一个 Ability session 覆盖绑定到该 Ability 的所有 native module，因此 WebView
+ID 必须在同一 Ability session 内唯一（跨 module 也不得重复）；不同 Ability 各有独立 session，
+可以复用 ID。同一键
+登记第二个存活 controller 时会覆盖前一个（并打印 warning），`get-url` 此后解析到较新的
+controller。
 
 ## 挂载与混合布局
 
@@ -73,7 +103,8 @@ Stack() {
 一个 `DefaultXComponent` 必须使用一个独立 native module；跨窗口组件不能共享 module，也不使用
 `windowKey`/`surfaceKey`。同一 module/component 可按不同 ID 同时持有多个 WebView。WebView ID 是
 不透明、facade-local 的业务标识，不会直接拼接成节点 key 或进程级 ArkWeb tag；HAR 会用
-session + 进程计数器生成内部唯一 native tag，因此同一进程的多个插件实例可安全复用同一业务 ID。
+session + 进程计数器生成内部唯一 native tag，因此旧 controller 移除后可以复用同一业务 ID；
+但同一 Ability session 内仍须遵守上述唯一性要求。
 
 节点挂载没有计时等待：module 根在 `ui-context-ready` 前已存在，`onInstall` 后即可挂载。
 Ability/session dispose 时，HAR 必须卸载自己创建的节点与 controller 状态（`remove` 走
@@ -107,4 +138,4 @@ Ability/session dispose 时，HAR 必须卸载自己创建的节点与 controlle
 
 ## Toolkit contract additions
 
-嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；`clear-cookies` 不删除存储或缓存。全量清理针对普通存储并包含 Cookie。
+嵌入式视图通过 `set-viewport` 指定窗口坐标中的 frame、局部 clip 和最多 256 个局部输入区域；空区域禁用命中。旧 `set-bounds` 的容器布局语义保持兼容。`cookies-details`（API 23+）保留 Cookie 属性；Cookie 读写与清理走原生 ArkWeb `CookieManager`。全量清理针对普通存储并包含 Cookie。

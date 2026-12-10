@@ -657,7 +657,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("stale-callback-test", "native-new").unwrap();
+        controller::on_attached("stale-callback-test", "native-new", false).unwrap();
 
         let stale = navigation_decision(WebviewNavigationRequest {
             id: "stale-callback-test".to_owned(),
@@ -701,7 +701,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("close-window-test", "native-cw").unwrap();
+        controller::on_attached("close-window-test", "native-cw", false).unwrap();
 
         let response = navigation_decision(WebviewNavigationRequest {
             id: "close-window-test".to_owned(),
@@ -739,7 +739,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("pointer-test", "new").unwrap();
+        controller::on_attached("pointer-test", "new", false).unwrap();
         let mut event = WebviewPointerEvent {
             id: "pointer-test".into(),
             native_tag: "old".into(),
@@ -812,7 +812,7 @@ mod tests {
             .on_navigation_request(|_| false)
             .build()
             .unwrap();
-        controller::on_attached("https-decision-test", "native-h1").unwrap();
+        controller::on_attached("https-decision-test", "native-h1", false).unwrap();
 
         // stale controller → passthrough，callback 不被触达
         let stale = https_intercept_decision(WebviewHttpsInterceptRequest {
@@ -849,7 +849,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("https-handle-test", "native-h2").unwrap();
+        controller::on_attached("https-handle-test", "native-h2", false).unwrap();
 
         let handled = https_intercept_decision(WebviewHttpsInterceptRequest {
             id: "https-handle-test".to_owned(),
@@ -874,7 +874,7 @@ mod tests {
             .on_navigation_request(|_| false)
             .build()
             .unwrap();
-        controller::on_attached("dl-decision-test", "native-d1").unwrap();
+        controller::on_attached("dl-decision-test", "native-d1", false).unwrap();
 
         // stale → cancel
         let stale = download_start_decision(WebviewDownloadStartRequest {
@@ -909,7 +909,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("dl-allow-test", "native-d2").unwrap();
+        controller::on_attached("dl-allow-test", "native-d2", false).unwrap();
         let allowed = download_start_decision(WebviewDownloadStartRequest {
             id: "dl-allow-test".to_owned(),
             native_tag: "native-d2".to_owned(),
@@ -933,7 +933,7 @@ mod tests {
             .on_navigation_request(|_| false)
             .build()
             .unwrap();
-        controller::on_attached("nw-decision-test", "native-n1").unwrap();
+        controller::on_attached("nw-decision-test", "native-n1", false).unwrap();
 
         let mk = |tag: &str| WebviewNewWindowRequest {
             id: "nw-decision-test".to_owned(),
@@ -954,7 +954,7 @@ mod tests {
             .on_new_window_request(|_| true)
             .build()
             .unwrap();
-        controller::on_attached("nw-allow-test", "native-n2").unwrap();
+        controller::on_attached("nw-allow-test", "native-n2", false).unwrap();
         let req = WebviewNewWindowRequest {
             id: "nw-allow-test".to_owned(),
             native_tag: "native-n2".to_owned(),
@@ -978,7 +978,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("key-event-test", "tag-current").unwrap();
+        controller::on_attached("key-event-test", "tag-current", false).unwrap();
 
         let make = |tag: &str| NativeWebviewKeyEvent {
             id: "key-event-test".to_owned(),

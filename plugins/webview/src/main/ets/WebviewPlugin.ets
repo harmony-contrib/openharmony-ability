@@ -134,7 +134,6 @@ const PAGE_EVENT_TYPE = "ohos.webview.PageEvent";
 const HTTPS_INTERCEPT_REQUEST_TYPE = "ohos.webview.HttpsInterceptRequest";
 const HTTPS_INTERCEPT_RESPONSE_TYPE = "ohos.webview.HttpsInterceptResponse";
 const REGISTER_HTTPS_INTERCEPT_REQUEST_TYPE = "ohos.webview.RegisterHttpsInterceptRequest";
-const SET_COOKIE_REQUEST_TYPE = "ohos.webview.SetCookieRequest";
 const STATE_RESPONSE_TYPE = "ohos.webview.StateResponse";
 const RESTORE_STATE_REQUEST_TYPE = "ohos.webview.RestoreStateRequest";
 const AUDIO_MUTED_REQUEST_TYPE = "ohos.webview.AudioMutedRequest";
@@ -148,13 +147,6 @@ const SSL_ERROR_EVENT_TYPE = "ohos.webview.SslErrorEvent";
 /** Shape of the Web component onInterceptRequest callback event. */
 interface WebInterceptRequestEvent {
   request: WebResourceRequest;
-}
-
-interface WebviewSetCookieRequest {
-  id: string;
-  url: string;
-  value: string;
-  incognito?: boolean | null;
 }
 
 interface WebviewDefaultStorePayload {
@@ -234,6 +226,7 @@ interface NativeControllerEvent {
   id: string;
   targetId: number;
   nativeTag: string;
+  incognito?: boolean;
 }
 
 interface WebviewEventOptions {
@@ -331,6 +324,13 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   controller: WebviewController;
   /** Process-unique ArkWeb controller tag; distinct from the module-local public ID. */
   nativeTag: string;
+  /** Owning bridge session; scopes the live-controller index for `ohos.webview-sync`. */
+  sessionId: string;
+  /**
+   * True once the owning surface began closing. A late `onControllerAttached`
+   * must not re-index the controller after `retireNative` cleared it.
+   */
+  surfaceRetired: boolean;
   style: WebviewStyle;
   eventOptions: WebviewEventOptions;
   didInitialLoad: boolean;
@@ -716,10 +716,12 @@ class WebviewEngineLifecycleEvent {
 class WebviewControllerEvent {
   readonly id: string;
   readonly nativeTag: string;
+  readonly incognito: boolean;
 
-  constructor(id: string, nativeTag: string) {
+  constructor(id: string, nativeTag: string, incognito: boolean = false) {
     this.id = id;
     this.nativeTag = nativeTag;
+    this.incognito = incognito;
   }
 }
 
@@ -2137,7 +2139,75 @@ function keySynthesisScripts(data: ManagedWebview): WebviewInitializationScript[
   return [keyScript].concat(base);
 }
 
+// --- Live controller index for the main-thread sync bridge -------------------
+// `WebviewController.getUrl()` is a synchronous ArkTS API, but the async bridge
+// cannot serve it to a main-thread caller (the TSFN round-trip needs that same
+// thread to pump - deadlock). The dedicated `WebviewSyncPlugin` (sync main
+// thread) serves it instead; the per-session `WebviewSurface` instance is not
+// reachable from another plugin class, so attached controllers are indexed here
+// at module scope. Register on attach, unregister on remove (which `dispose()`
+// funnels through) and on `onClosing` for every entry of the closing surface.
+//
+// Scope: this module state is shared by every host in the process, so entries
+// are keyed by `${sessionId}:${id}`. A bridge session belongs to one Ability and
+// spans every native module bound to it, so ids must be unique within an Ability
+// session (across modules); separate Abilities may reuse ids. A duplicate key
+// overwrites the older controller and logs a warning.
+const liveWebviewControllers = new Map<string, webview.WebviewController>();
+
+function liveControllerKey(sessionId: string, id: string): string {
+  return `${sessionId}:${id}`;
+}
+
+/** Registers an attached controller under its owning session and webview id. */
+export function registerLiveWebviewController(
+  sessionId: string,
+  id: string,
+  controller: webview.WebviewController,
+): void {
+  const key = liveControllerKey(sessionId, id);
+  const existing = liveWebviewControllers.get(key);
+  if (existing !== undefined && existing !== controller) {
+    console.warn(
+      `[WebviewPlugin] duplicate live WebView id '${id}' in bridge session '${sessionId}': ` +
+        "replacing the indexed controller; ids must be unique within an Ability session",
+    );
+  }
+  liveWebviewControllers.set(key, controller);
+}
+
+/**
+ * Drops the index entry when the webview leaves the surface.
+ *
+ * Only removes the entry when it still holds `controller`: a late failure or
+ * cleanup callback from a replaced controller must not evict the new one.
+ */
+export function unregisterLiveWebviewController(
+  sessionId: string,
+  id: string,
+  controller: webview.WebviewController,
+): void {
+  const key = liveControllerKey(sessionId, id);
+  if (liveWebviewControllers.get(key) !== controller) {
+    return;
+  }
+  liveWebviewControllers.delete(key);
+}
+
+/** Resolves the live controller for the sync `get-url` handler. */
+export function liveWebviewController(
+  sessionId: string,
+  id: string,
+): webview.WebviewController | undefined {
+  return liveWebviewControllers.get(liveControllerKey(sessionId, id));
+}
+
 function handleControllerAttached(data: ManagedWebview): void {
+  // `retireNative` cleared every entry of this surface; a late attach callback
+  // must not re-index the controller or run the initial load afterwards.
+  if (data.surfaceRetired) {
+    return;
+  }
   if (!data.beginControllerAttach()) {
     return;
   }
@@ -2222,9 +2292,18 @@ function handleControllerAttached(data: ManagedWebview): void {
       );
     }
     data.markControllerReady();
+    // Index the attached controller for the main-thread sync bridge
+    // (WebviewSyncPlugin.get-url). Only the success path registers - a failed
+    // attach leaves no controller to resolve.
+    registerLiveWebviewController(
+      data.sessionId,
+      data.id,
+      data.controller as webview.WebviewController,
+    );
   } catch (error) {
     const reason = `WebView '${data.id}' controller initialization failed: ${String(error)}`;
     console.error(reason);
+    unregisterLiveWebviewController(data.sessionId, data.id, data.controller);
     data.failControllerAttach(reason);
   }
 }
@@ -2679,6 +2758,8 @@ class WebviewSurface {
       dragDropOverlay: payload.dragDropOverlay,
       eventOptions,
       controller: new webview.WebviewController(nativeTag) as WebviewController,
+      sessionId: this.pluginContext.sessionId,
+      surfaceRetired: false,
       style,
       didInitialLoad: false,
       beginControllerAttach: (): boolean => false,
@@ -3099,6 +3180,7 @@ class WebviewSurface {
           id: data.id,
           targetId: nativeTarget,
           nativeTag: data.nativeTag,
+          incognito: data.incognito === true,
         };
         const response = this.pluginContext.invokeNativeSync(
           "native-controller-attached",
@@ -3115,7 +3197,7 @@ class WebviewSurface {
         this.pluginContext,
         "controller-attached",
         CONTROLLER_EVENT_TYPE,
-        new WebviewControllerEvent(data.id, data.nativeTag) as ESObject,
+        new WebviewControllerEvent(data.id, data.nativeTag, data.incognito === true) as ESObject,
       );
     };
     data.markControllerReady = (): void => entry.markControllerReady();
@@ -3224,6 +3306,16 @@ class WebviewSurface {
       if (registered) {
         await this.removeEntry(payload.id, entry);
       } else {
+        // A synchronous onControllerAttached during the build may already have
+        // indexed the controller before this throw; drop it so a failed create
+        // cannot leave a resolvable entry behind. Retire the surface first so a
+        // late attach during node.dispose() cannot index it again.
+        data.surfaceRetired = true;
+        unregisterLiveWebviewController(
+          data.sessionId,
+          data.id,
+          data.controller as webview.WebviewController,
+        );
         node.dispose();
       }
       throw new Error(`Unable to attach WebView '${payload.id}': ${String(error)}`);
@@ -3476,15 +3568,6 @@ class WebviewSurface {
     }
   }
 
-  async cookiesWithUrl(id: string, url: string, callContext: BridgeCallContext): Promise<string> {
-    const entry = await this.controllerEntry(id, callContext);
-    try {
-      return webview.WebCookieManager.fetchCookieSync(url, entry.data.incognito === true);
-    } catch (error) {
-      throw new Error(`Unable to get WebView cookies: ${String(error)}`);
-    }
-  }
-
   async cookiesDetails(
     id: string,
     callContext: BridgeCallContext,
@@ -3526,26 +3609,13 @@ class WebviewSurface {
     );
   }
 
-  async clearCookies(
-    id: string,
-    callContext: BridgeCallContext,
-    incognitoOverride?: boolean,
-  ): Promise<void> {
-    let incognito = incognitoOverride === true;
-    if (id) {
-      const entry = await this.controllerEntry(id, callContext);
-      if (incognitoOverride === undefined) {
-        incognito = entry.data.incognito === true;
-      }
-    }
-    webview.WebCookieManager.clearAllCookiesSync(incognito);
-  }
-
   async clearAllBrowsingData(id: string, callContext: BridgeCallContext): Promise<void> {
     const entry = await this.controllerEntry(id, callContext);
     const incognito = entry.data.incognito === true;
+    // Cookies are wiped natively by Rust (`CookieManager.clearAllCookiesSync`)
+    // before this action; only the wipes with no ArkWeb C API equivalent remain
+    // here (WebStorage, HTTP auth, removeCache, clearHistory). Failures propagate.
     try {
-      webview.WebCookieManager.clearAllCookiesSync(incognito);
       webview.WebStorage.deleteAllData(incognito);
       webview.WebDataBase.deleteHttpAuthCredentials();
       entry.data.controller.removeCache(true);
@@ -3553,11 +3623,6 @@ class WebviewSurface {
     } catch (error) {
       throw new Error(`Unable to clear WebView browsing data: ${String(error)}`);
     }
-  }
-
-  setCookieFor(id: string, url: string, value: string): boolean {
-    const incognito = this.entries.get(id)?.data.incognito === true;
-    return this.setCookie(url, value, incognito);
   }
 
   async remove(id: string): Promise<boolean> {
@@ -3591,6 +3656,9 @@ class WebviewSurface {
     entry.markRemoving();
     entry.data.pointerEvents.enabled = false;
     this.cleanupPending(entry.data);
+    // Drop the sync-bridge controller index entry too (dispose() funnels through
+    // here, so this covers both teardown paths).
+    unregisterLiveWebviewController(entry.data.sessionId, id, entry.data.controller);
     // Unregister runtime blur refresh callback (sub-window webviews only).
     const wid = entry.data.windowId ?? 0;
     if (wid > 0) {
@@ -4120,20 +4188,6 @@ class WebviewSurface {
     return true;
   }
 
-  setCookie(url: string, value: string, incognito: boolean = false): boolean {
-    try {
-      if (deviceInfo.sdkApiVersion >= 14) {
-        webview.WebCookieManager.configCookieSync(url, value, incognito, true);
-      } else {
-        webview.WebCookieManager.configCookieSync(url, value, incognito);
-      }
-      return true;
-    } catch (error) {
-      console.error("WebView set-cookie failed: " + String(error));
-      return false;
-    }
-  }
-
   async printPdf(id: string, path: string, callContext: BridgeCallContext): Promise<boolean> {
     // The temp PDF at `path` is created by the caller (wry create_pdf) before this runs.
     // Clean it up on every exit path so it doesn't leak in the sandbox cache (mirrors
@@ -4314,6 +4368,7 @@ class WebviewSurface {
           id: entry.data.id,
           targetId: entry.data.nativeTarget!,
           nativeTag: entry.data.nativeTag,
+          incognito: entry.data.incognito === true,
         };
         const response = context.invokeNativeSync(
           "native-controller-removed",
@@ -4352,10 +4407,21 @@ class WebviewSurface {
     try {
       entry.data.controller.stop();
     } catch {}
+    // A stopped controller must not answer the main-thread sync `get-url`:
+    // `onClosing` funnels through here before `onDispose`/`removeEntry` runs,
+    // and if disposal is skipped the entry would otherwise stay indexed.
+    unregisterLiveWebviewController(entry.data.sessionId, entry.data.id, entry.data.controller);
   }
 
   retireNative(cleanup: BridgePluginHookContext): void {
     this.disposed = true;
+    // `onClosing` must drop every sync-bridge index entry owned by this closing
+    // surface, not just native-attached ones: a component-root WebView would
+    // otherwise stay resolvable by `WebviewSyncPlugin` after the session ends.
+    for (const entry of this.entries.values()) {
+      entry.data.surfaceRetired = true;
+      unregisterLiveWebviewController(entry.data.sessionId, entry.data.id, entry.data.controller);
+    }
     let firstError: Error | undefined;
     for (const entry of this.entries.values()) {
       if (entry.data.nativeTarget !== null) {
@@ -4537,9 +4603,23 @@ export class WebviewPlugin extends AsyncPluginBase {
       await surface.setPointerEvents(request.id, request.enabled, context);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
+    if (action === "ensure-web-engine") {
+      // The native cookie paths in Rust (default-store clear/set) must not
+      // initialize ArkWeb before the host installed its custom schemes. Rust
+      // calls this action first; it runs the same before-engine-init flow as
+      // `create` and the structured `default-cookies` query.
+      if (
+        payload.typeName !== "ohos.webview.DefaultStoreRequest" ||
+        !payload.value ||
+        typeof payload.value !== "object"
+      ) {
+        throw new Error("ensure-web-engine requires ohos.webview.DefaultStoreRequest");
+      }
+      ensureWebEngineInitialized(context);
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new WebviewAcceptedResponse(true) };
+    }
     if (
       action === "default-cookies" ||
-      action === "default-clear-cookies" ||
       action === "default-clear-resource-cache" ||
       action === "default-clear-web-storage" ||
       action === "default-clear-http-auth"
@@ -4552,6 +4632,13 @@ export class WebviewPlugin extends AsyncPluginBase {
         throw new Error("Default store requires ohos.webview.DefaultStoreRequest");
       }
       const storePayload = payload.value as WebviewDefaultStorePayload;
+      if (
+        storePayload.incognito !== undefined &&
+        storePayload.incognito !== null &&
+        typeof storePayload.incognito !== "boolean"
+      ) {
+        throw new Error("incognito must be a boolean when present");
+      }
       const incognito = storePayload.incognito === true;
       ensureWebEngineInitialized(context);
       if (action === "default-cookies") {
@@ -4560,9 +4647,7 @@ export class WebviewPlugin extends AsyncPluginBase {
           value: await surface.cookiesDetails("", context, incognito),
         };
       }
-      if (action === "default-clear-cookies") {
-        await surface.clearCookies("", context, incognito);
-      } else if (action === "default-clear-resource-cache") {
+      if (action === "default-clear-resource-cache") {
         if (incognito) {
           throw new Error("Incognito resource cache deletion is not supported separately");
         }
@@ -4778,39 +4863,6 @@ export class WebviewPlugin extends AsyncPluginBase {
       };
     }
 
-    if (action === "set-cookie" || action === "default-set-cookie") {
-      const requestType =
-        action === "set-cookie" ? SET_COOKIE_REQUEST_TYPE : "ohos.webview.DefaultSetCookieRequest";
-      if (
-        payload.typeName !== requestType ||
-        payload.value === null ||
-        typeof payload.value !== "object"
-      ) {
-        throw new Error(`ohos.webview.${action} requires bridge type ${requestType}`);
-      }
-      const request = payload.value as WebviewSetCookieRequest;
-      if (action === "set-cookie" && !request?.id?.trim()) {
-        throw new Error("WebView set-cookie id must not be empty");
-      }
-      if (typeof request.url !== "string" || !request.url.trim()) {
-        throw new Error("WebView set-cookie url must be a non-empty string");
-      }
-      if (typeof request.value !== "string") {
-        throw new Error("WebView set-cookie value must be a string");
-      }
-      if (action === "default-set-cookie") {
-        ensureWebEngineInitialized(context);
-      }
-      const accepted =
-        action === "default-set-cookie"
-          ? surface.setCookie(request.url, request.value, request.incognito === true)
-          : surface.setCookieFor(request.id, request.url, request.value);
-      return {
-        typeName: ACKNOWLEDGEMENT_TYPE,
-        value: new WebviewAcceptedResponse(accepted),
-      };
-    }
-
     if (action === "print") {
       const request = parsePrintRequest(payload);
       const accepted = await surface.printPdf(request.id, request.path, context);
@@ -4931,25 +4983,11 @@ export class WebviewPlugin extends AsyncPluginBase {
     } else if (action === "focus") {
       await surface.focus(controllerPayload.id, context);
       accepted = true;
-    } else if (action === "cookies-with-url") {
-      return {
-        typeName: STRING_RESPONSE_TYPE,
-        value: new WebviewStringResponse(
-          await surface.cookiesWithUrl(
-            controllerPayload.id,
-            requireControllerString(controllerPayload.url, "cookies-with-url.url"),
-            context,
-          ),
-        ),
-      };
     } else if (action === "cookies-details") {
       return {
         typeName: "ohos.webview.CookiesResponse",
         value: await surface.cookiesDetails(controllerPayload.id, context),
       };
-    } else if (action === "clear-cookies") {
-      await surface.clearCookies(controllerPayload.id, context);
-      accepted = true;
     } else if (action === "clear-all-browsing-data") {
       await surface.clearAllBrowsingData(controllerPayload.id, context);
       accepted = true;

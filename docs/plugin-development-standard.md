@@ -248,8 +248,10 @@ export { LoginPlugin };
 | `ohos.webview` / `create` | `ohos.webview.CreateRequest { id, parentHandle?, incognito?, nativeKeyboard?, ... }` → `ohos.webview.CreateResponse { id }` | async / `ui-context`；`nativeKeyboard: true` 跳过 MainPage 合成键 shim 与合成控制器注册；`WebviewClient::create_with_native_keyboard` 复用同一 `create` action |
 | `ohos.webview` / `set-pointer-events` | `ohos.webview.PointerEventsRequest { id, enabled }` → `ohos.webview.Acknowledgement` | async / `ui-context`; opt-in passive input, no create ABI change |
 | `ohos.webview` / `pointer-down` | `ohos.webview.PointerEvent { id, nativeTag, x, y, button, modifiers }` → `ohos.webview.EventAcknowledgement` | scoped reverse event; component-local vp; buttons 0–4; Shift=1/Ctrl=2/Alt=4; rejects retired controller generations |
-| `ohos.webview` / `default-cookies`、`default-clear-cookies` | `ohos.webview.DefaultStoreRequest {}` → `CookiesResponse` / `Acknowledgement` | async / `ui-context`；使用应用默认 Cookie 存储，不要求存在 WebView 控制器；不提供命名隔离数据仓库 |
-| `ohos.webview` / `default-set-cookie` | `ohos.webview.DefaultSetCookieRequest { url, value, incognito? }` → `Acknowledgement` | async / `ui-context`；显式新 action，保留原 set-cookie ABI；原生 WebCookieManager 负责 Cookie 语法校验 |
+| `ohos.webview` / `default-cookies` | `ohos.webview.DefaultStoreRequest {}` → `CookiesResponse` | async / `ui-context`；结构化 Cookie 列表使用 ArkTS API 23+ `fetchAllCookies`；不要求存在 WebView 控制器；不提供命名隔离数据仓库 |
+| `ohos.webview` / `ensure-web-engine` | `ohos.webview.DefaultStoreRequest { incognito? }` → `Acknowledgement` | async / `ui-context`；Rust 默认存储 Cookie 操作前触发宿主 `before-engine-init` 流程，避免原生调用提前初始化引擎、封死自定义协议注册 |
+| Rust `WebviewHandle` / `WebviewDefaultStoreClient` Cookie 方法（无桥接 action） | 原生 `ohos_web_binding::CookieManager`（API 12 基线：`fetch_cookie_sync` / `config_cookie_sync` / `clear_all_cookies_sync`） | 调度到 UI 线程执行；`incognito` 与 native tag 一起记录在 controller 登记表中（controller attach 时）；ArkTS 仅保留 `cookies-details`（API 23+）与 `get-url` |
+| `ohos.webview-sync` / `get-url` | `ohos.webview_sync.UrlGetRequest { id }` → `ohos.webview_sync.UrlGetResponse { url }` | sync-main-thread / 无 context；`WebviewController.getUrl()` 同步读取；控制器由 `ohos.webview` 插件按 session 维护的存活索引按 WebView ID 解析 |
 | `ohos.node`（内置） / `create-container` | `ohos.node.CreateContainerRequest` → `ohos.node.HandleResponse { handle }` | async / `ui-context` |
 | `ohos.node`（内置） / `append-child` | `ohos.node.AppendChildRequest { parentHandle, childHandle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
 | `ohos.node`（内置） / `mount-into-root` | `ohos.node.MountIntoRootRequest { handle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
@@ -609,9 +611,11 @@ WebView 的 callback builder 必须在 `WebviewClient::create` 前按 facade-loc
    ArkTS 必须在调用 `initializeWebEngine()` 前确定性中止。
 3. 业务在 `WebviewClient::create` 前按 tag 调用 `custom_protocol`、注册 JS proxy 和 callback；Rust
    只保存业务 ID/scheme/closure 声明，不能保存 ArkTS controller。业务 ID 只需在当前 facade
-   内唯一；ArkTS host 必须为每次 controller 创建生成包含 session 与进程计数器的唯一 native tag，
-   并通过具名 `ControllerEvent { id, nativeTag }` 让 Rust 用 native tag 安装 ArkWeb protocol/proxy。
-   平台回调继续向业务暴露原 ID，禁止把 native tag 泄漏成公共 controller ID。
+   内唯一（使用 `ohos.webview-sync` 的存活索引时，同一 Ability session 内的 ID 还需跨 module
+   唯一，见该插件 README）；ArkTS host 必须为每次 controller 创建生成包含 session 与进程
+   计数器的唯一 native tag，并通过具名 `ControllerEvent { id, nativeTag }` 让 Rust 用 native
+   tag 安装 ArkWeb protocol/proxy。平台回调继续向业务暴露原 ID，禁止把 native tag 泄漏成公共
+   controller ID。
 4. controller attach 后先通过 scoped direct event 安装 protocol、proxy 与 delegate，再开始首次
    `loadUrl`。若 handler 在 controller 存在后增量注册，应立即绑定；JS proxy 如需重新生效则刷新页面。
 

@@ -28,16 +28,28 @@ ohpm install @ohos-rs/ability-plugin-webview
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
+  ];
 }
 ```
 
 Register `WebviewBridgePlugin` in the Rust `#[ability]` initializer and declare custom schemes
 there with `WebviewProtocol::register`. See the
 [Rust facade README](../../crates/plugin-webview/README.md).
+
+`WebviewSyncPlugin` is required next to `WebviewPlugin` whenever the Rust side registers the
+main-thread sync facade (`WebviewSyncBridgePlugin`): `BridgeHost` rejects a Rust-declared plugin that has no matching
+ArkTS factory (Ability construction fails). Cookies need no bridge plugin for reads, writes, or
+clearing: the Rust facade issues them through the native ArkWeb `CookieManager` from
+`ohos-web-binding` directly. The process-default store has no WebView whose create would
+initialize the engine, so its cookie calls ask the host for `ensure-web-engine` first, which runs
+the `before-engine-init` flow (custom schemes must be declared before any cookie call). Only the
+API-23+ `default-cookies` listing — along with `cookiesDetails` and `get-url` — stays in ArkTS.
 
 ## Plugin and actions
 
@@ -48,11 +60,30 @@ there with `WebviewProtocol::register`. See the
 | `requires` | `["ui-context"]` |
 | Mount | Current module/component root (full-screen by default), or optional `parentHandle` container |
 | Creation | `create`: `CreateRequest { id, parentHandle? }` → `CreateResponse { id }` |
-| Controller actions | `set-visible`, `set-background-color`, `remove`, `load-url`, `load-html`, `set-zoom`, `reload`, `focus`, `get-url`, `cookies-with-url`, `clear-all-browsing-data`, `evaluate-script` |
+| Controller actions | `set-visible`, `set-background-color`, `remove`, `load-url`, `load-html`, `set-zoom`, `reload`, `focus`, `get-url`, `cookies-details`, `clear-all-browsing-data`, `evaluate-script` |
 
 Every action validates `BridgeTypedValue.typeName` and returns its declared response type.
 Creation waits for controller attachment, delegate/protocol/proxy installation and initial
 load startup; it does not return success merely after scheduling future rendering.
+
+## Main-thread sync companion
+
+The HAR also exports a `sync-main-thread` plugin for callers that run on the N-API main
+thread, where the async round-trip would deadlock. It is the general sync surface for the
+WebView domain; `get-url` is currently its only action, and future synchronous reads belong
+there rather than in a new plugin:
+
+| Plugin id | Action | Contract |
+| --- | --- | --- |
+| `ohos.webview-sync` | `get-url` | `ohos.webview_sync.UrlGetRequest { id }` → `ohos.webview_sync.UrlGetResponse { url }` |
+
+`WebviewSyncPlugin` resolves the controller from a per-session live-controller index that
+`WebviewPlugin` maintains: entries are keyed by `${sessionId}:${id}`, registered on attach, and
+dropped on attach failure, removal, and `onClosing` of the owning surface. One Ability session
+covers every native module bound to that Ability, so WebView IDs must be unique within an
+Ability session (across modules); separate Abilities get separate sessions and may reuse IDs.
+A second live controller registered under the same key replaces the first (with a warning),
+and `get-url` then resolves the newer controller.
 
 ## Mounting and mixed layouts
 
@@ -74,8 +105,9 @@ Stack() {
 Each component needs a distinct native module, including components in different windows.
 There are no `windowKey`/`surfaceKey` routes. A module/component may host multiple WebViews by ID.
 IDs are opaque facade-local business identifiers, not node keys or process-global ArkWeb tags.
-The HAR combines session identity with a process counter for unique tags, so instances may reuse
-the same business ID safely.
+The HAR combines session identity with a process counter for unique native tags, so a business ID
+may be reused once its previous controller is gone; within one Ability session the uniqueness
+rule above still applies.
 
 No timer is required for mounting: the module root exists before `ui-context-ready`.
 On Ability/session disposal, the HAR removes its nodes and controller state through
@@ -117,7 +149,7 @@ Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
 ## Toolkit contract additions
 
-Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; `clear-cookies` does not clear storage or cache. All-data clearing targets the regular store, including its cookies.
+Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; cookie reads, writes and clearing use the native ArkWeb `CookieManager`. All-data clearing targets the regular store, including its cookies.
 
 ### Passive pointer notifications
 

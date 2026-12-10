@@ -25,6 +25,75 @@ under an `ohos.node` container and compose WebView, XComponent and custom ArkUI 
 Outbound actions and inbound ArkWeb events use named N-API contracts, without JSON.
 `create` returns a controller ID; use `WebviewHandle` rather than keeping ArkTS objects across threads.
 
+## Synchronous cookie and WebView reads
+
+`WebviewController.getUrl()` is a synchronous ArkTS API that must run on the UI thread. A
+main-thread caller cannot await the async round-trip (the TSFN response needs that same thread
+to pump), so this crate hosts a general `MainThreadSyncBridge` facade, `ohos.webview-sync`,
+exposed as `WebviewSyncExt`. It currently carries one action, `get-url`
+(`get_url_sync(&env, id)`); other synchronous WebView reads belong there too rather than in new
+plugins. Register `WebviewSyncBridgePlugin` on the app and
+list `WebviewSyncPlugin` in the Ability's `bridgePlugins`; `BridgeHost` rejects a Rust-declared
+plugin that has no matching ArkTS factory.
+
+```rust
+use napi_ohos::Env;
+use openharmony_ability::OpenHarmonyApp;
+use openharmony_ability_plugin_webview::{
+    fetch_cookies_sync, WebviewSyncBridgePlugin, WebviewSyncExt,
+};
+
+fn install(app: &OpenHarmonyApp) -> napi_ohos::Result<()> {
+    app.register_plugin(WebviewSyncBridgePlugin)
+}
+
+// Must run inside a main-thread N-API callback (for example a `#[napi]` function).
+fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> {
+    // Cookies go straight through the native ArkWeb C API (`ohos-web-binding`
+    // `CookieManager::fetch_cookie_sync`): no bridge round trip and no `Env`.
+    let cookies = fetch_cookies_sync("https://example.com", false, false)?;
+    let url = app.get_url_sync(env, "article")?;
+    Ok((cookies, url))
+}
+```
+
+`ohos.webview-sync` uses `ohos.webview_sync.UrlGetRequest { id }` →
+`ohos.webview_sync.UrlGetResponse { url }`. `WebviewPlugin` maintains the live-controller index
+per bridge session: entries are keyed by `${sessionId}:${id}`, registered on controller attach,
+and dropped on attach failure, removal, and `onClosing` of the owning surface. Because one
+Ability session covers every native module bound to that Ability, WebView IDs must be unique
+**within an Ability session** (across modules); separate Abilities get separate sessions and
+may reuse IDs. Registering a second live controller under the same `${sessionId}:${id}` key
+overwrites the first (a warning is logged) and makes `get-url` resolve the newer controller.
+
+All synchronous cookie operations go through the native `CookieManager` as well:
+`WebviewHandle::{cookies_with_url, set_cookie, clear_cookies, clear_all_browsing_data}` and
+`WebviewDefaultStoreClient::{set_cookie, clear_cookies}` schedule
+`fetch_cookie_sync` / `config_cookie_sync` / `clear_all_cookies_sync` onto the UI thread with
+`BridgeRuntime::main_thread()`. The controller registry records each controller's `incognito`
+flag together with its process-unique ArkWeb native tag (`ohos.webview.<sessionId>.<n>`) when
+the controller attaches, so those calls never ask ArkTS for the store back. Both values live in
+the same per-id entry, so a delayed removal of a controller that a same-id replacement already
+superseded matches nothing and cannot erase the mode recorded for the replacement. The registry
+that resolves ids to controllers is a static inside the loaded native library: it is process-wide within that library and keyed by
+the WebView id. Per-Ability isolation comes from the platform rule that one native module never
+serves two Abilities at once — each Ability loads its own module (sharing one is rejected when
+the second session claims it) — so Abilities may reuse ids; only a configuration that shared one
+module would need process-wide unique ids. Handle-based cookie calls first resolve the live controller and fail
+when it is gone (removed, or never attached) instead of silently falling back to the persistent
+jar; the registry entry is dropped on `controller-removed`/`native-controller-removed` and at
+Ability teardown. `set_cookie` passes `includeHttpOnly` only on API 14+, matching the former
+ArkTS overload boundary. `clear_all_browsing_data` relies on this crate wiping cookies first;
+other
+ArkTS wipes follow, and a failure of the native wipe aborts before them. The process-default
+store has no WebView whose create would initialize the engine, so its cookie calls first run the
+host's `before-engine-init` flow through the `ensure-web-engine` action. Only the structured
+cookie listings — `WebviewHandle::cookies_details` and the default store's `cookies()`
+(`default-cookies`), both backed by API 23+ `fetchAllCookies` — and `WebviewSyncPlugin`
+(`WebviewController.getUrl()`) stay in ArkTS, because the NDK exposes no equivalent.
+`fetch_cookies_sync` is the only main-thread-safe synchronous cookie entry point; writes and
+clears are always UI-thread-routed through `BridgeRuntime::main_thread()`.
+
 ## Integration and registration
 
 Register the Rust facade during `#[ability]` initialization. Register custom schemes through
@@ -50,10 +119,13 @@ Add the HAR to `oh-package.json5` and create fresh instances through `LazyPlugin
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
-import { WebviewPlugin } from "@ohos-rs/ability-plugin-webview";
+import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new WebviewPlugin())];
+  public bridgePlugins = [
+    new LazyPlugin(() => new WebviewPlugin()),
+    new LazyPlugin(() => new WebviewSyncPlugin()),
+  ];
 }
 ```
 
@@ -112,15 +184,18 @@ color overrides it.
 
 `WebviewHandle` offers `set_visible`, `set_background_color`, `load_url`,
 `load_url_with_headers`, `load_html`, `url`, `set_zoom`, `reload`, `focus`, `cookies_with_url`,
-`clear_all_browsing_data`, `remove`/`dispose` and `evaluate_script` as async controller actions.
+`clear_all_browsing_data`, `remove`/`dispose` and `evaluate_script`. They are all async; the
+cookie methods above run natively on the UI thread, the rest dispatch controller actions.
 
 ## Mounting and lifecycle
 
 - One `DefaultXComponent` uses one native module; a second component in another window needs
   another module. Creation requests do not accept window/surface keys.
 - A module/component can host multiple WebViews with distinct IDs, mount keys and controllers.
-  Recreating the same ID replaces its previous instance. IDs are module-local; ArkTS generates
-  process-unique internal controller tags to avoid cross-module collisions.
+  Recreating the same ID replaces its previous instance. IDs must be unique within the Ability
+  session that resolves them through the sync `get-url` facade (one session spans every native
+  module bound to the Ability); ArkTS generates process-unique internal controller tags so
+  same-ID instances across modules never share a native tag.
 - Default mounting fills the current component root. Use `parent_node(container)` for composition;
   Rust decides whether to mount that container into the root.
 - Async creation waits for controller attachment and initial navigation to start, driven by
@@ -237,8 +312,8 @@ scripts. User-agent updates continue to use `set_user_agent`.
 `NativeWebviewEvents::new(&app, id, target_id, callback)` belongs to that registered
 plugin instance and indexes the callback solely by `target_id`. Its guard removes the
 subscription on Drop without removing a newer replacement. Ability's `NativeAttachment`
-owns the UI-thread dispatch guard, target liveness and retained N-API owners. Target IDs
-are never reused; create a fresh attachment when replacing a retired native WebView.
+owns the UI-thread dispatch guard, target liveness and retained N-API owners. Attachment
+target IDs are never reused; create a fresh attachment when replacing a retired native WebView.
 The native-ready handler decodes the receipt and explicitly attaches it before
 acknowledging success. A controller observed synchronously during SDK build or mount
 waits until that handshake returns successfully, so its installer cannot dispatch
@@ -264,4 +339,4 @@ Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
 ## Toolkit contract additions
 
-Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; `clear-cookies` does not clear storage or cache. All-data clearing targets the regular store, including its cookies.
+Embedded toolkit views can opt into `set-viewport` with a window-relative frame, local clip, and up to 256 local input rectangles. Empty input rectangles disable hit testing. Existing `set-bounds` retains its full-container behavior. `cookies-details` (API 23+) returns cookie attributes; cookie reads, writes and clearing use the native ArkWeb `CookieManager`. All-data clearing targets the regular store, including its cookies.
