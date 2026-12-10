@@ -30,7 +30,7 @@ struct MainPage {
   // — NOT AppStorage, which is a process-global single value a spawned
   // instance would overwrite mid-attachment. Passed down to
   // DefaultXComponent as a plain @Prop.
-  @LocalStorageProp("bridgeSessionId") bridgeSessionId: string = "";
+  @LocalStorageProp("bridgeSessionId") localBridgeSessionId: string = "";
 
   @StorageProp("loadMode") loadMode: "async" | "sync" = "async";
 
@@ -86,7 +86,7 @@ struct MainPage {
             DefaultXComponent({
               moduleName: this.resolvedModuleName,
               windowId: this.windowId,
-              bridgeSessionId: this.bridgeSessionId,
+              bridgeSessionId: this.localBridgeSessionId,
             })
               .width("100%")
               .height("100%");

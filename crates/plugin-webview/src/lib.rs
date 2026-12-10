@@ -128,7 +128,7 @@ impl BridgePlugin for WebviewBridgePlugin {
             SEAL_ENGINE_SCHEMES_EVENT | BEFORE_ENGINE_INIT_EVENT | ENGINE_INITIALIZED_EVENT => {
                 Self::on_engine_lifecycle_event(&event)
             }
-            CONTROLLER_ATTACHED_EVENT | "controller-removed" => Self::on_controller_event(&event),
+            CONTROLLER_ATTACHED_EVENT | "controller-removed" => self.on_controller_event(&event),
             "navigation-request" | "new-window-request" | "download-start" => {
                 Self::on_callback_decision_event(&event)
             }
@@ -161,6 +161,26 @@ impl BridgePlugin for WebviewBridgePlugin {
         }
     }
 
+    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
+        // The attached-controller registries are process-global. Every ArkTS
+        // host forwards the window id of the instance that owns it, so attach
+        // events attribute controllers to their real owner. Clear the shared
+        // state only when the last controller-owning instance is torn down — a
+        // joined UIAbility's teardown (or a spawned sibling's) must not clear a
+        // surviving owner's controllers. Single-instance HARs report id 0, so
+        // this keeps the previous clear-on-destroy behavior.
+        let destroyed_window = match event {
+            PluginLifecycleEvent::UiContextDestroyed { window_id }
+            | PluginLifecycleEvent::AbilityDestroyed { window_id } => Some(*window_id),
+            _ => None,
+        };
+        if let Some(window_id) = destroyed_window {
+            if self.forget_attached_window(window_id)? {
+                clear_attached_webview_state()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl WebviewBridgePlugin {
@@ -278,7 +298,10 @@ impl WebviewBridgePlugin {
     /// Controller attach/remove family. Arms extracted verbatim from
     /// `on_main_thread_event`'s original match; the trailing wildcard
     /// mirrors the dispatcher and is unreachable through it.
-    fn on_controller_event<'env>(event: &BridgeMainThreadEvent<'env>) -> Result<Unknown<'env>> {
+    fn on_controller_event<'env>(
+        &self,
+        event: &BridgeMainThreadEvent<'env>,
+    ) -> Result<Unknown<'env>> {
         match event.name() {
             CONTROLLER_ATTACHED_EVENT => {
                 let controller = event.decode::<WebviewControllerEvent>()?;
@@ -447,27 +470,6 @@ impl WebviewBridgePlugin {
             }
             _ => Err(unsupported_main_thread_event(event)),
         }
-    }
-
-    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
-        // The attached-controller registries are process-global. Every ArkTS
-        // host forwards the window id of the instance that owns it, so attach
-        // events attribute controllers to their real owner. Clear the shared
-        // state only when the last controller-owning instance is torn down — a
-        // joined UIAbility's teardown (or a spawned sibling's) must not clear a
-        // surviving owner's controllers. Single-instance HARs report id 0, so
-        // this keeps the previous clear-on-destroy behavior.
-        let destroyed_window = match event {
-            PluginLifecycleEvent::UiContextDestroyed { window_id }
-            | PluginLifecycleEvent::AbilityDestroyed { window_id } => Some(*window_id),
-            _ => None,
-        };
-        if let Some(window_id) = destroyed_window {
-            if self.forget_attached_window(window_id)? {
-                clear_attached_webview_state()?;
-            }
-        }
-        Ok(())
     }
 }
 
