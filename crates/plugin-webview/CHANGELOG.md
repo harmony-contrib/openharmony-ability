@@ -12,6 +12,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`WebviewSyncBridgePlugin` + `WebviewSyncExt::get_url_sync`)
 - add `fetch_cookies_sync`, a native synchronous cookie read through
   `ohos-web-binding`'s `CookieManager` (no ArkTS bridge round trip)
+- Forward ArkWeb `onScaleChange` / `onFullScreenChange` as
+  `scale-change` / `fullscreen-change` events (including leaving element
+  fullscreen via the system back gesture).
+- **Breaking**: `WebviewCallbackOptions` gains `scale_change` /
+  `full_screen_change`; full struct literals must add them (the `Default`
+  impl only covers `..Default::default()` construction).
+- Name the active ArkWeb engine version (`arkweb_engine_version`), resolved
+  through `ohos-web-binding`'s `WebEngine` API behind the opt-in `api-20` /
+  `api-23` crate features. Builds without the feature never reference the
+  symbol and return an error. The feature is the only gate: the symbol is a
+  direct `libohweb` extern and OpenHarmony's musl loader resolves it eagerly,
+  so enable `api-20` only for API 20+ targets.
+- Fan out blur callbacks per window and track the focused webview per window
+  (`setWebFocused` / `isWebFocused` in the `native_ability` HAR); synthetic
+  key events are dropped before they reach the input queue when the caller is
+  not the main thread.
 
 ### Changed
 - `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies,
@@ -31,6 +47,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ArkTS overload behavior below API 14.
 - `clear_all_browsing_data` keeps wiping cookies first (now natively); a native
   failure aborts before the ArkTS-side wipes.
+- Route https interception natively: protocols assigned to a webview (create
+  `https_intercept_protocol_list` or `register_https_intercept`) are served by
+  an ArkWeb `https` scheme handler installed per controller, so
+  `https://<protocol>.localhost[:port]` requests call the Rust handler
+  synchronously; every other request falls through to the network stack. The
+  handler fills the callback request with the method and request headers it
+  reads from ArkWeb (`method`, sorted parallel `header_names`/`header_values`)
+  and writes handler-provided response headers back to ArkWeb
+  (`header_names`/`header_values`; `mime_type` remains the `Content-Type`
+  shorthand unless the handler sets that header explicitly).
+- `WebviewHttpsInterceptRequest` / `WebviewHttpsInterceptResponse` gain optional
+  `method` and `header_names`/`header_values` fields. Both types implement
+  `Default`, so literals can use `..Default::default()` when only the new
+  fields are omitted. They are no longer named N-API bridge types: the native
+  scheme handler builds and consumes them inside Rust, so the added fields do
+  not change any ArkTS wire contract. The intercept callback runs on ArkWeb's
+  I/O thread, not the N-API main thread. Late `register_https_intercept` calls
+  made from a worker are routed to the N-API main thread through the bridge
+  scheduler before an already-attached controller is reconfigured.
+- `set_bounds` now applies width/height as well as x/y. A component equal to
+  the `i32::MIN` sentinel keeps the webview's current geometry, so
+  natural-layout webviews stay at `100%`.
+- An explicit webview background color wins over the transparent window
+  layer, so runtime `set_background_color` is no longer a visual no-op on a
+  transparent window.
+- `zoomAccess` is pinned `true`: the keyboard-only `zoom_hotkeys` policy no
+  longer gates programmatic zoom APIs.
+- Print / create-pdf bridge waits are bounded by explicit timeouts, and print
+  task removal is owner-checked so cleaning up one task cannot drop another.
 
 ### Removed
 - the `ohos.webview` bridge actions `cookies-with-url`, `set-cookie`,
@@ -39,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their own ArkTS `ohos.webview` plugin must drop these handlers.
 - the `WebviewSetCookieRequest` and `WebviewDefaultSetCookieRequest` N-API
   request types: `set_cookie` runs natively and no longer crosses the bridge.
+- the `WebviewRegisterHttpsInterceptRequest` N-API request type and the
+  `register-https-intercept` bridge action: https interception is installed by
+  the Rust scheme handler, and protocols assigned at create time travel on the
+  create request instead.
 
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.8...openharmony-ability-plugin-webview-v1.0.0-beta.9) - 2026-12-08
 

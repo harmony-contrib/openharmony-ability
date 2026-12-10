@@ -47,6 +47,7 @@ const SEAL_ENGINE_SCHEMES_EVENT: &str = "seal-engine-schemes";
 const ENGINE_INITIALIZED_EVENT: &str = "engine-initialized";
 const CONTROLLER_ATTACHED_EVENT: &str = "controller-attached";
 
+/// Rust facade marker for the built-in `ohos.webview` plugin (async mode).
 #[derive(Default)]
 pub struct WebviewBridgePlugin {
     native_events: std::sync::Arc<native_routes::NativeEvents<NativeWebviewEvent>>,
@@ -83,11 +84,106 @@ impl BridgePlugin for WebviewBridgePlugin {
         &self,
         event: BridgeMainThreadEvent<'env>,
     ) -> Result<Unknown<'env>> {
+        // Routing only - the per-family handling lives in the associated
+        // helpers below so this function stays inside the cyclomatic
+        // complexity budget (the inline version carried 48 try operators on
+        // top of its match arms). Arm grouping mirrors the helper families;
+        // every event name keeps its original handler semantics and order.
+        match event.name() {
+            SEAL_ENGINE_SCHEMES_EVENT | BEFORE_ENGINE_INIT_EVENT | ENGINE_INITIALIZED_EVENT => {
+                Self::on_engine_lifecycle_event(&event)
+            }
+            CONTROLLER_ATTACHED_EVENT | "controller-removed" => Self::on_controller_event(&event),
+            "navigation-request" | "new-window-request" | "download-start" => {
+                Self::on_callback_decision_event(&event)
+            }
+            "drag-enter"
+            | "drag-over"
+            | "drag-drop"
+            | "drag-leave"
+            | "page-begin"
+            | "page-end"
+            | "pointer-down"
+            | "download-end"
+            | "title-change"
+            | "print-state"
+            | "audio-state-changed"
+            | "window-exit"
+            | "render-exited"
+            | "permission-request"
+            | "http-auth-request"
+            | "ssl-error"
+            | "load-error"
+            | "scale-change"
+            | "fullscreen-change" => Self::on_callback_ack_event(&event),
+            "native-node-ready"
+            | "native-node-retiring"
+            | "native-event"
+            | "native-key-event"
+            | "native-controller-attached"
+            | "native-controller-removed" => self.on_native_tree_event(&event),
+            _ => Err(unsupported_main_thread_event(&event)),
+        }
+    }
+
+    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
+        if matches!(
+            event,
+            PluginLifecycleEvent::UiContextDestroyed | PluginLifecycleEvent::AbilityDestroyed
+        ) {
+            clear_attached_webview_state()?;
+        }
+        Ok(())
+    }
+}
+
+impl WebviewBridgePlugin {
+    /// Engine lifecycle family (seal schemes / before-engine-init /
+    /// engine-initialized). Arms extracted verbatim from
+    /// `on_main_thread_event`'s original match; the trailing wildcard
+    /// mirrors the dispatcher and is unreachable through it.
+    fn on_engine_lifecycle_event<'env>(
+        event: &BridgeMainThreadEvent<'env>,
+    ) -> Result<Unknown<'env>> {
+        match event.name() {
+            SEAL_ENGINE_SCHEMES_EVENT => {
+                let lifecycle = event.decode::<WebviewEngineLifecycleEvent>()?;
+                expect_engine_phase(&lifecycle, SEAL_ENGINE_SCHEMES_EVENT)?;
+                WebviewProtocol::seal_before_engine_init()?;
+                event.respond(engine_lifecycle_response()?)
+            }
+            BEFORE_ENGINE_INIT_EVENT => {
+                let lifecycle = event.decode::<WebviewEngineLifecycleEvent>()?;
+                expect_engine_phase(&lifecycle, BEFORE_ENGINE_INIT_EVENT)?;
+                WebviewProtocol::validate_process_schemes(&engine_scheme_pairs(&lifecycle))?;
+                WebviewProtocol::flush_before_engine_init()?;
+                event.respond(engine_lifecycle_response()?)
+            }
+            ENGINE_INITIALIZED_EVENT => {
+                let lifecycle = event.decode::<WebviewEngineLifecycleEvent>()?;
+                expect_engine_phase(&lifecycle, ENGINE_INITIALIZED_EVENT)?;
+                WebviewProtocol::mark_engine_initialized(&engine_scheme_pairs(&lifecycle))?;
+                event.respond(engine_lifecycle_response()?)
+            }
+            _ => Err(unsupported_main_thread_event(event)),
+        }
+    }
+
+    /// Native tree family (node ready/retiring, native-event fan-out,
+    /// native controller attach/remove). Unlike the stateless extracted
+    /// families this one takes `&self`: the native-event arm dispatches
+    /// through the plugin's `native_events` router. Arms carried verbatim
+    /// from the former inline `on_main_thread_event`; the trailing wildcard
+    /// mirrors the dispatcher and is unreachable through it.
+    fn on_native_tree_event<'env>(
+        &self,
+        event: &BridgeMainThreadEvent<'env>,
+    ) -> Result<Unknown<'env>> {
         match event.name() {
             "native-node-ready" => {
                 event
                     .decode::<openharmony_ability::NativeNodeReady>()?
-                    .attach(&event)?;
+                    .attach(event)?;
                 event.respond(openharmony_ability::NodeAcknowledgement { accepted: true })
             }
             "native-node-retiring" => {
@@ -144,25 +240,15 @@ impl BridgePlugin for WebviewBridgePlugin {
                 })??;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
-            SEAL_ENGINE_SCHEMES_EVENT => {
-                let lifecycle = event.decode::<WebviewEngineLifecycleEvent>()?;
-                expect_engine_phase(&lifecycle, SEAL_ENGINE_SCHEMES_EVENT)?;
-                WebviewProtocol::seal_before_engine_init()?;
-                event.respond(engine_lifecycle_response()?)
-            }
-            BEFORE_ENGINE_INIT_EVENT => {
-                let lifecycle = event.decode::<WebviewEngineLifecycleEvent>()?;
-                expect_engine_phase(&lifecycle, BEFORE_ENGINE_INIT_EVENT)?;
-                WebviewProtocol::validate_process_schemes(&engine_scheme_pairs(&lifecycle))?;
-                WebviewProtocol::flush_before_engine_init()?;
-                event.respond(engine_lifecycle_response()?)
-            }
-            ENGINE_INITIALIZED_EVENT => {
-                let lifecycle = event.decode::<WebviewEngineLifecycleEvent>()?;
-                expect_engine_phase(&lifecycle, ENGINE_INITIALIZED_EVENT)?;
-                WebviewProtocol::mark_engine_initialized(&engine_scheme_pairs(&lifecycle))?;
-                event.respond(engine_lifecycle_response()?)
-            }
+            _ => Err(unsupported_main_thread_event(event)),
+        }
+    }
+
+    /// Controller attach/remove family. Arms extracted verbatim from
+    /// `on_main_thread_event`'s original match; the trailing wildcard
+    /// mirrors the dispatcher and is unreachable through it.
+    fn on_controller_event<'env>(event: &BridgeMainThreadEvent<'env>) -> Result<Unknown<'env>> {
+        match event.name() {
             CONTROLLER_ATTACHED_EVENT => {
                 let controller = event.decode::<WebviewControllerEvent>()?;
                 let incognito = controller.incognito == Some(true);
@@ -189,15 +275,46 @@ impl BridgePlugin for WebviewBridgePlugin {
             "controller-removed" => {
                 let controller = event.decode::<WebviewControllerEvent>()?;
                 let (webview_id, native_tag) = controller_identity(controller)?;
+                clear_native_scheme_handlers(&native_tag);
                 protocol::on_controller_removed(&webview_id, &native_tag)?;
                 js_proxy::on_controller_removed(&webview_id, &native_tag)?;
                 controller::on_removed(&webview_id, &native_tag)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
+            _ => Err(unsupported_main_thread_event(event)),
+        }
+    }
+
+    /// Decision-returning callback family (the bridge replies with the
+    /// callback's decision instead of a plain acknowledgement). Arms
+    /// extracted verbatim from `on_main_thread_event`'s original match;
+    /// the trailing wildcard mirrors the dispatcher and is unreachable
+    /// through it.
+    fn on_callback_decision_event<'env>(
+        event: &BridgeMainThreadEvent<'env>,
+    ) -> Result<Unknown<'env>> {
+        match event.name() {
             "navigation-request" => {
                 let request = event.decode::<WebviewNavigationRequest>()?;
                 event.respond(callbacks::navigation_decision(request)?)
             }
+            "new-window-request" => {
+                let request = event.decode::<WebviewNewWindowRequest>()?;
+                event.respond(callbacks::new_window_decision(request)?)
+            }
+            "download-start" => {
+                let request = event.decode::<WebviewDownloadStartRequest>()?;
+                event.respond(callbacks::download_start_decision(request)?)
+            }
+            _ => Err(unsupported_main_thread_event(event)),
+        }
+    }
+
+    /// Acknowledgement callback family (dispatch + ack reply). Arms extracted
+    /// verbatim from `on_main_thread_event`'s original match; the trailing
+    /// wildcard mirrors the dispatcher and is unreachable through it.
+    fn on_callback_ack_event<'env>(event: &BridgeMainThreadEvent<'env>) -> Result<Unknown<'env>> {
+        match event.name() {
             "drag-enter" => {
                 let drag_event = event.decode::<WebviewDragEvent>()?;
                 callbacks::dispatch_drag_enter(drag_event)?;
@@ -218,15 +335,6 @@ impl BridgePlugin for WebviewBridgePlugin {
                 callbacks::dispatch_drag_leave(drag_event)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
-            "new-window-request" => {
-                let request = event.decode::<WebviewNewWindowRequest>()?;
-                event.respond(callbacks::new_window_decision(request)?)
-            }
-            "pointer-down" => {
-                let pointer = event.decode::<WebviewPointerEvent>()?;
-                callbacks::dispatch_pointer_down(pointer)?;
-                event.respond(WebviewEventAcknowledgement { accepted: true })
-            }
             "page-begin" => {
                 let page_event = event.decode::<WebviewPageEvent>()?;
                 callbacks::dispatch_page_begin(page_event)?;
@@ -237,25 +345,10 @@ impl BridgePlugin for WebviewBridgePlugin {
                 callbacks::dispatch_page_end(page_event)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
-            "download-start" => {
-                let request = event.decode::<WebviewDownloadStartRequest>()?;
-                event.respond(callbacks::download_start_decision(request)?)
-            }
-            "https-intercept" => {
-                let request = event.decode::<WebviewHttpsInterceptRequest>()?;
-                log::debug!(
-                    "[bridge https-intercept] received: id={} native_tag={} url={}",
-                    request.id,
-                    request.native_tag,
-                    request.url
-                );
-                let result = callbacks::https_intercept_decision(request)?;
-                log::debug!(
-                    "[bridge https-intercept] decision: handled={} status={}",
-                    result.handled,
-                    result.status
-                );
-                event.respond(result)
+            "pointer-down" => {
+                let pointer = event.decode::<WebviewPointerEvent>()?;
+                callbacks::dispatch_pointer_down(pointer)?;
+                event.respond(WebviewEventAcknowledgement { accepted: true })
             }
             "download-end" => {
                 let notification = event.decode::<WebviewDownloadEndEvent>()?;
@@ -267,9 +360,19 @@ impl BridgePlugin for WebviewBridgePlugin {
                 callbacks::dispatch_title_change(notification)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
+            "scale-change" => {
+                let notification = event.decode::<WebviewScaleChangeEvent>()?;
+                callbacks::dispatch_scale_change(notification)?;
+                event.respond(WebviewEventAcknowledgement { accepted: true })
+            }
+            "fullscreen-change" => {
+                let notification = event.decode::<WebviewFullScreenChangeEvent>()?;
+                callbacks::dispatch_fullscreen_change(notification)?;
+                event.respond(WebviewEventAcknowledgement { accepted: true })
+            }
             "print-state" => {
                 // Fire-and-forget: non-blocking unbounded send; the consumer polls on a
-                // worker thread (never recv on the main thread — deadlock precedent).
+                // worker thread (never recv on the main thread - deadlock precedent).
                 let notification = event.decode::<WebviewPrintStateEvent>()?;
                 let _ = print_state_channel().0.send(notification);
                 event.respond(WebviewEventAcknowledgement { accepted: true })
@@ -309,22 +412,16 @@ impl BridgePlugin for WebviewBridgePlugin {
                 callbacks::dispatch_load_error(notification)?;
                 event.respond(WebviewEventAcknowledgement { accepted: true })
             }
-            _ => Err(Error::from_reason(format!(
-                "Unsupported ohos.webview main-thread event '{}'",
-                event.name()
-            ))),
+            _ => Err(unsupported_main_thread_event(event)),
         }
     }
+}
 
-    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
-        if matches!(
-            event,
-            PluginLifecycleEvent::UiContextDestroyed | PluginLifecycleEvent::AbilityDestroyed
-        ) {
-            clear_attached_webview_state()?;
-        }
-        Ok(())
-    }
+fn unsupported_main_thread_event(event: &BridgeMainThreadEvent<'_>) -> Error {
+    Error::from_reason(format!(
+        "Unsupported ohos.webview main-thread event '{}'",
+        event.name()
+    ))
 }
 
 fn clear_attached_webview_state() -> Result<()> {
@@ -344,6 +441,7 @@ fn clear_attached_webview_state() -> Result<()> {
 }
 
 fn retire_controller(id: &str, native_tag: &str) -> Result<()> {
+    clear_native_scheme_handlers(native_tag);
     [
         protocol::on_controller_removed(id, native_tag),
         js_proxy::on_controller_removed(id, native_tag),
@@ -352,6 +450,21 @@ fn retire_controller(id: &str, native_tag: &str) -> Result<()> {
     .into_iter()
     .find_map(Result::err)
     .map_or(Ok(()), Err)
+}
+
+/// Drops the custom-protocol scheme handlers ArkWeb still holds for this
+/// controller generation.
+///
+/// ArkWeb keys handlers by web tag in a process-global table. Clearing removes them from that
+/// table so a recycled tag cannot inherit the previous generation's protocols. The handler
+/// allocations themselves are not reclaimed: `ohos-web-binding` 0.3.6 leaks the `Box` after
+/// `OH_ArkWeb_SetSchemeHandler` succeeds (`Box::leak`), so state captured by an installed
+/// closure stays resident for the process lifetime. Clear the tag so no request reaches it,
+/// and keep per-request state in the plugin registries, which do release on removal.
+fn clear_native_scheme_handlers(native_tag: &str) {
+    if let Err(error) = Web::new(native_tag.to_owned()).clear_scheme_handlers() {
+        log::debug!("[webview] clearSchemeHandlers failed for {native_tag}: {error}");
+    }
 }
 
 fn expect_engine_phase(event: &WebviewEngineLifecycleEvent, expected: &str) -> Result<()> {
@@ -399,8 +512,11 @@ fn controller_identity(event: WebviewControllerEvent) -> Result<(String, String)
 
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
+/// Layout and appearance options for one WebView surface.
 pub struct WebviewStyle {
+    /// Optional x position. Numbers are vp, strings are ArkUI length expressions (e.g. "10%").
     pub x: Option<Either<f64, String>>,
+    /// Optional y position. Numbers are vp, strings are ArkUI length expressions (e.g. "70%").
     pub y: Option<Either<f64, String>>,
     /// Optional width override. Defaults to the full container size; numbers are vp, strings are
     /// ArkUI length expressions (for example "30%").
@@ -409,7 +525,9 @@ pub struct WebviewStyle {
     /// ArkUI length expressions. Combined with `y` (for example y = "70%", height = "30%") a
     /// WebView can be rendered in a corner or along one edge instead of full-screen.
     pub height: Option<Either<f64, String>>,
+    /// Optional initial visibility of the Web component.
     pub visible: Option<bool>,
+    /// Optional background color (CSS color string, e.g. `#RRGGBB`).
     pub background_color: Option<String>,
 }
 
@@ -417,6 +535,8 @@ pub struct WebviewStyle {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewEngineLifecycleEvent {
+    /// Lifecycle phase name, one of the constants the ArkTS host sends:
+    /// `"seal-engine-schemes"`, `"before-engine-init"` or `"engine-initialized"`.
     pub phase: String,
     /// Process-global scheme set sealed before ArkWeb initialization. A module activated after
     /// the engine started may join only when every local declaration already exists in this set
@@ -431,8 +551,12 @@ impl_bridge_napi_type!(
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// One custom-scheme declaration registered with the ArkWeb engine.
 pub struct WebviewSchemeDeclaration {
+    /// Scheme name of the custom declaration (its URLs appear as
+    /// `<scheme>://<host>/<path>`; ArkWeb lowercases the host part).
     pub scheme: String,
+    /// Raw OHOS `WebSchemeOption` flag bits (`isSupportFetch`, ...).
     pub options: u32,
 }
 
@@ -440,8 +564,12 @@ impl_bridge_napi_type!(WebviewSchemeDeclaration, "ohos.webview.SchemeDeclaration
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// Acknowledgement for the engine-lifecycle handshake: whether a late module
+/// may join the already-initialized engine, plus the live scheme set.
 pub struct WebviewEngineLifecycleResponse {
+    /// `true` when the module's scheme declarations were accepted.
     pub accepted: bool,
+    /// The engine's process-global scheme set at the time of the handshake.
     pub schemes: Vec<WebviewSchemeDeclaration>,
 }
 
@@ -454,6 +582,7 @@ impl_bridge_napi_type!(
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewControllerEvent {
+    /// Module-local WebView id that the event belongs to.
     pub id: String,
     /// Process-unique ArkWeb controller tag generated by the ArkTS host. The public WebView ID
     /// remains module-local and is never used as a process-global platform key.
@@ -489,10 +618,16 @@ impl_bridge_napi_type!(
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
 pub struct WebviewCallbackOptions {
+    /// An `onNavigationRequest`-style intercept callback is registered.
     pub navigation_intercept: bool,
+    /// A download-start callback is registered.
     pub download_start: bool,
+    /// A download-end callback is registered.
     pub download_end: bool,
+    /// A title-change callback is registered.
     pub title_change: bool,
+    /// A scale-change (`onScaleChange`) callback is registered.
+    pub scale_change: bool,
     /// True when any drag callback (enter/over/drop/leave) is registered.
     pub drag_drop: bool,
     /// True when a new-window callback is registered.
@@ -509,19 +644,25 @@ pub struct WebviewCallbackOptions {
     pub permission_request: bool,
     pub http_auth_request: bool,
     pub ssl_error: bool,
+    /// True when a fullscreen-change (`onFullScreenEnter`/`onFullScreenExit`) callback is registered.
+    pub full_screen_change: bool,
 }
 
 /// A document-start script and the URL rules for pages where ArkWeb may inject it.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewInitializationScript {
+    /// JavaScript source injected at document start.
     pub script: String,
+    /// URL match rules selecting the pages where ArkWeb may inject it.
     pub script_rules: Vec<String>,
 }
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// Request to create one WebView bound to this module's component tree.
 pub struct WebviewCreateRequest {
+    /// Module-local WebView id (public facade key for later handle calls).
     pub id: String,
     /// Optional opaque container handle issued by the built-in `ohos.node` plugin. When provided,
     /// the ArkTS host appends the WebView FrameNode under that container instead of this native
@@ -531,17 +672,26 @@ pub struct WebviewCreateRequest {
     /// is mounted into the specified window's component root (from WindowManager) instead of
     /// this module's DefaultXComponent root.
     pub window_id: Option<i64>,
+    /// Initial URL to load; `None` defers to a later `load-url`/`load-html`.
     pub url: Option<String>,
+    /// Initial HTML document; mutually exclusive with `url`.
     pub html: Option<String>,
+    /// Layout and appearance options (see [`WebviewStyle`]).
     pub style: WebviewStyle,
+    /// Whether JavaScript executes in this WebView (defaults to enabled).
     pub javascript_enabled: Option<bool>,
+    /// Whether remote debugging (devtools) is enabled for this WebView.
     pub devtools: Option<bool>,
     /// Enables ArkWeb DOM storage (localStorage/sessionStorage). ArkWeb disables it by
     /// default; when unset, DOM storage stays disabled, so callers opt in with `true`.
     pub dom_storage_access: Option<bool>,
+    /// Custom user-agent string overriding the platform default.
     pub user_agent: Option<String>,
+    /// Whether media autoplay is allowed without a user gesture.
     pub autoplay: Option<bool>,
+    /// Document-start scripts injected into matching pages.
     pub initialization_scripts: Option<Vec<WebviewInitializationScript>>,
+    /// Extra HTTP headers sent with the initial `url` request.
     pub headers: Option<BTreeMap<String, String>>,
     /// Restores the legacy creation-time transparent-background policy. An explicit style
     /// background color takes precedence.
@@ -549,7 +699,18 @@ pub struct WebviewCreateRequest {
     /// Enable ArkWeb native clipboard (Ctrl+C/V/X/A/Z/Y). Defaults to true (ArkWeb default).
     /// false disables native clipboard so accelerator_matcher can intercept clipboard shortcuts.
     pub clipboard: Option<bool>,
-    /// Enable zoom hotkeys (Ctrl+/-/0). Defaults to false.
+    /// Zoom-hotkey policy (Ctrl+/-/0), keyboard ONLY. The Rust caller (wry's
+    /// `zoom_hotkeys_enabled` attribute) always sends an explicit value,
+    /// defaulting to FALSE — the ArkTS accelerator matcher then consumes the
+    /// shortcuts before the page. `true` only makes the matcher stop blocking:
+    /// Ctrl+=/- page zoom is ArkWeb-engine-native (Chromium ships those
+    /// accelerators inside the web engine, which ArkWeb includes), so unblocked
+    /// keys zoom the engine directly; Ctrl+0 has no native engine binding and
+    /// reaches the page as a plain key event. This flag does NOT control
+    /// gesture (pinch) or programmatic zoom: ArkWeb `zoomAccess` is pinned
+    /// `true` when the webview is built, so those are always enabled.
+    /// See the ETS side (`isZoomHotkeysEnabled`) for the absent-field
+    /// (map-miss) default.
     pub zoom_hotkeys: Option<bool>,
     /// Use a transparent Stack overlay to receive drag events (instead of binding directly on the
     /// Web component). Defaults to false. Use when ArkWeb drag events are unreliable.
@@ -563,12 +724,11 @@ pub struct WebviewCreateRequest {
     /// `OHAbility_SetSurfaceTexture(true)`). Standard `SURFACE`-mode XComponents (including the
     /// current Rust `openharmony-ability` default) render opaquely over underlay content.
     pub underlay: Option<bool>,
-    /// https-scheme protocols to intercept at create time. Seeds the ArkTS
-    /// `httpsInterceptProtocols` Set before the first `loadUrl`, fixing the
-    /// create-vs-register race that left the Set empty and caused `onInterceptRequest`
-    /// to early-return null → ArkWeb fetched the consumer-registered custom protocol for real →
-    /// `arkweb-error://webdata/` → `isSecureContext=false`. Late `register_https_intercept`
-    /// remains as a runtime add path (Set.add is idempotent).
+    /// https-scheme protocols assigned to the WebView at create time. `create` /
+    /// `create_native` record them in the Rust protocol registry before the controller is
+    /// built, so the `https` scheme handler is installed by `controller-attached` and the
+    /// first `loadUrl` is intercepted natively (no ArkTS round trip). Late
+    /// [`WebviewClient::register_https_intercept`] extends the same assignment.
     pub https_intercept_protocol_list: Option<Vec<String>>,
     /// Enables ArkWeb ephemeral/incognito browsing mode (`incognitoMode: true`).
     pub incognito: Option<bool>,
@@ -596,6 +756,7 @@ impl_bridge_napi_type!(
 );
 
 impl WebviewCreateRequest {
+    /// Starts a create request with defaults for the given module-local id.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -638,16 +799,19 @@ impl WebviewCreateRequest {
         self
     }
 
+    /// Sets the initial URL to load.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = Some(url.into());
         self
     }
 
+    /// Sets the initial HTML document instead of a URL.
     pub fn html(mut self, html: impl Into<String>) -> Self {
         self.html = Some(html.into());
         self
     }
 
+    /// Sets the layout and appearance options.
     pub fn style(mut self, style: WebviewStyle) -> Self {
         self.style = style;
         self
@@ -675,6 +839,7 @@ impl WebviewCreateRequest {
         self
     }
 
+    /// Sets the document-start scripts and their URL match rules.
     pub fn initialization_scripts(
         mut self,
         scripts: impl IntoIterator<Item = WebviewInitializationScript>,
@@ -700,9 +865,11 @@ impl WebviewCreateRequest {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewNavigationRequest {
+    /// Module-local WebView id that triggered the navigation.
     pub id: String,
     /// Process-unique controller generation used to reject callbacks from a replaced WebView.
     pub native_tag: String,
+    /// URL about to be loaded.
     pub url: String,
 }
 
@@ -712,6 +879,7 @@ impl_bridge_napi_type!(WebviewNavigationRequest, "ohos.webview.NavigationRequest
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewNavigationResponse {
+    /// `true` blocks the navigation (Rust takes over); `false` lets ArkWeb proceed.
     pub intercept: bool,
 }
 
@@ -721,10 +889,13 @@ impl_bridge_napi_type!(WebviewNavigationResponse, "ohos.webview.NavigationRespon
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewDownloadStartRequest {
+    /// Module-local WebView id that triggered the download.
     pub id: String,
     /// Process-unique controller generation used to reject callbacks from a replaced WebView.
     pub native_tag: String,
+    /// URL being downloaded.
     pub url: String,
+    /// Suggested temporary destination path chosen by the system, when known.
     pub temp_path: Option<String>,
     pub suggested_name: Option<String>,
     pub download_id: Option<String>,
@@ -739,7 +910,9 @@ impl_bridge_napi_type!(
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewDownloadStartResponse {
+    /// `true` allows the download to proceed; `false` cancels it.
     pub allow: bool,
+    /// Replacement destination path overriding the system suggestion.
     pub temp_path: Option<String>,
     pub defer_start: Option<bool>,
 }
@@ -750,6 +923,7 @@ impl_bridge_napi_type!(
 );
 
 impl WebviewDownloadStartResponse {
+    /// Builds an admitting response, optionally redirecting the destination.
     pub fn allow(temp_path: Option<String>) -> Self {
         Self {
             allow: true,
@@ -758,6 +932,7 @@ impl WebviewDownloadStartResponse {
         }
     }
 
+    /// Builds a cancelling response (the download never starts).
     pub fn cancel() -> Self {
         Self {
             allow: false,
@@ -791,81 +966,74 @@ impl_bridge_napi_type!(
 
 // ── https-intercept ─────────────────────────────────────────────────────────────
 
-/// Synchronous https intercept request delivered from ArkWeb `onInterceptRequest`.
+/// Synchronous https intercept request resolved by the native scheme handler.
 ///
-/// When the request URL matches `https://<protocol>.localhost/<path>` and `<protocol>` is in the
-/// WebView's live protocol set, ArkTS dispatches this event synchronously through
-/// `context.invokeNativeSync`. The Rust handler must produce a response before the NAPI environment
-/// is released, because `onInterceptRequest` is a synchronous ArkWeb callback.
-#[napi(object)]
-#[derive(Clone, Debug)]
+/// When the request URL matches `https://<protocol>.localhost[:port]/<path>` and `<protocol>` is
+/// assigned to the WebView, the `https` scheme handler installed for that WebView calls the Rust
+/// callback synchronously — the handler must answer before returning to ArkWeb. The request never
+/// crosses N-API: the handler is installed and dispatched inside Rust, so this is a Rust callback
+/// contract only (no ArkTS wire type).
+#[derive(Clone, Debug, Default)]
 pub struct WebviewHttpsInterceptRequest {
+    /// Module-local WebView id that issued the intercepted request.
     pub id: String,
     /// Process-unique controller generation used to reject callbacks from a replaced WebView.
     pub native_tag: String,
+    /// Full intercepted URL (`https://<protocol>.localhost/<path>` form).
     pub url: String,
+    /// HTTP method reported by ArkWeb for the intercepted request (for example `GET` or
+    /// `POST`); `None` when ArkWeb reports no method.
+    pub method: Option<String>,
+    /// Request header names, parallel to [`Self::header_values`] and sorted
+    /// case-insensitively by name; `None` when the request carries no headers.
+    pub header_names: Option<Vec<String>>,
+    /// Request header values, same order as [`Self::header_names`].
+    pub header_values: Option<Vec<String>>,
 }
-
-impl_bridge_napi_type!(
-    WebviewHttpsInterceptRequest,
-    "ohos.webview.HttpsInterceptRequest"
-);
 
 /// Synchronous https intercept response. `handled: false` lets ArkWeb fall through to its default
-/// network stack; `handled: true` returns the embedded response to ArkWeb.
-#[napi(object)]
-#[derive(Clone, Debug)]
+/// network stack; `handled: true` returns the embedded response to ArkWeb. Like the request, this
+/// is a Rust callback contract: the native scheme handler consumes it in-process (no N-API wire
+/// type).
+#[derive(Clone, Debug, Default)]
 pub struct WebviewHttpsInterceptResponse {
+    /// `true` returns the embedded response; `false` falls through to ArkWeb's
+    /// default network stack.
     pub handled: bool,
+    /// HTTP status code of the embedded response.
     pub status: u16,
+    /// MIME type of the embedded response; the scheme handler sends it as `Content-Type`
+    /// unless [`Self::header_names`] already sets that header explicitly.
     pub mime_type: String,
-    /// Raw response body bytes transported as `Uint8Array` across the NAPI boundary.
+    /// Raw response body bytes.
     pub body: Vec<u8>,
+    /// Additional response header names, parallel to [`Self::header_values`]. Invalid header
+    /// names or values are skipped. `None` when the handler adds no headers.
+    pub header_names: Option<Vec<String>>,
+    /// Response header values, same order as [`Self::header_names`].
+    pub header_values: Option<Vec<String>>,
 }
-
-impl_bridge_napi_type!(
-    WebviewHttpsInterceptResponse,
-    "ohos.webview.HttpsInterceptResponse"
-);
 
 impl WebviewHttpsInterceptResponse {
     /// Returns the passthrough response: ArkWeb continues with its default network stack.
     pub fn passthrough() -> Self {
-        Self {
-            handled: false,
-            status: 0,
-            mime_type: String::new(),
-            body: Vec::new(),
-        }
+        Self::default()
     }
 }
-
-/// Outbound request that registers custom-protocol names for https interception on a WebView.
-///
-/// Rust (typically the webview consumer's `with_webview` hook) sends this async action so ArkTS merges the protocol
-/// names into the WebView's live protocol set. Subsequent `onInterceptRequest` callbacks check this
-/// set before dispatching through the bridge.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct WebviewRegisterHttpsInterceptRequest {
-    pub id: String,
-    pub protocols: Vec<String>,
-}
-
-impl_bridge_napi_type!(
-    WebviewRegisterHttpsInterceptRequest,
-    "ohos.webview.RegisterHttpsInterceptRequest"
-);
 
 /// Completion notification delivered directly through a named N-API callback.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewDownloadEndEvent {
+    /// Module-local WebView id that initiated the download.
     pub id: String,
     /// Process-unique controller generation used to reject callbacks from a replaced WebView.
     pub native_tag: String,
+    /// URL that was downloaded.
     pub url: String,
+    /// Final file path, when the download produced one.
     pub temp_path: Option<String>,
+    /// `true` when the download completed successfully.
     pub success: bool,
 }
 
@@ -873,14 +1041,60 @@ pub struct WebviewDownloadEndEvent {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewTitleChangeEvent {
+    /// Module-local WebView id whose document title changed.
     pub id: String,
     /// Process-unique controller generation used to reject callbacks from a replaced WebView.
     pub native_tag: String,
+    /// New document title.
     pub title: String,
+}
+
+/// Page-zoom notification delivered directly through a named N-API callback.
+///
+/// ArkWeb's `Web` component fires `onScaleChange` for every real zoom change
+/// source (programmatic `zoom()`, pinch, engine-native Ctrl+=/- when the
+/// `zoom_hotkeys` policy lets the keys through, and Ctrl+mouse-wheel — a
+/// default ArkWeb zoom source; whether the wheel path fires this event on
+/// the reference device is unverified) and exposes no getter, so this
+/// event is the only way to observe the actual zoom level.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WebviewScaleChangeEvent {
+    /// Module-local WebView id whose page zoom changed.
+    pub id: String,
+    /// Process-unique controller generation used to reject callbacks from a replaced WebView.
+    pub native_tag: String,
+    /// Scale before the change, exactly as ArkWeb `onScaleChange` reports it.
+    pub old_scale: f64,
+    /// Scale after the change, exactly as ArkWeb `onScaleChange` reports it.
+    pub new_scale: f64,
+}
+
+/// Element-fullscreen notification delivered directly through a named N-API callback.
+///
+/// The page requested `requestFullscreen()` (ArkWeb `onFullScreenEnter`/
+/// `onFullScreenExit`); the runtime uses it to drive window fullscreen with the
+/// same automatic chain as the Windows backend
+/// (`ContainsFullScreenElementChanged` → window set_fullscreen).
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WebviewFullScreenChangeEvent {
+    /// Module-local WebView id whose page entered/exited element fullscreen.
+    pub id: String,
+    /// Process-unique controller generation used to reject callbacks from a replaced WebView.
+    pub native_tag: String,
+    /// `true` on enter (ArkWeb `onFullScreenEnter`), `false` on exit
+    /// (ArkWeb `onFullScreenExit`).
+    pub entering: bool,
 }
 
 impl_bridge_napi_type!(WebviewDownloadEndEvent, "ohos.webview.DownloadEndEvent");
 impl_bridge_napi_type!(WebviewTitleChangeEvent, "ohos.webview.TitleChangeEvent");
+impl_bridge_napi_type!(WebviewScaleChangeEvent, "ohos.webview.ScaleChangeEvent");
+impl_bridge_napi_type!(
+    WebviewFullScreenChangeEvent,
+    "ohos.webview.FullScreenChangeEvent"
+);
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -997,6 +1211,7 @@ impl_bridge_napi_type!(
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewEventAcknowledgement {
+    /// `true` when the Rust side accepted the one-way notification.
     pub accepted: bool,
 }
 
@@ -1074,7 +1289,7 @@ impl_bridge_napi_type!(WebviewCookiesResponse, "ohos.webview.CookiesResponse");
 // ── create-pdf ──────────────────────────────────────────────────────────────────
 
 /// Optional PDF generation configuration, mirroring `webview.PdfConfiguration`.
-/// Every field is optional — when `None`, the ArkTS side falls back to its
+/// Every field is optional - when `None`, the ArkTS side falls back to its
 /// defaults (A4 8.27×11.69in, zero margins, background printing on).
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
@@ -1083,9 +1298,13 @@ pub struct WebviewPdfConfig {
     pub width: Option<f64>,
     /// Page height in inches.
     pub height: Option<f64>,
+    /// Top page margin in inches.
     pub margin_top: Option<f64>,
+    /// Bottom page margin in inches.
     pub margin_bottom: Option<f64>,
+    /// Left page margin in inches.
     pub margin_left: Option<f64>,
+    /// Right page margin in inches.
     pub margin_right: Option<f64>,
     /// Page scale factor (e.g. 1.0).
     pub scale: Option<f64>,
@@ -1097,6 +1316,7 @@ pub struct WebviewPdfConfig {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewPrintRequest {
+    /// Module-local WebView id whose page is printed.
     pub id: String,
     /// Target PDF file absolute path on the device filesystem.
     pub path: String,
@@ -1111,6 +1331,7 @@ impl_bridge_napi_type!(WebviewPrintRequest, "ohos.webview.PrintRequest");
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewPrintResponse {
+    /// `true` when the PDF was written to the requested path.
     pub success: bool,
 }
 
@@ -1122,7 +1343,7 @@ impl_bridge_napi_type!(WebviewPrintResponse, "ohos.webview.PrintResponse");
 ///
 /// Pushed from ArkTS `WebviewPlugin.ets` PrintTask `.on("succeed"|"fail"|"cancel"|"block")`
 /// handlers through the `print-state` main-thread event. Decoded on the NAPI main thread and
-/// forwarded through a process-wide crossbeam channel — never blocked on from the main
+/// forwarded through a process-wide crossbeam channel - never blocked on from the main
 /// thread (the consumer polls on a worker thread, see `print_state_receiver`).
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -1153,7 +1374,7 @@ fn print_state_channel() -> &'static (
 ///
 /// Each `printPdf` terminal state (`succeed`/`fail`/`cancel`/`block`) produces one event
 /// carrying the originating WebView `id`. The receiver is `'static` and safe to poll on a
-/// worker thread (do NOT `recv` on the NAPI main thread — that would deadlock). Consumer
+/// worker thread (do NOT `recv` on the NAPI main thread - that would deadlock). Consumer
 /// pattern: spawn a thread, `while let Ok(event) = receiver.recv() { ... }`, then emit an
 /// event to the embedding runtime via the app handle.
 pub fn print_state_receiver() -> &'static Receiver<WebviewPrintStateEvent> {
@@ -1166,6 +1387,7 @@ pub fn print_state_receiver() -> &'static Receiver<WebviewPrintStateEvent> {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewSnapshotRequest {
+    /// Module-local WebView id to snapshot.
     pub id: String,
 }
 
@@ -1177,9 +1399,13 @@ impl_bridge_napi_type!(WebviewSnapshotRequest, "ohos.webview.SnapshotRequest");
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewSnapshotResponse {
+    /// `true` when the snapshot was captured.
     pub success: bool,
+    /// Snapshot width in px.
     pub width: u32,
+    /// Snapshot height in px.
     pub height: u32,
+    /// Byte count of the RGBA buffer (`width * height * 4`).
     pub rgba_len: u32,
 }
 
@@ -1189,14 +1415,17 @@ impl_bridge_napi_type!(WebviewSnapshotResponse, "ohos.webview.SnapshotResponse")
 
 /// Response for `capture-webview`: the viewport snapshot (the on-screen area, not the
 /// full scrollable page) encoded as a base64 PNG string plus its pixel dimensions.
-/// base64 (not raw bytes) — a `Vec<u8>` in a napi object would
+/// base64 (not raw bytes) - a `Vec<u8>` in a napi object would
 /// serialize as `Array<number>`, inflating a multi-hundred-KB PNG ~8x in memory.
 /// Requests reuse [`WebviewControllerRequest`].
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewCaptureResponse {
+    /// Viewport snapshot encoded as base64 PNG.
     pub png_base64: String,
+    /// Image width in px.
     pub width: u32,
+    /// Image height in px.
     pub height: u32,
 }
 
@@ -1208,9 +1437,13 @@ impl_bridge_napi_type!(WebviewCaptureResponse, "ohos.webview.CaptureResponse");
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewPickColorResponse {
+    /// Red channel (0-255), converted from the BGRA read-out.
     pub r: u32,
+    /// Green channel (0-255).
     pub g: u32,
+    /// Blue channel (0-255).
     pub b: u32,
+    /// Alpha channel (0-255).
     pub a: u32,
 }
 
@@ -1377,7 +1610,9 @@ impl WebviewDefaultStoreClient {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewUserAgentRequest {
+    /// Module-local WebView id whose user agent is replaced.
     pub id: String,
+    /// New user-agent string.
     pub user_agent: String,
 }
 
@@ -1418,9 +1653,13 @@ impl WebviewDocumentOptionsRequest {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewDragEvent {
+    /// Module-local WebView id receiving the drag.
     pub id: String,
+    /// Process-unique controller generation (stale-callback rejection key).
     pub native_tag: String,
+    /// Pointer x in vp at the drag moment.
     pub x: f64,
+    /// Pointer y in vp at the drag moment.
     pub y: f64,
 }
 
@@ -1430,9 +1669,13 @@ impl_bridge_napi_type!(WebviewDragEvent, "ohos.webview.DragEvent");
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewDropEvent {
+    /// Module-local WebView id receiving the drop.
     pub id: String,
+    /// Process-unique controller generation (stale-callback rejection key).
     pub native_tag: String,
+    /// Pointer x in vp at the drop point.
     pub x: f64,
+    /// Pointer y in vp at the drop point.
     pub y: f64,
     /// Extracted absolute file paths. Empty for enter/over/leave.
     pub paths: Vec<String>,
@@ -1446,10 +1689,15 @@ impl_bridge_napi_type!(WebviewDropEvent, "ohos.webview.DropEvent");
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewNewWindowRequest {
+    /// Module-local WebView id that asked for the new window.
     pub id: String,
+    /// Process-unique controller generation (stale-callback rejection key).
     pub native_tag: String,
+    /// URL the new window would load.
     pub target_url: String,
+    /// `true` when the request originates from a JS `alert()`-style dialog.
     pub is_alert: bool,
+    /// `true` when the request was triggered by an explicit user gesture.
     pub is_user_trigger: bool,
 }
 
@@ -1459,6 +1707,7 @@ impl_bridge_napi_type!(WebviewNewWindowRequest, "ohos.webview.NewWindowRequest")
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewNewWindowResponse {
+    /// `true` allows the new window; `false` blocks it.
     pub allow: bool,
 }
 
@@ -1470,8 +1719,11 @@ impl_bridge_napi_type!(WebviewNewWindowResponse, "ohos.webview.NewWindowResponse
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewPageEvent {
+    /// Module-local WebView id whose page navigation fired.
     pub id: String,
+    /// Process-unique controller generation (stale-callback rejection key).
     pub native_tag: String,
+    /// URL of the page the event refers to.
     pub url: String,
 }
 
@@ -1505,6 +1757,7 @@ pub struct WebviewPointerEvent {
 impl_bridge_napi_type!(WebviewPointerEvent, "ohos.webview.PointerEvent");
 
 #[derive(Clone)]
+/// Worker-safe facade for creating and driving this module's WebViews.
 pub struct WebviewClient {
     bridge: BridgeRuntime,
 }
@@ -1526,6 +1779,10 @@ impl WebviewClient {
         request.validate()?;
         if request.id != settings.id {
             return Err(Error::from_reason("native settings controller ID mismatch"));
+        }
+        if let Some(protocols) = request.https_intercept_protocol_list.clone() {
+            // Record only; see `WebviewClient::create`.
+            protocol::record_https_intercept(&request.id, protocols)?;
         }
         request.event_options = callbacks::options_for(&request.id)?;
         let id = request.id.clone();
@@ -1550,6 +1807,10 @@ impl WebviewClient {
         })
     }
 
+    /// Builds a webview client bound to the app's bridge session.
+    ///
+    /// # Errors
+    /// Fails when the app has no active bridge session yet.
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
         Ok(Self {
             bridge: app.bridge()?,
@@ -1563,8 +1824,23 @@ impl WebviewClient {
         Self { bridge }
     }
 
+    /// Creates the WebView described by `request` and returns its handle.
+    ///
+    /// Callbacks staged through [`WebviewCallbacksBuilder`] are attached
+    /// automatically; the response controller id is verified against the request id.
+    ///
+    /// # Errors
+    /// Fails on bridge transport errors, request validation failure, or a
+    /// mismatched controller id in the response.
     pub async fn create(&self, mut request: WebviewCreateRequest) -> Result<WebviewHandle> {
         request.validate()?;
+        // Record the https assignment before the bridge create so `controller-attached` can
+        // install the scheme handler ahead of the first navigation. Record only: a same-ID
+        // predecessor may still be attached, and reconfiguring it here would run ArkWeb off
+        // the main thread.
+        if let Some(protocols) = request.https_intercept_protocol_list.clone() {
+            protocol::record_https_intercept(&request.id, protocols)?;
+        }
         // Callback declarations live solely in Rust. Snapshot their event subscriptions into the
         // named create request so ArkTS can bind ArkWeb hooks without retaining Rust closures.
         request.event_options = callbacks::options_for(&request.id)?;
@@ -1641,24 +1917,30 @@ impl WebviewClient {
         bind_custom_protocol_async(webview_id, scheme, callback)
     }
 
-    /// Registers custom-protocol names for https interception on the given WebView.
+    /// Assigns https-scheme protocols to the given WebView for native interception.
     ///
     /// This is the outbound companion to `WebviewCallbacksBuilder::on_https_intercept_request`.
-    /// Typically called from the webview consumer's `with_webview` hook after the WebView has been created.
+    /// The assignment is recorded in the Rust [`protocol`] registry; the `https` scheme handler
+    /// is installed on the attached controller (or when it attaches) and resolves matching
+    /// requests synchronously without crossing the bridge. The async signature is kept for API
+    /// compatibility with the former bridge action.
+    ///
+    /// Installing a scheme handler on an already-attached controller calls into ArkWeb and must
+    /// run on the N-API main thread; a worker caller is routed through the bridge's
+    /// main-thread scheduler rather than touching ArkWeb from the worker.
     pub async fn register_https_intercept(
         &self,
         webview_id: impl Into<String>,
         protocols: Vec<String>,
     ) -> Result<()> {
-        let id = webview_id.into();
+        let webview_id = webview_id.into();
+        if self.bridge.is_main_thread() {
+            return protocol::bind_https_intercept(webview_id, protocols);
+        }
         self.bridge
-            .call_async::<WebviewBridgePlugin, WebviewRegisterHttpsInterceptRequest, WebviewAcknowledgement>(
-                "register-https-intercept",
-                WebviewRegisterHttpsInterceptRequest { id, protocols },
-                BridgeCallOptions::default(),
-            )
+            .main_thread()
+            .run(move || protocol::bind_https_intercept(webview_id, protocols))
             .await?
-            .ensure()
     }
 
     pub async fn resolve_download(&self, request: WebviewResolveDownloadRequest) -> Result<()> {
@@ -1710,7 +1992,7 @@ impl WebviewClient {
     /// on failure the entries would otherwise stay in the process-global
     /// registries forever, because wry webview ids are per-attempt. A failed
     /// create attached no ArkTS controller, so nothing was installed on the
-    /// ArkWeb side — dropping the queued Rust entries is the complete cleanup.
+    /// ArkWeb side - dropping the queued Rust entries is the complete cleanup.
     ///
     /// The PROCESS-GLOBAL scheme declarations (`WebviewProtocol::register`)
     /// are intentionally retained: they are shared across webviews, idempotent
@@ -1748,8 +2030,8 @@ impl WebviewClient {
             .await
     }
 
-    /// Like [`call`] with an explicit per-call policy — heavy actions override the
-    /// 15s default timeout via [`snapshot_call_options`].
+    /// Like [`call`] with an explicit per-call policy - heavy actions override the
+    /// 15s default timeout via `snapshot_call_options`.
     async fn call_with_options<Request, Response>(
         &self,
         action: &str,
@@ -1766,10 +2048,13 @@ impl WebviewClient {
     }
 }
 
-/// Snapshot actions run a 10s-capped ArkWeb capture (up to 3 retries) plus, for
-/// `capture-webview`, PNG packing of a potentially multi-MB image; give them a wider
-/// budget than the 15s bridge default (aligned with the plugin-files/plugin-permission
-/// precedent of 60s for heavy actions).
+/// Snapshot and page-output actions run a 10s-capped ArkWeb capture (up to 3 retries)
+/// plus, for `capture-webview`, PNG packing of a potentially multi-MB image. The two
+/// page-output paths differ: `create-pdf` renders the full page ArkTS-side
+/// (`controller.createPdf`, no built-in duration cap), while `print` only calls the
+/// framework's `print.print()` and reports via PrintTask events. Give these heavy
+/// actions a wider budget than the 15s bridge default (aligned with the
+/// plugin-files/plugin-permission precedent of 60s for heavy actions).
 fn snapshot_call_options() -> BridgeCallOptions {
     BridgeCallOptions::default().with_timeout_ms(60_000)
 }
@@ -1781,115 +2066,79 @@ fn async_script_call_options(js_timeout_ms: u32) -> BridgeCallOptions {
 /// Returns the active ArkWeb engine version, e.g. `"M132"` / `"M132 (evergreen)"`.
 ///
 /// ArkWeb identifies its engine by kernel generation rather than a semantic
-/// version string — there is no `getWebVersion()`-style API; the public native
-/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+) from
-/// `libohweb.so`, resolved lazily via dlopen+dlsym (same pattern as the
-/// cursor-lock C API in the window module) so systems below API 20 degrade to
-/// an error instead of a load-time link failure. No ArkTS round-trip is
-/// involved: consumers may call this during app bootstrap, while the Rust
-/// main thread is still inside the NAPI `openharmony()` entry and the ArkTS
-/// loop cannot answer a bridge call.
+/// version string - there is no `getWebVersion()`-style API; the public native
+/// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+), which
+/// `ohos-web-binding` wraps as `WebEngine::active_version` behind its `api-20`
+/// feature (enable through this crate's `api-20` / `api-23` features). Builds
+/// without the feature never reference the symbol and return an error. The
+/// feature is the only gate: the symbol is a direct `libohweb` extern and
+/// OpenHarmony's musl loader resolves it eagerly, so enable `api-20` only for
+/// API 20+ targets — an older system fails at load time, before any runtime
+/// check could run. The `api-23` feature's `WebEngine::is_evergreen` probe
+/// follows the same load-time rule, so enable `api-23` only for API 23+
+/// targets.
+/// No ArkTS round-trip is involved: consumers may call this during
+/// app bootstrap, while the Rust main thread is still inside the NAPI
+/// `openharmony()` entry and the ArkTS loop cannot answer a bridge call.
 pub fn arkweb_engine_version() -> Result<String> {
     arkweb_version_capi::engine_version().map_err(Error::from_reason)
 }
 
 /// `ArkWebEngineVersion` values from `native_interface_arkweb.h`.
 mod arkweb_version_capi {
-    use std::ffi::{c_char, c_int, c_void};
-    use std::sync::OnceLock;
+    #[cfg(feature = "api-20")]
+    use ohos_web_binding::WebEngine;
 
-    const ENGINE_VERSION_M114: i32 = 1;
-    const ENGINE_VERSION_M132: i32 = 2;
-    const ENGINE_VERSION_M144: i32 = 3;
-    const ENGINE_VERSION_EVERGREEN: i32 = 99999;
-
-    type GetActiveWebEngineVersionFn = unsafe extern "C" fn() -> i32;
-    type IsActiveWebEngineEvergreenFn = unsafe extern "C" fn() -> bool;
-
-    struct ArkWebVersionApi {
-        get_active_web_engine_version: GetActiveWebEngineVersionFn,
-        // API 23+; `None` on older systems (the flag is informational only).
-        is_active_web_engine_evergreen: Option<IsActiveWebEngineEvergreenFn>,
-    }
-
-    static ARKWEB_VERSION_API: OnceLock<Option<ArkWebVersionApi>> = OnceLock::new();
-
-    extern "C" {
-        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-
-    /// Resolves the ArkWeb version C API once per process; `Err` when the
-    /// system does not provide it (below API 20). The handle is intentionally
-    /// never closed — the library stays loaded for the process lifetime.
-    fn api() -> Option<&'static ArkWebVersionApi> {
-        ARKWEB_VERSION_API
-            .get_or_init(|| unsafe {
-                // RTLD_NOW | RTLD_LOCAL = 2 on OHOS musl.
-                let handle = dlopen(c"libohweb.so".as_ptr(), 2);
-                if handle.is_null() {
-                    log::warn!("[webview] dlopen libohweb.so failed — ArkWeb version unavailable");
-                    return None;
-                }
-                let get_version = dlsym(
-                    handle,
-                    c"OH_NativeArkWeb_GetActiveWebEngineVersion".as_ptr(),
-                );
-                if get_version.is_null() {
-                    log::warn!(
-                        "[webview] OH_NativeArkWeb_GetActiveWebEngineVersion not exported \
-                         (API < 20) — ArkWeb version unavailable"
-                    );
-                    return None;
-                }
-                let is_evergreen = dlsym(
-                    handle,
-                    c"OH_NativeArkWeb_IsActiveWebEngineEvergreen".as_ptr(),
-                );
-                Some(ArkWebVersionApi {
-                    get_active_web_engine_version: std::mem::transmute::<
-                        *mut c_void,
-                        GetActiveWebEngineVersionFn,
-                    >(get_version),
-                    is_active_web_engine_evergreen: (!is_evergreen.is_null()).then(|| {
-                        std::mem::transmute::<*mut c_void, IsActiveWebEngineEvergreenFn>(
-                            is_evergreen,
-                        )
-                    }),
-                })
-            })
-            .as_ref()
-    }
-
-    pub fn engine_version() -> Result<String, String> {
-        let api = api().ok_or(
-            "libohweb.so does not export OH_NativeArkWeb_GetActiveWebEngineVersion \
-             (device below API 20)"
-                .to_string(),
-        )?;
-        let version = unsafe { (api.get_active_web_engine_version)() };
-        let mut name = match version {
-            ENGINE_VERSION_M114 => "M114",
-            ENGINE_VERSION_M132 => "M132",
-            ENGINE_VERSION_M144 => "M144",
-            ENGINE_VERSION_EVERGREEN => "ARKWEB_EVERGREEN",
+    /// Maps an `ArkWebEngineVersion` enum value to its kernel-generation label.
+    ///
+    /// Values per `native_interface_arkweb.h` / the API 26 reference:
+    /// 0 = SYSTEM_DEFAULT, 1 = ARKWEB_M114, 2 = ARKWEB_M132, 3 = ARKWEB_M144
+    /// (API 26+), 99999 = ARKWEB_EVERGREEN; anything else is a future
+    /// generation, reported losslessly as the raw enum number.
+    #[cfg_attr(not(feature = "api-20"), allow(dead_code))]
+    pub(super) fn version_name(version: i32) -> String {
+        match version {
+            1 => "M114".to_string(),
+            2 => "M132".to_string(),
+            3 => "M144".to_string(),
             // 0 (SYSTEM_DEFAULT): the app never pinned an engine, so the
-            // system default applies (M132 on 6.0, M144 on 7.0). Any other
-            // value is a future generation — report the raw enum number.
-            0 => "SYSTEM_DEFAULT",
-            other => return Ok(format!("ArkWebEngineVersion({other})")),
+            // system default applies (M132 on 6.0, M144 on 7.0).
+            0 => "SYSTEM_DEFAULT".to_string(),
+            99999 => "ARKWEB_EVERGREEN".to_string(),
+            other => format!("ArkWebEngineVersion({other})"),
         }
-        .to_string();
-        if let Some(is_evergreen) = api.is_active_web_engine_evergreen {
-            if unsafe { is_evergreen() } {
-                name.push_str(" (evergreen)");
-            }
-        }
+    }
+
+    #[cfg(not(feature = "api-20"))]
+    pub fn engine_version() -> Result<String, String> {
+        Err(
+            "ArkWeb engine version requires API level 20+ and the `api-20` crate feature"
+                .to_string(),
+        )
+    }
+
+    #[cfg(feature = "api-20")]
+    pub fn engine_version() -> Result<String, String> {
+        let version = u32::from(WebEngine::active_version());
+        let name = version_name(version as i32);
+        #[cfg(feature = "api-23")]
+        // Informational suffix: a false flag just means the bundled
+        // (non-updatable) engine is pinned.
+        let name = if WebEngine::is_evergreen() {
+            format!("{name} (evergreen)")
+        } else {
+            name
+        };
         Ok(name)
     }
 }
 
+/// Extension trait that adds [`WebviewClient`] access to the app handle.
 pub trait WebviewExt {
+    /// Returns the webview client bound to this app's bridge session.
+    ///
+    /// # Errors
+    /// Fails when the app has no active bridge session yet.
     fn webview(&self) -> Result<WebviewClient>;
 }
 
@@ -2008,12 +2257,15 @@ impl WebviewSyncExt for OpenHarmonyApp {
 }
 
 #[derive(Clone)]
+/// Per-WebView handle: pairs the module-local id with a client clone for
+/// controller-scoped calls (visibility, navigation, snapshot, ...).
 pub struct WebviewHandle {
     client: WebviewClient,
     id: String,
 }
 
 impl WebviewHandle {
+    /// Returns the module-local WebView id this handle drives.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -2066,6 +2318,10 @@ impl WebviewHandle {
         self.client.custom_protocol(&self.id, scheme, callback)
     }
 
+    /// Declares an async custom-scheme handler for this controller id.
+    ///
+    /// # Errors
+    /// Fails when the handler could not be queued for the scheme.
     pub fn custom_protocol_async<S, F>(&self, scheme: S, callback: F) -> Result<()>
     where
         S: AsRef<str>,
@@ -2075,23 +2331,19 @@ impl WebviewHandle {
             .custom_protocol_async(&self.id, scheme, callback)
     }
 
-    /// Registers custom-protocol names for https interception on this WebView.
+    /// Assigns https-scheme protocols to this WebView for native interception.
     ///
-    /// The protocols are merged into the ArkTS-side live protocol set. Subsequent
-    /// `onInterceptRequest` callbacks matching `https://<protocol>.localhost/<path>` will be
-    /// dispatched synchronously through the `https-intercept` bridge event. This is the outbound
-    /// companion to the `WebviewCallbacksBuilder::on_https_intercept_request` Rust handler.
+    /// Requests matching `https://<protocol>.localhost[:port]/<path>` are resolved synchronously
+    /// by the Rust scheme handler installed for the controller; every other request falls through
+    /// to ArkWeb's network stack. This is the outbound companion to the
+    /// `WebviewCallbacksBuilder::on_https_intercept_request` Rust handler.
+    ///
+    /// Safe from any thread: an already-attached controller is reconfigured on the N-API main
+    /// thread through the bridge scheduler.
     pub async fn register_https_intercept(&self, protocols: Vec<String>) -> Result<()> {
         self.client
-            .call::<_, WebviewAcknowledgement>(
-                "register-https-intercept",
-                WebviewRegisterHttpsInterceptRequest {
-                    id: self.id.clone(),
-                    protocols,
-                },
-            )
-            .await?
-            .ensure()
+            .register_https_intercept(self.id.clone(), protocols)
+            .await
     }
 
     /// Registers a native ArkWeb controller-attached callback for the currently attached
@@ -2153,6 +2405,10 @@ impl WebviewHandle {
             })
     }
 
+    /// Subscribes a callback fired when the WebView is destroyed.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the subscription.
     pub fn on_destroy<F>(&self, callback: F) -> Result<()>
     where
         F: FnMut() + 'static,
@@ -2166,6 +2422,10 @@ impl WebviewHandle {
             })
     }
 
+    /// Shows or hides this WebView.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the operation.
     pub async fn set_visible(&self, visible: bool) -> Result<()> {
         self.acknowledge(
             "set-visible",
@@ -2177,6 +2437,10 @@ impl WebviewHandle {
         .await
     }
 
+    /// Sets the WebView background color (CSS color string).
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the operation.
     pub async fn set_background_color(&self, color: impl Into<String>) -> Result<()> {
         self.acknowledge(
             "set-background-color",
@@ -2188,6 +2452,10 @@ impl WebviewHandle {
         .await
     }
 
+    /// Removes this WebView from the component tree.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the operation.
     pub async fn remove(&self) -> Result<()> {
         self.acknowledge("remove", self.controller_request()).await
     }
@@ -2199,6 +2467,10 @@ impl WebviewHandle {
             .ok_or_else(|| Error::from_reason("WebView controller returned no current URL"))
     }
 
+    /// Loads `url` in this WebView.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the navigation.
     pub async fn load_url(&self, url: impl Into<String>) -> Result<()> {
         self.acknowledge(
             "load-url",
@@ -2210,6 +2482,10 @@ impl WebviewHandle {
         .await
     }
 
+    /// Loads `url` with extra HTTP headers attached to the request.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the navigation.
     pub async fn load_url_with_headers(
         &self,
         url: impl Into<String>,
@@ -2226,6 +2502,10 @@ impl WebviewHandle {
         .await
     }
 
+    /// Loads an HTML document directly into this WebView.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the navigation.
     pub async fn load_html(&self, html: impl Into<String>) -> Result<()> {
         self.acknowledge(
             "load-html",
@@ -2237,6 +2517,10 @@ impl WebviewHandle {
         .await
     }
 
+    /// Sets the page zoom factor.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the operation.
     pub async fn set_zoom(&self, zoom: f64) -> Result<()> {
         if !zoom.is_finite() {
             return Err(Error::from_reason("WebView zoom must be finite"));
@@ -2251,6 +2535,10 @@ impl WebviewHandle {
         .await
     }
 
+    /// Reloads the current page.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the operation.
     pub async fn reload(&self) -> Result<()> {
         self.acknowledge("reload", self.controller_request()).await
     }
@@ -2270,6 +2558,10 @@ impl WebviewHandle {
             .ensure()
     }
 
+    /// Moves input focus to this WebView.
+    ///
+    /// # Errors
+    /// Fails when the bridge rejects the operation.
     pub async fn focus(&self) -> Result<()> {
         self.acknowledge("focus", self.controller_request()).await
     }
@@ -2357,6 +2649,14 @@ impl WebviewHandle {
     }
 
     /// Updates the WebView bounds (position + size) in vp units.
+    ///
+    /// All four components are required on the wire. A component equal to
+    /// `i32::MIN as f64` is the "unspecified" sentinel: that axis keeps the
+    /// webview's current geometry (natural-layout webviews stay at `100%`),
+    /// which is how the runtime sends partial updates (`SetSize` sentinels the
+    /// position pair, `SetPosition` the size pair). The producer must support
+    /// the sentinel contract (tauri-runtime-wry emits it); an older producer
+    /// that backfills its placeholder size would be applied literally.
     pub async fn set_bounds(&self, x: f64, y: f64, width: f64, height: f64) -> Result<()> {
         self.acknowledge(
             "set-bounds",
@@ -2396,15 +2696,26 @@ impl WebviewHandle {
     }
 
     /// Prints a previously generated PDF file at `path` using `@ohos.print`.
+    ///
+    /// `print` does not render anything: it calls the framework's `print.print()`
+    /// to bring up the system preview / create the print task and then report
+    /// via PrintTask events — the ArkTS side returns as soon as it has the
+    /// `PrintTask` object, and the spooler runs asynchronously after that (the
+    /// two-path split is documented on `snapshot_call_options`). The call
+    /// uses the heavy-action 60s budget; the 15s default has been observed to
+    /// bite successful slow actions on this stack. (`PRINT` itself is
+    /// `system_grant` - no runtime dialog - so the budget is for the bring-up
+    /// round-trip, not a permission round-trip.)
     pub async fn print(&self, path: impl Into<String>) -> Result<()> {
         self.client
-            .call::<_, WebviewAcknowledgement>(
+            .call_with_options::<_, WebviewAcknowledgement>(
                 "print",
                 WebviewPrintRequest {
                     id: self.id.clone(),
                     path: path.into(),
                     pdf_config: None,
                 },
+                snapshot_call_options(),
             )
             .await?
             .ensure()
@@ -2436,6 +2747,10 @@ impl WebviewHandle {
     /// The ArkTS side guards `createPdf()` with an API 14+ version check; on older
     /// devices it returns `success: false`. Callers should invoke this after
     /// `page-end` to ensure the page is fully loaded.
+    ///
+    /// Uses the heavy-action 60s budget (see `snapshot_call_options`): the ArkTS
+    /// `createPdf` renders the whole page with no duration cap, so a long page on a
+    /// slow device can legitimately exceed the 15s bridge default.
     pub async fn create_pdf(
         &self,
         path: impl Into<String>,
@@ -2443,13 +2758,14 @@ impl WebviewHandle {
     ) -> Result<()> {
         let response = self
             .client
-            .call::<_, WebviewPrintResponse>(
+            .call_with_options::<_, WebviewPrintResponse>(
                 "create-pdf",
                 WebviewPrintRequest {
                     id: self.id.clone(),
                     path: path.into(),
                     pdf_config,
                 },
+                snapshot_call_options(),
             )
             .await?;
         if response.success {
@@ -2465,7 +2781,7 @@ impl WebviewHandle {
     ///
     /// The ArkTS side uses `WebviewController.webPageSnapshot()` with up to 3 retries
     /// and a 10s overall timeout. Returns the raw RGBA bytes and dimensions.
-    /// Note: `rgba` is serialized as `Array<number>` via NAPI — callers must convert
+    /// Note: `rgba` is serialized as `Array<number>` via NAPI - callers must convert
     /// to `Uint8Array` on the JS side if needed.
     pub async fn web_page_snapshot(&self) -> Result<WebviewSnapshotResponse> {
         let response = self
@@ -2661,7 +2977,9 @@ impl WebviewHandle {
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// Response carrying the created controller's module-local id.
 pub struct WebviewCreateResponse {
+    /// Echo of the request id (verified by the caller).
     pub id: String,
 }
 
@@ -2669,8 +2987,11 @@ impl_bridge_napi_type!(WebviewCreateResponse, "ohos.webview.CreateResponse");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// Request to evaluate one JavaScript snippet in a WebView.
 pub struct WebviewScriptRequest {
+    /// Module-local WebView id that evaluates the script.
     pub id: String,
+    /// JavaScript source to evaluate.
     pub script: String,
     /// Optional execution timeout in milliseconds (used by `evaluate-async-script`).
     pub timeout_ms: Option<u32>,
@@ -2680,7 +3001,9 @@ impl_bridge_napi_type!(WebviewScriptRequest, "ohos.webview.ScriptRequest");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// Result of one JavaScript evaluation.
 pub struct WebviewScriptResponse {
+    /// Stringified evaluation result; `None` when the script produced no value.
     pub result: Option<String>,
 }
 
@@ -2731,13 +3054,22 @@ impl_bridge_napi_type!(WebviewAudioMutedRequest, "ohos.webview.AudioMutedRequest
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// Multi-purpose controller request; each action reads only the fields it
+/// needs (`None` fields are ignored), so one wire shape serves all actions.
 pub struct WebviewControllerRequest {
+    /// Module-local WebView id the action targets.
     pub id: String,
+    /// Visibility override used by `set-visible`.
     pub visible: Option<bool>,
+    /// Background color used by `set-background-color`.
     pub color: Option<String>,
+    /// Target URL used by `load-url` / `load-url-with-headers`.
     pub url: Option<String>,
+    /// HTML document used by `load-html`.
     pub html: Option<String>,
+    /// Extra HTTP headers used by `load-url-with-headers`.
     pub headers: Option<BTreeMap<String, String>>,
+    /// Zoom factor used by `set-zoom`.
     pub zoom: Option<f64>,
     /// Optional bounds x position (vp). Used by the `set-bounds` action.
     pub x: Option<f64>,
@@ -2753,7 +3085,9 @@ impl_bridge_napi_type!(WebviewControllerRequest, "ohos.webview.ControllerRequest
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// String payload response for controller reads.
 pub struct WebviewStringResponse {
+    /// String value of the action result (URL read, script result, ...).
     pub value: Option<String>,
 }
 
@@ -2769,7 +3103,9 @@ impl_bridge_napi_type!(WebviewBooleanResponse, "ohos.webview.BooleanResponse");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+/// Generic acknowledgement for controller actions.
 pub struct WebviewAcknowledgement {
+    /// `true` when the ArkTS side accepted the operation.
     pub accepted: bool,
 }
 
@@ -2903,6 +3239,68 @@ mod tests {
         .is_err());
     }
 
+    // ─── arkweb_engine_version (issue Eulogizethesun/tauri#116) ────────────────────
+
+    #[test]
+    fn arkweb_version_name_maps_official_enum_values() {
+        // native_interface_arkweb.h: SYSTEM_DEFAULT=0, ARKWEB_M114=1,
+        // ARKWEB_M132=2, ARKWEB_EVERGREEN=99999; ARKWEB_M144=3 per the API 26
+        // reference (not yet in the local sysroot header - forward-compatible).
+        assert_eq!(arkweb_version_capi::version_name(0), "SYSTEM_DEFAULT");
+        assert_eq!(arkweb_version_capi::version_name(1), "M114");
+        assert_eq!(arkweb_version_capi::version_name(2), "M132");
+        assert_eq!(arkweb_version_capi::version_name(3), "M144");
+        assert_eq!(arkweb_version_capi::version_name(99999), "ARKWEB_EVERGREEN");
+    }
+
+    #[test]
+    fn arkweb_version_name_reports_future_generations_losslessly() {
+        assert_eq!(
+            arkweb_version_capi::version_name(4),
+            "ArkWebEngineVersion(4)"
+        );
+        assert_eq!(
+            arkweb_version_capi::version_name(-1),
+            "ArkWebEngineVersion(-1)"
+        );
+    }
+
+    /// Device-side assertion (issue #116's requested test): the live query
+    /// must return a known kernel-generation label, optionally suffixed with
+    /// " (evergreen)". Deliberately a set-membership check, NOT a literal
+    /// "M132" - the label is firmware-scoped (an unpinned engine reports
+    /// SYSTEM_DEFAULT; API 26 systems report M144/evergreen variants), so a
+    /// literal assert would fail on exactly the devices the issue expects to
+    /// pass. A new firmware generation fails here on purpose: add its label to
+    /// the set instead of widening the check to any formatted string (the
+    /// fallback format is covered by `arkweb_version_name_*`). Runs via the
+    /// ohos-rust-ut device harness (PACKAGE=
+    /// openharmony-ability-plugin-webview); builds without the `api-20`
+    /// feature return Err by design, and a build with the feature on requires
+    /// an API 20+ system because the loader resolves the symbol eagerly.
+    #[test]
+    fn arkweb_engine_version_returns_a_known_generation_label() {
+        let Ok(version) = arkweb_engine_version() else {
+            // Below API 20 / without the `api-20` feature the capability is
+            // absent by design. The error reason must still name the cause.
+            let err = arkweb_engine_version().unwrap_err();
+            assert!(
+                err.to_string().contains("API level 20"),
+                "unexpected error: {err}"
+            );
+            return;
+        };
+        let base = version.strip_suffix(" (evergreen)").unwrap_or(&version);
+        let known = matches!(
+            base,
+            "M114" | "M132" | "M144" | "ARKWEB_EVERGREEN" | "SYSTEM_DEFAULT"
+        );
+        assert!(
+            known,
+            "arkweb_engine_version returned an unrecognized label: {version}"
+        );
+    }
+
     #[test]
     fn document_options_select_only_the_receiving_controller() {
         assert_eq!(
@@ -3011,6 +3409,14 @@ mod tests {
             "ohos.webview.TitleChangeEvent"
         );
         assert_eq!(
+            <WebviewScaleChangeEvent as BridgeNapiType>::TYPE_NAME,
+            "ohos.webview.ScaleChangeEvent"
+        );
+        assert_eq!(
+            <WebviewFullScreenChangeEvent as BridgeNapiType>::TYPE_NAME,
+            "ohos.webview.FullScreenChangeEvent"
+        );
+        assert_eq!(
             <WebviewEventAcknowledgement as BridgeNapiType>::TYPE_NAME,
             "ohos.webview.EventAcknowledgement"
         );
@@ -3045,18 +3451,6 @@ mod tests {
         assert_eq!(
             <WebviewPageEvent as BridgeNapiType>::TYPE_NAME,
             "ohos.webview.PageEvent"
-        );
-        assert_eq!(
-            <WebviewHttpsInterceptRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.webview.HttpsInterceptRequest"
-        );
-        assert_eq!(
-            <WebviewHttpsInterceptResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.webview.HttpsInterceptResponse"
-        );
-        assert_eq!(
-            <WebviewRegisterHttpsInterceptRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.webview.RegisterHttpsInterceptRequest"
         );
         assert_eq!(
             <WebviewAsyncScriptResponse as BridgeNapiType>::TYPE_NAME,

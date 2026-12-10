@@ -5,6 +5,16 @@ edition.workspace = true
 license.workspace = true
 description = "WebView bridge plugin facade for openharmony-ability"
 
+[features]
+default = []
+# Enables the native ArkWeb engine-version query (`WebEngine::active_version`,
+# API 20+). Off by default so consumers on older devices do not link the
+# newer symbols; OpenHarmony's musl loader resolves them eagerly, so enable
+# it only for API 20+ targets.
+api-20 = ["ohos-web-binding/api-20"]
+# Adds the API 23+ `WebEngine::is_evergreen` probe ("(evergreen)" suffix).
+api-23 = ["api-20", "ohos-web-binding/api-23"]
+
 [dependencies]
 openharmony-ability = { workspace = true }
 napi-ohos = { workspace = true }

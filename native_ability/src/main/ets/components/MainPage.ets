@@ -9,10 +9,11 @@ import {
 } from "./NavigationSlot";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
-import { synthesizeDomKeyEvent } from "../helper/key_synthesis";
+import { synthesizeDomKeyEvent, isWebFocused } from "../helper/key_synthesis";
 import { WindowManager } from "../window/WindowManager";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { invokeNativeBackPressInterceptor } from "../runtime/BackPress";
+import { BridgeHostRegistry } from "../bridge/BridgeHost";
 
 export const RouteName = "NativeAbility";
 
@@ -24,6 +25,10 @@ struct MainPage {
   @LocalStorageProp("windowId") windowId: number = MAIN_WINDOW_ID;
 
   @StorageProp("loadMode") loadMode: "async" | "sync" = "async";
+
+  // Bridge session published by NativeAbility once the native modules and both
+  // Rust sinks are attached; key forwarding below is a no-op until then.
+  @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
 
   @State private nativeModule: Module | null = null;
   @State private resolvedModuleName: string = "";
@@ -118,6 +123,45 @@ struct MainPage {
         // synthetic + unsuppressed degenerate native). They keep the
         // pre-feature degradation, matching the ohos-platform-limitations spec.
         if (this.windowId === MAIN_WINDOW_ID) {
+          // Rust-side key forward (issue Eulogizethesun/tauri#109). The NDK
+          // XComponent key callback never sees web keys even though the native
+          // render node is focusable (render/xcomponent.rs sets
+          // set_focusable/set_default_focus/set_focus_on_touch): the `Web`
+          // component mounted above it in the NodeContainer takes focus on
+          // load, and ArkUI bubbles its keys up through this parent MainPage
+          // instead of delivering them to the sibling ContentSlot(XComponent),
+          // so tao's WindowEvent::KeyboardInput stayed dead. onKeyPreIme sees
+          // every key the web sees — hand them to Rust over the lifecycle
+          // keyboardEventCallback channel (BridgeHostRegistry), which runs the
+          // same Event::Input dispatch the NDK path would have used. Gated on
+          // Web focus: focused ⇒ NDK structurally silent ⇒ no double dispatch;
+          // unfocused (menu bar / GL-style apps) ⇒ gate closed ⇒ NDK path
+          // stays exclusive (and webview-less apps are unchanged, per the
+          // key-synthesis spec). Same fall-through position as the DOM
+          // synthesis — keys consumed by the interceptors above are NOT
+          // forwarded (the shell already acted on them).
+          // Precise KeyType mapping: the NDK action domain is DOWN=0/UP=1
+          // (plus an UNKNOWN=-1 sentinel that is never a KeyType value), so
+          // only Down/Up are forwarded; any other KeyType value a future
+          // ArkUI adds (e.g. Cancel) has no NDK counterpart and must not be
+          // reported as a synthesized Up.
+          if (
+            isWebFocused(MAIN_WINDOW_ID) &&
+            this.bridgeSessionId !== "" &&
+            (event.type === KeyType.Down || event.type === KeyType.Up)
+          ) {
+            try {
+              BridgeHostRegistry.dispatchKeyEvent(this.bridgeSessionId, this.resolvedModuleName, {
+                keyCode: event.keyCode,
+                action: event.type === KeyType.Down ? 0 : 1,
+                deviceId: event.deviceId,
+              });
+            } catch (e) {
+              // Forwarding is best-effort; a bridge failure must not skip the
+              // DOM synthesis below or interrupt onKeyPreIme.
+              hilog.warn(DOMAIN, "MainPage", "key event forward failed: %{public}s", String(e));
+            }
+          }
           synthesizeDomKeyEvent(event, this.windowId);
         }
         return false;

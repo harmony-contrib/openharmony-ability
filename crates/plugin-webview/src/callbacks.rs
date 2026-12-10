@@ -14,11 +14,12 @@ use napi_ohos::{Error, Result};
 use super::{
     controller, NativeWebviewKeyEvent, WebviewAudioStateEvent, WebviewCallbackOptions,
     WebviewControllerEvent, WebviewDownloadEndEvent, WebviewDownloadStartRequest,
-    WebviewDownloadStartResponse, WebviewDragEvent, WebviewDropEvent, WebviewHttpAuthRequestEvent,
-    WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse, WebviewLoadErrorEvent,
-    WebviewNavigationRequest, WebviewNavigationResponse, WebviewNewWindowRequest,
-    WebviewNewWindowResponse, WebviewPageEvent, WebviewPermissionRequestEvent, WebviewPointerEvent,
-    WebviewRenderExitedEvent, WebviewSslErrorEvent, WebviewTitleChangeEvent,
+    WebviewDownloadStartResponse, WebviewDragEvent, WebviewDropEvent, WebviewFullScreenChangeEvent,
+    WebviewHttpAuthRequestEvent, WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse,
+    WebviewLoadErrorEvent, WebviewNavigationRequest, WebviewNavigationResponse,
+    WebviewNewWindowRequest, WebviewNewWindowResponse, WebviewPageEvent,
+    WebviewPermissionRequestEvent, WebviewPointerEvent, WebviewRenderExitedEvent,
+    WebviewScaleChangeEvent, WebviewSslErrorEvent, WebviewTitleChangeEvent,
 };
 
 type NavigationCallback = Arc<dyn Fn(WebviewNavigationRequest) -> bool + Send + Sync + 'static>;
@@ -27,6 +28,8 @@ type DownloadStartCallback = Arc<
 >;
 type DownloadEndCallback = Arc<dyn Fn(WebviewDownloadEndEvent) + Send + Sync + 'static>;
 type TitleChangeCallback = Arc<dyn Fn(WebviewTitleChangeEvent) + Send + Sync + 'static>;
+type ScaleChangeCallback = Arc<dyn Fn(WebviewScaleChangeEvent) + Send + Sync + 'static>;
+type FullscreenChangeCallback = Arc<dyn Fn(WebviewFullScreenChangeEvent) + Send + Sync + 'static>;
 type DragEnterCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type DragOverCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type DragDropCallback = Arc<dyn Fn(WebviewDropEvent) + Send + Sync + 'static>;
@@ -57,6 +60,8 @@ struct WebviewCallbacks {
     download_start: Option<DownloadStartCallback>,
     download_end: Option<DownloadEndCallback>,
     title_change: Option<TitleChangeCallback>,
+    scale_change: Option<ScaleChangeCallback>,
+    fullscreen_change: Option<FullscreenChangeCallback>,
     drag_enter: Option<DragEnterCallback>,
     drag_over: Option<DragOverCallback>,
     drag_drop: Option<DragDropCallback>,
@@ -84,6 +89,8 @@ impl WebviewCallbacks {
             download_start: self.download_start.is_some(),
             download_end: self.download_end.is_some(),
             title_change: self.title_change.is_some(),
+            scale_change: self.scale_change.is_some(),
+            full_screen_change: self.fullscreen_change.is_some(),
             drag_drop: self.drag_enter.is_some()
                 || self.drag_over.is_some()
                 || self.drag_drop.is_some()
@@ -107,6 +114,8 @@ impl WebviewCallbacks {
             && self.download_start.is_none()
             && self.download_end.is_none()
             && self.title_change.is_none()
+            && self.scale_change.is_none()
+            && self.fullscreen_change.is_none()
             && self.drag_enter.is_none()
             && self.drag_over.is_none()
             && self.drag_drop.is_none()
@@ -142,6 +151,7 @@ pub struct WebviewCallbacksBuilder {
 }
 
 impl WebviewCallbacksBuilder {
+    /// Creates a callback builder scoped to the given module-local WebView id.
     pub fn new(webview_id: impl Into<String>) -> Self {
         Self {
             webview_id: webview_id.into(),
@@ -185,6 +195,39 @@ impl WebviewCallbacksBuilder {
         F: Fn(WebviewTitleChangeEvent) + Send + Sync + 'static,
     {
         self.callbacks.title_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Receives page zoom updates (`onScaleChange`: oldScale/newScale) on the active N-API
+    /// callback and should return promptly. Fires for every real ArkWeb zoom change source —
+    /// programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when the zoom-hotkeys
+    /// policy lets the keys through), and Ctrl+mouse-wheel (a default ArkWeb zoom
+    /// source; whether the wheel path fires this event on the reference device is
+    /// unverified).
+    /// This is the only read path for the current zoom level (ArkWeb exposes no getter).
+    ///
+    /// Invoked synchronously while ArkWeb's `onScaleChange` handler is still
+    /// active, so the callback must not make a nested synchronous bridge call
+    /// back into this webview (e.g. `set_bounds`) — it re-enters the scale
+    /// handler on the same UI thread. Record the value and return; defer work
+    /// to the event loop.
+    pub fn on_scale_change<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewScaleChangeEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.scale_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Receives element-fullscreen notifications (`onFullScreenEnter`/`onFullScreenExit`) on
+    /// the active N-API callback and should return promptly. `entering` is `true` on enter,
+    /// `false` on exit. The runtime forwards this as an automatic window-fullscreen drive
+    /// (Windows `ContainsFullScreenElementChanged` parity).
+    pub fn on_fullscreen_change<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewFullScreenChangeEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.fullscreen_change = Some(Arc::new(callback));
         self
     }
 
@@ -273,11 +316,12 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Synchronously handles an https intercept request from ArkWeb's `onInterceptRequest`.
+    /// Synchronously handles an https intercept request through the native `https` scheme handler.
     ///
-    /// The callback runs on the active N-API main-thread callback and must return promptly, before
-    /// the `Env` is released. Returning `handled: false` lets ArkWeb fall through to its default
-    /// network stack; returning `handled: true` delivers the embedded response to ArkWeb.
+    /// The handler runs on ArkWeb's I/O thread, not on the N-API main thread: the closure must
+    /// be `Send + Sync`, must not touch N-API values, and must answer before returning to
+    /// ArkWeb. Returning `handled: false` lets ArkWeb fall through to its default network stack;
+    /// returning `handled: true` delivers the embedded response to ArkWeb.
     pub fn on_https_intercept_request<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewHttpsInterceptRequest) -> WebviewHttpsInterceptResponse
@@ -353,6 +397,10 @@ impl WebviewCallbacksBuilder {
         self
     }
 
+    /// Registers all staged callbacks for this WebView id with the bridge.
+    ///
+    /// # Errors
+    /// Fails when the id is empty or no callback was staged.
     pub fn build(self) -> Result<()> {
         if self.webview_id.trim().is_empty() {
             return Err(Error::from_reason("WebView callback id must not be empty"));
@@ -452,8 +500,9 @@ pub(crate) fn download_start_decision(
 /// Synchronously resolves an https intercept request by invoking the registered Rust handler.
 ///
 /// Returns `handled: false` when no handler is registered, the controller generation is stale,
-/// or the handler declines. The caller (ArkTS `onInterceptRequest`) translates `handled: false`
-/// into a `null` return so ArkWeb uses its default network stack.
+/// or the handler declines. The caller is the per-controller `https` scheme handler
+/// (`protocol::install_https_declaration`), which maps `handled: false` to `false` so ArkWeb
+/// uses its default network stack.
 pub(crate) fn https_intercept_decision(
     request: WebviewHttpsInterceptRequest,
 ) -> Result<WebviewHttpsInterceptResponse> {
@@ -631,6 +680,18 @@ pub(crate) fn dispatch_ssl_error(event: WebviewSslErrorEvent) -> Result<()> {
     dispatch_webview_event(&id, &tag, |c| c.ssl_error.as_ref(), event)
 }
 
+pub(crate) fn dispatch_scale_change(event: WebviewScaleChangeEvent) -> Result<()> {
+    let id = event.id.clone();
+    let tag = event.native_tag.clone();
+    dispatch_webview_event(&id, &tag, |c| c.scale_change.as_ref(), event)
+}
+
+pub(crate) fn dispatch_fullscreen_change(event: WebviewFullScreenChangeEvent) -> Result<()> {
+    let id = event.id.clone();
+    let tag = event.native_tag.clone();
+    dispatch_webview_event(&id, &tag, |c| c.fullscreen_change.as_ref(), event)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -775,6 +836,10 @@ mod tests {
         assert!(!empty_opts.new_window);
         assert!(!empty_opts.page_begin);
         assert!(!empty_opts.page_end);
+        assert!(!empty_opts.title_change);
+        assert!(!empty_opts.download_end);
+        assert!(!empty_opts.scale_change);
+        assert!(!empty_opts.full_screen_change);
 
         let full = WebviewCallbacks {
             navigation: Some(Arc::new(|_| true)),
@@ -786,6 +851,8 @@ mod tests {
             page_begin: Some(Arc::new(|_| ())),
             page_end: Some(Arc::new(|_| ())),
             title_change: Some(Arc::new(|_| ())),
+            scale_change: Some(Arc::new(|_| ())),
+            fullscreen_change: Some(Arc::new(|_| ())),
             download_end: Some(Arc::new(|_| ())),
             close_window: Some(Arc::new(|| ())),
             https_intercept: Some(Arc::new(|_| {
@@ -801,6 +868,10 @@ mod tests {
         assert!(opts.new_window);
         assert!(opts.page_begin);
         assert!(opts.page_end);
+        assert!(opts.title_change);
+        assert!(opts.download_end);
+        assert!(opts.scale_change);
+        assert!(opts.full_screen_change);
     }
 
     #[test]
@@ -819,6 +890,7 @@ mod tests {
             id: "https-decision-test".to_owned(),
             native_tag: "native-old".to_owned(),
             url: "https://stale.example".to_owned(),
+            ..Default::default()
         })
         .unwrap();
         assert!(!stale.handled);
@@ -828,6 +900,7 @@ mod tests {
             id: "https-decision-test".to_owned(),
             native_tag: "native-h1".to_owned(),
             url: "https://current.example".to_owned(),
+            ..Default::default()
         })
         .unwrap();
         assert!(!no_callback.handled);
@@ -846,6 +919,7 @@ mod tests {
                 status: 200,
                 mime_type: "text/html".to_owned(),
                 body: b"<html>".to_vec(),
+                ..Default::default()
             })
             .build()
             .unwrap();
@@ -855,6 +929,7 @@ mod tests {
             id: "https-handle-test".to_owned(),
             native_tag: "native-h2".to_owned(),
             url: "https://handled.example".to_owned(),
+            ..Default::default()
         })
         .unwrap();
         assert!(handled.handled);
@@ -862,6 +937,72 @@ mod tests {
         assert_eq!(handled.mime_type, "text/html");
 
         controller::on_removed("https-handle-test", "native-h2").unwrap();
+    }
+
+    #[test]
+    fn scale_change_dispatch_routes_only_to_the_current_controller() {
+        use crate::WebviewScaleChangeEvent;
+        use std::sync::Mutex;
+
+        let seen = Arc::new(Mutex::new(Vec::<(f64, f64)>::new()));
+        let callback_seen = Arc::clone(&seen);
+        WebviewCallbacksBuilder::new("scale-dispatch-test")
+            .on_scale_change(move |event| {
+                assert_eq!(event.id, "scale-dispatch-test");
+                callback_seen
+                    .lock()
+                    .unwrap()
+                    .push((event.old_scale, event.new_scale));
+            })
+            .build()
+            .unwrap();
+        controller::on_attached("scale-dispatch-test", "native-s-new", false).unwrap();
+
+        super::dispatch_scale_change(WebviewScaleChangeEvent {
+            id: "scale-dispatch-test".to_owned(),
+            native_tag: "native-s-old".to_owned(),
+            old_scale: 100.0,
+            new_scale: 150.0,
+        })
+        .unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+
+        super::dispatch_scale_change(WebviewScaleChangeEvent {
+            id: "scale-dispatch-test".to_owned(),
+            native_tag: "native-s-new".to_owned(),
+            old_scale: 100.0,
+            new_scale: 125.0,
+        })
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![(100.0, 125.0)]);
+        controller::on_removed("scale-dispatch-test", "native-s-new").unwrap();
+    }
+
+    #[test]
+    fn fullscreen_change_dispatch_forwards_entering_flag() {
+        use crate::WebviewFullScreenChangeEvent;
+        use std::sync::Mutex;
+
+        let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let callback_seen = Arc::clone(&seen);
+        WebviewCallbacksBuilder::new("fullscreen-dispatch-test")
+            .on_fullscreen_change(move |event| {
+                callback_seen.lock().unwrap().push(event.entering);
+            })
+            .build()
+            .unwrap();
+        controller::on_attached("fullscreen-dispatch-test", "native-f", false).unwrap();
+
+        for entering in [true, false] {
+            super::dispatch_fullscreen_change(WebviewFullScreenChangeEvent {
+                id: "fullscreen-dispatch-test".to_owned(),
+                native_tag: "native-f".to_owned(),
+                entering,
+            })
+            .unwrap();
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+        controller::on_removed("fullscreen-dispatch-test", "native-f").unwrap();
     }
 
     #[test]

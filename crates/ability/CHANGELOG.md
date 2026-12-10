@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expose `BridgeRuntime::is_main_thread` so plugins can tell whether they already run on the
+  N-API main thread before choosing between a direct native call and the main-thread scheduler
+  (`BridgeRuntime::main_thread`), which would deadlock if awaited from the main thread itself.
+
 ### Changed
 
 - **Breaking:** `StageEventType` implements `TryFrom<i32>` instead of `From<i32>`. An

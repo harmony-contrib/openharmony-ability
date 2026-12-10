@@ -26,6 +26,21 @@ export interface EnvironmentCallback {
 
 export interface KeyboardCallback {
   onKeyboardHeightChange: (height: number) => void;
+  /**
+   * Pre-IME key forward consumed by Rust (Eulogizethesun/tauri#109). Optional so
+   * this HAR keeps working against a native `.so` built before the field existed.
+   */
+  onKeyEvent?: (event: KeyEventPayload) => void;
+}
+
+/**
+ * Payload of `KeyboardCallback.onKeyEvent`. `action`: 0 = Down, 1 = Up
+ * (KeyType has no other values that map to the NDK action domain).
+ */
+export interface KeyEventPayload {
+  keyCode: number;
+  action: number;
+  deviceId: number;
 }
 
 // NewWantData payload for onNewWant. Optional continuation fields are read with

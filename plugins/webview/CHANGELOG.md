@@ -14,12 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window-attached controller instead of leaving a stale registration.
 - feat: export `WebviewSyncPlugin` (`ohos.webview-sync`, sync-main-thread `get-url`) backed by a per-session live-controller index
 - feat: hand cookie reads, writes and clearing to the Rust facade's native ArkWeb `CookieManager`
-  (incognito mode recorded when the controller attaches); ArkTS keeps only API 23+ `cookies-details` and `get-url`
+  (incognito mode recorded when the controller attaches); ArkTS keeps only the API 23+ `cookies-details` / `default-cookies` queries and `get-url`
 - fix: `clearAllBrowsingData` clears cookies natively first and propagates every failure, without
   the availability probe or swallowed errors
 - **Breaking:** remove the `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies`
   and `default-clear-cookies` actions; the Rust facade serves cookie reads, writes and clears
   natively. Hosts that talk to these actions directly must drop them.
+- feat: forward scale/fullscreen events, apply set_bounds width/height with the
+  `i32::MIN` "keep current" sentinel, prefer an explicit background color, and
+  fan out blur callbacks per window with per-window web focus tracking
+- fix: bound print waits and make print task cleanup owner-checked; keep
+  `fullScreenExitHandler` out of per-webview state (logged only)
+- refactor: HTTPS interception is resolved entirely in Rust through
+  `Web::custom_protocol("https", ...)`; the ArkTS `WebResourceResponse` bridge
+  types and their N-API handler are removed, and runtime viewport changes now
+  refresh the wrapper's geometry and hit region through the attribute modifier
 
 ## [1.0.0-beta.8] - 2026-12-02
 

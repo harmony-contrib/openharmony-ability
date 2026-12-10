@@ -19,7 +19,7 @@ use ohos_display_binding::{
     default_display_width,
 };
 use ohos_ime_binding::{EnterKey, InputType, Rect as ImeCursorRect, TextState, IME};
-use ohos_xcomponent_binding::RawWindow;
+use ohos_xcomponent_binding::{KeyEventData, RawWindow};
 
 use crate::{
     bridge::MainThreadBridgeEndpoint, AbilityInitConfiguration, AvoidArea, AvoidAreaType,
@@ -1072,6 +1072,16 @@ impl OpenHarmonyApp {
         })
     }
 
+    /// Owner of the primary DefaultXComponent render surface, when one has
+    /// rendered. The ArkTS key-forward path uses it to find the input-queue
+    /// lifetime it must enqueue under.
+    pub(crate) fn main_render_owner(&self) -> Option<String> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|inner| inner.render_owner.clone())
+    }
+
     pub(crate) fn deactivate_render_surface(&self, owner: &str) -> bool {
         let window_id = self.render_window_id(owner);
         let deactivated = self
@@ -1656,6 +1666,41 @@ impl OpenHarmonyApp {
         let static_handler: Box<dyn FnMut(Event) + 'static> = Box::new(event_handle);
         self.event_loop.replace(Some(static_handler));
         HAS_EVENT.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Dispatch a key event into the tao event loop from the ArkTS pre-IME
+    /// handler (issue Eulogizethesun/tauri#109).
+    ///
+    /// The NDK XComponent key callback never sees web keys: the render node
+    /// created by `render()` is focusable (it sets `set_focusable` /
+    /// `set_default_focus` / `set_focus_on_touch` in `render/xcomponent.rs`),
+    /// but the `Web` component mounted above it takes focus on load, and ArkUI
+    /// bubbles its keys up through the parent `MainPage` instead of delivering
+    /// them to the sibling `ContentSlot(XComponent)` node — so
+    /// `WindowEvent::KeyboardInput` never fired. ArkTS `onKeyPreIme` sees every
+    /// key the web sees; this entry (reached through
+    /// `ApplicationLifecycle::keyboard_event_callback.on_key_event`) feeds them
+    /// to the exact same `Event::Input` dispatch the NDK path uses
+    /// (xcomponent.rs `on_key_event`), so tao's repeat detection, modifier
+    /// tracking and keycode mapping all apply unchanged.
+    pub(crate) fn dispatch_key_event(&self, data: KeyEventData) {
+        // ArkTS `onKeyPreIme` runs on the N-API/UI thread; anything else would
+        // touch the non-`Send` event loop and input-callback state, so refuse
+        // instead of risking UB through the `unsafe impl Send + Sync`.
+        if let Err(error) = self.ensure_input_main_thread() {
+            crate::warn!("Cannot dispatch ArkTS key event: {error}");
+            return;
+        }
+        // Route through the same InputQueue the NDK key path uses instead of
+        // calling the handler directly: a nested key callback re-entering this
+        // path must not lose the event (direct dispatch hit
+        // `try_borrow_mut` and silently returned, potentially leaving tao's
+        // modifier set stuck), and queue order keeps KeyDown/KeyUp pairs from
+        // jumping ahead of other queued input. MainPage.onKeyPreIme forwards
+        // pre-IME keys only for the main window -- sub-UIAbility instances are
+        // gated out upstream (no suppression shim -> double dispatch) -- so the
+        // owner lookup always resolves to the primary instance's render surface.
+        crate::dispatch_key_input(self, data);
     }
 
     /// Register back press interceptor. Return `true` to intercept back action, `false` to pass through.

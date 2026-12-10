@@ -28,6 +28,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3 seconds fail with 16000064. The app-control README documents the `Result<i32>` →
   `Result<()>` migration and the removal of the `recoverable`/`enableAppRecovery` setup.
 - Add the `ohos.audio` plugin pair (`openharmony-ability-plugin-audio` and `@ohos-rs/ability-plugin-audio`) for reusable `AVPlayer` media-file playback with borrowed file-descriptor duplication.
+- Add WebView `scale-change` and `fullscreen-change` events (page zoom and element fullscreen
+  requests) and document both named events in the contract table.
+- Query the ArkWeb engine version (`arkweb_engine_version`) through
+  `ohos-web-binding`'s `WebEngine` API behind the opt-in `api-20` / `api-23`
+  crate features. Builds without the feature never reference the symbol and
+  return an error. The feature is the only gate: the symbol is a direct
+  `libohweb` extern and OpenHarmony's musl loader resolves it eagerly, so
+  enable `api-20` only for API 20+ targets; an older system fails at load
+  time. The API 23+ evergreen flag only appends an informational suffix.
+- Clear native scheme handlers when a WebView controller is retired or removed, so a recycled
+  native tag cannot inherit another controller's protocols.
+- Route key events forwarded from ArkTS `onKeyPreIme` through the main-thread input queue: the
+  entry requires the NAPI main thread and keeps queue ordering instead of re-entering the
+  event handler directly. The forward travels over
+  `ApplicationLifecycle.keyboardEventCallback.onKeyEvent` (optional on the ArkTS side for older
+  `.so` builds) instead of a dedicated macro-generated `notify_key_event` free function, so
+  `#[ability]` modules gain no extra top-level N-API export.
+- Route https interception natively: protocols assigned to a WebView (create-time
+  `https_intercept_protocol_list` or late `register_https_intercept`) are served by an ArkWeb
+  `https` scheme handler installed per controller, so `https://<protocol>.localhost[:port]`
+  requests reach the Rust callback synchronously without an ArkTS bridge round trip; all other
+  requests fall through to the network stack. The callback receives the request method and the
+  request headers ArkWeb reports, and can return extra response headers to ArkWeb. Late
+  registration from a worker is routed to the N-API main thread before an attached controller is
+  reconfigured.
+- **Breaking**: `WebviewCallbackOptions` gains `scale_change` / `full_screen_change`.
+  Struct literals that enumerate every field must add them; the `Default` impl only covers
+  `..Default::default()` construction.
+- Fix WebView layout and lifecycle edge cases: keep the builder wrapper hit-test-transparent and
+  visibility-synced, keep viewport-managed webviews positioned by their viewport, ignore
+  non-finite bounds, serialize `print-pdf` per webview and scope its task table per surface,
+  and key the focus / blur-refresh registries by window with per-controller ownership checks.
 - Match native styling for sub-window title bars, with system theme colors, focus feedback
   and decoration-button availability.
 - Fix the Float-window restore button for apps targeting API 12/13.

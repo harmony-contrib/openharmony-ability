@@ -1,4 +1,4 @@
-import { WebHeader, window } from "@kit.ArkUI";
+import { WebHeader, window, AttributeUpdater } from "@kit.ArkUI";
 import { BuilderNode, FrameNode } from "@ohos.arkui.node";
 import { UIContext } from "@ohos.arkui.UIContext";
 import webview from "@ohos.web.webview";
@@ -34,6 +34,7 @@ import {
   expectBridgeRequestType,
   notifyPrimaryWebviewController,
   notifyKeySynthesisController,
+  setWebFocused,
 } from "@ohos-rs/ability";
 
 import {
@@ -110,6 +111,8 @@ const DOWNLOAD_START_REQUEST_TYPE = "ohos.webview.DownloadStartRequest";
 const DOWNLOAD_START_RESPONSE_TYPE = "ohos.webview.DownloadStartResponse";
 const DOWNLOAD_END_EVENT_TYPE = "ohos.webview.DownloadEndEvent";
 const TITLE_CHANGE_EVENT_TYPE = "ohos.webview.TitleChangeEvent";
+const SCALE_CHANGE_EVENT_TYPE = "ohos.webview.ScaleChangeEvent";
+const FULLSCREEN_CHANGE_EVENT_TYPE = "ohos.webview.FullScreenChangeEvent";
 const ENGINE_LIFECYCLE_EVENT_TYPE = "ohos.webview.EngineLifecycleEvent";
 const ENGINE_LIFECYCLE_RESPONSE_TYPE = "ohos.webview.EngineLifecycleResponse";
 const CONTROLLER_EVENT_TYPE = "ohos.webview.ControllerEvent";
@@ -131,9 +134,6 @@ const NEW_WINDOW_REQUEST_TYPE = "ohos.webview.NewWindowRequest";
 const NEW_WINDOW_RESPONSE_TYPE = "ohos.webview.NewWindowResponse";
 
 const PAGE_EVENT_TYPE = "ohos.webview.PageEvent";
-const HTTPS_INTERCEPT_REQUEST_TYPE = "ohos.webview.HttpsInterceptRequest";
-const HTTPS_INTERCEPT_RESPONSE_TYPE = "ohos.webview.HttpsInterceptResponse";
-const REGISTER_HTTPS_INTERCEPT_REQUEST_TYPE = "ohos.webview.RegisterHttpsInterceptRequest";
 const STATE_RESPONSE_TYPE = "ohos.webview.StateResponse";
 const RESTORE_STATE_REQUEST_TYPE = "ohos.webview.RestoreStateRequest";
 const AUDIO_MUTED_REQUEST_TYPE = "ohos.webview.AudioMutedRequest";
@@ -143,11 +143,6 @@ const RENDER_EXITED_EVENT_TYPE = "ohos.webview.RenderExitedEvent";
 const PERMISSION_REQUEST_EVENT_TYPE = "ohos.webview.PermissionRequestEvent";
 const HTTP_AUTH_REQUEST_EVENT_TYPE = "ohos.webview.HttpAuthRequestEvent";
 const SSL_ERROR_EVENT_TYPE = "ohos.webview.SslErrorEvent";
-
-/** Shape of the Web component onInterceptRequest callback event. */
-interface WebInterceptRequestEvent {
-  request: WebResourceRequest;
-}
 
 interface WebviewDefaultStorePayload {
   incognito?: boolean | null;
@@ -197,6 +192,12 @@ function validWebviewRegion(r: WebviewRegion): boolean {
     r.height <= 16384
   );
 }
+/**
+ * Hit-test rectangles for a webview. A viewport without input regions yields a zero-size
+ * region on purpose: per the toolkit contract, empty input rectangles disable hit testing
+ * (the viewport is fully covered by framework overlays or not interactive), so the wrapper's
+ * mouse focus gate stays closed too.
+ */
 function viewportRegions(data: ManagedWebview): Rectangle[] {
   if (data.viewport === undefined) {
     return [{ x: 0, y: 0, width: "100%", height: "100%" }];
@@ -208,6 +209,70 @@ function viewportRegions(data: ManagedWebview): Rectangle[] {
     (r: WebviewRegion): Rectangle => ({ x: r.x, y: r.y, width: r.width, height: r.height }),
   );
 }
+/**
+ * Hit regions for the outer Stack wrapper's focus gate.
+ *
+ * `viewportRegions` is Web-local (the Web component's own responseRegion). On a
+ * foreign-tree mount (parentHandle/nativeTarget) there is no container FrameNode,
+ * so the Web is offset by `viewport.frame` inside the wrapper and the wrapper's
+ * region must shift with it — otherwise the gate opens over the region above the
+ * Web instead of the Web itself. Component-root mounts carry the viewport on
+ * their container FrameNode and keep the Web at the wrapper origin.
+ */
+function wrapperViewportRegions(data: ManagedWebview): Rectangle[] {
+  const viewport = data.viewport;
+  if (viewport === undefined || data.containerPositioned) {
+    return viewportRegions(data);
+  }
+  if (viewport.inputRegions.length === 0) {
+    return [{ x: 0, y: 0, width: 0, height: 0 }];
+  }
+  const frameX = viewport.frame.x;
+  const frameY = viewport.frame.y;
+  return viewport.inputRegions.map(
+    (r: WebviewRegion): Rectangle => ({
+      x: r.x + frameX,
+      y: r.y + frameY,
+      width: r.width,
+      height: r.height,
+    }),
+  );
+}
+/**
+ * Per-component "unspecified" marker for the set-bounds wire contract
+ * (cross-repo, tauri-runtime-wry cfg(target_env = "ohos")). Only the two
+ * partial-bounds arms send sentinels: SetSize sends i32::MIN for the whole
+ * position pair and SetPosition sends it for the whole size pair, so each
+ * call touches only the component it owns. A component equal to this value
+ * keeps the webview's current ArkTS-side geometry instead of being applied.
+ * The auto-resize re-application arm (window Resized) never sends sentinels:
+ * an armed webview (one with runtime bounds rates) gets all four components
+ * re-applied with real geometry, and a natural-layout webview gets no update
+ * at all.
+ *
+ * Auto-resize re-arming is Rust-side (issue Eulogizethesun/tauri#244): a
+ * disable parks the runtime rates and a later enable restores them (or
+ * re-derives them from the wry bounds cache for fully-explicit geometry), so
+ * an explicit-bounds webview follows window resizes again after
+ * disable-then-enable. The ArkTS side stays render-truth only: it applies the
+ * last explicit set_bounds and lets natural-layout webviews track their
+ * container -- it performs no rate re-derivation of its own.
+ *
+ * The value is i32::MIN (-2147483648), NOT -1: multi-screen setups
+ * legitimately produce -1 window coordinates, which would collide with a -1
+ * sentinel and silently drop real geometry. Where the Rust side has no real
+ * geometry for a component it may instead send its 200x200 default placeholder
+ * (wry's bounds-cache default for a natural-layout webview, never 0x0); only
+ * i32::MIN marks "leave the current value untouched".
+ *
+ * The sentinel's SIZE half is observable on device (a rendered-webview size
+ * readback catches a sentinel applied as a real size); the POSITION half has
+ * no rendered readback on OHOS today -- bounds() returns the Rust-side cache
+ * rather than the frame, so a wrong sentinel position cannot be observed
+ * downstream. Keep this constant and the Rust-side cache merge in sync by
+ * review.
+ */
+const WEBVIEW_BOUNDS_SENTINEL: number = -2147483648;
 
 interface WebviewStyle {
   x?: number | string | null;
@@ -234,6 +299,7 @@ interface WebviewEventOptions {
   downloadStart?: boolean | null;
   downloadEnd?: boolean | null;
   titleChange?: boolean | null;
+  scaleChange?: boolean | null;
   dragDrop?: boolean | null;
   newWindow?: boolean | null;
   pageBegin?: boolean | null;
@@ -246,6 +312,7 @@ interface WebviewEventOptions {
   permissionRequest?: boolean | null;
   httpAuthRequest?: boolean | null;
   sslError?: boolean | null;
+  fullScreenChange?: boolean | null;
 }
 
 interface WebviewCreatePayload {
@@ -272,15 +339,28 @@ interface WebviewCreatePayload {
   transparent?: boolean | null;
   /** Enable ArkWeb native clipboard (Ctrl+C/V/X/A/Z/Y). Defaults to true. */
   clipboard?: boolean | null;
-  /** Enable zoom hotkeys (Ctrl+/-/0). Defaults to false. */
+  /** Zoom-hotkey policy (Ctrl+/-/0), keyboard ONLY. The only Rust caller (wry's
+   *  `zoom_hotkeys_enabled` attribute) always sends an explicit value,
+   *  defaulting to FALSE — the ArkTS accelerator matcher then consumes the
+   *  shortcuts, suppressing the engine zoom. `true` makes the matcher stop
+   *  consuming: Ctrl+=/- page zoom is ArkWeb-engine-native (on by default), so
+   *  unblocked keys zoom the engine directly; Ctrl+0 has no native engine
+   *  binding and reaches the page as a plain key event. Keyboard-only flag:
+   *  `zoomAccess` is pinned `true` at webview build and is unrelated;
+   *  pinch/Ctrl+wheel zoom are not controlled by this flag. The absent-field
+   *  (unset) default lives in the ability helper's per-window flag store:
+   *  `isZoomHotkeysEnabled` in `native_ability/src/main/ets/helper/window_flags.ets`
+   *  returns `true` for a window without an explicit value; both it and
+   *  `setZoomHotkeysEnabled` are re-exported from the ability package index. */
   zoomHotkeys?: boolean | null;
   /** Use a transparent Stack overlay to receive drag events. Defaults to false. */
   dragDropOverlay?: boolean | null;
   /** Mounts the WebView into the underlay layer behind the native XComponent surface. */
   underlay?: boolean | null;
-  /** https-scheme protocols to intercept at create time (seeds httpsInterceptProtocols
-   *  before first loadUrl, fixing the create-vs-register race that left the set empty).
-   *  Wire payload uses an array (napi object); ManagedWebview stores it as a Set. */
+  /** https-scheme protocols assigned to this webview at create time. The Rust
+   *  side installs the ArkWeb scheme handler from this list before the first
+   *  load, so first-load requests are already intercepted. ArkTS does not use
+   *  the field. */
   httpsInterceptProtocolList?: string[] | null;
   incognito?: boolean | null;
   nativeKeyboard?: boolean | null;
@@ -341,6 +421,12 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   onNavigationRequest: (url: string) => boolean;
   onCloseWindow?: () => void;
   onTitleChange: (title: string) => void;
+  /** Page-zoom notification (ArkWeb `onScaleChange`): every real zoom change
+   *  fires it — programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when
+   *  the zoom-hotkeys policy lets the keys through), and Ctrl+mouse-wheel
+   *  (a default ArkWeb zoom source; whether the wheel path fires this event
+   *  on the reference device is unverified). */
+  onScaleChange: (oldScale: number, newScale: number) => void;
   onDownloadStart: (
     url: string,
     tempPath: string | null,
@@ -361,6 +447,11 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   onPermissionRequest?: (request: PermissionRequest) => void;
   onHttpAuthRequest?: (host: string, realm: string, handler: HttpAuthHandler) => boolean;
   onSslError?: (event: SslErrorEvent) => void;
+  /** Element-fullscreen notification (ArkWeb `onFullScreenEnter`/`onFullScreenExit`):
+   *  the page requested `requestFullscreen()` (courseware play, video, ...).
+   *  Reports entering=true/false so the runtime can drive window fullscreen
+   *  (Windows ContainsFullScreenElementChanged parity). */
+  onFullScreenChange: (entering: boolean) => void;
   onNewWindow: (targetUrl: string, isAlert: boolean, isUserTrigger: boolean) => boolean;
   /**
    * In-page popup shown by the `.onWindowNew` Allow branch. ArkWeb's own popup is
@@ -384,21 +475,11 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   underlayBounds?: WebviewRegion;
   /** Host-internal cleanup key; WebView IDs remain opaque business identifiers. */
   mountKey: string;
-  /**
-   * Live set of custom-protocol names registered for https interception. Populated by the
-   * `register-https-intercept` action. `onInterceptRequest` checks this set before dispatching
-   * through the bridge, so unregistered protocols fall through to ArkWeb's default network stack.
-   */
-  httpsInterceptProtocols: Set<string>;
-  /**
-   * Synchronous https intercept handler. Receives the full request URL, dispatches through the
-   * `https-intercept` bridge event, and constructs a `WebResourceResponse` (or returns null to
-   * let ArkWeb continue with its default network stack).
-   */
-  onHttpsInterceptRequest: (url: string) => WebResourceResponse | null;
   /** Trailing debounce timer for onAreaChange → resize dispatch. Prevents flooding
    *  ArkWeb with rapid JS dispatches during drag-resize. */
   resizeDebounceTimer: number;
+  /** Runtime geometry refresher bound to the outer Stack wrapper. */
+  geometryModifier: WebviewGeometryModifier;
 }
 
 interface ControllerWaiter {
@@ -408,6 +489,77 @@ interface ControllerWaiter {
 
 function webviewComponentId(data: ManagedWebview): string {
   return `__ability_webview_${data.id}`;
+}
+
+/**
+ * Runtime geometry refresher for a webview's outer Stack wrapper
+ * The wrapper is the single geometry carrier for the webview.
+ *
+ * A builder re-run (BuilderNode.update) alone is not relied on to refresh the
+ * wrapper's chained geometry/hit attributes (the same limitation handled by the
+ * vibrancy backdropBlur path), so the set-bounds and set-viewport bridge actions
+ * drive the wrapper through this AttributeUpdater: `attribute?.position/width/height`
+ * from set-bounds and `attribute?.mouseResponseRegion` from set-viewport go
+ * straight to the native attribute instead of waiting for a builder re-run.
+ * `initializeModifier` stays empty on purpose -- the build-time chained
+ * attributes (style-driven, see BuildWebview) must keep their values until a
+ * runtime action writes them.
+ */
+class WebviewGeometryModifier extends AttributeUpdater<CommonAttribute> {
+  initializeModifier(_instance: CommonAttribute): void {}
+
+  /**
+   * Applies a geometry (position + size) to the mounted Stack wrapper.
+   * Values arrive from the set-bounds bridge action as vp numbers -- the unit
+   * contract is vp end to end (wry bounds() unit doc, which carries its own
+   * DPI!=1 caveat: physical px equal vp only at density 1, and device-measured
+   * window scale factors can differ).
+   * Per-component skip (WEBVIEW_BOUNDS_SENTINEL contract): a null width/height
+   * leaves that attribute untouched (a natural-layout webview keeps "100%"
+   * instead of being forced to an invented px size); x/y are either both null
+   * (position untouched) or both concrete numbers with a skipped axis resolved
+   * to its current value by the caller. No-op until the modifier is attached
+   * to a built component (the `attribute` proxy appears on attach); the style
+   * fields the builder reads are written alongside by the caller, so a later
+   * builder re-run converges to the same geometry.
+   */
+  applyGeometry(
+    x: number | null,
+    y: number | null,
+    width: number | string | null,
+    height: number | string | null,
+  ): void {
+    const attribute = this.attribute;
+    if (!attribute) {
+      return;
+    }
+    if (x !== null || y !== null) {
+      // position() takes both axes at once; a skipped axis arrives pre-resolved
+      // to its current value (style.x ?? 0, the build-time default).
+      attribute.position({ x: x ?? 0, y: y ?? 0 });
+    }
+    if (width !== null) {
+      attribute.width(width);
+    }
+    if (height !== null) {
+      attribute.height(height);
+    }
+  }
+
+  /**
+   * Applies the wrapper's hit-test region (the mouse focus gate stand-in).
+   * setViewport changes the input regions at runtime; a builder re-run alone is
+   * not relied on to refresh this chained attribute, so the regions are written
+   * through the same native attribute path as the geometry. Empty input regions
+   * arrive as the zero-size "no hit testing" region (see viewportRegions).
+   */
+  applyHitRegion(regions: Rectangle[]): void {
+    const attribute = this.attribute;
+    if (!attribute) {
+      return;
+    }
+    attribute.mouseResponseRegion(regions);
+  }
 }
 
 class WebviewEntry {
@@ -703,6 +855,32 @@ class WebviewTitleChangeEvent {
   }
 }
 
+class WebviewScaleChangeEvent {
+  readonly id: string;
+  readonly nativeTag: string;
+  readonly oldScale: number;
+  readonly newScale: number;
+
+  constructor(id: string, nativeTag: string, oldScale: number, newScale: number) {
+    this.id = id;
+    this.nativeTag = nativeTag;
+    this.oldScale = oldScale;
+    this.newScale = newScale;
+  }
+}
+
+class WebviewFullScreenChangeEvent {
+  readonly id: string;
+  readonly nativeTag: string;
+  readonly entering: boolean;
+
+  constructor(id: string, nativeTag: string, entering: boolean) {
+    this.id = id;
+    this.nativeTag = nativeTag;
+    this.entering = entering;
+  }
+}
+
 class WebviewEngineLifecycleEvent {
   readonly phase: string;
   readonly schemes: WebviewSchemeDeclaration[];
@@ -791,30 +969,6 @@ class WebviewPageEventPayload {
     this.nativeTag = nativeTag;
     this.url = url;
   }
-}
-
-class WebviewHttpsInterceptRequestPayload {
-  readonly id: string;
-  readonly nativeTag: string;
-  readonly url: string;
-
-  constructor(id: string, nativeTag: string, url: string) {
-    this.id = id;
-    this.nativeTag = nativeTag;
-    this.url = url;
-  }
-}
-
-interface WebviewHttpsInterceptResponse {
-  handled: boolean;
-  status: number;
-  mimeType: string;
-  body: Uint8Array;
-}
-
-interface WebviewRegisterHttpsInterceptPayload {
-  id: string;
-  protocols: string[];
 }
 
 interface WebviewPdfConfig {
@@ -1335,6 +1489,7 @@ function normalizeEventOptions(
     downloadStart: optionalEventFlag(options?.downloadStart, "WebView eventOptions.downloadStart"),
     downloadEnd: optionalEventFlag(options?.downloadEnd, "WebView eventOptions.downloadEnd"),
     titleChange: optionalEventFlag(options?.titleChange, "WebView eventOptions.titleChange"),
+    scaleChange: optionalEventFlag(options?.scaleChange, "WebView eventOptions.scaleChange"),
     dragDrop: optionalEventFlag(options?.dragDrop, "WebView eventOptions.dragDrop"),
     newWindow: optionalEventFlag(options?.newWindow, "WebView eventOptions.newWindow"),
     pageBegin: optionalEventFlag(options?.pageBegin, "WebView eventOptions.pageBegin"),
@@ -1353,6 +1508,10 @@ function normalizeEventOptions(
       "WebView eventOptions.httpAuthRequest",
     ),
     sslError: optionalEventFlag(options?.sslError, "WebView eventOptions.sslError"),
+    fullScreenChange: optionalEventFlag(
+      options?.fullScreenChange,
+      "WebView eventOptions.fullScreenChange",
+    ),
   };
 }
 
@@ -1372,6 +1531,13 @@ function styleLength(
   return value;
 }
 
+/**
+ * Normalizes the create-request style. The width/height fields are real
+ * geometry: when present they drive the wrapper Stack's rendered size; when BOTH
+ * are absent the webview is natural layout and fills its container. All fields
+ * feed the build-time chained attributes; runtime geometry refreshes go through
+ * WebviewGeometryModifier.
+ */
 function normalizeStyle(
   style: WebviewStyle | null | undefined,
   transparent: boolean | null | undefined,
@@ -1541,92 +1707,13 @@ function notifyPrintState(
   }
 }
 
-// Strong references to live PrintTask objects, keyed by webview id. The task
-// returned by print.print() must outlive printPdf() — it is a local proxy
-// holding the framework's event callback; once GC'd the framework unregisters
-// the task callback ("UnregisterPrintTaskCallback: The job is not completed")
-// and no terminal event (succeed/fail/cancel) is ever delivered to the app.
-// Entries are cleared on the first terminal state.
-const activePrintTasks = new Map<string, print.PrintTask>();
-
-/**
- * Synchronous https intercept handler for ArkWeb's `onInterceptRequest`.
- *
- * Matches `https://<protocol>.localhost/<path>` against the WebView's live protocol set. On match:
- * dispatches through the `https-intercept` bridge event synchronously, constructs a
- * `WebResourceResponse` from the returned body bytes, and returns it. On no match, handler
- * decline, or bridge dispatch failure: returns null so ArkWeb uses its default network stack.
- */
-function handleHttpsIntercept(data: ManagedWebview, url: string): WebResourceResponse | null {
-  if (!url || !url.startsWith("https://")) {
-    if (url) {
-      hilog.info(
-        0x1999,
-        "WebviewSurface",
-        "[https-intercept] handleHttpsIntercept skip (not https): id=%{public}s url=%{public}s",
-        String(data.id),
-        url,
-      );
-    }
-    return null;
-  }
-  const protocols = data.httpsInterceptProtocols;
-  if (!protocols || protocols.size === 0) {
-    hilog.info(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept skip (no protocols): id=%{public}s url=%{public}s",
-      String(data.id),
-      url,
-    );
-    return null;
-  }
-  const rest = url.substring("https://".length);
-  const dotIdx = rest.indexOf(".");
-  if (dotIdx <= 0) return null;
-  const protocol = rest.substring(0, dotIdx);
-  if (!protocols.has(protocol)) {
-    hilog.info(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept skip (protocol not in set): id=%{public}s url=%{public}s protocol=%{public}s",
-      String(data.id),
-      url,
-      protocol,
-    );
-    return null;
-  }
-  hilog.info(
-    0x1999,
-    "WebviewSurface",
-    "[https-intercept] handleHttpsIntercept match: id=%{public}s url=%{public}s protocol=%{public}s — dispatching to bridge",
-    String(data.id),
-    url,
-    protocol,
-  );
-  try {
-    const response = data.onHttpsInterceptRequest(url);
-    hilog.info(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept result: id=%{public}s handled=%{public}s response_is_null=%{public}s",
-      String(data.id),
-      response !== null ? "true" : "false",
-      response === null ? "true" : "false",
-    );
-    return response;
-  } catch (error) {
-    hilog.error(
-      0x1999,
-      "WebviewSurface",
-      "[https-intercept] handleHttpsIntercept exception: id=%{public}s url=%{public}s error=%{public}s",
-      String(data.id),
-      url,
-      String(error),
-    );
-    return null;
-  }
-}
+// Strong references to live PrintTask objects live on WebviewSurface
+// (`activePrintTasks`): the task returned by print.print() must outlive
+// printPdf() — it is a local proxy holding the framework's event callback; once
+// GC'd the framework unregisters the task callback ("UnregisterPrintTaskCallback:
+// The job is not completed") and no terminal event (succeed/fail/cancel) is ever
+// delivered to the app. Entries are cleared on the first terminal state. The
+// table is instance-scoped so module instances cannot collide on webview IDs.
 
 /**
  * Invokes a reverse event that returns a boolean response (e.g. new-window-request).
@@ -1858,25 +1945,18 @@ function setupDownloadDelegate(data: ManagedWebview): void {
 
 /** Shared declaration-time attributes; the controller callback starts the first navigation. */
 @Extend(Web)
-function managedWebviewAttributes(data: ManagedWebview, interceptContext: string) {
+function managedWebviewAttributes(data: ManagedWebview) {
   .id(webviewComponentId(data))
   .focusable(true)
   // The default follows its container; explicit viewports are opt-in for embedded toolkit pages.
   .width(data.viewport?.frame.width ?? "100%")
   .height(data.viewport?.frame.height ?? "100%")
+  // The outer Stack wrapper (see BuildWebview) carries the requested position
+  // for non-viewport mounts, so the Web stays at the wrapper's origin; only an
+  // explicit viewport offsets the Web inside the wrapper.
   .position({
-    x:
-      data.viewport !== undefined
-        ? data.containerPositioned
-          ? 0
-          : data.viewport.frame.x
-        : (data.style.x ?? 0),
-    y:
-      data.viewport !== undefined
-        ? data.containerPositioned
-          ? 0
-          : data.viewport.frame.y
-        : (data.style.y ?? 0),
+    x: data.viewport !== undefined ? (data.containerPositioned ? 0 : data.viewport.frame.x) : 0,
+    y: data.viewport !== undefined ? (data.containerPositioned ? 0 : data.viewport.frame.y) : 0,
   })
   .clipShape(
     data.viewport === undefined
@@ -1889,11 +1969,14 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   .responseRegion(viewportRegions(data))
   .mouseResponseRegion(viewportRegions(data))
   .hitTestBehavior(HitTestMode.Block)
-  // Transparent windows: force Web background to transparent so vibrancy/blur
-  // effects are visible through the Web component. Without this, the Web renders
-  // with its default opaque background, hiding any blur effect.
+  // Explicit background color (create-time style or runtime set-background-color)
+  // takes precedence; transparent webviews fall back to Color.Transparent so
+  // vibrancy/blur stays visible. The old form (transparent ? Color.Transparent
+  // : style.backgroundColor) short-circuited runtime set_background_color into
+  // a visual no-op on transparent windows (tao skips the window layer for them),
+  // so an explicit style value must win whenever it is set.
   .backgroundColor(
-    data.transparent === true ? Color.Transparent : (data.style.backgroundColor ?? undefined),
+    data.style.backgroundColor ?? (data.transparent === true ? Color.Transparent : undefined),
   )
   .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
   // Vibrancy/frosted glass: backdropBlur blurs in-surface pixels of the Web component.
@@ -1909,23 +1992,63 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   .domStorageAccess(data.domStorageAccess ?? true)
   .fileAccess(data.allowedFileUrl !== null)
   .mediaPlayGestureAccess(data.autoplay === true ? false : true)
+  // ArkWeb's zoomAccess is a master switch over BOTH gesture zoom and
+  // the programmatic WebviewController.zoom()/zoomIn/zoomOut APIs —
+  // gating it on zoom_hotkeys (a keyboard-only concern on other
+  // platforms) wrongly rejects programmatic zoom with "Function not
+  // enabled". Pinned true, always.
+  // Keyboard Ctrl+=/- page zoom is ArkWeb-engine-native and not gated
+  // by this switch (a JS-free page with no host synthesis still zooms);
+  // zoom_hotkeys controls it solely through the accelerator matcher
+  // consuming the shortcuts (MainPage/FloatPage). Ctrl+0 has no native
+  // engine binding.
+  .zoomAccess(true)
   .multiWindowAccess(data.eventOptions.newWindow === true)
   .allowWindowOpenMethod(data.eventOptions.newWindow === true)
   .onControllerAttached(() => {
     handleControllerAttached(data);
   })
   .onLoadIntercept((event) => handleLoadIntercept(data, event.data.getRequestUrl()))
-  .onInterceptRequest((event) => {
-    return handleWebviewInterceptRequest(data, event as WebInterceptRequestEvent, interceptContext);
-  })
   .onTitleReceive((event) => {
     data.onTitleChange(event.title);
     data.nativeNotify("title");
   })
   .onMouse((event: MouseEvent) => data.pointerEvents.mouse(event))
   .onTouch((event: TouchEvent) => data.pointerEvents.touch(event))
-  .onFocus(() => data.nativeNotify("focus"))
-  .onBlur(() => data.nativeNotify("blur"))
+  .onScaleChange((event) => data.onScaleChange(event.oldScale, event.newScale))
+  // Web focus tracking (issue Eulogizethesun/tauri#109): gates the
+  // MainPage.onKeyPreIme → Rust key forward. Web focused ⇒ the key bubbles
+  // through MainPage instead of reaching the sibling ContentSlot(XComponent),
+  // so the NDK path never sees it ⇒ the forward is exclusive; unfocused ⇒
+  // gate closed. focusOnTouch covers the touch-screen path, onFocus/onBlur the
+  // Tab-navigation path (mouse clicks focus ArkWeb's internal secure_field
+  // node, so component-level onFocus never fires for them — the mouse path
+  // rides the wrapper Stack's onMouse in BuildWebview). The nativeNotify
+  // focus/blur bridge events are kept alongside this gate; they serve
+  // different consumers.
+  .focusOnTouch(true)
+  .onFocus(() => {
+    hilog.info(
+      0x1999,
+      "WebviewSurface",
+      "web focus gained: id=%{public}s windowId=%{public}d",
+      data.id,
+      data.windowId ?? 0,
+    );
+    claimWebFocus(data);
+    data.nativeNotify("focus");
+  })
+  .onBlur(() => {
+    hilog.info(
+      0x1999,
+      "WebviewSurface",
+      "web focus lost: id=%{public}s windowId=%{public}d",
+      data.id,
+      data.windowId ?? 0,
+    );
+    releaseWebFocus(data);
+    data.nativeNotify("blur");
+  })
   .onErrorReceive((event) => {
     if (event.request.isMainFrame()) {
       const errUrl = event.request.getRequestUrl() ?? "";
@@ -1982,6 +2105,12 @@ function managedWebviewAttributes(data: ManagedWebview, interceptContext: string
   .onPageEnd((e) => {
     handleWebviewPageEnd(data, e.url);
   })
+  .onFullScreenEnter((event) => {
+    handleWebviewFullScreenEnter(data, event.handler);
+  })
+  .onFullScreenExit(() => {
+    handleWebviewFullScreenExit(data);
+  })
   .onWindowNew((e) => {
     handleWebviewWindowNew(data, e);
   });
@@ -2021,7 +2150,7 @@ function BuildOverlayWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "");
+      .managedWebviewAttributes(data);
   } else {
     Web({
       src: "",
@@ -2033,7 +2162,7 @@ function BuildOverlayWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .javaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "");
+      .managedWebviewAttributes(data);
   }
 }
 
@@ -2050,7 +2179,7 @@ function BuildDirectWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "(embedded)")
+      .managedWebviewAttributes(data)
       .managedWebviewDragEvents(data);
   } else {
     Web({
@@ -2063,9 +2192,39 @@ function BuildDirectWebview(data: ManagedWebview) {
       incognitoMode: data.incognito === true,
     })
       .javaScriptOnDocumentStart(keySynthesisScripts(data))
-      .managedWebviewAttributes(data, "(embedded)")
+      .managedWebviewAttributes(data)
       .managedWebviewDragEvents(data);
   }
+}
+
+/**
+ * Which webview currently holds keyboard focus per window, keyed by the
+ * process-unique native tag. The key-forward gate itself is per window
+ * (key_synthesis.setWebFocused), but the events that open and close it
+ * originate from a single webview. Recording the owner keeps a background
+ * webview's blur or removal from closing the gate for a sibling webview that
+ * still has focus in the same window.
+ *
+ * `nativeTag` (`ohos.webview.<sessionId>.<id>`) is process-wide unique, so a
+ * second bridge session's webview cannot claim or release this session's gate
+ * through a colliding window id and business webview id.
+ */
+const focusOwnerByWindow = new Map<number, string>();
+
+function claimWebFocus(data: ManagedWebview): void {
+  focusOwnerByWindow.set(data.windowId ?? 0, data.nativeTag);
+  setWebFocused(data.windowId ?? 0, true);
+}
+
+function releaseWebFocus(data: ManagedWebview): void {
+  const windowId = data.windowId ?? 0;
+  // A sibling webview in this window took focus after ours (its claim ran
+  // after this webview's last claim and before this release): leave open.
+  if (focusOwnerByWindow.get(windowId) !== data.nativeTag) {
+    return;
+  }
+  focusOwnerByWindow.delete(windowId);
+  setWebFocused(windowId, false);
 }
 
 @Builder
@@ -2092,10 +2251,99 @@ function BuildWebview(data: ManagedWebview) {
           dispatchWebviewDragLeave(data, dragEvent);
         })
     }
-    .width("100%")
-    .height("100%");
+    // Geometry carrier: the outer Stack takes the requested bounds so
+    // hit-testing and drag coverage == the web area. Explicit bounds render at
+    // the requested size; a natural-layout webview (no explicit width/height at
+    // create) keeps "100%" and follows its container. Runtime set_bounds
+    // refreshes the wrapper through the modifier: a BuilderNode.update re-run
+    // refreshes the attributes the builder declares on the Web child, but the
+    // root Stack wrapper's chained geometry attributes were not observed to
+    // re-apply, so the modifier writes them directly. A viewport webview is
+    // placed by its viewport (frame + container FrameNode), so the wrapper stays
+    // a pass-through 100% layer instead of re-applying style offsets on top of it.
+    .width(data.viewport !== undefined ? "100%" : (data.style.width ?? "100%"))
+    .height(data.viewport !== undefined ? "100%" : (data.style.height ?? "100%"))
+    .position({
+      x: data.viewport !== undefined ? 0 : (data.style.x ?? 0),
+      y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
+    })
+    .attributeModifier(data.geometryModifier)
+    // Layout containers that only exist to carry geometry must not swallow
+    // presses (docs/plugin-development-standard.md §6). HitTestMode.Transparent
+    // lets the wrapper observe the press for the focus gate below while the
+    // dispatch continues to the brother nodes, so a menubar/viewport-hole press
+    // still reaches the layer underneath. mouseResponseRegion confines the
+    // wrapper's own hit area to the web regions (wrapperViewportRegions shifts
+    // them by the Web's in-wrapper offset on foreign-tree mounts, and returns a
+    // zero-size region for a viewport without input regions). Mirroring the
+    // Web's visibility keeps setVisible(false) hiding the whole wrapper when no
+    // container Node is in the mount path.
+    .mouseResponseRegion(wrapperViewportRegions(data))
+    .hitTestBehavior(HitTestMode.Transparent)
+    .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
+    // Mouse-driven focus gate (issue Eulogizethesun/tauri#109): the Web's own
+    // onMouse never fires (ArkWeb consumes mouse events at the component level),
+    // so the wrapper is the hit-testable stand-in. Its response region matches
+    // the web area, so onMouse sees exactly the presses that should open the
+    // Rust key-forward gate; presses over holes/menubar fall outside it.
+    .onMouse((event: MouseEvent) => {
+      if (event.action === MouseAction.Press && event.button === MouseButton.Left) {
+        hilog.info(
+          0x1999,
+          "WebviewSurface",
+          "web focus gate open (mouse): id=%{public}s windowId=%{public}d",
+          data.id,
+          data.windowId ?? 0,
+        );
+        claimWebFocus(data);
+      }
+    });
   } else {
-    BuildDirectWebview(data);
+    // Direct mode: drag events bound directly on the Web component.
+    // The outer Stack wrapper carries the webview geometry (it takes
+    // the requested bounds below, so its coverage IS the web area) and exists for
+    // the mouse-driven focus gate (issue Eulogizethesun/tauri#109): the Web's own
+    // onMouse never fires (ArkWeb's pattern consumes mouse events at the
+    // component level), but they DO bubble to ancestors (MainPage.onMouse
+    // relies on the same behavior), so the wrapper sees presses over the web
+    // area — and only those: menubar presses hit-test outside this Stack.
+    Stack() {
+      BuildDirectWebview(data)
+    }
+    // Geometry carrier (same as the overlay branch): the wrapper takes the
+    // requested bounds -- explicit bounds render at the requested size, a
+    // natural-layout webview keeps "100%" and follows its container, and a
+    // viewport webview stays a pass-through 100% layer positioned by its
+    // viewport. Runtime set_bounds refreshes through the modifier
+    // (BuilderNode.update does not re-apply the wrapper root's chained
+    // geometry attributes).
+    .width(data.viewport !== undefined ? "100%" : (data.style.width ?? "100%"))
+    .height(data.viewport !== undefined ? "100%" : (data.style.height ?? "100%"))
+    .position({
+      x: data.viewport !== undefined ? 0 : (data.style.x ?? 0),
+      y: data.viewport !== undefined ? 0 : (data.style.y ?? 0),
+    })
+    .attributeModifier(data.geometryModifier)
+    // Responds only inside the web regions and never blocks the brother nodes
+    // (docs/plugin-development-standard.md §6): HitTestMode.Transparent plus
+    // mouseResponseRegion(wrapperViewportRegions(data)) keeps presses outside
+    // the web/viewport hole falling through to the layer below instead of being
+    // swallowed by this wrapper and misfiring the focus gate.
+    .mouseResponseRegion(wrapperViewportRegions(data))
+    .hitTestBehavior(HitTestMode.Transparent)
+    .visibility(data.style.visible === false ? Visibility.Hidden : Visibility.Visible)
+    .onMouse((event: MouseEvent) => {
+      if (event.action === MouseAction.Press && event.button === MouseButton.Left) {
+        hilog.info(
+          0x1999,
+          "WebviewSurface",
+          "web focus gate open (mouse): id=%{public}s windowId=%{public}d",
+          data.id,
+          data.windowId ?? 0,
+        );
+        claimWebFocus(data);
+      }
+    });
   }
 }
 
@@ -2103,7 +2351,7 @@ function BuildWebview(data: ManagedWebview) {
  * Document-start scripts with the key-synthesis shim appended (main window
  * only). The shim suppresses ArkWeb's degenerate native keydown/keyup events
  * so pages see only the synthetic stream from MainPage.onKeyPreIme (see
- * native_ability helper/key_synthesis.ets, openspec ohos-webview-key-synthesis).
+ * native_ability helper/key_synthesis.ets).
  *
  * Sub-window (Float) webviews are excluded: they have no key-synthesis wiring
  * (their onKeyPreIme serves other interception purposes, see FloatPage), so
@@ -2202,6 +2450,26 @@ export function liveWebviewController(
   return liveWebviewControllers.get(liveControllerKey(sessionId, id));
 }
 
+// ── Per-window blur-refresh fan-out (window-keyed slot vs webview lifetime) ──
+// WindowManager's blurRefreshCallbacks registry is a single slot per window, but
+// the callbacks are per-webview: a second webview created in the same window
+// (tauri Window::add_child) used to overwrite the first one's refresh callback
+// (the first webview went deaf to set-blur), and any webview remove() used to
+// drop the window slot even while a sibling still lived. Track the live
+// per-webview callbacks here and register one fan-out dispatcher per window
+// instead: each create re-arms the dispatcher, each remove drops only its own
+// webview's entry, and the window slot is unregistered when the last webview of
+// that window goes away (window teardown still clears the slot through
+// clearWindowState -> attachments.clearWindow).
+//
+// Callbacks are keyed by the process-unique native tag: window ids repeat across
+// bridge sessions, while `ohos.webview.<sessionId>.<id>` identifies exactly one
+// webview for the process lifetime. The WindowManager slot is process-wide and
+// keyed by window id only, so this module-level table also fans out across every
+// session's entries for that window - a session-local dispatcher would go deaf
+// once another session re-armed the slot.
+const blurCallbacksByWindow = new Map<number, Map<string, (radius: number) => void>>();
+
 function handleControllerAttached(data: ManagedWebview): void {
   // `retireNative` cleared every entry of this surface; a late attach callback
   // must not re-index the controller or run the initial load afterwards.
@@ -2267,22 +2535,8 @@ function handleControllerAttached(data: ManagedWebview): void {
 
     data.didInitialLoad = true;
     if (data.url) {
-      hilog.info(
-        0x1999,
-        "WebviewSurface",
-        "[https-intercept] handleControllerAttached loadUrl: id=%{public}s url=%{public}s protocols_size=%{public}d",
-        String(data.id),
-        data.url,
-        data.httpsInterceptProtocols?.size ?? 0,
-      );
       data.controller.loadUrl(data.url, headersOf(data.headers));
     } else {
-      hilog.info(
-        0x1999,
-        "WebviewSurface",
-        "[https-intercept] handleControllerAttached loadData (no url): id=%{public}s",
-        String(data.id),
-      );
       data.controller.loadData(
         data.html ?? "",
         "text/html",
@@ -2373,27 +2627,6 @@ function handleWebviewAreaChange(data: ManagedWebview, oldArea: Area, newArea: A
   }, 50);
 }
 
-/** https-intercept dispatch with the diagnostic log. `modeTag` keeps the two
- *  branches' log variants ('' vs '(embedded)') byte-identical to the former
- *  inline copies. */
-function handleWebviewInterceptRequest(
-  data: ManagedWebview,
-  event: WebInterceptRequestEvent,
-  modeTag: string,
-): WebResourceResponse | null {
-  const interceptUrl = event.request.getRequestUrl();
-  hilog.info(
-    0x1999,
-    "WebviewSurface",
-    "[https-intercept] onInterceptRequest%{public}s fired: id=%{public}s url=%{public}s protocols_size=%{public}d",
-    modeTag,
-    String(data.id),
-    interceptUrl ?? "null",
-    data.httpsInterceptProtocols?.size ?? 0,
-  );
-  return handleHttpsIntercept(data, interceptUrl);
-}
-
 /** pageBegin/pageEnd JS-callback dispatch, gated on the event options. */
 function handleWebviewPageBegin(data: ManagedWebview, url: string): void {
   data.pending.clearNavigationPending();
@@ -2408,6 +2641,37 @@ function handleWebviewPageEnd(data: ManagedWebview, url: string): void {
   data.nativePageFinished();
   if (data.eventOptions.pageEnd === true) {
     data.onPageEnd(url);
+  }
+}
+
+/**
+ * onFullScreenEnter: the page requested element fullscreen (`requestFullscreen()`,
+ * courseware play, video, ...). The exit handler is logged for the device-side
+ * diagnostic anchor only; there is no host-initiated element-fullscreen exit
+ * channel yet, so it is not retained. Report entering=true (gated) so the
+ * runtime can drive window fullscreen (Windows
+ * `ContainsFullScreenElementChanged` parity).
+ */
+function handleWebviewFullScreenEnter(
+  data: ManagedWebview,
+  handler: FullScreenExitHandler | null,
+): void {
+  hilog.info(
+    0x1999,
+    "WebviewSurface",
+    "web fullscreen enter: id=%{public}s handler=%{public}s",
+    data.id,
+    handler !== null ? "yes" : "no",
+  );
+  if (data.eventOptions.fullScreenChange === true) {
+    data.onFullScreenChange(true);
+  }
+}
+
+function handleWebviewFullScreenExit(data: ManagedWebview): void {
+  hilog.info(0x1999, "WebviewSurface", "web fullscreen exit: id=%{public}s", data.id);
+  if (data.eventOptions.fullScreenChange === true) {
+    data.onFullScreenChange(false);
   }
 }
 
@@ -2490,6 +2754,14 @@ const failedNativeRetirements: Set<WebviewEntry> = new Set();
 class WebviewSurface {
   private readonly entries: Map<string, WebviewEntry> = new Map();
   private readonly nativeOperations: Map<string, Promise<void>> = new Map();
+  // Live PrintTask strong references (see the note above this class) and the
+  // reservations held while a printPdf is between its concurrency check and the
+  // PrintTask arriving (permission + print() awaits). Both are keyed by this
+  // instance's webview IDs. Reservations carry a monotonically increasing token
+  // so a timeout net from an abandoned call cannot release a newer print's slot.
+  private readonly activePrintTasks: Map<string, print.PrintTask> = new Map();
+  private readonly pendingPrintIds: Map<string, number> = new Map();
+  private printReservationSeq = 0;
   private disposed = false;
   private nextMountKey = 1;
   private readonly pluginContext: BridgePluginContext;
@@ -2679,70 +2951,7 @@ class WebviewSurface {
       },
       mountKey: `ohos.webview.${instanceId}`,
       nativeTag,
-      httpsInterceptProtocols: new Set<string>(payload.httpsInterceptProtocolList ?? []),
       resizeDebounceTimer: 0,
-      onHttpsInterceptRequest: (url: string): WebResourceResponse | null => {
-        hilog.info(
-          0x1999,
-          "WebviewSurface",
-          "[https-intercept] onHttpsInterceptRequest enter: id=%{public}s nativeTag=%{public}s url=%{public}s",
-          payload.id,
-          nativeTag,
-          url,
-        );
-        try {
-          const response = this.pluginContext.invokeNativeSync(
-            "https-intercept",
-            HTTPS_INTERCEPT_REQUEST_TYPE,
-            HTTPS_INTERCEPT_RESPONSE_TYPE,
-            new WebviewHttpsInterceptRequestPayload(payload.id, nativeTag, url) as ESObject,
-          ) as WebviewHttpsInterceptResponse;
-          hilog.info(
-            0x1999,
-            "WebviewSurface",
-            "[https-intercept] onHttpsInterceptRequest bridge returned: id=%{public}s handled=%{public}s status=%{public}d body_len=%{public}d",
-            payload.id,
-            response?.handled === true ? "true" : "false",
-            response?.status ?? 0,
-            response?.body?.length ?? 0,
-          );
-          if (response === null || typeof response !== "object" || response.handled !== true) {
-            hilog.warn(
-              0x1999,
-              "WebviewSurface",
-              "[https-intercept] onHttpsInterceptRequest returning null (handled=false or invalid response): id=%{public}s url=%{public}s",
-              payload.id,
-              url,
-            );
-            return null;
-          }
-          const webResponse = new WebResourceResponse();
-          const bodyBuffer = new Uint8Array(response.body ?? []).buffer;
-          webResponse.setResponseData(bodyBuffer);
-          webResponse.setResponseMimeType(response.mimeType || "application/octet-stream");
-          webResponse.setResponseCode(response.status || 200);
-          webResponse.setResponseIsReady(true);
-          hilog.info(
-            0x1999,
-            "WebviewSurface",
-            "[https-intercept] onHttpsInterceptRequest returning WebResourceResponse: id=%{public}s status=%{public}d mime=%{public}s",
-            payload.id,
-            response.status || 200,
-            response.mimeType || "application/octet-stream",
-          );
-          return webResponse;
-        } catch (error) {
-          hilog.error(
-            0x1999,
-            "WebviewSurface",
-            "[https-intercept] onHttpsInterceptRequest exception: id=%{public}s url=%{public}s error=%{public}s",
-            payload.id,
-            url,
-            String(error),
-          );
-          return null;
-        }
-      },
       url: payload.url,
       html: payload.html,
       javascriptEnabled: payload.javascriptEnabled,
@@ -2761,6 +2970,7 @@ class WebviewSurface {
       sessionId: this.pluginContext.sessionId,
       surfaceRetired: false,
       style,
+      geometryModifier: new WebviewGeometryModifier(),
       didInitialLoad: false,
       beginControllerAttach: (): boolean => false,
       notifyNativeControllerAttached: (): void => {},
@@ -2980,6 +3190,23 @@ class WebviewSurface {
           console.error("WebView ssl-error notification failed: " + String(error));
         }
       },
+      onScaleChange: (oldScale: number, newScale: number): void => {
+        if (eventOptions.scaleChange !== true) {
+          return;
+        }
+        try {
+          notifyNative(
+            this.pluginContext,
+            "scale-change",
+            SCALE_CHANGE_EVENT_TYPE,
+            new WebviewScaleChangeEvent(payload.id, nativeTag, oldScale, newScale) as ESObject,
+          );
+        } catch (error) {
+          console.error(
+            `WebView scale notification failed for webview '${payload.id}': ${String(error)}`,
+          );
+        }
+      },
       onDownloadEnd: (url: string, tempPath: string | null, success: boolean): void => {
         if (eventOptions.downloadEnd !== true) {
           return;
@@ -3065,6 +3292,20 @@ class WebviewSurface {
           );
         } catch (error) {
           console.error("WebView page-end notification failed: " + String(error));
+        }
+      },
+      onFullScreenChange: (entering: boolean): void => {
+        try {
+          notifyNative(
+            this.pluginContext,
+            "fullscreen-change",
+            FULLSCREEN_CHANGE_EVENT_TYPE,
+            new WebviewFullScreenChangeEvent(payload.id, nativeTag, entering) as ESObject,
+          );
+        } catch (error) {
+          console.error(
+            `WebView fullscreen-change notification failed for webview '${payload.id}': ${String(error)}`,
+          );
         }
       },
       onNewWindow: (targetUrl: string, isAlert: boolean, isUserTrigger: boolean): boolean => {
@@ -3330,8 +3571,11 @@ class WebviewSurface {
     this.syncSurfaceHitExclusions(entry);
     // Register runtime blur refresh callback so later set-blur commands update this
     // webview's backdropBlur live (build-time pendingBlur only applies at create).
+    // The window-keyed registry slot holds one fan-out dispatcher that serves
+    // every live webview of the window — a sibling create must not overwrite this
+    // webview's callback out of the slot (see blurCallbacksByWindow above).
     if (windowId > 0) {
-      WindowManager.getInstance().registerBlurRefreshCallback(windowId, (radius: number): void => {
+      const refreshCb = (radius: number): void => {
         entry.data.style.blurRadius = radius > 0 ? radius : null;
         entry.node.update(entry.data);
         hilog.info(
@@ -3342,6 +3586,40 @@ class WebviewSurface {
           windowId,
           radius,
         );
+      };
+      let liveCallbacks = blurCallbacksByWindow.get(windowId);
+      if (!liveCallbacks) {
+        liveCallbacks = new Map<string, (radius: number) => void>();
+        blurCallbacksByWindow.set(windowId, liveCallbacks);
+      }
+      liveCallbacks.set(data.nativeTag, refreshCb);
+      // Re-arm the dispatcher on every create: idempotent for siblings, and it
+      // self-heals the slot if a window teardown cleared it while entries here
+      // remained. The registry holds ONE slot per window id, so the dispatcher
+      // must fan out across EVERY session's live callbacks for that window —
+      // registering a session-local dispatcher would go deaf as soon as another
+      // session's create re-armed the slot (the earlier session's webviews
+      // stop receiving set-blur pushes).
+      WindowManager.getInstance().registerBlurRefreshCallback(windowId, (radius: number): void => {
+        const liveCallbacks = blurCallbacksByWindow.get(windowId);
+        if (!liveCallbacks) {
+          return;
+        }
+        liveCallbacks.forEach((cb: (radius: number) => void) => {
+          // Per-callback guard mirrors WindowAttachmentRegistry.fireBlurRefresh:
+          // one failing webview must not starve its siblings of the update.
+          try {
+            cb(radius);
+          } catch (e) {
+            hilog.warn(
+              0x1999,
+              "WebviewSurface",
+              "blur refresh dispatch failed for windowId=%{public}d: %{public}s",
+              windowId,
+              String(e),
+            );
+          }
+        });
       });
     }
   }
@@ -3659,10 +3937,32 @@ class WebviewSurface {
     // Drop the sync-bridge controller index entry too (dispose() funnels through
     // here, so this covers both teardown paths).
     unregisterLiveWebviewController(entry.data.sessionId, id, entry.data.controller);
-    // Unregister runtime blur refresh callback (sub-window webviews only).
+    // Drop any PrintTask still held for THIS webview — the entry must not
+    // outlive the webview (an unterminated task would otherwise pin its
+    // framework callbacks for the process lifetime and keep tripping the
+    // printPdf pending check for a webview that no longer exists). Terminal
+    // events for an in-flight print stay best-effort (see notifyPrintState);
+    // the 120s safety net inside printPdf still cleans the temp PDF.
+    this.activePrintTasks.delete(id);
+    this.pendingPrintIds.delete(id);
+    // Drop THIS webview's blur-refresh callback (sub-window webviews only). The
+    // window-keyed slot is only unregistered when the last webview of the window
+    // goes away — a sibling in the same window keeps receiving set-blur pushes
+    // (see blurCallbacksByWindow above).
     const wid = entry.data.windowId ?? 0;
+    // Release this webview's claim on the key-forward gate. A sibling webview
+    // still focused in the same window keeps the gate open; once the last
+    // focused webview of a window is gone, forwarding for it stops.
+    releaseWebFocus(entry.data);
     if (wid > 0) {
-      WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
+      const liveCallbacks = blurCallbacksByWindow.get(wid);
+      if (liveCallbacks) {
+        liveCallbacks.delete(entry.data.nativeTag);
+        if (liveCallbacks.size === 0) {
+          blurCallbacksByWindow.delete(wid);
+          WindowManager.getInstance().unregisterBlurRefreshCallback(wid);
+        }
+      }
       // Window-keyed attached-controller cleanup: handleControllerAttached
       // registers data.controller under the WINDOW id, but only window teardown
       // (clearWindowState / DefaultXComponent aboutToDisappear) used to clear it
@@ -3919,6 +4219,13 @@ class WebviewSurface {
               pdfConfig.shouldPrintBackground ?? DEFAULT_PDF_CONFIG.shouldPrintBackground,
           }
         : DEFAULT_PDF_CONFIG;
+      // Forward the caller-supplied print scale into the system
+      // PdfConfiguration -- it was declared on WebviewPdfConfig but silently
+      // dropped here, so the rendered PDF always used the system default.
+      // Explicit `null` (the wire's "not set" form) must not reach the SDK.
+      if (pdfConfig?.scale !== undefined && pdfConfig.scale !== null) {
+        cfg.scale = pdfConfig.scale;
+      }
       const pdfData = await controller.createPdf(cfg);
       const buffer = pdfData.pdfArrayBuffer().buffer;
       if (!buffer || buffer.byteLength === 0) {
@@ -4127,24 +4434,6 @@ class WebviewSurface {
     }
   }
 
-  /**
-   * Merges custom-protocol names into the WebView's live https intercept protocol set. The set is
-   * deduplicated. Subsequent `onInterceptRequest` callbacks matching `https://<protocol>.localhost/`
-   * will dispatch through the `https-intercept` bridge event.
-   */
-  registerHttpsIntercept(id: string, protocols: string[]): boolean {
-    const entry = this.entries.get(id);
-    if (!entry) {
-      return false;
-    }
-    for (const protocol of protocols) {
-      if (typeof protocol === "string" && protocol.length > 0) {
-        entry.data.httpsInterceptProtocols.add(protocol);
-      }
-    }
-    return true;
-  }
-
   setViewport(request: WebviewViewportRequest): boolean {
     const entry = this.entries.get(request.id);
     if (!entry) {
@@ -4158,6 +4447,15 @@ class WebviewSurface {
         .height(request.frame.height);
     }
     entry.node.update(entry.data);
+    // The wrapper is a pass-through 100% layer in viewport mode (the Web and its
+    // container carry the frame), so runtime viewport changes reset any
+    // geometry a previous set_bounds wrote through the modifier. The focus-gate
+    // hit region follows the new inputRegions; both go through the modifier
+    // because a builder re-run alone is not relied on to re-apply the wrapper
+    // root's chained geometry/hit attributes (richerfu review round 2 — the old
+    // code only called update()).
+    entry.data.geometryModifier.applyGeometry(0, 0, "100%", "100%");
+    entry.data.geometryModifier.applyHitRegion(wrapperViewportRegions(entry.data));
     this.syncSurfaceHitExclusions(entry);
     return true;
   }
@@ -4167,24 +4465,180 @@ class WebviewSurface {
     if (!entry) {
       return false;
     }
-    // Only x/y drive the Web component's .position(); width/height are intentionally
-    // ignored — the Web uses "100%" so it follows its parent container on resize.
-    // Storing them as fixed px would pin the Web and break ArkWeb viewport tracking.
-    entry.data.style.x = x;
-    entry.data.style.y = y;
-    if (
-      entry.data.mountedUnderlay &&
-      Number.isFinite(x) &&
-      Number.isFinite(y) &&
-      Number.isFinite(width) &&
-      Number.isFinite(height) &&
-      width > 0 &&
-      height > 0
-    ) {
-      entry.data.underlayBounds = { x, y, width, height };
+    // Per-component semantics (full-geometry origin + the 200x200 cross-repo
+    // sentinel contract): width/height are applied just like x/y; the former
+    // behavior intentionally ignored them, which inflated every
+    // child webview to the full container. A natural-layout webview (created
+    // without explicit style.width/height) flips to explicit sizing when an
+    // explicit width/height arrives, and stops following its parent container
+    // on window resize, matching the desktop "set_bounds breaks auto-dock"
+    // semantics.
+    //
+    // A component equal to WEBVIEW_BOUNDS_SENTINEL (i32::MIN) is "unspecified"
+    // and keeps the webview's CURRENT geometry: the baseline is read from the
+    // ArkTS-side actual layout: the style fields the builder chained (with the
+    // build-time defaults: position 0, natural "100%"), never from a Rust-side
+    // cached rect. Only the two partial-bounds arms of tauri-runtime-wry send
+    // sentinel components (SetSize sentinels the position pair, SetPosition
+    // the size pair); the auto-resize re-application arm never does - it
+    // re-applies all four components with real geometry for an armed webview
+    // and sends nothing for a natural-layout one. Where the Rust side has no
+    // real geometry it may send its 200x200 default placeholder for a
+    // component, and that still applies (only i32::MIN marks "leave the
+    // current value untouched"). Auto-resize re-arming is Rust-side (issue
+    // Eulogizethesun/tauri#244): disable parks the runtime rates and a later
+    // enable restores them (or re-derives them from the wry bounds cache for
+    // fully-explicit geometry), so the resize arm can be relied on again
+    // after a disable-then-enable; the ArkTS side performs no rate
+    // re-derivation of its own.
+    // A viewport-managed webview is placed by its viewport: the Web is offset
+    // and sized from viewport.frame inside the wrapper, and component-root
+    // mounts carry the geometry on the container FrameNode (see setViewport).
+    // Applying style/set-bounds offsets to the wrapper as well would double the
+    // displacement. Route the bounds to that same carrier when it exists; a
+    // foreign-tree mount (parentHandle / nativeTarget) has no carrier of ours,
+    // so the bounds are rejected instead of corrupting the viewport layout.
+    if (entry.data.viewport !== undefined) {
+      const vpApplyX = x !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(x);
+      const vpApplyY = y !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(y);
+      const vpApplyWidth = width !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(width);
+      const vpApplyHeight = height !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(height);
+      const viewportContainer = entry.containerNode;
+      if (viewportContainer === null) {
+        hilog.warn(
+          0x1999,
+          "WebviewSurface",
+          "setBounds ignored: webview %{public}s is viewport-managed on a foreign-tree mount",
+          id,
+        );
+        return false;
+      }
+      // Mutate the viewport itself (not the style): the wrapper builder,
+      // input-region fan-out and surface hit exclusions all read
+      // viewport.frame, so a style-only write would desync them from the
+      // rendered container. ArkTS has no object spread, so rebuild explicitly.
+      const currentViewport = entry.data.viewport;
+      const currentFrame = currentViewport.frame;
+      const nextFrame: WebviewRegion = {
+        x: vpApplyX ? x : currentFrame.x,
+        y: vpApplyY ? y : currentFrame.y,
+        width: vpApplyWidth ? width : currentFrame.width,
+        height: vpApplyHeight ? height : currentFrame.height,
+      };
+      entry.data.viewport = {
+        id: currentViewport.id,
+        frame: nextFrame,
+        clip: currentViewport.clip,
+        inputRegions: currentViewport.inputRegions,
+      };
+      viewportContainer.commonAttribute
+        .position({ x: nextFrame.x, y: nextFrame.y })
+        .width(nextFrame.width)
+        .height(nextFrame.height);
+      entry.node.update(entry.data);
+      this.syncSurfaceHitExclusions(entry);
+      hilog.info(
+        0x1999,
+        "WebviewSurface",
+        "setBounds (viewport carrier): id=%{public}s x=%{public}d y=%{public}d w=%{public}d h=%{public}d",
+        id,
+        nextFrame.x,
+        nextFrame.y,
+        nextFrame.width,
+        nextFrame.height,
+      );
+      return true;
+    }
+    const style = entry.data.style;
+    // Sentinel components mean "keep"; non-finite numbers (NaN / Infinity
+    // pass the invoke layer's typeof check) are treated the same way instead
+    // of being written into layout, the geometry modifier or underlayBounds
+    // (Infinity > 0 would otherwise pass the size guard below).
+    const applyX = x !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(x);
+    const applyY = y !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(y);
+    const applyWidth = width !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(width);
+    const applyHeight = height !== WEBVIEW_BOUNDS_SENTINEL && Number.isFinite(height);
+    // Skipped-axis baseline asymmetry (disclosure only, no behavior change):
+    // a skipped x/y falls back to 0 when the chained
+    // style holds a string ("50%" collapses to 0), while a skipped
+    // width/height passes the string style through (or null when absent).
+    // The Rust wire always sends numbers for real components and sentinels
+    // for unset ones, so the asymmetry is only reachable through a
+    // hand-crafted invoke.
+    const effectiveX = applyX ? x : typeof style.x === "number" ? style.x : 0;
+    const effectiveY = applyY ? y : typeof style.y === "number" ? style.y : 0;
+    const effectiveWidth = applyWidth ? width : (style.width ?? null);
+    const effectiveHeight = applyHeight ? height : (style.height ?? null);
+    // Only applied components persist into the style fields, so a later builder
+    // re-run converges to the same geometry and a skipped natural-layout size
+    // stays absent (no invented explicit px).
+    if (applyX) {
+      style.x = x;
+    }
+    if (applyY) {
+      style.y = y;
+    }
+    if (applyWidth) {
+      style.width = width;
+    }
+    if (applyHeight) {
+      style.height = height;
+    }
+    // The modifier is the actual refresh driver for the wrapper's runtime
+    // geometry (BuilderNode.update does not re-apply the root Stack wrapper's
+    // chained geometry attributes); the underlay hit region is refreshed
+    // separately by syncSurfaceHitExclusions() below. node.update stays for
+    // the non-geometry attributes the builder re-run owns (visibility, colors).
+    // Underlay hit-test region: keep the underlay bounds in sync
+    // with the wrapper geometry. Sentinel components mean "keep", not a value,
+    // so an untouched axis is merged from the previously recorded bounds (or a
+    // numeric style default); the region is skipped only when the resulting
+    // size is unusable (for example a percentage-sized natural-layout webview).
+    if (entry.data.mountedUnderlay) {
+      const previous = entry.data.underlayBounds;
+      const nextX = applyX ? x : (previous?.x ?? (typeof style.x === "number" ? style.x : 0));
+      const nextY = applyY ? y : (previous?.y ?? (typeof style.y === "number" ? style.y : 0));
+      const nextWidth = applyWidth
+        ? width
+        : (previous?.width ?? (typeof style.width === "number" ? style.width : 0));
+      const nextHeight = applyHeight
+        ? height
+        : (previous?.height ?? (typeof style.height === "number" ? style.height : 0));
+      if (
+        nextWidth > 0 &&
+        nextHeight > 0 &&
+        Number.isFinite(nextX) &&
+        Number.isFinite(nextY) &&
+        Number.isFinite(nextWidth) &&
+        Number.isFinite(nextHeight)
+      ) {
+        entry.data.underlayBounds = {
+          x: nextX,
+          y: nextY,
+          width: nextWidth,
+          height: nextHeight,
+        };
+      }
     }
     entry.node.update(entry.data);
     this.syncSurfaceHitExclusions(entry);
+    entry.data.geometryModifier.applyGeometry(
+      applyX || applyY ? effectiveX : null,
+      applyX || applyY ? effectiveY : null,
+      effectiveWidth,
+      effectiveHeight,
+    );
+    hilog.info(
+      0x1999,
+      "WebviewSurface",
+      "setBounds: id=%{public}s x=%{public}s y=%{public}s w=%{public}s h=%{public}s " +
+        "(per-component; keep = sentinel i32::MIN)",
+      id,
+      applyX ? String(x) : "keep",
+      applyY ? String(y) : "keep",
+      applyWidth ? String(width) : "keep",
+      applyHeight ? String(height) : "keep",
+    );
     return true;
   }
 
@@ -4206,8 +4660,51 @@ class WebviewSurface {
       cleanup();
       return false;
     }
+    const entry = this.entries.get(id);
+    if (!entry) {
+      hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: webview %{public}s not found", id);
+      cleanup();
+      return false;
+    }
+    // Concurrency guard: a second concurrent printPdf on the same webview
+    // would overwrite this webview's activePrintTasks entry — the only strong
+    // reference to the first PrintTask — so the framework would unregister the
+    // first task's callbacks and its terminal event (and print-state
+    // notification) would never arrive. One in-flight print per webview; the
+    // entry clears on the first terminal state (or on webview removal).
+    // The reservation MUST be taken before the first await: two calls started
+    // back-to-back would otherwise both pass this check while the permission /
+    // print() promises are pending and raise two dialogs.
+    if (this.activePrintTasks.has(id) || this.pendingPrintIds.has(id)) {
+      hilog.warn(
+        PRINT_LOG_DOMAIN,
+        PRINT_LOG_TAG,
+        "printPdf: a print task is already pending for webview %{public}s; refusing concurrent print",
+        id,
+      );
+      cleanup();
+      return false;
+    }
+    const reservation = ++this.printReservationSeq;
+    this.pendingPrintIds.set(id, reservation);
+    // Owner-checked release used by every exit path: a stale release (timeout
+    // net or an abandoned call) can never clear a newer print's reservation.
+    const releaseReservation = (): void => {
+      if (this.pendingPrintIds.get(id) === reservation) {
+        this.pendingPrintIds.delete(id);
+      }
+    };
+    // print.print() normally resolves once the dialog is created, but a
+    // framework stall would otherwise hold the reservation forever and refuse
+    // every later print for this webview. Releases after the same 60s budget
+    // the Rust print call uses; the PrintTask safety net below is separate.
+    const reservationNet = setTimeout(releaseReservation, 60000);
     try {
-      // 1) Dynamically request PRINT permission (user_grant; undgranted → print fails).
+      // 1) Dynamically request PRINT permission. PRINT is system_grant
+      // (normal, since API 10) — granted at install, so requestPermissionsFromUser
+      // returns immediately with no runtime dialog (this step is a defensive
+      // guard, effectively a no-op on current SDKs). The grant check below is
+      // still honored: un-granted → print fails.
       const atManager = abilityAccessCtrl.createAtManager();
       const permResult = await atManager.requestPermissionsFromUser(ctx, ["ohos.permission.PRINT"]);
       const granted =
@@ -4216,6 +4713,22 @@ class WebviewSurface {
         permResult.authResults[0] === 0;
       if (!granted) {
         hilog.warn(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PRINT permission denied");
+        releaseReservation();
+        clearTimeout(reservationNet);
+        cleanup();
+        return false;
+      }
+      // The permission round-trip is an await: a webview removed meanwhile must
+      // not open a print dialog or leave the reservation to its timeout net.
+      if (this.disposed || this.entries.get(id) !== entry) {
+        hilog.warn(
+          PRINT_LOG_DOMAIN,
+          PRINT_LOG_TAG,
+          "printPdf: webview %{public}s was removed while the permission request was in flight; skipping print",
+          id,
+        );
+        releaseReservation();
+        clearTimeout(reservationNet);
         cleanup();
         return false;
       }
@@ -4229,6 +4742,8 @@ class WebviewSurface {
           "printPdf: getUriFromPath returned empty for %{public}s",
           path,
         );
+        releaseReservation();
+        clearTimeout(reservationNet);
         cleanup();
         return false;
       }
@@ -4237,7 +4752,16 @@ class WebviewSurface {
       // Static named import from @kit.BasicServicesKit (API 12 / SDK 5.0.0, 2in1 supported).
       // The prior dynamic import("@ohos.print") resolved printMod.print to a non-function —
       // the kit-level named export `print` is the correct entrypoint per Huawei docs.
-      const task = await print.print([fileUriStr], ctx);
+      const task: print.PrintTask = await print.print([fileUriStr], ctx);
+      // The print request outlives the webview: re-check liveness AFTER the
+      // awaits so a webview removed meanwhile never parks a dead task in the
+      // pending table (the old code kept such a task for 120 seconds). The
+      // reservation owner check runs before releasing: a newer print that took
+      // the slot after this one's 60s net must not be shadowed by this task.
+      const stillAlive = !this.disposed && this.entries.get(id) === entry;
+      const ownsReservation = this.pendingPrintIds.get(id) === reservation;
+      releaseReservation();
+      clearTimeout(reservationNet);
       if (!task) {
         hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: print() returned no PrintTask");
         cleanup();
@@ -4259,7 +4783,11 @@ class WebviewSurface {
           task.on("succeed", () => {
             hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'succeed': job submitted");
             notifyPrintState(this.pluginContext, id, "succeed");
-            activePrintTasks.delete(id);
+            // Owner-checked removal: only the current holder deletes, so a
+            // later task's terminal event can never clear a newer slot.
+            if (this.activePrintTasks.get(id) === task) {
+              this.activePrintTasks.delete(id);
+            }
             // The spooler reads the temp PDF asynchronously after job submission; deleting
             // immediately would abort the print. Delay cleanup so the file survives the read.
             setTimeout(cleanup, 10000);
@@ -4273,10 +4801,17 @@ class WebviewSurface {
           );
         }
         try {
+          // The 'fail' callback is Callback<void> in the SDK typings — no error
+          // payload in the official contract. Keep the handler zero-arg so it
+          // type-checks on every API level (an err-typed handler also
+          // mis-forwarded the literal "undefined" string as the message).
           task.on("fail", () => {
-            hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'fail'");
+            hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'fail': print job failed");
             notifyPrintState(this.pluginContext, id, "fail");
-            activePrintTasks.delete(id);
+            // Owner-checked removal — see the 'succeed' handler note.
+            if (this.activePrintTasks.get(id) === task) {
+              this.activePrintTasks.delete(id);
+            }
             cleanup();
           });
         } catch (e) {
@@ -4291,7 +4826,10 @@ class WebviewSurface {
           task.on("cancel", () => {
             hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "PrintTask 'cancel': user cancelled");
             notifyPrintState(this.pluginContext, id, "cancel");
-            activePrintTasks.delete(id);
+            // Owner-checked removal — see the 'succeed' handler note.
+            if (this.activePrintTasks.get(id) === task) {
+              this.activePrintTasks.delete(id);
+            }
             cleanup();
           });
         } catch (e) {
@@ -4315,12 +4853,33 @@ class WebviewSurface {
             String(e),
           );
         }
-        activePrintTasks.set(id, task);
-        hilog.info(
-          PRINT_LOG_DOMAIN,
-          PRINT_LOG_TAG,
-          "PrintTask listeners registered (succeed/fail/cancel/block), task held",
-        );
+        if (!stillAlive || !ownsReservation) {
+          // The webview was removed, or the reservation expired and a newer
+          // print owns the slot while this dialog request was in flight. Never
+          // occupy the slot for a dead webview or shadow the newer task; the
+          // listeners above and the 120s net below still clean the temp PDF,
+          // but only the task that actually owns the slot may clear it.
+          hilog.warn(
+            PRINT_LOG_DOMAIN,
+            PRINT_LOG_TAG,
+            "printPdf: webview %{public}s was removed or a newer print owns the slot while the print dialog was opening; task not tracked",
+            id,
+          );
+        } else if (this.activePrintTasks.has(id)) {
+          hilog.warn(
+            PRINT_LOG_DOMAIN,
+            PRINT_LOG_TAG,
+            "printPdf: another print task already occupies webview %{public}s; task not tracked",
+            id,
+          );
+        } else {
+          this.activePrintTasks.set(id, task);
+          hilog.info(
+            PRINT_LOG_DOMAIN,
+            PRINT_LOG_TAG,
+            "PrintTask listeners registered (succeed/fail/cancel/block), task held",
+          );
+        }
       } else {
         hilog.warn(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PrintTask has no .on method");
       }
@@ -4328,12 +4887,22 @@ class WebviewSurface {
       // 5) PrintTask obtained → framework will raise the dialog; no longer unconditionally true.
       // Safety-net cleanup: terminal states (cancel/fail/succeed) should fire and clean up, but
       // some dialog-dismiss paths on OHOS have been observed to not deliver any terminal event,
-      // leaking the temp PDF. A 120s unconditional cleanup guards against that without racing the
-      // spooler (succeed's 10s delay is shorter and runs first; idempotent unlink is safe twice).
-      setTimeout(cleanup, 120000);
+      // leaking the temp PDF AND leaving the pending slot set — which would make printPdf reject
+      // every later print for this webview. The 120s unconditional net
+      // clears BOTH (the slot removal is owner-checked: this timer belongs to the task that
+      // armed it, so it can never clear a concurrent winner's slot) without racing the spooler
+      // (succeed's 10s delay is shorter and runs first; idempotent unlink is safe twice).
+      setTimeout(() => {
+        if (this.activePrintTasks.get(id) === task) {
+          this.activePrintTasks.delete(id);
+        }
+        cleanup();
+      }, 120000);
       hilog.info(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf: PrintTask created, dialog pending");
       return true;
     } catch (error) {
+      releaseReservation();
+      clearTimeout(reservationNet);
       hilog.error(PRINT_LOG_DOMAIN, PRINT_LOG_TAG, "printPdf failed: %{public}s", String(error));
       cleanup();
       return false;
@@ -4839,30 +5408,6 @@ export class WebviewPlugin extends AsyncPluginBase {
       };
     }
 
-    if (action === "register-https-intercept") {
-      if (
-        payload.typeName !== REGISTER_HTTPS_INTERCEPT_REQUEST_TYPE ||
-        payload.value === null ||
-        typeof payload.value !== "object"
-      ) {
-        throw new Error(
-          `ohos.webview.register-https-intercept requires bridge type ${REGISTER_HTTPS_INTERCEPT_REQUEST_TYPE}`,
-        );
-      }
-      const request = payload.value as WebviewRegisterHttpsInterceptPayload;
-      if (!request?.id?.trim()) {
-        throw new Error("WebView register-https-intercept id must not be empty");
-      }
-      if (!Array.isArray(request.protocols)) {
-        throw new Error("WebView register-https-intercept protocols must be an array");
-      }
-      const accepted = surface.registerHttpsIntercept(request.id, request.protocols);
-      return {
-        typeName: ACKNOWLEDGEMENT_TYPE,
-        value: new WebviewAcceptedResponse(accepted),
-      };
-    }
-
     if (action === "print") {
       const request = parsePrintRequest(payload);
       const accepted = await surface.printPdf(request.id, request.path, context);
@@ -5002,6 +5547,10 @@ export class WebviewPlugin extends AsyncPluginBase {
       }
       accepted = surface.setBackgroundColor(controllerPayload.id, controllerPayload.color);
     } else if (action === "set-bounds") {
+      // All four components stay required on the wire; an unspecified component
+      // arrives as WEBVIEW_BOUNDS_SENTINEL (i32::MIN), a normal number that the
+      // per-component skip logic in setBounds consumes (200x200 cross-repo
+      // sentinel contract with tauri-runtime-wry).
       if (
         typeof controllerPayload.x !== "number" ||
         typeof controllerPayload.y !== "number" ||
