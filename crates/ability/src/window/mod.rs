@@ -979,4 +979,31 @@ pub(crate) mod tests {
         notify_ui_ability_start_failed(9_000_006);
         notify_ui_ability_start_failed(9_000_099);
     }
+
+    // ── privacy mode parameter validation ────────────────────────────────────
+
+    #[test]
+    fn privacy_mode_rejects_invalid_ids_before_ffi() {
+        // Pure parameter validation: a real window id ≤ 0 (or no id at all)
+        // fails identically under every feature configuration, before any
+        // platform call.
+        assert!(matches!(
+            set_window_privacy_mode(0, true),
+            Err(WindowPrivacyError::Bridge(_))
+        ));
+        assert!(matches!(
+            set_window_privacy_mode(-1, false),
+            Err(WindowPrivacyError::Bridge(_))
+        ));
+    }
+
+    #[cfg(not(feature = "api-15"))]
+    #[test]
+    fn privacy_mode_reports_not_supported_without_api15() {
+        // The FFI call is compiled out, so the ArkTS fallback stays in charge.
+        assert!(matches!(
+            set_window_privacy_mode(1, true),
+            Err(WindowPrivacyError::NotSupported)
+        ));
+    }
 }

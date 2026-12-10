@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not the main thread.
 
 ### Changed
+- The process-global controller / protocol / js-proxy attachment state is
+  cleared only when the last controller-owning window instance is destroyed,
+  instead of on every UIAbility or UIContext teardown. Each ArkTS host reports
+  the owning window id when a controller attaches, so tearing down a joined or
+  spawned sibling no longer clears a surviving owner's controllers;
+  single-instance hosts report window id 0, which keeps the previous
+  clear-on-destroy behavior.
 - `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies,
   clear_all_browsing_data}` now run on the UI thread through ArkWeb's native
   `CookieManager` and fail when the WebView no longer has an attached controller

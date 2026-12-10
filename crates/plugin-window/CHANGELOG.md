@@ -7,13 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in native fast paths behind a monotone cargo feature ladder
+  (`api-15` ⇒ `api-20` ⇒ `api-22`): `get_window_rects_sync` (window
+  geometry, @since 15), `pointer_location_sync` (@since 20) and
+  `set_cursor_icon_sync` (@since 22). Each level forwards to the matching
+  `openharmony-ability/api-*` feature and links the corresponding NDK symbol,
+  so enable it only for targets at or above that API level (OpenHarmony's musl
+  loader resolves the symbol eagerly).
+- ArkTS `get-window-rects`, `resize-inner` and `set-resize-by-drag` bridge
+  actions backing the native calls above.
+
 ### Changed
 
-- The `api-15` feature now forwards to `openharmony-ability/api-15` (which
-  selects the core crate's `window` feature) instead of only
-  `openharmony-ability/window`, so the native `get_window_rects` fast path is
-  really compiled in and the `api-14` display enumeration it builds on stays
-  in the ladder.
+- `set_cursor_visible` / `try_set_cursor_visible` try the native
+  `OH_Input_SetPointerVisible` path first when the `api-22` feature is on, and
+  fall back to the ArkTS action when the platform reports 801 (capability not
+  supported).
 
 ## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-window-v1.0.0-beta.7...openharmony-ability-plugin-window-v1.0.0-beta.8) - 2026-12-08
 

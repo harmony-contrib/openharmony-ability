@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `onDisplayLayoutChange` callback as a typed `DisplayPosition` array, plus
   `virtual_pixel_ratio`.
 - Window privacy mode (`set_window_privacy_mode`, `WindowPrivacyError`).
+- Pointer queries and control: `pointer_location` (global pointer location and
+  display id, @since 20) and `set_pointer_style` / `set_pointer_visible`
+  (@since 22), all reporting through `PointerError`. The `GlobalPointerLocation`
+  snapshot is plain data; the calls are compiled in only by the api-20 /
+  api-22 features.
 
 ### Changed
 
@@ -71,8 +76,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   display layout degrades to the single default-display snapshot built from the
   API 12 queries plus the ArkTS-pushed positions, and `get_window_rects` /
   `set_window_privacy_mode` return `NotSupported` so the ArkTS bridge
-  fallbacks stay in charge. The re-exported raw `openharmony_ability::display`
-  binding follows the same gate: its API 14+ items are available only with the
+  fallbacks stay in charge. `api-20` adds the pointer location query
+  (`OH_Input_GetPointerLocation`, @since 20) and the display position overlay,
+  and `api-22` adds the pointer style / visibility calls
+  (`OH_Input_SetPointerStyle` / `OH_Input_SetPointerVisible`, @since 22). The
+  levels are cumulative (`api-22` ⇒ `api-20` ⇒ `api-19` ⇒ `api-15` ⇒
+  `api-14`), so one feature selects every lower fast path as well. The
+  re-exported raw `openharmony_ability::display` binding follows the same
+  gate: its API 14+ items are available only with the
   matching feature enabled (`all_displays` needs `api-14`, `display_position`
   needs `api-20`), so downstream code using them must opt in.
 - `OpenHarmonyApp::{store_continuation, is_continuation_restore,

@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - **Breaking**: `StageEventType` no longer implements `From<i32>`; use `TryFrom<i32>` instead.
-  Unknown stage-event codes now return the raw value so the lifecycle dispatcher can log and
-  drop the event instead of panicking.
+  An unrecognized stage-event code now produces `Err(<code>)` so the lifecycle dispatcher can
+  log and drop the event instead of panicking.
 - **Breaking (behavioral)**: `ohos.app-control` `terminate` returns `accepted` before requesting
   `terminateSelf()`; the exit code is no longer delivered to the system (the synchronous process
   exit was treated as SIGABRT/cppcrash by appspawn). See the plugin package changelogs.
@@ -69,9 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `default-clear-cookies` bridge actions are removed.
 - Add per-window window-stage focus/avoid-area events, multi-display enumeration, per-window
   drawable rects and native UIAbility window spawning (`start-ui-ability` / `start_ui_ability`).
-- **Breaking**: window lifecycle events carry `window_id` (0 = primary), `StageEventType`
-  implements `TryFrom<i32>` instead of `From<i32>`, and `set_window_rect` is replaced by
-  `set_window_rects`. See the [ability crate changelog](crates/ability/CHANGELOG.md).
+- **Breaking**: window lifecycle events carry `window_id` (0 = primary), and
+  `set_window_rect` is replaced by `set_window_rects`. See the
+  [ability crate changelog](crates/ability/CHANGELOG.md).
 
 ## [1.0.0-beta.3]
 
