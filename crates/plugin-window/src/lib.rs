@@ -523,6 +523,18 @@ pub struct RealWindowIdResponse {
 
 impl_bridge_napi_type!(RealWindowIdResponse, "ohos.window.RealWindowIdResponse");
 
+/// Atomic geometry snapshot for one window from `win.getWindowProperties()`:
+/// `window_rect` (WM outer rect) and `drawable_rect` (window-relative content area),
+/// both in physical px.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WindowRectsResponse {
+    pub window_rect: RawRect,
+    pub drawable_rect: RawRect,
+}
+
+impl_bridge_napi_type!(WindowRectsResponse, "ohos.window.RectsResponse");
+
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WindowAcknowledgement {
@@ -614,10 +626,27 @@ fn validate_platform_integer(name: &str, value: i64) -> Result<()> {
     Ok(())
 }
 
+fn validate_resize_args(window_id: i64, width: i64, height: i64) -> Result<()> {
+    validate_window_id(window_id)?;
+    if width <= 0 || height <= 0 {
+        return Err(Error::from_reason(
+            "window width and height must be positive",
+        ));
+    }
+    validate_platform_integer("width", width)?;
+    validate_platform_integer("height", height)?;
+    Ok(())
+}
+
 /// Worker-safe facade for component-window queries and OS sub-window management.
 #[derive(Clone)]
 pub struct WindowClient {
     bridge: BridgeRuntime,
+}
+
+#[cfg(feature = "api-15")]
+fn window_native_error(context: &str, error: impl std::fmt::Display) -> Error {
+    Error::from_reason(format!("{context}: {error}"))
 }
 
 impl WindowClient {
@@ -810,14 +839,7 @@ impl WindowClient {
     }
 
     pub async fn resize_window(&self, window_id: i64, width: i64, height: i64) -> Result<()> {
-        validate_window_id(window_id)?;
-        if width <= 0 || height <= 0 {
-            return Err(Error::from_reason(
-                "window width and height must be positive",
-            ));
-        }
-        validate_platform_integer("width", width)?;
-        validate_platform_integer("height", height)?;
+        validate_resize_args(window_id, width, height)?;
         self.call::<WindowResizeRequest, WindowAcknowledgement>(
             "resize",
             WindowResizeRequest {
@@ -828,6 +850,47 @@ impl WindowClient {
         )
         .await?
         .ensure()
+    }
+
+    /// Resizes the window so its drawable (content) area becomes `width` x `height` px,
+    /// compensating for system decorations via one atomic `getWindowProperties()` snapshot.
+    pub async fn resize_inner_window(&self, window_id: i64, width: i64, height: i64) -> Result<()> {
+        validate_resize_args(window_id, width, height)?;
+        self.call::<WindowResizeRequest, WindowAcknowledgement>(
+            "resize-inner",
+            WindowResizeRequest {
+                window_id,
+                width,
+                height,
+            },
+        )
+        .await?
+        .ensure()
+    }
+
+    /// Queries the outer (WM) and drawable (content) rects for one window in a
+    /// single atomic `getWindowProperties()` snapshot (physical px).
+    pub async fn get_window_rects(&self, window_id: i64) -> Result<(Rect, Rect)> {
+        validate_window_id(window_id)?;
+        let response = self
+            .call::<WindowIdRequest, WindowRectsResponse>(
+                "get-window-rects",
+                WindowIdRequest { window_id },
+            )
+            .await?;
+        Ok((response.window_rect.into(), response.drawable_rect.into()))
+    }
+
+    /// Synchronous API 15+ fast path for [`Self::get_window_rects`] via
+    /// `OH_WindowManager_GetWindowProperties`. `real_window_id` is the native
+    /// OHOS window id (`getWindowProperties().id`).
+    #[cfg(feature = "api-15")]
+    pub fn get_window_rects_sync(&self, real_window_id: i64) -> Result<(Rect, Rect)> {
+        let real_window_id = i32::try_from(real_window_id)
+            .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
+        let rects = openharmony_ability::get_window_rects(real_window_id)
+            .map_err(|error| window_native_error("get-window-rects", error))?;
+        Ok((rects.window_rect, rects.drawable_rect))
     }
 
     pub async fn minimize_window(&self, window_id: i64) -> Result<()> {
@@ -965,6 +1028,19 @@ impl WindowClient {
         .ensure()
     }
 
+    /// Allows/forbids user-initiated edge-drag resizing, routed by window kind:
+    /// UIAbility windows (`setResizeByDragEnabled`, API 14+) vs sub-windows
+    /// (`enableDrag`, API 20+).
+    pub async fn set_resize_by_drag(&self, window_id: i64, enable: bool) -> Result<()> {
+        validate_window_id(window_id)?;
+        self.call::<WindowDraggableRequest, WindowAcknowledgement>(
+            "set-resize-by-drag",
+            WindowDraggableRequest { window_id, enable },
+        )
+        .await?
+        .ensure()
+    }
+
     pub async fn set_keep_screen_on(&self, window_id: i64, on: bool) -> Result<()> {
         validate_window_id(window_id)?;
         self.call::<WindowKeepScreenOnRequest, WindowAcknowledgement>(
@@ -987,12 +1063,36 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Sets the GLOBAL pointer visibility (pointer.setPointerVisible — there
-    /// is no per-window variant on OHOS). Restores the dispatch that the
-    /// bridge facade migration (tao 73212e1e) dropped to a no-op, breaking
-    /// `set_cursor_visible` on the Rust side even though the ArkTS
-    /// WindowManager.setPointerVisible implementation survived.
+    /// Synchronous API 22+ fast path for [`Self::set_cursor_icon`] via
+    /// `OH_Input_SetPointerStyle`. `real_window_id` is the native OHOS window id.
+    #[cfg(feature = "api-22")]
+    pub fn set_cursor_icon_sync(&self, real_window_id: i64, style: i32) -> Result<()> {
+        let real_window_id = i32::try_from(real_window_id)
+            .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
+        openharmony_ability::set_pointer_style(real_window_id, style)
+            .map_err(|error| window_native_error("set-cursor-icon", error))
+    }
+
+    /// Synchronous API 20+ query for the current pointer location `(display_id, x, y)`
+    /// in display-local physical px.
+    #[cfg(feature = "api-20")]
+    pub fn pointer_location_sync(&self) -> Result<(i32, f64, f64)> {
+        let location = openharmony_ability::pointer_location()
+            .map_err(|error| window_native_error("pointer-location", error))?;
+        Ok((location.display_id, location.x, location.y))
+    }
+
+    /// Sets the GLOBAL pointer visibility (`pointer.setPointerVisible`).
+    ///
+    /// When `api-22` is enabled, tries `OH_Input_SetPointerVisible` first and
+    /// falls back to the ArkTS bridge action on `801` (`NotSupported`).
     pub async fn set_cursor_visible(&self, visible: bool) -> Result<()> {
+        #[cfg(feature = "api-22")]
+        match openharmony_ability::set_pointer_visible(visible) {
+            Ok(()) => return Ok(()),
+            Err(openharmony_ability::PointerError::NotSupported) => {}
+            Err(error) => return Err(window_native_error("set-cursor-visible", error)),
+        }
         self.call::<CursorVisibleRequest, WindowAcknowledgement>(
             "set-cursor-visible",
             CursorVisibleRequest { visible },
@@ -1001,9 +1101,14 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Returns false when the device cannot control pointer visibility. Other
-    /// platform failures remain errors so callers can retry transient failures.
+    /// Returns `false` when the device cannot control pointer visibility.
     pub async fn try_set_cursor_visible(&self, visible: bool) -> Result<bool> {
+        #[cfg(feature = "api-22")]
+        match openharmony_ability::set_pointer_visible(visible) {
+            Ok(()) => return Ok(true),
+            Err(openharmony_ability::PointerError::NotSupported) => {}
+            Err(error) => return Err(window_native_error("set-cursor-visible", error)),
+        }
         Ok(self
             .call::<CursorVisibleRequest, WindowAcknowledgement>(
                 "set-cursor-visible",
@@ -1447,5 +1552,41 @@ mod tests {
             <super::WindowInputRegionRequest as BridgeNapiType>::TYPE_NAME,
             "ohos.window.InputRegionRequest"
         );
+    }
+
+    #[test]
+    fn rects_response_and_resize_validation_contracts() {
+        use super::{validate_resize_args, WindowRectsResponse};
+
+        assert_eq!(
+            <WindowRectsResponse as BridgeNapiType>::TYPE_NAME,
+            "ohos.window.RectsResponse"
+        );
+        let response = WindowRectsResponse {
+            window_rect: RawRect {
+                top: 76,
+                left: 113,
+                width: 2090,
+                height: 1394,
+            },
+            drawable_rect: RawRect {
+                top: 146,
+                left: 7,
+                width: 2083,
+                height: 1248,
+            },
+        };
+        let outer: Rect = response.window_rect.into();
+        let drawable: Rect = response.drawable_rect.into();
+        assert_eq!((outer.top, outer.left), (76, 113));
+        assert_eq!((drawable.top, drawable.left), (146, 7));
+        assert_eq!(outer.height - drawable.height, 146);
+        assert_eq!(outer.width - drawable.width, 7);
+
+        assert!(validate_resize_args(0, 800, 600).is_ok());
+        assert!(validate_resize_args(0, 0, 600).is_err());
+        assert!(validate_resize_args(0, 800, -1).is_err());
+        assert!(validate_resize_args(-1, 800, 600).is_err());
+        assert!(validate_resize_args(0, MAX_SAFE_JAVASCRIPT_INTEGER + 1, 600).is_err());
     }
 }

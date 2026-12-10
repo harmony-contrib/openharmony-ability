@@ -399,9 +399,8 @@ export class PredefinedActionExecutor {
           await this.closeWindow(targetWindowId);
           break;
         case "maximize":
-          // Use FOLLOW_APP_IMMERSIVE_SETTING to preserve existing fullscreen layout (avoid white bar).
-          // ENTER_IMMERSIVE explicitly enters/exits fullscreen on maximize/recover, causing a layout gap.
-          await win?.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING);
+          if (!win) throw new Error("Maximize target window is unavailable");
+          await WindowManager.getInstance().maximizeWindow(resolvedWindowId, { window: win });
           break;
         case "fullscreen": {
           // Delegate to WindowManager.setFullscreen so predefined fullscreen
