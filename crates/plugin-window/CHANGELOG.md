@@ -9,15 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Opt-in native fast paths behind a monotone cargo feature ladder
-  (`api-15` ⇒ `api-20` ⇒ `api-22`): `get_window_rects_sync` (window
-  geometry, @since 15), `pointer_location_sync` (@since 20) and
-  `set_cursor_icon_sync` (@since 22). Each level forwards to the matching
-  `openharmony-ability/api-*` feature and links the corresponding NDK symbol,
-  so enable it only for targets at or above that API level (OpenHarmony's musl
-  loader resolves the symbol eagerly).
-- ArkTS `get-window-rects`, `resize-inner` and `set-resize-by-drag` bridge
-  actions backing the native calls above.
+- Window geometry and resize APIs: `get_window_rects` (drawable and outer
+  rects from one snapshot), `resize_inner_window` and `set_resize_by_drag`,
+  backed by the ArkTS `get-window-rects`, `resize-inner` and
+  `set-resize-by-drag` actions.
+- Opt-in synchronous fast paths behind a monotone cargo feature ladder
+  (`api-22` ⇒ `api-20` ⇒ `api-15`): `get_window_rects_sync` (@since 15),
+  `pointer_location_sync` (@since 20) and `set_cursor_icon_sync` (@since 22).
+  Each level forwards to the matching `openharmony-ability/api-*` feature and
+  compiles in the corresponding native call, so enable it only for targets at
+  or above that API level (OpenHarmony's musl loader resolves every
+  referenced symbol eagerly at load time).
 
 ### Changed
 
