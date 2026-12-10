@@ -19,13 +19,15 @@ keyboard = ["ohos-arkui-binding/api-15"]
 api-14 = ["ohos-display-binding/api-14"]
 # Window geometry / privacy mode (OH_WindowManager_GetWindowProperties and
 # OH_WindowManager_SetWindowPrivacyMode, @since 15). Without it those entry
-# points degrade to `NotSupported` at compile time and the ArkTS bridge
-# fallbacks (e.g. `get-window-rects`) remain in charge.
+# points are compiled out: the functions return `NotSupported` and the ArkTS
+# bridge fallbacks (e.g. `get-window-rects`) remain in charge.
 api-15 = ["api-14", "window", "ohos-window-manager-binding/api-15"]
 api-19 = ["ohos-arkui-binding/api-19"]
-# Pointer location (OH_Input_GetPointerLocation, @since 20) via the crates.io
-# ohos-multi-modal-input-binding; opt-in because it links libohinput. The gated
-# APIs live in the `window` module, so the feature also selects `window`.
+# Cumulative ladder: pointer location (OH_Input_GetPointerLocation, @since 20)
+# via the crates.io ohos-multi-modal-input-binding (opt-in because it links
+# libohinput; the gated APIs live in the `window` module, so the feature also
+# selects `window`), plus the API 15 window helpers and the API 20 display
+# position query it builds on.
 api-20 = [
     "window",
     "api-19",

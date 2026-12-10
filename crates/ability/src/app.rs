@@ -907,7 +907,7 @@ impl OpenHarmonyApp {
     }
 
     /// Stores the continuation signal from a lifecycle callback
-    /// (see [`OpenHarmonyAppInner::store_continuation`] for the clear-on-false
+    /// (see `OpenHarmonyAppInner::store_continuation` for the clear-on-false
     /// contract). The lifecycle closures and the `plugin-continuation` facade
     /// operate on the same app handle, so both observe one store per module.
     pub fn store_continuation(&self, is_continuation: bool, parameters_json: &str) {
@@ -2384,7 +2384,8 @@ pub fn read_continue_snapshot() -> String {
     peek_continue_snapshot()
 }
 
-/// Tests for the app-continuation global statics.
+/// Tests for the app instance continuation state and the process-level
+/// source-side continuation snapshot.
 #[cfg(test)]
 mod continuation_tests {
     use super::*;

@@ -4,10 +4,11 @@
 //! Pure NDK FFI — safe to call from any thread without N-API `Env` access.
 //! Below API 15 the explicit `version::sdk_api_version()` gate returns
 //! [`WindowPropertiesError::NotSupported`] without resolving the NDK symbols.
-//! The call itself is compiled only under this crate's `api-15` feature (the
-//! window-manager binding's own gate); a build without it returns
-//! `NotSupported` and leaves the ArkTS `get-window-rects` fallback in charge,
-//! so the default build never references the API 15 symbols at `dlopen`.
+//! The call itself is compiled only under this crate's `api-15` feature; a
+//! build without it returns `NotSupported` and leaves the ArkTS
+//! `get-window-rects` fallback in charge, so this call site adds no API 15
+//! symbol reference in the default build (the pre-existing `snapshot_window`
+//! read remains as on main).
 
 use crate::version;
 use crate::Rect;
@@ -33,7 +34,9 @@ pub struct WindowRects {
 /// Typed error for [`get_window_rects`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowPropertiesError {
-    /// System does not support native window-property reads (API < 15 or 801).
+    /// System does not support native window-property reads: API < 15, the
+    /// build lacks the crate's `api-15` feature (the FFI call is compiled out),
+    /// or the platform call returned 801.
     NotSupported,
     /// Window manager FFI error code.
     OsCode(i32),
@@ -82,7 +85,6 @@ pub fn get_window_rects(
     }
     #[cfg(not(feature = "api-15"))]
     {
-        let _ = real_window_id;
         Err(WindowPropertiesError::NotSupported)
     }
     #[cfg(feature = "api-15")]

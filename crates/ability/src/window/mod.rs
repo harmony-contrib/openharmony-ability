@@ -772,8 +772,9 @@ const MIN_PRIVACY_API_VERSION: i32 = 15;
 /// `set_content_protection` returns `()`), so `Display` carries the detail.
 #[derive(Debug)]
 pub enum WindowPrivacyError {
-    /// System does not support window privacy mode: API level below 15 or the
-    /// platform call returned 801 (DEVICE_NOT_SUPPORTED).
+    /// System does not support window privacy mode: API level below 15, the
+    /// build lacks the crate's `api-15` feature (the FFI call is compiled out),
+    /// or the platform call returned 801 (DEVICE_NOT_SUPPORTED).
     NotSupported,
     /// Platform error code: 201 (PRIVACY_WINDOW not declared in the entry
     /// module), 1300002/1300003 (window state/service abnormal), or any other
@@ -821,6 +822,7 @@ pub fn set_window_privacy_mode(
     }
     #[cfg(not(feature = "api-15"))]
     {
+        // The FFI call is compiled out; the flag is intentionally unused.
         let _ = is_privacy;
         Err(WindowPrivacyError::NotSupported)
     }

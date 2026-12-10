@@ -56,19 +56,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_window_rects(window_id, outer, drawable)`.
 - New `display_layout` module (its items are re-exported at the crate root)
   for multi-display enumeration and ArkTS-pushed positions.
-  `openharmony_ability::display` remains the re-exported
-  `ohos_display_binding` raw API, unchanged from previous releases.
+  `openharmony_ability::display` keeps re-exporting the
+  `ohos_display_binding` raw API under the same path as previous releases;
+  its API 14+ items follow the feature gate described below.
 - The native display/window fast paths are opt-in through cargo features, each
   of which raises the minimum API: `api-14` compiles in
   `all_displays` (`OH_NativeDisplayManager_CreateAllDisplays`, @since 14) and
   `api-15` the window geometry / privacy reads
   (`OH_WindowManager_GetWindowProperties`, `SetWindowPrivacyMode`, @since 15).
-  Without them the default build never references those symbols at `dlopen`
-  (OpenHarmony's musl loader resolves every `UND` symbol eagerly): the display
-  layout degrades to the single default-display snapshot built from the API 12
-  queries plus the ArkTS-pushed positions, and `get_window_rects` /
+  OpenHarmony's musl loader resolves every `UND` symbol eagerly, so a default
+  build adds no reference to the API 14+ display symbols, the API 20 display
+  position query, or `SetWindowPrivacyMode` (the API 15 window-property read
+  that main already performed through `snapshot_window` is unchanged): the
+  display layout degrades to the single default-display snapshot built from the
+  API 12 queries plus the ArkTS-pushed positions, and `get_window_rects` /
   `set_window_privacy_mode` return `NotSupported` so the ArkTS bridge
-  fallbacks stay in charge.
+  fallbacks stay in charge. The re-exported raw `openharmony_ability::display`
+  binding follows the same gate: its API 14+ items are available only with the
+  matching feature enabled (`all_displays` needs `api-14`, `display_position`
+  needs `api-20`), so downstream code using them must opt in.
 - `OpenHarmonyApp::{store_continuation, is_continuation_restore,
   take_continuation_data}` read and write the app instance's session state
   (`OpenHarmonyAppInner`) like every other session field; continuation stays

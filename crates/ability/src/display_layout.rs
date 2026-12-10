@@ -18,8 +18,9 @@
 //!    degrades to (0,0).
 //!
 //! The high-level NDK entry points are opt-in through this crate's Cargo
-//! features: `api-14` compiles in `all_displays` and `api-20` the position
-//! query (the latter is also selected by `api-20` / `api-22`). OpenHarmony's
+//! features: `api-14` compiles in the display enumeration and `api-20` the
+//! native position query (the higher window features enable them through the
+//! feature ladder). OpenHarmony's
 //! musl dynamic loader resolves every `UND` symbol at `dlopen`, so a default
 //! build must not reference API 14+ display symbols — without the features
 //! the code below takes the API 12 single-display fallback and the ArkTS
