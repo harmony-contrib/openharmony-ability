@@ -2070,14 +2070,13 @@ fn async_script_call_options(js_timeout_ms: u32) -> BridgeCallOptions {
 /// surface is `OH_NativeArkWeb_GetActiveWebEngineVersion` (API 20+), which
 /// `ohos-web-binding` wraps as `WebEngine::active_version` behind its `api-20`
 /// feature (enable through this crate's `api-20` / `api-23` features). Builds
-/// without the feature never reference the symbol and return an error. With
-/// the feature on, the device level is re-checked through `sdk_api_version()`
-/// before the call, so devices below API 20 get an error from this function -
-/// but the symbol is a direct `libohweb` extern, so whether an older system
-/// fails earlier (at load/relocation time) instead of reaching that check is a
-/// property of the platform loader: enable `api-20` only for API 20+ targets.
-/// The `api-23` feature's `WebEngine::is_evergreen` probe follows the same
-/// load-time rule, so enable `api-23` only for API 23+ targets.
+/// without the feature never reference the symbol and return an error. The
+/// feature is the only gate: the symbol is a direct `libohweb` extern and
+/// OpenHarmony's musl loader resolves it eagerly, so enable `api-20` only for
+/// API 20+ targets — an older system fails at load time, before any runtime
+/// check could run. The `api-23` feature's `WebEngine::is_evergreen` probe
+/// follows the same load-time rule, so enable `api-23` only for API 23+
+/// targets.
 /// No ArkTS round-trip is involved: consumers may call this during
 /// app bootstrap, while the Rust main thread is still inside the NAPI
 /// `openharmony()` entry and the ArkTS loop cannot answer a bridge call.
@@ -2089,11 +2088,6 @@ pub fn arkweb_engine_version() -> Result<String> {
 mod arkweb_version_capi {
     #[cfg(feature = "api-20")]
     use ohos_web_binding::WebEngine;
-
-    #[cfg(feature = "api-20")]
-    const VERSION_API_LEVEL: i32 = 20;
-    #[cfg(feature = "api-23")]
-    const EVERGREEN_API_LEVEL: i32 = 23;
 
     /// Maps an `ArkWebEngineVersion` enum value to its kernel-generation label.
     ///
@@ -2125,21 +2119,16 @@ mod arkweb_version_capi {
 
     #[cfg(feature = "api-20")]
     pub fn engine_version() -> Result<String, String> {
-        let sdk = openharmony_ability::version::sdk_api_version();
-        if sdk < VERSION_API_LEVEL {
-            return Err(format!(
-                "ArkWeb engine version requires API level {VERSION_API_LEVEL}+ \
-                 (device reports {sdk})"
-            ));
-        }
         let version = u32::from(WebEngine::active_version());
-        let mut name = version_name(version as i32);
+        let name = version_name(version as i32);
         #[cfg(feature = "api-23")]
-        if sdk >= EVERGREEN_API_LEVEL && WebEngine::is_evergreen() {
-            // The flag is informational: API 23+ only, and a false value just
-            // means the bundled (non-updatable) engine is pinned.
-            name.push_str(" (evergreen)");
-        }
+        // Informational suffix: a false flag just means the bundled
+        // (non-updatable) engine is pinned.
+        let name = if WebEngine::is_evergreen() {
+            format!("{name} (evergreen)")
+        } else {
+            name
+        };
         Ok(name)
     }
 }
@@ -3287,8 +3276,8 @@ mod tests {
     /// fallback format is covered by `arkweb_version_name_*`). Runs via the
     /// ohos-rust-ut device harness (PACKAGE=
     /// openharmony-ability-plugin-webview); builds without the `api-20`
-    /// feature return Err by design, and with the feature on the runtime API
-    /// check rejects systems below API 20.
+    /// feature return Err by design, and a build with the feature on requires
+    /// an API 20+ system because the loader resolves the symbol eagerly.
     #[test]
     fn arkweb_engine_version_returns_a_known_generation_label() {
         let Ok(version) = arkweb_engine_version() else {
