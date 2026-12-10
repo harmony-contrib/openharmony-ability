@@ -956,7 +956,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("scale-dispatch-test", "native-s-new").unwrap();
+        controller::on_attached("scale-dispatch-test", "native-s-new", false).unwrap();
 
         super::dispatch_scale_change(WebviewScaleChangeEvent {
             id: "scale-dispatch-test".to_owned(),
@@ -991,7 +991,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        controller::on_attached("fullscreen-dispatch-test", "native-f").unwrap();
+        controller::on_attached("fullscreen-dispatch-test", "native-f", false).unwrap();
 
         for entering in [true, false] {
             super::dispatch_fullscreen_change(WebviewFullScreenChangeEvent {

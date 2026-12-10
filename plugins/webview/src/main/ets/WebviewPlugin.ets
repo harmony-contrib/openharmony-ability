@@ -144,7 +144,6 @@ const PERMISSION_REQUEST_EVENT_TYPE = "ohos.webview.PermissionRequestEvent";
 const HTTP_AUTH_REQUEST_EVENT_TYPE = "ohos.webview.HttpAuthRequestEvent";
 const SSL_ERROR_EVENT_TYPE = "ohos.webview.SslErrorEvent";
 
-
 interface WebviewDefaultStorePayload {
   incognito?: boolean | null;
 }
@@ -411,7 +410,8 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
    * True once the owning surface began closing. A late `onControllerAttached`
    * must not re-index the controller after `retireNative` cleared it.
    */
-  surfaceRetired: boolean;  style: WebviewStyle;
+  surfaceRetired: boolean;
+  style: WebviewStyle;
   eventOptions: WebviewEventOptions;
   didInitialLoad: boolean;
   beginControllerAttach: () => boolean;
@@ -2951,7 +2951,6 @@ class WebviewSurface {
       },
       mountKey: `ohos.webview.${instanceId}`,
       nativeTag,
-      sessionId: this.pluginContext.sessionId,
       resizeDebounceTimer: 0,
       url: payload.url,
       html: payload.html,
@@ -5408,7 +5407,6 @@ export class WebviewPlugin extends AsyncPluginBase {
         value: new WebviewAcceptedResponse(true),
       };
     }
-
 
     if (action === "print") {
       const request = parsePrintRequest(payload);
