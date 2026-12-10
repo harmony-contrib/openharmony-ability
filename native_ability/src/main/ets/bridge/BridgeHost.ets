@@ -642,6 +642,9 @@ class BridgeHost {
       try {
         // Phase 3 (design.md D2/D3/D5): route through per-window(0) throttle.
         // Deep-copy rect fields (not system object ref) per design.md D5.
+        // Issue Eulogizethesun/tauri#97: attach the same moment's drawableRect
+        // (sync getWindowProperties snapshot) so the Rust inner-rect cache
+        // tracks the system-defined inner value — omitted when unreadable.
         const wrapped: WindowRectEventWrap = {
           windowId: 0,
           reason: options.reason,
@@ -651,6 +654,7 @@ class BridgeHost {
             width: options.rect.width,
             height: options.rect.height,
           },
+          drawable: WindowManager.readDrawableRect(componentWindow),
         };
         WindowManager.getInstance().throttledRectDispatch(
           0,
@@ -675,7 +679,10 @@ class BridgeHost {
           type: options.type,
           area: options.area,
         };
-        this.applicationLifecycle?.windowStageEventCallback.onAvoidAreaChange(wrapped);
+        this.applicationLifecycle?.windowStageEventCallback.onAvoidAreaChange(
+          wrapped,
+          wrapped.windowId,
+        );
       } catch {}
     };
     const onKeyboardHeightChange = (height: number): void => {
@@ -683,7 +690,7 @@ class BridgeHost {
         return;
       }
       try {
-        this.applicationLifecycle?.keyboardEventCallback.onKeyboardHeightChange(height);
+        this.applicationLifecycle?.keyboardEventCallback.onKeyboardHeightChange(height, 0);
       } catch {}
     };
     state.windowBinding = {
@@ -704,6 +711,37 @@ class BridgeHost {
     } catch {}
     try {
       componentWindow.on("keyboardHeightChange", onKeyboardHeightChange);
+    } catch {}
+
+    // Review R13: seed the rect caches at attach time — attachComponentWindow
+    // resolves the window through a UIContext, so content is loaded here and
+    // drawableRect is readable (unlike the NativeAbility registration point,
+    // which runs pre-load). Dispatches as windowId=0 through the same throttle
+    // as the real handler; an extra seed is idempotent (pair write + no rect
+    // diff → no duplicate events).
+    try {
+      if (this.component === state && !this.closing && !this.disposed) {
+        const snapshot = WindowManager.readWindowRectSnapshot(componentWindow);
+        if (snapshot) {
+          const wrapped: WindowRectEventWrap = {
+            windowId: 0,
+            reason: window.RectChangeReason.UNDEFINED,
+            rect: snapshot.rect,
+            drawable: snapshot.drawable,
+          };
+          WindowManager.getInstance().throttledRectDispatch(
+            0,
+            wrapped,
+            (w: object) => {
+              if (this.component !== state || this.closing || this.disposed) {
+                return;
+              }
+              this.applicationLifecycle?.windowStageEventCallback.onWindowRectChange(w);
+            },
+            "rect",
+          );
+        }
+      }
     } catch {}
   }
 
@@ -1269,6 +1307,11 @@ class BridgeHost {
     }
     this.mainThreadEventSink = undefined;
     this.lifecycleSink = undefined;
+  }
+
+  /** True once beginClosing/dispose made this host reject new work. */
+  isClosing(): boolean {
+    return this.closing || this.disposed;
   }
 
   beginClosing(): void {
@@ -2112,15 +2155,103 @@ export class BridgeHostRegistry {
   private static readonly sessions: Map<string, Map<string, BridgeHost>> = new Map();
   /** One loaded native module may belong to only one active Ability session. */
   private static readonly moduleOwners: Map<string, string> = new Map();
+  /**
+   * Live Ability instances per session (creator = 1, each D12 join adds one).
+   * The shared session must outlive every participant: the creator may be
+   * destroyed first (process backgrounded with spawned windows still open),
+   * in which case its teardown is deferred until the last joined instance
+   * leaves — otherwise the surviving windows would call into disposed bridges.
+   */
+  private static readonly sessionParticipants: Map<string, number> = new Map();
+  /** Creator teardowns waiting for the last joined participant (see above). */
+  private static readonly deferredOwnerTeardowns: Map<string, () => Promise<void>> = new Map();
   private static nextSession: number = 1;
+
+  /**
+   * Returns the single live session that currently owns every listed module, or
+   * undefined when at least one module is unowned or the owners diverge
+   * (design.md D12 join model). NativeAbility uses this to detect that
+   * prepare() will join an existing session instead of creating a new one.
+   */
+  static activeSessionForModules(moduleNames: string[]): string | undefined {
+    let owner: string | undefined = undefined;
+    for (const moduleName of moduleNames) {
+      const moduleOwner = BridgeHostRegistry.moduleOwners.get(moduleName);
+      // Unowned, owned by a session that no longer exists (stale entry), or
+      // owned by a session already closing (its module bridges are being
+      // released — module.init cannot re-run until teardown completes) —
+      // none of these is a clean join.
+      if (
+        moduleOwner === undefined ||
+        !BridgeHostRegistry.sessions.has(moduleOwner) ||
+        BridgeHostRegistry.isSessionClosing(moduleOwner)
+      ) {
+        return undefined;
+      }
+      if (owner === undefined) {
+        owner = moduleOwner;
+      } else if (owner !== moduleOwner) {
+        return undefined;
+      }
+    }
+    return owner;
+  }
+
+  /** True when any host of the session is closing or disposed. */
+  private static isSessionClosing(sessionId: string): boolean {
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (hosts === undefined) {
+      return true;
+    }
+    for (const host of hosts.values()) {
+      if (host.isClosing()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Registers one more Ability instance using `sessionId` (the creator counts
+   * as one at creation time; every D12 join adds one).
+   */
+  static joinSession(sessionId: string): void {
+    const current = BridgeHostRegistry.sessionParticipants.get(sessionId) ?? 0;
+    BridgeHostRegistry.sessionParticipants.set(sessionId, current + 1);
+  }
+
+  /**
+   * Drops this instance's participation and returns how many remain. The
+   * session may only be torn down at zero.
+   */
+  static leaveSession(sessionId: string): number {
+    const current = BridgeHostRegistry.sessionParticipants.get(sessionId) ?? 1;
+    const remaining = Math.max(0, current - 1);
+    if (remaining === 0) {
+      BridgeHostRegistry.sessionParticipants.delete(sessionId);
+    } else {
+      BridgeHostRegistry.sessionParticipants.set(sessionId, remaining);
+    }
+    return remaining;
+  }
+
+  /** Stores the creator's teardown for the last joined participant to run. */
+  static deferOwnerTeardown(sessionId: string, teardown: () => Promise<void>): void {
+    BridgeHostRegistry.deferredOwnerTeardowns.set(sessionId, teardown);
+  }
+
+  /** Removes and returns a deferred creator teardown, if one is pending. */
+  static takeOwnerTeardown(sessionId: string): (() => Promise<void>) | undefined {
+    const teardown = BridgeHostRegistry.deferredOwnerTeardowns.get(sessionId);
+    BridgeHostRegistry.deferredOwnerTeardowns.delete(sessionId);
+    return teardown;
+  }
 
   static prepare(
     moduleNames: string[],
     abilityContext: common.UIAbilityContext,
     factories: BridgePluginFactory[],
   ): string {
-    const sessionId = `bridge-${Date.now()}-${BridgeHostRegistry.nextSession++}`;
-    const hosts: Map<string, BridgeHost> = new Map();
     if (moduleNames.length === 0) {
       throw new Error("NativeAbility must declare at least one native module");
     }
@@ -2133,13 +2264,34 @@ export class BridgeHostRegistry {
         throw new Error(`Native module '${moduleName}' is declared more than once for one Ability`);
       }
       requestedModules.set(moduleName, true);
+    }
+
+    // Join model (design.md D12, openspec multi-uiability-windows): a spawned
+    // UIAbility instance reuses the same native modules as the primary instance
+    // — module.init cannot run twice and the per-module bridge state is
+    // process-level. When every requested module already belongs to one
+    // still-live session, prepare returns that session's id instead of throwing,
+    // so the spawned instance shares the primary's transport while its own
+    // window identity stays per-instance (windowId, LocalStorage, Rust session
+    // partition). Mixed ownership — some modules owned and some free, or owned
+    // by different live sessions — remains an error: a half-joined session would
+    // leave teardown ownership ambiguous.
+    const existingSession = BridgeHostRegistry.activeSessionForModules(moduleNames);
+    if (existingSession !== undefined) {
+      BridgeHostRegistry.joinSession(existingSession);
+      return existingSession;
+    }
+    for (const moduleName of moduleNames) {
       const owner = BridgeHostRegistry.moduleOwners.get(moduleName);
-      if (owner !== undefined) {
+      if (owner !== undefined && BridgeHostRegistry.sessions.has(owner)) {
         throw new Error(
           `Native module '${moduleName}' already belongs to active Ability session '${owner}'; use a distinct native module for another Ability`,
         );
       }
     }
+
+    const sessionId = `bridge-${Date.now()}-${BridgeHostRegistry.nextSession++}`;
+    const hosts: Map<string, BridgeHost> = new Map();
     try {
       for (const moduleName of moduleNames) {
         const host = new BridgeHost(sessionId, moduleName, abilityContext, factories);
@@ -2149,6 +2301,7 @@ export class BridgeHostRegistry {
       throw new Error(String(error));
     }
     BridgeHostRegistry.sessions.set(sessionId, hosts);
+    BridgeHostRegistry.sessionParticipants.set(sessionId, 1);
     for (const moduleName of moduleNames) {
       BridgeHostRegistry.moduleOwners.set(moduleName, sessionId);
     }
@@ -2351,6 +2504,11 @@ export class BridgeHostRegistry {
     try {
       await BridgeHostRegistry.disposeHosts(hosts);
     } finally {
+      // A dispose only runs at the end of the session's life: drop the
+      // participant bookkeeping and any teardown that never got a chance to
+      // run (every participant is gone either way).
+      BridgeHostRegistry.sessionParticipants.delete(sessionId);
+      BridgeHostRegistry.deferredOwnerTeardowns.delete(sessionId);
       for (const moduleName of hosts.keys()) {
         if (BridgeHostRegistry.moduleOwners.get(moduleName) === sessionId) {
           BridgeHostRegistry.moduleOwners.delete(moduleName);

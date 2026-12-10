@@ -73,7 +73,7 @@ action/typeName（必要时使用新的插件 ID），不能在原 typeName 下�
 ```text
 异步：bridgeInvoke(pluginId, action, requestType, responseType, value, timeoutMs)
 同步：bridgeInvokeSync(pluginId, action, requestType, responseType, value)
-入站：onBridgeSyncEvent(pluginId, event, requestType, responseType, value)
+入站：onBridgeSyncEvent(pluginId, event, requestType, responseType, value[, windowId])
 ```
 
 其中 `value` 是当前 `napi_env` 中的真实 N-API value；`requestType` 与 `responseType` 是稳定 ABI 名。
@@ -297,6 +297,7 @@ WebView 的 controller ID 都是既有语义，迁移为插件后不得丢失；
 | 插件 / action | request → response | 生命周期与行为 |
 | --- | --- | --- |
 | `ohos.app-control` / `restart` | `ohos.app_control.RestartRequest` → `ohos.app_control.RestartResponse` | sync / `ability`；重启当前调用 Ability，平台失败向调用者传播 |
+| `ohos.app-control` / `start-ui-ability` | `ohos.app_control.StartUiAbilityRequest { windowId, label, url, transparent, width?, height?, left?, top? }` → `ohos.app_control.StartUiAbilityResponse { accepted }` | sync / `ability`；窗口 id 由宿主预分配（>0），want 参数全部为字符串，可选几何经 `StartOptions` 转发；`startAbility` 在下一 tick 派发，`accepted` 仅表示已派发，启动结果经 `register_ui_ability_stage` 握手观察，延迟失败经 `ui-ability-start-failed` 反向事件回滚 |
 | `ohos.menu` / `popup-menubar` | `ohos.menu.PopupMenubarRequest` → `ohos.menu.Acknowledgement` | async / `ui-context`；保留来源 windowId、内容局部 vp 坐标和可选 restoreFocusId |
 | `ohos.menu` / `popup-commands` | `ohos.menu.PopupCommandsRequest` → `ohos.menu.Acknowledgement` | async / `ui-context`；命令 ID 唯一，点击仍经既有菜单事件分发 |
 | `ohos.window` / 入站 `move-requested` | `ohos.window.MoveRequested` → `ohos.window.MoveResponse` | 在原生 touch 回调栈同步决定是否开始拖窗，不可 await |

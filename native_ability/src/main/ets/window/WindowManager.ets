@@ -7,7 +7,7 @@ import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import display from "@ohos.display";
 import * as FloatPage from "../components/FloatPage";
 import { getMenuBarPort } from "../components/MenuBarSlot";
-import { DOMAIN } from "../helper/constants";
+import { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
 import {
   clearClipboardEnabled,
   clearZoomHotkeysEnabled,
@@ -18,14 +18,17 @@ import {
 } from "../helper/window_flags";
 import { unregisterKeySynthesisController, unregisterWebFocus } from "../helper/key_synthesis";
 import web_webview from "@ohos.web.webview";
-import { RectThrottle, WindowRectEventWrap, WindowSizeEventWrap } from "./RectThrottle";
+import { RectThrottle, WindowRectEventWrap, WindowRectSnapshot } from "./RectThrottle";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
 import { BridgeSurfaceRegion } from "../ability/type";
 
 // Event payload types moved to RectThrottle (issue #87 major-5); re-exported here so
 // existing importers (`import {...} from "../window/WindowManager"`) keep working.
-export { WindowRectEventWrap, WindowSizeEventWrap } from "./RectThrottle";
+export { WindowRectEventWrap, WindowRectSnapshot, WindowSizeEventWrap } from "./RectThrottle";
 
+// Typed focus / avoid-area payloads (#93): the per-window event handlers wrap
+// the system callback data with the owning windowId before fanning out to the
+// NativeAbility-registered single-slot callbacks.
 export interface WindowFocusEventWrap {
   windowId: number;
   focused: boolean;
@@ -45,9 +48,11 @@ interface WindowEntry {
   // destroyWindow/removeWindow can call win.off("windowRectChange", handler) to avoid
   // leaking the listener past window destruction.
   rectChangeHandler?: (options: window.RectChangeOptions) => void;
+  // Per-window handler references for the #93 focus / avoid-area fan-in —
+  // stored so removeWindow can win.off(...) them alongside rectChangeHandler.
   avoidAreaChangeHandler?: (options: window.AvoidAreaOptions) => void;
   focusChangeHandler?: (eventType: window.WindowEventType) => void;
-  // Phase 3 (design.md D4): set to true just before destroyWindow()/closeWindow Float
+  // Phase 3 (design.md D4): set to true just before destroyWindow()/closeWindow sub-window
   // path calls win.destroyWindow(). throttledRectDispatch checks this to discard
   // in-flight events for a window being torn down (no consumers left).
   destroying: boolean;
@@ -86,6 +91,16 @@ interface PendingAbilityWindow {
   reject: (error: Error) => void;
   claimed: boolean;
   canceled: boolean;
+  // The spawned instance's own UIAbilityContext, recorded by
+  // attachAbilityWindow as soon as it arrives (before registration), so a
+  // failed creation terminates that instance — never a different live
+  // instance that happens to own the same window id (D4b refusal path).
+  spawnContext?: common.UIAbilityContext;
+  // Whether attachAbilityWindow's registerUIAbilityStage call actually
+  // installed this spawn's stage entry. Only then may the rollback remove the
+  // window entry / unregister the stage; on a refusal those belong to the
+  // live owner.
+  registered: boolean;
 }
 
 export interface WindowOperationOptions {
@@ -197,7 +212,7 @@ export class WindowManager {
   // setWindowBackgroundColor/setWindowContainerColor after the window is fully ready.
   private transparentFlags: Map<number, boolean> = new Map();
 
-  // windowKinds tracks each window's kind (UIAbility or Float) by windowId.
+  // windowKinds tracks each window's kind (UIAbility or SubWindow) by windowId.
   // Used by isUIAbilityMainWindow() — windowId=0 is NOT special, all UIAbility
   // windows (id=0 or id>0) are equal and system-managed.
   private windowKinds: Map<number, WindowKind> = new Map();
@@ -236,15 +251,32 @@ export class WindowManager {
   private pendingAction: (() => void) | null = null;
   private cleanupTimer: number | null = null;
 
-  // Phase 2 (design.md D3 注入小节): single rect-change callback that createSubWindow's
-  // per-window windowRectChange handler invokes. WindowManager doesn't hold a lifecycle
-  // reference, so NativeAbility.onWindowStageCreate registers a callback here that fans
-  // out to every lifecycle.windowStageEventCallback.onWindowRectChange(wrapped). The
-  // wrapped options carry the windowId (main window = 0, sub-window = the createSubWindow
-  // windowId parameter).
+  // Phase 2 (design.md D3 注入小节): rect-change fan-in invoked by
+  // createSubWindow's per-window windowRectChange handler and the throttled
+  // native dispatchers. Two shapes mirror the focus/avoid-area callbacks so
+  // the API stays source-compatible and multi-UIAbility safe:
+  // - the legacy owner-less slot (`rectChangeCallback`), and
+  // - an owner-keyed map (key = the registering UIAbility instance's window id).
+  // NativeAbility.onWindowStageCreate registers per instance; every registered
+  // callback is fanned out because each instance forwards to its own
+  // lifecycles. The wrapped options carry the windowId (main window = 0,
+  // sub-window = the createSubWindow windowId parameter).
   private rectChangeCallback?: (options: WindowRectEventWrap) => void;
+  private rectChangeCallbacks: Map<number, (options: WindowRectEventWrap) => void> = new Map();
+  /**
+   * Focus / avoid-area fan-in callbacks. Two shapes are supported so this public
+   * API stays source-compatible for existing callers:
+   * - the legacy owner-less slot (`focusChangeCallback` / `avoidAreaChangeCallback`), and
+   * - an owner-keyed map, where the key is the registering UIAbility instance's window id.
+   * Multi-UIAbility apps register one callback bundle per instance; unregistering with an
+   * owner removes only that instance's entry, so one window's stage destroy cannot silence
+   * the live primary's focus/avoid-area delivery.
+   */
   private focusChangeCallback?: (options: WindowFocusEventWrap) => void;
   private avoidAreaChangeCallback?: (options: WindowAvoidAreaEventWrap) => void;
+  private focusChangeCallbacks: Map<number, (options: WindowFocusEventWrap) => void> = new Map();
+  private avoidAreaChangeCallbacks: Map<number, (options: WindowAvoidAreaEventWrap) => void> =
+    new Map();
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -281,15 +313,98 @@ export class WindowManager {
   // Whether the primary (first-instance) WindowStage has been registered.
   // Unified registration for all UIAbility WindowStages (id=0 first instance
   // or id>0 subsequent instances — equal, no primary/subordinate distinction).
-  // Stores stage in uiAbilityStages, sets windowKinds, and registers focus tracking.
+  // Stores stage in uiAbilityStages, sets windowKinds, notifies the Rust handshake registry (D7),
+  // and registers focus tracking (main tree: opt-out via trackWindow=false — used by
+  // his independent-window family, whose ability windows track focus themselves).
+  // D4b: whether a UIAbility instance has already registered its stage for
+  // windowId. STATIC and throw-free by design: the NativeAbility onCreate
+  // plain-relaunch guard runs BEFORE ProcessInitializer calls WindowManager.init
+  // (ProcessInitializer.ets) — getInstance() would throw "not initialized" and
+  // abort onCreate, freezing the app on the start window. Returning false while
+  // uninitialized is also semantically right: no instance means no registered
+  // stage, so a first cold launch takes the normal path.
+  static isStageRegistered(windowId: number): boolean {
+    return (
+      WindowManager.instance !== null &&
+      WindowManager.instance.uiAbilityStages.has(Number(windowId))
+    );
+  }
+
+  // Whether windowId is currently registered by a *different* UIAbility
+  // instance. Same-context re-registration (warm re-create paths) is not
+  // "another instance". Pure read: NativeAbility checks this before touching
+  // the shared bridge lifecycle so a refused instance never installs listeners
+  // or dispatches create/destroy for the owner's id (D4b).
+  isStageOwnedByAnotherInstance(windowId: number, context: common.UIAbilityContext): boolean {
+    const existingContext = this.uiAbilityContexts.get(Number(windowId));
+    return existingContext !== undefined && existingContext !== context;
+  }
+
+  // Synchronously reserves windowId for this context ahead of the async bridge
+  // hand-off in NativeAbility's window-stage-create operation. The ownership
+  // pre-check and the authoritative registerUIAbilityStage write are separated
+  // by awaits; two instances racing the same id could otherwise both pass the
+  // check, and the loser would dispatch WindowStageCreated for the owner's id
+  // before its registration was refused. ArkTS runs these calls on one main
+  // thread, so checking and claiming in this single call closes that window.
+  // Same-context re-entry (warm re-create) is not a conflict. The claim is
+  // released by releaseStageClaim when the hand-off aborts, or folded into the
+  // full stage entry when registerUIAbilityStage later succeeds.
+  claimUIAbilityStage(windowId: number, context: common.UIAbilityContext): boolean {
+    const wid = Number(windowId);
+    if (this.isStageOwnedByAnotherInstance(wid, context)) {
+      return false;
+    }
+    if (!this.uiAbilityContexts.has(wid)) {
+      this.uiAbilityContexts.set(wid, context);
+    }
+    return true;
+  }
+
+  // Drops a claim taken by claimUIAbilityStage when the window-stage-create
+  // hand-off failed before registration. A full registration (stage entry or
+  // window kind recorded) is left for unregisterUIAbilityStage, and an id now
+  // owned by a different context is never touched.
+  releaseStageClaim(windowId: number, context: common.UIAbilityContext): void {
+    const wid = Number(windowId);
+    if (this.uiAbilityStages.has(wid) || this.windowKinds.has(wid)) {
+      return;
+    }
+    if (this.uiAbilityContexts.get(wid) === context) {
+      this.uiAbilityContexts.delete(wid);
+    }
+  }
+
+  // Returns false when the D4b guard refuses the registration (the id is already
+  // owned by a different live instance); true otherwise. Callers that keep
+  // per-instance teardown state use the result so they only unregister an entry
+  // they actually own.
   registerUIAbilityStage(
     windowId: number,
     windowStage: window.WindowStage,
     context: common.UIAbilityContext,
     transparent: boolean = false,
     trackWindow: boolean = true,
-  ): void {
+  ): boolean {
     const wid = Number(windowId);
+    // D4b overwrite guard (design.md D4b, openspec multi-uiability-windows, risk R4):
+    // a plain-relaunch duplicate EntryAbility under launchType "standard" resolves
+    // to id 0 and would blind-overwrite the live primary's stage entry here —
+    // device-proven corrosion (input/render then route to the dead stage).
+    // Re-registration from the SAME context (warm re-create paths) is allowed;
+    // a different context on an occupied id is refused. The refusal is loud by
+    // design: a broken window is diagnosable, silent corrosion is not. The
+    // NativeAbility onCreate D4b guard prevents reaching this state; this is
+    // defense-in-depth for any future caller.
+    if (this.isStageOwnedByAnotherInstance(wid, context)) {
+      hilog.error(
+        DOMAIN,
+        "WindowManager",
+        "registerUIAbilityStage REFUSED: id %{public}d already registered by another instance (D4b corrosion guard)",
+        wid,
+      );
+      return false;
+    }
     this.uiAbilityStages.set(wid, windowStage);
     this.uiAbilityContexts.set(wid, context);
     this.windowKinds.set(wid, WindowKind.UIAbility);
@@ -301,6 +416,47 @@ export class WindowManager {
       wid,
       String(transparent),
     );
+
+    // Report the stage registration to the Rust handshake registry (design.md
+    // D7, openspec multi-uiability-windows). The spawn side (tao Window::new →
+    // start-ui-ability) registered this id as pending with an event-loop waker;
+    // this NAPI call flips the registry entry and wakes the loop so queued
+    // webview ops for this window dispatch on the next pass. The old-framework
+    // caller (ArkHelper.ets) was dropped in the bridge-facade migration, which
+    // left register_ui_ability_stage a dead export — this is its replacement
+    // call site. The native module is process-level (single Rust registry
+    // shared by all UIAbility instances, NG4), so the AppStorage-stored module
+    // is the right handle regardless of which instance registers.
+    // (The upstream main dropped this block — the upstream deferredAbilityWindows/
+    // pendingAbilityWindows mechanism covers his independent-window family,
+    // but not this Rust-side pending-waker chain, so it stays.)
+    const nativeModule: ESObject = AppStorage.get<ESObject>(NATIVE_MODULE_STORAGE_KEY);
+    if (nativeModule && typeof nativeModule.registerUiAbilityStage === "function") {
+      try {
+        nativeModule.registerUiAbilityStage(wid);
+      } catch (e) {
+        // Not a C5 (NAPI re-entrant) context: this method runs from
+        // onWindowStageCreate — an OS lifecycle callback whose NAPI call is
+        // ArkTS-initiated, not a Rust-into-ArkTS re-entry — so hilog.error
+        // is safe here and keeps the domain tag for hilog-side filtering
+        // (unlike setPointerStyle below, which IS called back from Rust and
+        // needs the console fallback).
+        hilog.error(
+          DOMAIN,
+          "WindowManager",
+          "registerUiAbilityStage NAPI call failed for id=%{public}d (Rust handshake registry not notified): %{public}s",
+          wid,
+          String(e),
+        );
+      }
+    } else {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "nativeModule.registerUiAbilityStage unavailable; Rust handshake registry not notified for id=%{public}d",
+        wid,
+      );
+    }
 
     // Register focus tracking for this window
     try {
@@ -323,10 +479,36 @@ export class WindowManager {
     // not here — onWindowStageCreate is too early (setWindowBackgroundColor
     // fails with "window state is abnormal"). createWebview runs after the
     // window is fully ready, so setWindowContainerColor succeeds there.
+    return true;
   }
 
-  unregisterUIAbilityStage(windowId: number): void {
+  // Idempotent and ownership-checked (review finding F3). onWindowStageDestroy is
+  // NOT guaranteed — kill / background teardown, the duplicate-create re-init
+  // path and joined-instance destroy can reach onDestroy/destroyWindowStageIfActive
+  // without it. Leaving uiAbilityStages/uiAbilityContexts entries behind makes
+  // registerUIAbilityStage's D4b guard refuse the next instance that reuses the
+  // window id (its register attempt sees a foreign context), so the teardown paths
+  // must call this too. `ownerContext` makes the call a no-op when the id is now
+  // owned by a different live instance; an unregistered id is a silent no-op.
+  unregisterUIAbilityStage(windowId: number, ownerContext?: common.UIAbilityContext): void {
     const wid = Number(windowId);
+    if (!this.uiAbilityStages.has(wid) && !this.uiAbilityContexts.has(wid)) {
+      return;
+    }
+    const registeredContext = this.uiAbilityContexts.get(wid);
+    if (
+      ownerContext !== undefined &&
+      registeredContext !== undefined &&
+      registeredContext !== ownerContext
+    ) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "unregisterUIAbilityStage skipped: id %{public}d is owned by another instance",
+        wid,
+      );
+      return;
+    }
     if (wid === 0) {
       for (const deferredId of Array.from(this.deferredAbilityWindows.keys())) {
         this.cancelDeferredWindowCreation(deferredId);
@@ -347,7 +529,8 @@ export class WindowManager {
   // Single source of truth for per-window state cleanup (issue #87 major-5): both
   // unregisterUIAbilityStage and removeWindow delegate here, so the two paths can
   // never drift apart again (they had diverged: one cleared transparentFlags/
-  // windowKinds, the other preMaximizeRects).
+  // windowKinds, the other preMaximizeRects; a later accelerator-flags duplicate
+  // in removeWindow was folded back into this sink — review finding F4).
   private clearWindowState(wid: number): void {
     const win = this.getWindow(wid);
     if (win) {
@@ -357,22 +540,33 @@ export class WindowManager {
       clearClipboardEnabled(wid, win);
       clearZoomHotkeysEnabled(wid, win);
     }
+    // setWebviewFlags mirrors every flag into the id-keyed maps as well (the
+    // WebviewPlugin build-time gate only has the window id). Those mirror
+    // entries are not window-object backed, so clear them unconditionally —
+    // leaving them behind leaks one pair per closed window and would carry the
+    // old policy into a re-created window with the same id.
+    clearClipboardEnabled(wid);
+    clearZoomHotkeysEnabled(wid);
     this.uiAbilityContexts.delete(wid);
     this.windowKinds.delete(wid);
     this.transparentFlags.delete(wid);
     this.attachments.clearWindow(wid);
     this.rectThrottle.clearWindow(wid);
     // A spawned UIAbility window closes via terminateSelf, which bypasses
-    // removeWindow — the focus tracker and the key-synthesis controller had no
-    // removal point on the UIAbility teardown path and leaked one entry per
-    // closed instance across create/destroy rounds.
-    // The attachment-backed maps (blur radii, refresh callbacks, deferred
-    // componentRoot callbacks) are cleared by attachments.clearWindow above.
+    // removeWindow — the focus/interaction trackers and the key-synthesis
+    // controller had no removal point on the UIAbility teardown path and leaked
+    // one entry per closed instance across create/destroy rounds. The
+    // attachment-backed maps (blur radii, refresh callbacks, deferred
+    // componentRoot callbacks) are cleared by attachments.clearWindow above,
+    // and the accelerator flags by the id-keyed and win-keyed calls above.
     if (this.lastFocusedWindowId === wid) {
       // Clear BOTH the id and the Window reference — keeping the object would
       // pin the destroyed ability's window and block GC.
       this.lastFocusedWindowId = -1;
       this.lastFocusedWindow = null;
+    }
+    if (this.lastUserInteractedWindowId === wid) {
+      this.lastUserInteractedWindowId = -1;
     }
     // Key-synthesis controllers are registered only for the legacy primary
     // webview (`usesLegacyWebviewKeyboard` requires window id 0), but this map
@@ -388,8 +582,13 @@ export class WindowManager {
   }
 
   // Whether the given window is a UIAbility main window.
-  // Such windows are system-managed: win.resize()/moveWindowTo() return 1300002,
-  // decorations are system-provided, and per-button enable flags are no-ops.
+  // Such windows are system-managed: resize()/moveWindowTo() dispatches DO run --
+  // the effect is governed by the system WM (e.g. freeform clamping); error
+  // 1300002 only surfaces transiently when the window state is abnormal, it is
+  // not the expected outcome of these calls (see tao facade docs,
+  // committer Eulogizethesun/tauri#170). Decorations are system-provided, and
+  // setDecorationFlags throws for UIAbility main windows (#238); sub-windows
+  // honor per-button flags.
   // windowId=0 alone must NOT be used for this judgement — a subsequent UIAbility
   // instance has id>0 but is still a system-managed main window.
   isUIAbilityMainWindow(windowId: number): boolean {
@@ -482,6 +681,9 @@ export class WindowManager {
     );
     // Return the actual result to awaitable callers. Only the queue tail recovers
     // failures, so a rejected operation does not block later operations.
+    // (This subsumes the fork's #219 serializeOpTracked variant: the returned promise
+    // rejects with the original failure while the stored queue tail is the
+    // failure-neutralized continuation — tracked semantics by default.)
     const result = prev.then(op);
     const next = result.catch((err: ESObject) => {
       hilog.warn(
@@ -494,6 +696,24 @@ export class WindowManager {
     });
     this.windowOpQueues.set(win, next);
     return result;
+  }
+
+  // Public tracked-serialization entry for the window bridge path (#2): the
+  // WindowPlugin windowCommand arms (minimize/maximize/restore/recover) run their
+  // raw window mutations through the SAME per-window serial queue as the
+  // ArkTS-internal callers (predefined menu, Esc, FloatPage buttons,
+  // setFullscreen), instead of forming a second disjoint serial domain that
+  // could interleave with a queued fullscreen-exit (recover) — the exact race
+  // serializeOp exists to prevent. serializeOp on this branch already returns
+  // the op's own result (tracked semantics by default; its queue tail is the
+  // failure-neutralized continuation), so awaiting it gives the bridge the
+  // original rejection without a separate variant.
+  runSerializedWindowOp(
+    windowId: number,
+    op: () => Promise<void>,
+    win: window.Window | undefined = this.getWindow(windowId),
+  ): Promise<void> {
+    return this.serializeOp(windowId, op, win);
   }
 
   // Apply transparent background + container color to a UIAbility main window.
@@ -553,6 +773,17 @@ export class WindowManager {
             error.code,
           );
         }
+      } else {
+        // setWindowContainerColor is API 20+; below that the container layer
+        // stays opaque, so the transparent window background has no visible
+        // effect. Non-fatal.
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "applyTransparentBackground: windowId=%{public}d transparent container requires API20+, current %{public}d; container stays opaque",
+          wid,
+          deviceInfo.sdkApiVersion,
+        );
       }
     } catch (e) {
       hilog.warn(
@@ -574,9 +805,9 @@ export class WindowManager {
         this.lastFocusedWindow = win;
         this.lastFocusedWindowId = windowId;
         hilog.info(DOMAIN, "WindowManager", "Last focused window updated: id=%{public}d", windowId);
-        this.focusChangeCallback?.({ windowId, focused: true });
+        this.emitFocusChange({ windowId, focused: true });
       } else if (eventType === window.WindowEventType.WINDOW_INACTIVE) {
-        this.focusChangeCallback?.({ windowId, focused: false });
+        this.emitFocusChange({ windowId, focused: false });
       }
       if (
         eventType === window.WindowEventType.WINDOW_INACTIVE ||
@@ -666,8 +897,13 @@ export class WindowManager {
    * Returns a Promise that resolves only after win.minimize() settles, so the
    * serializeOp slot stays held for the whole deferred minimize — a subsequent
    * queued op (maximize/recover) cannot reorder ahead of it.
+   *
+   * R5 #31: windowId is threaded in purely for attribution — the failure
+   * branch below resolves (never rejects), so no outer withWindow/serializeOp
+   * log would ever name the window; without the id in this message a failed
+   * deferred minimize is unattributable.
    */
-  private minimizeWithRestoreGuard(win: window.Window): Promise<void> {
+  private minimizeWithRestoreGuard(win: window.Window, windowId: number): Promise<void> {
     return new Promise<void>((resolve) => {
       let consumed = false;
       const finish = () => {
@@ -687,8 +923,9 @@ export class WindowManager {
             hilog.warn(
               DOMAIN,
               "WindowManager",
-              "minimizeWithRestoreGuard minimize failed: %{public}s",
-              JSON.stringify(err),
+              "minimizeWithRestoreGuard minimize failed (window %{public}d): %{public}s",
+              windowId,
+              String(err),
             );
             resolve();
           });
@@ -738,7 +975,7 @@ export class WindowManager {
       // Promise keeps the serialization slot held until the deferred minimize
       // settles, preserving op ordering.
       this.serializeOp(windowId, () =>
-        this.minimizeWithRestoreGuard(win).then(() => {
+        this.minimizeWithRestoreGuard(win, windowId).then(() => {
           // Only reset tracking if the minimized window was the last interacted one
           if (this.lastUserInteractedWindowId === windowId) {
             this.resetUserInteractionTracking();
@@ -800,7 +1037,27 @@ export class WindowManager {
     });
   }
 
-  resizeWindow(windowId: number, width: number, height: number): void {
+  resizeWindow(windowId: number, reqWidth: number, reqHeight: number): void {
+    // Phone-form clamp (see createSubWindow for the full rationale): keep
+    // resize targets inside the display so set_size can't push window
+    // content off-screen on phones. Values at or below the display size
+    // pass through untouched; PC/2in1 are not gated here at all.
+    let width = reqWidth;
+    let height = reqHeight;
+    if (deviceInfo.deviceType === "phone") {
+      try {
+        const d = display.getDefaultDisplaySync();
+        width = Math.min(width, Math.floor(d.width));
+        height = Math.min(height, Math.floor(d.height));
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          `Phone clamp skipped (display query failed): %{public}s`,
+          String(e),
+        );
+      }
+    }
     this.withWindow(windowId, "resizeWindow", (win: window.Window) => {
       this.fireAndForget(win.resize(width, height), "resizeWindow", Number(windowId));
     });
@@ -837,12 +1094,17 @@ export class WindowManager {
         "WindowManager",
         "restorePreMaximizeRect %{public}d moveTo failed: %{public}s",
         wid,
-        JSON.stringify(err),
+        String(err),
       );
     }
   }
 
-  maximizeWindow(windowId: number): void {
+  // #27: async + tracked -- the predefined menu awaits this so the maximize
+  // completion (and any OS failure) reaches the executor instead of the old
+  // fire-and-forget path. `options.window` lets callers pass the window they
+  // already resolved (menu getTargetWindow), matching restoreWindow and
+  // setFullscreenAsync.
+  maximizeWindow(windowId: number, options: WindowOperationOptions = {}): Promise<void> {
     // 拦截:FLAG_MAXIMIZABLE 为 0 时,不允许最大化(问题四:语义错位修复)
     if (!this.getDecorationFlag(windowId, "maximizable")) {
       hilog.warn(
@@ -851,27 +1113,38 @@ export class WindowManager {
         "maximizeWindow blocked: maximizable flag not set (window %{public}d)",
         windowId,
       );
-      return;
+      return Promise.resolve();
     }
-    this.withWindow(windowId, "maximizeWindow", (win: window.Window) => {
-      // Serialize: maximize can race with fullscreen-exit (recover) or minimize.
-      this.serializeOp(windowId, () => {
+    const win = options.window ?? this.getWindow(windowId);
+    // Serialize: maximize can race with fullscreen-exit (recover) or minimize.
+    return this.serializeOp(
+      windowId,
+      async (): Promise<void> => {
+        options.beforeRun?.();
+        if (!win) {
+          throw new Error(`maximizeWindow: window ${windowId} not found`);
+        }
         // Snapshot the floating rect BEFORE maximizing (see snapshotPreMaximizeRect).
         this.snapshotPreMaximizeRect(windowId, win);
         // Use FOLLOW_APP_IMMERSIVE_SETTING (not ENTER_IMMERSIVE) to preserve the existing
         // fullscreen layout mode. ENTER_IMMERSIVE explicitly enters fullscreen on maximize and
         // exits it on recover, causing a layout gap (white bar at bottom where navigation bar was).
         // FOLLOW_APP_IMMERSIVE_SETTING preserves setWindowLayoutFullScreen(true) set at init.
-        return win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING).then(() => {
-          hilog.info(DOMAIN, "WindowManager", "maximizeWindow %{public}d OK", windowId);
-        });
-      });
-    });
+        await win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING);
+        hilog.info(DOMAIN, "WindowManager", "maximizeWindow %{public}d OK", windowId);
+      },
+      win,
+    );
   }
 
-  setWindowTopmost(windowId: number, topmost: boolean): void {
+  // #219: async + awaited by the set-topmost bridge arm -- a failed
+  // setWindowTopmost (801 non-freeform / 1300002 abnormal state / permission
+  // denial) now rejects into the ack chain instead of the fire-and-forget warn.
+  // The API14 capability guard below stays a documented no-op (device
+  // capability, not an op failure).
+  async setWindowTopmost(windowId: number, topmost: boolean): Promise<void> {
     // win.setWindowTopmost() is API14+. Requires ohos.permission.WINDOW_TOPMOST
-    // (system_grant, declared in module.json5). Main window only — Float sub-windows
+    // (system_grant, declared in module.json5). Main window only -- sub-windows
     // will error (non-fatal). Only effective in freeform window mode; returns 801
     // on devices without freeform support (phone/tablet).
     if (deviceInfo.sdkApiVersion < 14) {
@@ -883,40 +1156,46 @@ export class WindowManager {
       );
       return;
     }
-    this.withWindow(windowId, "setWindowTopmost", (win: window.Window) => {
-      // 801: non-freeform device/state; sub-window call; 1300002: window state abnormal — non-fatal
-      this.fireAndForget(win.setWindowTopmost(topmost), "setWindowTopmost", windowId, () => {
-        hilog.info(
-          DOMAIN,
-          "WindowManager",
-          "setWindowTopmost %{public}d topmost=%{public}s OK",
-          windowId,
-          String(topmost),
-        );
-      });
-    });
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`setWindowTopmost: window ${windowId} not found`);
+    }
+    await win.setWindowTopmost(topmost);
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      "setWindowTopmost %{public}d topmost=%{public}s OK",
+      windowId,
+      String(topmost),
+    );
   }
 
-  setWindowTitle(windowId: number, title: string): void {
-    // win.setWindowTitle(title) is Promise form (1 arg). Main window + Float sub-windows
+  // #219: async + awaited by the set-title bridge arm -- a failed
+  // setWindowTitle (or an unknown/destroyed window) rejects into the ack chain
+  // instead of the fire-and-forget warn (committer #219 fake-ack fix).
+  async setWindowTitle(windowId: number, title: string): Promise<void> {
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`setWindowTitle: window ${windowId} not found`);
+    }
+    // win.setWindowTitle(title) is Promise form (1 arg). Main window + sub-windows
     // both support title text (icon is NOT changeable at runtime). No extra permission
     // for main window. Only visible when window decorations are enabled (decorEnabled=true).
-    this.withWindow(windowId, "setWindowTitle", (win: window.Window) => {
-      // Also update LocalStorage 'title' so FloatPage @LocalStorageProp('title') refreshes the title bar text.
-      const entry = this.windows.get(windowId);
-      if (entry?.storage) {
-        entry.storage.setOrCreate("title", title);
-      }
-      this.fireAndForget(win.setWindowTitle(title), "setWindowTitle", windowId, () => {
-        hilog.info(
-          DOMAIN,
-          "WindowManager",
-          'setWindowTitle %{public}d title="%{public}s" OK',
-          windowId,
-          title,
-        );
-      });
-    });
+    // Also update LocalStorage 'title' so the sub-window host page's
+    // @LocalStorageProp('title') (FloatPage) refreshes
+    // the title bar text.
+    const entry = this.windows.get(windowId);
+    if (entry?.storage) {
+      entry.storage.setOrCreate("title", title);
+    }
+    await win.setWindowTitle(title);
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      'setWindowTitle %{public}d title="%{public}s" OK',
+      windowId,
+      title,
+    );
   }
 
   setWindowLimits(windowId: number, minW: number, minH: number, maxW: number, maxH: number): void {
@@ -960,6 +1239,12 @@ export class WindowManager {
     });
   }
 
+  // #219: async + tracked -- showWindowMethod's minimized-main-window branch
+  // awaits this, so a failed restore rejects into the show command's ack chain
+  // instead of a fake success ack. Serialization (restore can race with
+  // maximize/recover/fullscreen) keeps serializeOp's chain semantics (chain
+  // continues, caller sees the failure). The main tree's options form adds the
+  // onlyIfMinimized/focus/beforeRun hooks used by his independent-window family.
   restoreWindow(windowId: number, options: WindowRestoreOptions = {}): Promise<void> {
     const win = options.window ?? this.getWindow(windowId);
     return this.serializeOp(
@@ -976,9 +1261,15 @@ export class WindowManager {
           }
           return;
         }
+        // API14 guard (win.restore() is API14+). The Rust path (restore_window)
+        // already guards; throwing here surfaces the same failure into the
+        // awaiting ack chain (#219) — the pre-merge the fork's form was no-op+warn,
+        // but under the tracked serializeOp semantics surfacing is the contract.
         if (deviceInfo.sdkApiVersion < 14) {
           throw new Error("Restoring a window requires API 14 or later");
         }
+        // FOLLOW_APP_IMMERSIVE_SETTING preserves the existing fullscreen layout,
+        // so no setWindowLayoutFullScreen(true) needed after restore.
         await win.restore();
         hilog.info(DOMAIN, "WindowManager", "restoreWindow %{public}d OK", windowId);
       },
@@ -1021,8 +1312,10 @@ export class WindowManager {
     });
   }
 
-  showWindowMethod(windowId: number): void {
-    // UIAbility main window: hideWindow did win.minimize() → window is in MINIMIZE state.
+  // #219: async -- the show command's bridge arm awaits this, so a failed
+  // restore/show rejects into the ack chain instead of a fake success ack.
+  async showWindowMethod(windowId: number): Promise<void> {
+    // UIAbility main window: a minimized window is in MINIMIZE state.
     // showWindow() cannot restore from MINIMIZE (it only shows a hidden window / raises an
     // already-shown main window to the top). The documented inverse of minimize() for the
     // main window is restore() (the minimize() API doc links restore() for restoration;
@@ -1033,28 +1326,57 @@ export class WindowManager {
     // onNewWant). Restore only when actually minimized so a redundant set_visible(true) on
     // a visible maximized window does not un-maximize it. (PR#45 review F3/D)
     if (this.isUIAbilityMainWindow(windowId)) {
-      void this.restoreWindow(windowId, { onlyIfMinimized: true });
+      if (this.isMinimized(windowId)) {
+        // restoreWindow's onlyIfMinimized option re-checks MINIMIZE state (the main tree);
+        // awaited so a failure rejects into the show command's ack chain (#219).
+        await this.restoreWindow(windowId, { onlyIfMinimized: true });
+        return;
+      }
+      // D4b plain-relaunch duplicate guard (fallback when the AbilityStage
+      // onAcceptWant route is bypassed): when the window is not
+      // minimized — backgrounded, covered, or already visible — raise it to
+      // the top. showWindow() on a main window raises an already-shown window
+      // without un-maximizing it; the F3/D un-maximize hazard only applies to
+      // restore()/set_visible, which stay confined to the minimized branch.
+      const win = this.getWindow(windowId);
+      if (!win) {
+        throw new Error(`showWindowMethod: window ${windowId} not found`);
+      }
+      await win.showWindow().then(() => {
+        hilog.info(DOMAIN, "WindowManager", "showWindowMethod raise %{public}d OK", windowId);
+      });
       return;
     }
-    // Sub-window: showWindow() restores from minimize (symmetric with hideWindow's minimize).
-    this.withWindow(windowId, "showWindowMethod", (win: window.Window) => {
-      this.fireAndForget(win.showWindow(), "showWindowMethod", windowId, () => {
-        hilog.info(DOMAIN, "WindowManager", "showWindowMethod %{public}d OK", windowId);
-      });
-    });
+    // Sub-window: showWindow() restores from minimize.
+    // (hideWindow was dropped with the fork's side: dead code in both trees — the
+    // hide command routes through minimizeWindow, which gates on the
+    // minimizable decoration flag and defers until WINDOW_ACTIVE.)
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`showWindowMethod: window ${windowId} not found`);
+    }
+    await win.showWindow();
+    hilog.info(DOMAIN, "WindowManager", "showWindowMethod %{public}d OK", windowId);
   }
 
-  // hide: main window uses win.minimize() (hideAbility not supported on PC/2in1 — StartOptions check failed).
-  // show: main window uses restore() — the documented inverse of minimize() (see showWindowMethod).
-  // Sub-window: minimize + showWindow (symmetric, works).
-  hideWindow(windowId: number): void {
-    this.withWindow(windowId, "hideWindow", (win: window.Window) => {
-      this.fireAndForget(win.minimize(), "hideWindow", windowId, () => {
-        hilog.info(DOMAIN, "WindowManager", "hideWindow(minimize) %{public}d OK", windowId);
-      });
-    });
-  }
-
+  // set_fullscreen → dual-path immersive fullscreen based on screen form factor.
+  // Desktop / 2in1 (display width > 800): maximize(ENTER_IMMERSIVE) + hide title
+  //   bar / Dock hover via setTitleAndDockHoverShown(false,false). Exit via
+  //   recover() + setTitleAndDockHoverShown(true,true).
+  // Mobile (display width <= 800): setWindowLayoutFullScreen(true) +
+  //   setWindowSystemBarEnable([]) to hide BOTH status + nav bars. Exit via
+  //   setWindowLayoutFullScreen(false) + setWindowSystemBarEnable(['status','navigation']).
+  // setTitleAndDockHoverShown is a PC/2in1-only API and would throw on phones,
+  // so it must not be called on the mobile path.
+  // Any failure in the primary path falls back to the desktop immersive maximize.
+  // The predefined menu fullscreen (plugins/menu menu.ets PredefinedActionExecutor)
+  // and the Esc exit path (MenuPlugin's setMenuBarRecoverFn) both delegate to
+  // setFullscreenAsync directly (#87 menu reorg — the fork's NativeAbility-side
+  // recoverFn wiring moved with the menu into the plugin, same semantics).
+  // #219: async + tracked — the awaiting arms (window-API set_fullscreen,
+  // predefined menu) reject into the ack chain instead of a fake success ack.
+  // The main tree's exit path additionally restores the pre-fullscreen rect/maximized
+  // state (fullscreenRestoreStates) — a superset of the fork's plain recover() exit.
   setFullscreen(windowId: number, on: boolean): void {
     this.fireAndForget(this.setFullscreenAsync(windowId, on), "setFullscreen", windowId);
   }
@@ -1115,6 +1437,12 @@ export class WindowManager {
             }
           }
         }
+        // Menubar follows fullscreen state (macOS semantics, design.md MW-5/D3):
+        // hide on entry, restore on exit. Centralized here so ALL fullscreen
+        // entry points (window-API set_fullscreen, predefined menu fullscreen,
+        // Esc exit) behave identically. The exit path is additionally covered by
+        // the windowRectChange(RECOVER) → onMenubarVisibility(true) handler in
+        // NativeAbility (D3) — double-restore is idempotent.
         const menuPort = getMenuBarPort(win);
         menuPort?.onMenubarVisibility(windowId, !on);
         if (on) {
@@ -1124,10 +1452,13 @@ export class WindowManager {
       win,
     );
   }
-
   // Group D decoration button bitfield: bit0 closable, bit1 maximizable, bit2 minimizable, bit3 resizable.
-  // Only applies to Float sub-windows (writes LocalStorage); UIAbility main window is a no-op
-  // (decorations are system-provided).
+  // Only applies to sub-windows (writes LocalStorage). The UIAbility main window's
+  // three decoration buttons are OS-managed: no API maps to the enable/disable flag
+  // semantics (@ohos.window offers style injection via setDecorButtonStyle, whole-bar
+  // visibility via setWindowDecorVisible, and per-button visibility via
+  // setWindowTitleButtonVisible (API 14+), but none disables the operations
+  // themselves) -- issue #238.
   // Read a decoration flag from LocalStorage (问题四: 拦截 API 执行路径)
   // key: 'closable' | 'maximizable' | 'minimizable' | 'resizable'
   // Returns true if not set (default = all available, backward compatible)
@@ -1142,23 +1473,25 @@ export class WindowManager {
 
   setDecorationFlags(windowId: number, flags: number): void {
     if (this.isUIAbilityMainWindow(windowId)) {
-      hilog.info(
-        DOMAIN,
-        "WindowManager",
-        "setDecorationFlags: UIAbility main window (id=%{public}d) no-op",
-        windowId,
-      );
-      return;
-    }
-    const entry = this.windows.get(windowId);
-    if (!entry || !entry.storage) {
+      // Issue #238: the former hilog no-op acked a fake success for a request
+      // the platform cannot honor. Throw so the bridge arm rejects the invoke
+      // instead (#219 unknown-window throw pattern); sub-windows DO honor the
+      // flags (LocalStorage-driven sub-window page buttons).
       hilog.warn(
         DOMAIN,
         "WindowManager",
-        "setDecorationFlags: window %{public}d not found",
+        "setDecorationFlags: UIAbility main window (id=%{public}d) not supported",
         windowId,
       );
-      return;
+      throw new Error(
+        `setDecorationFlags: setting decoration buttons is not supported on the OpenHarmony main window (window ${windowId}); sub-windows support it`,
+      );
+    }
+    const entry = this.windows.get(windowId);
+    if (!entry || !entry.storage) {
+      // #219: an unknown/destroyed window is a real failure -- throw so the
+      // bridge arm rejects the invoke instead of acking success.
+      throw new Error(`setDecorationFlags: window ${windowId} not found`);
     }
     entry.storage.setOrCreate("closable", (flags & 1) !== 0);
     entry.storage.setOrCreate("maximizable", (flags & 2) !== 0);
@@ -1166,6 +1499,11 @@ export class WindowManager {
     entry.storage.setOrCreate("resizable", (flags & 8) !== 0);
   }
 
+  // Group E cursor: @ohos.multimodalInput.pointer
+  // #219: a failed pointer visibility flip propagates as an async rejection —
+  // the set-cursor-visible bridge arm awaits this and rejects the invoke
+  // instead of acking success. (Ours' former sync try/catch rethrow could not
+  // see Promise rejections; the main tree's async form is the correct carrier.)
   async setPointerVisible(visible: boolean): Promise<void> {
     await pointer.setPointerVisible(visible);
   }
@@ -1173,23 +1511,23 @@ export class WindowManager {
   setPointerStyle(windowId: number, style: number): void {
     // pointer.setPointerStyleSync needs the REAL OHOS window ID (from getWindowProperties().id),
     // not tao's placeholder windowId (0 for main window). Passing 0 succeeds but has no effect.
-    // NOTE: called from Rust via NAPI func.call (via ArkHelper.setPointerStyle) — bare hilog
-    // in this sync body throws "Argc mismatch" (NAPI re-entrancy, C5): the success log would
-    // turn a success into a reported failure, and the catch log would swallow the original err.
-    // Use console fallback (same escape hatch as safeLogError / getRealWindowId below).
+    // NOTE: this body is NAPI-reentrant when reached through the legacy sync path (C5) --
+    // bare hilog would throw "Argc mismatch"; keep the console fallback for logging.
+    // #219: failures now propagate (unknown window / setPointerStyleSync throw) so
+    // the set-cursor-icon bridge arm can reject the invoke instead of acking success.
     const win = this.getWindow(windowId);
     if (!win) {
       console.warn(`[WindowManager] setPointerStyle: window ${windowId} not found`);
-      return;
+      throw new Error(`setPointerStyle: window ${windowId} not found`);
     }
     try {
       const realWindowId = win.getWindowProperties().id;
       pointer.setPointerStyleSync(realWindowId, style as pointer.PointerStyle);
-      console.info(
-        `[WindowManager] setPointerStyle taoId=${windowId} realId=${realWindowId} style=${style} OK`,
-      );
+      // success log removed (issue #231): this body is NAPI-reentrant (C5) --
+      // the failure console below is the exemption that reports real errors.
     } catch (err) {
       console.error(`[WindowManager] setPointerStyle ${windowId} failed: ${String(err)}`);
+      throw err as Error;
     }
   }
 
@@ -1231,6 +1569,8 @@ export class WindowManager {
   async destroyWindow(windowId: number): Promise<void> {
     // 拦截:FLAG_CLOSABLE 为 0 时,不允许关闭(问题四:语义错位修复)
     if (!this.getDecorationFlag(windowId, "closable")) {
+      // #219/#238: throw instead of the old warn+return so the close arm
+      // rejects the invoke rather than acking a fake success.
       throw new Error(`Window ${windowId} is not closable`);
     }
     if (this.isUIAbilityMainWindow(windowId)) {
@@ -1241,10 +1581,13 @@ export class WindowManager {
       await context.terminateSelf();
       if (this.uiAbilityContexts.get(windowId) === context) {
         this.removeWindow(windowId);
-        this.unregisterUIAbilityStage(windowId);
+        this.unregisterUIAbilityStage(windowId, context);
       }
       return;
     }
+    // Sub-window path: delegated to destroyFloatingWindow, which carries the fork's
+    // D4 semantic (destroying=true so in-flight throttled rect events are
+    // discarded — no consumers left after destroy) in the main tree's tracked form.
     await this.destroyFloatingWindow(windowId);
   }
 
@@ -1254,9 +1597,13 @@ export class WindowManager {
   //   closes the instance (removed from recent tasks), distinct from hideAbility
   //   which only backgrounds it. The first instance (id=0) terminating == app
   //   exit; secondary instances (id>0) terminating == that instance only exits.
-  // - Float sub-window: win.destroyWindow() + removeWindow cleanup.
+  // - SubWindow: win.destroyWindow() + removeWindow cleanup.
   async closeWindow(windowId: number): Promise<void> {
     if (this.isUIAbilityMainWindow(windowId)) {
+      // #219 form: throw when no context instead of the fork's warn +
+      // hideAbility fallback. The fallback was known-dead on PC (StartOptions
+      // check rejected it), and swallowing the failure would fake-ack the
+      // Rust-side close. The rejection surfaces through the ack chain.
       const context = this.uiAbilityContexts.get(windowId);
       if (!context) {
         throw new Error(`No Ability context for window ${windowId}`);
@@ -1264,6 +1611,9 @@ export class WindowManager {
       await context.terminateSelf();
       return;
     }
+    // #219 form: delegate to destroyFloatingWindow (the tracked
+    // sub-window close). Ours' inline form carried the same D4 destroying
+    // flag; the flag now lives inside destroyFloatingWindow.
     await this.destroyFloatingWindow(windowId);
   }
 
@@ -1276,10 +1626,15 @@ export class WindowManager {
     try {
       await entry.window.destroyWindow();
     } catch (error) {
+      // Tracked rethrow (#219 form, ≡ the fork's D4 semantics): reset the
+      // destroying flag so a retry can proceed, and let the rejection
+      // propagate into the ack chain instead of warn-and-swallow.
       entry.destroying = false;
       throw error as Error;
     }
     // Native teardown can unregister the window before its Promise settles.
+    // Entry-identity guard: only remove if THIS entry still owns the id (a
+    // replacement window registered under the same id must not be torn down).
     if (this.windows.get(windowId) === entry) {
       this.removeWindow(windowId);
     }
@@ -1327,7 +1682,7 @@ export class WindowManager {
         "%{public}s %{public}d failed: %{public}s",
         op,
         windowId,
-        JSON.stringify(err),
+        String(err),
       );
     });
   }
@@ -1602,6 +1957,7 @@ export class WindowManager {
         reject,
         claimed: false,
         canceled: false,
+        registered: false,
       });
     });
     const pending = this.pendingAbilityWindows.get(opts.windowId);
@@ -1661,10 +2017,15 @@ export class WindowManager {
       return opts.windowId;
     } catch (error) {
       pending.canceled = true;
-      const context = this.uiAbilityContexts.get(opts.windowId);
-      if (context) {
+      // Roll back THIS spawn only. The spawned instance's own context is
+      // recorded by attachAbilityWindow; uiAbilityContexts.get(id) must not be
+      // used here: when the registration was refused (D4b), that map holds the
+      // legitimate owner and terminating it would kill the live window while
+      // the intruder stays up (review finding).
+      const spawnContext = pending.spawnContext;
+      if (spawnContext) {
         try {
-          await context.terminateSelf();
+          await spawnContext.terminateSelf();
         } catch (cleanupError) {
           hilog.warn(
             DOMAIN,
@@ -1673,8 +2034,17 @@ export class WindowManager {
             String(cleanupError),
           );
         }
-        this.removeWindow(opts.windowId);
-        this.unregisterUIAbilityStage(opts.windowId);
+        if (pending.registered) {
+          this.removeWindow(opts.windowId);
+          this.unregisterUIAbilityStage(opts.windowId, spawnContext);
+        } else {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "Ability window %{public}d rollback: registration was refused by another instance — leaving its window/stage entries untouched",
+            opts.windowId,
+          );
+        }
       }
       throw error as Error;
     } finally {
@@ -1742,16 +2112,23 @@ export class WindowManager {
       throw new Error(`No pending creation for Ability window ${windowId}`);
     }
     pending.claimed = true;
+    // Record the spawn's own context before registering: the creation rollback
+    // terminates THIS instance, never the id's current owner (D4b refusal).
+    pending.spawnContext = context;
     try {
       // The shared content initializer owns this window's listeners. The new
       // UIAbility supplies a separate termination callback, not another Rust app.
-      this.registerUIAbilityStage(
+      const registered = this.registerUIAbilityStage(
         windowId,
         stage,
         context,
         pending.options.transparent ?? false,
         false,
       );
+      if (!registered) {
+        throw new Error(`Ability window ${windowId} is already registered by another instance`);
+      }
+      pending.registered = true;
       await this.initializeSubWindow(stage.getMainWindowSync(), pending.options);
       if (pending.canceled) {
         throw new Error(`Ability window ${windowId} creation was canceled`);
@@ -1794,12 +2171,18 @@ export class WindowManager {
     }
 
     // Check if windowStage has been set
+    // The main tree's form: fetch the stage once (createSubWindowWithOptions needs the
+    // stage object below, not just a has() probe).
     const mainStage = this.uiAbilityStages.get(0);
     if (!mainStage) {
       hilog.error(DOMAIN, "WindowManager", "WindowStage not set. Call setWindowStage() first.");
       throw new Error("WindowStage not set");
     }
 
+    // The main tree's independent-window routing (kept intact per structural decision):
+    // 2in1/tablet + independent + non-modal + a native module name + a
+    // configured ability → the window becomes a separate UIAbility instance
+    // (createAbilityWindow) instead of a primary-stage sub-window.
     if (
       opts.independent &&
       opts.modal !== true &&
@@ -1830,6 +2213,14 @@ export class WindowManager {
       // is silently ignored (documented no-op), so it is safe to always pass on API19+.
       // This also unlocks maximize for the menu PredefinedMenuItem 'maximize' path and
       // setFullscreen's maximize(ENTER_IMMERSIVE) on sub-windows (same WMS gate).
+      // Stage routing: always uiAbilityStages.get(0) (primary). A 2026-09-16 zero-code
+      // experiment (openspec multi-uiability-windows B3/OQ2) proved createSubWindowWithOptions
+      // DOES run on a spawned UIAbility stage (creation+render+input all work), but the
+      // system close-cascades ALL sub-windows when that stage's instance is destroyed —
+      // owner semantics (like Windows WebviewWindowBuilder.parent). Production keeps
+      // sub-windows on the primary stage so they outlive individual instance destruction;
+      // per-instance sub-windows remain a documented-not-implemented option. (the main tree deleted
+      // this comment in the reorg; it documents why his mainStage routing is the way it is.)
       if (deviceInfo.sdkApiVersion >= 19) {
         const windowOptions: window.SubWindowOptions = {
           title: "",
@@ -1847,12 +2238,7 @@ export class WindowManager {
       }
       hilog.info(DOMAIN, "WindowManager", `Sub-window created successfully: %{public}d`, windowId);
     } catch (err) {
-      hilog.error(
-        DOMAIN,
-        "WindowManager",
-        `Failed to create sub-window: %{public}s`,
-        JSON.stringify(err),
-      );
+      hilog.error(DOMAIN, "WindowManager", `Failed to create sub-window: %{public}s`, String(err));
       throw err as Error;
     }
 
@@ -1893,18 +2279,78 @@ export class WindowManager {
         throw new Error(`Ability window ${windowId} creation was canceled`);
       }
     };
-    const width = opts.width ?? 800;
-    const height = opts.height ?? 600;
-    const x = opts.x ?? 100;
-    const y = opts.y ?? 100;
+    // Geometry defaults — `let` because the phone-form clamp below may shrink
+    // them into the display rect. (Ported from the fork's monolithic createSubWindow
+    // head: the main tree's split computes geometry here in the shared initializer, so the
+    // clamp now also covers ability windows — harmless, since those are
+    // 2in1/tablet-only where the phone gate never fires.)
+    let width: number = opts.width ?? 800;
+    let height: number = opts.height ?? 600;
+    let x: number = opts.x ?? 100;
+    let y: number = opts.y ?? 100;
     const displayId = opts.displayId;
     const decorations = opts.decorations ?? true;
     const transparent = opts.transparent ?? false;
     const backgroundColor = opts.backgroundColor;
 
+    // Phone-form creation clamp (2026-10-09 Mate 70 report): tauri's default
+    // window geometry is 800×600 LOGICAL, which arrives here already scaled
+    // to physical px (2600×1950 at density 3.25). WMS honors oversized
+    // sub-window rects literally, so on a 1216×2688 phone screen the created
+    // window is 2.1× wider than the display and its content's close
+    // affordance lands ~1400px off-screen — the reported popup could only be
+    // closed after dragging it back on-screen. Clamp creation geometry into
+    // the display rect on phones. PC/2in1 keep literal geometry (verified
+    // 305-case green; 2in1 screens are large enough that tauri defaults
+    // never exceed them).
+    if (deviceInfo.deviceType === "phone") {
+      try {
+        const d = display.getDefaultDisplaySync();
+        const maxW = Math.floor(d.width);
+        const maxH = Math.floor(d.height);
+        const clampedW = Math.min(width, maxW);
+        const clampedH = Math.min(height, maxH);
+        // Re-anchor the top-left into the visible rect — the default 100,100
+        // anchor would leave a full-width window's right edge off-screen.
+        const clampedX = Math.min(Math.max(x, 0), maxW - clampedW);
+        const clampedY = Math.min(Math.max(y, 0), maxH - clampedH);
+        if (clampedW !== width || clampedH !== height || clampedX !== x || clampedY !== y) {
+          hilog.info(
+            DOMAIN,
+            "WindowManager",
+            `Phone clamp: window %{public}d %{public}dx%{public}d@%{public}d,%{public}d -> %{public}dx%{public}d@%{public}d,%{public}d (display %{public}dx%{public}d)`,
+            windowId,
+            width,
+            height,
+            x,
+            y,
+            clampedW,
+            clampedH,
+            clampedX,
+            clampedY,
+            maxW,
+            maxH,
+          );
+          width = clampedW;
+          height = clampedH;
+          x = clampedX;
+          y = clampedY;
+        }
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          `Phone clamp skipped (display query failed): %{public}s`,
+          String(e),
+        );
+      }
+    }
+
     // Use LocalStorage to pass windowId and decorations, ensuring isolation between windows
     let storage = new LocalStorage();
     storage.setOrCreate("windowId", windowId);
+    // The main tree's additions: nativeModuleName for the sub-window host page's module
+    // bridge, and ability main windows never take sub-window decorations.
     storage.setOrCreate("nativeModuleName", opts.nativeModuleName ?? "");
     storage.setOrCreate("decorations", this.isUIAbilityMainWindow(windowId) ? false : decorations);
     // D group decoration flags default (all available; setDecorationFlags updates them)
@@ -1914,15 +2360,29 @@ export class WindowManager {
     storage.setOrCreate("resizable", true);
     // Title (set by setWindowTitle → updates this via setWindowTitle impl)
     storage.setOrCreate("title", "");
+    // UNION: the main tree's WindowEntry carries focusOnShow (modal windows skip focus
+    // steal on show; showWindow consults it); the fork's explicit kind registration
+    // below removes the implicit "absent means SubWindow" dependency that
+    // The main tree's tree relies on (the upstream code only ever writes the UIAbility key).
     this.windows.set(windowId, {
       window: win,
       storage,
       focusOnShow: opts.modal === true ? undefined : (opts.focus ?? true),
       destroying: false,
     });
+    // Register the SubWindow kind explicitly. isUIAbilityMainWindow reads this map --
+    // today sub-windows work only because a MISSING key is treated as "not a
+    // UIAbility main window". Making the kind explicit removes that implicit
+    // "absent means SubWindow" dependency (removeWindow's windowKinds.delete above
+    // stays idempotent). Never overwrite an existing kind: the main tree's ability
+    // windows can also flow through initializeSubWindow, and re-keying them as
+    // Float would silently reroute decorations/closure handling to the sub-window path.
+    if (!this.windowKinds.has(windowId)) {
+      this.windowKinds.set(windowId, WindowKind.Float);
+    }
 
     // Phase 2 (design.md D3): register this sub-window's windowRectChange handler.
-    // This is the only clean registration point for Float sub-windows — createSubWindow
+    // This is the only clean registration point for sub-windows -- createSubWindow
     // holds both `win` and `windowId`. The handler wraps { windowId, reason, rect } and
     // invokes the single rectChangeCallback (registered by NativeAbility.onWindowStageCreate
     // to fan out to lifecycles), so the Rust window_rect_change closure routes the rect
@@ -1936,6 +2396,9 @@ export class WindowManager {
       try {
         // Phase 3 (design.md D5): deep-copy rect fields — do not store system object ref.
         // Phase 3 (design.md D3): route through per-window throttle (leading+trailing 16ms).
+        // Issue Eulogizethesun/tauri#97: attach the same moment's drawableRect
+        // (sync getWindowProperties snapshot) so the Rust inner-rect cache
+        // tracks the system-defined inner value — omitted when unreadable.
         const wrapped: WindowRectEventWrap = {
           windowId,
           reason: options.reason,
@@ -1945,12 +2408,13 @@ export class WindowManager {
             width: options.rect.width,
             height: options.rect.height,
           },
+          drawable: WindowManager.readDrawableRect(win),
         };
         this.throttledRectDispatch(
           windowId,
           wrapped,
           (w: object) => {
-            this.rectChangeCallback?.(w as WindowRectEventWrap);
+            this.emitRectChange(w as WindowRectEventWrap);
           },
           "rect",
         );
@@ -1984,11 +2448,12 @@ export class WindowManager {
     }
 
     const avoidAreaChangeHandler = (options: window.AvoidAreaOptions): void => {
-      this.avoidAreaChangeCallback?.({
+      const wrapped: WindowAvoidAreaEventWrap = {
         windowId,
         type: options.type,
         area: options.area,
-      });
+      };
+      this.deliverAvoidAreaChange(wrapped);
     };
     try {
       win.on("avoidAreaChange", avoidAreaChangeHandler);
@@ -2018,6 +2483,9 @@ export class WindowManager {
         windowId,
       );
       await win.loadContentByName(FloatPage.RouteName, storage);
+      // The main tree's gate: reject a canceled ability-window creation at the first
+      // post-load checkpoint (the upstream FloatPage host did this; the fork's FloatPage
+      // host inherits it).
       ensureCreationActive();
       hilog.info(
         DOMAIN,
@@ -2025,6 +2493,42 @@ export class WindowManager {
         `UI content loaded successfully for window: %{public}d`,
         windowId,
       );
+
+      // Review R13: seed this sub-window's rect caches right after its content
+      // loads. The windowRectChange registration above deliberately runs
+      // pre-load to catch early rect changes, but those events carry no
+      // drawableRect (unreadable before loadContent) and the Rust side updates
+      // the outer/drawable pair atomically — so they seed nothing at all. This
+      // snapshot restores the initial-size signal (the first dispatchable
+      // Resized for sub-windows) and fills inner_rects (chrome is 0 for
+      // decorEnabled:false sub-windows; the pair keeps semantics uniform).
+      try {
+        const snapshot = WindowManager.readWindowRectSnapshot(win);
+        if (snapshot) {
+          const wrapped: WindowRectEventWrap = {
+            windowId,
+            reason: window.RectChangeReason.UNDEFINED,
+            rect: snapshot.rect,
+            drawable: snapshot.drawable,
+          };
+          this.throttledRectDispatch(
+            windowId,
+            wrapped,
+            (w: object) => {
+              this.emitRectChange(w as WindowRectEventWrap);
+            },
+            "rect",
+          );
+        }
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          `Rect cache seed failed for window %{public}d: %{public}s`,
+          windowId,
+          String(e),
+        );
+      }
 
       // Register sub-window's UIContext
       try {
@@ -2044,7 +2548,7 @@ export class WindowManager {
           "WindowManager",
           `Failed to get UIContext for window %{public}d: %{public}s`,
           windowId,
-          JSON.stringify(e),
+          String(e),
         );
       }
     } catch (err) {
@@ -2053,7 +2557,7 @@ export class WindowManager {
         "WindowManager",
         `Failed to load content for window %{public}d: %{public}s`,
         windowId,
-        JSON.stringify(err),
+        String(err),
       );
       throw err as Error;
     }
@@ -2064,12 +2568,14 @@ export class WindowManager {
         hilog.info(
           DOMAIN,
           "WindowManager",
-          `Setting Float window %{public}d to transparent`,
+          `Setting sub-window %{public}d to transparent`,
           windowId,
         );
         await win.setWindowBackgroundColor("#00000000");
+        // The main tree's gate: a canceled ability-window creation stops here (before
+        // any further property writes on a half-dead window).
         ensureCreationActive();
-        // Float sub-windows ALSO have a window container layer. Without setting
+        // Sub-windows ALSO have a window container layer. Without setting
         // it transparent, an opaque container sits between the window background
         // and ArkUI content — blocking backdropBlur from sampling through the
         // transparent window to content behind it (vibrancy/frosted glass effect).
@@ -2077,11 +2583,14 @@ export class WindowManager {
         // sub-windows have no container); restoring the original behavior.
         if (deviceInfo.sdkApiVersion >= 20) {
           try {
+            // The main tree's form (matches the resolved applyTransparentBackground):
+            // setWindowContainerColor is a sync API — no await — and the
+            // inactive layer keeps the theme color instead of forcing black.
             win.setWindowContainerColor("#00000000", this.inactiveContainerColor(win, 0));
             hilog.info(
               DOMAIN,
               "WindowManager",
-              `Float window %{public}d container color set to transparent (API %{public}d)`,
+              `SubWindow %{public}d container color set to transparent (API %{public}d)`,
               windowId,
               deviceInfo.sdkApiVersion,
             );
@@ -2103,11 +2612,25 @@ export class WindowManager {
               hilog.warn(
                 DOMAIN,
                 "WindowManager",
-                `Float window container color failed: code=%{public}d`,
+                `Sub-window container color failed: code=%{public}d`,
                 error.code,
               );
             }
           }
+        } else {
+          // setWindowContainerColor is API 20+; below that the container layer
+          // stays opaque, so a transparent sub-window shows no visible blur
+          // (vibrancy) effect. Non-fatal: the window itself still works.
+          // (the main tree deleted this else-branch; the fork's explicit degraded-mode warn
+          // is kept — it is the only diagnostic that the blur effect will not
+          // appear on API<20.)
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            `Sub-window %{public}d transparent container requires API20+, current %{public}d; container stays opaque (no visible blur)`,
+            windowId,
+            deviceInfo.sdkApiVersion,
+          );
         }
       } else if (backgroundColor !== undefined) {
         const colorStr = "#" + backgroundColor.toString(16).padStart(8, "0");
@@ -2122,6 +2645,13 @@ export class WindowManager {
         ensureCreationActive();
       }
 
+      // The main tree's geometry application form — a superset of the fork's plain
+      // resize→move→show: only sub-windows / floating mains get placed;
+      // displayId-aware positioning (moveWindowToGlobal for multi-display);
+      // show-gating for hidden workspaces (opts.show === false); API20+
+      // focusOnShow honoring the modal/focus options; and position re-apply
+      // after show (2in1 repositions floating windows on show). Ours' phone
+      // clamp upstream still bounds width/height/x/y before they reach here.
       const canPlace =
         !this.isUIAbilityMainWindow(windowId) ||
         win.getWindowStatus() === window.WindowStatusType.FLOATING;
@@ -2162,7 +2692,7 @@ export class WindowManager {
         DOMAIN,
         "WindowManager",
         `Failed to resize/move/show window: %{public}s`,
-        JSON.stringify(err),
+        String(err),
       );
       throw err as Error;
     }
@@ -2170,6 +2700,9 @@ export class WindowManager {
     return windowId;
   }
 
+  // The main tree's accessor: the focusOnShow entry field captured at creation
+  // (modal → undefined, else opts.focus ?? true). Consulted by the
+  // show-after-minimize path to restore the original focus intent.
   focusOnShow(windowId: number): boolean | undefined {
     return this.windows.get(windowId)?.focusOnShow;
   }
@@ -2230,8 +2763,17 @@ export class WindowManager {
   //   The old implementation used hideSystemBar/showSystemBar (status bar, since deleted),
   //   which was wrong — status bar != title bar.
   //   May be unsupported on phones (throws 801); the catch fallback does not affect other logic.
-  // Float sub-window: LocalStorage setOrCreate('decorations') — FloatPage @LocalStorageProp reactively re-renders.
-  setDecorations(windowId: number, decorations: boolean): void {
+  // Sub-window: LocalStorage setOrCreate('decorations') -- FloatPage @LocalStorageProp reactively re-renders.
+  // Returns whether the window kind was handled: a sub-window storage write and a successful
+  // UIAbility setWindowDecorVisible return true; a missing window, a thrown system call,
+  // or an unknown window kind return false (the plugin handler surfaces that as an error).
+  // Note (the main tree's family extends the entry population): `windows` entries are created by
+  // initializeSubWindow for BOTH sub-windows and the main tree's ability windows; the
+  // isUIAbilityMainWindow check below routes main windows to the system API before
+  // the storage branch, so an ability window that owns a windows entry is never
+  // handled as a sub-window. The main tree's void form dropped the return contract
+  // — the fork's boolean form kept (callers that ignore it still compile).
+  setDecorations(windowId: number, decorations: boolean): boolean {
     hilog.info(
       DOMAIN,
       "WindowManager",
@@ -2239,22 +2781,10 @@ export class WindowManager {
       windowId,
       String(decorations),
     );
-    // Float sub-window: write LocalStorage to drive FloatPage title bar show/hide
-    const entry = this.windows.get(windowId);
-    if (entry && entry.storage) {
-      entry.storage.setOrCreate(
-        "decorations",
-        this.isUIAbilityMainWindow(windowId) ? false : decorations,
-      );
-      hilog.info(
-        DOMAIN,
-        "WindowManager",
-        `Decorations set to %{public}s for Float window %{public}d (LocalStorage)`,
-        String(decorations),
-        windowId,
-      );
-    }
-    // UIAbility main window: call setWindowDecorVisible directly to control the system title bar
+    // UIAbility main window: control the system title bar directly. This check
+    // comes BEFORE the windows/storage branch: main-tree ability windows can also
+    // own a windows entry (initializeSubWindow), and routing them to the
+    // sub-window LocalStorage write would never touch the real decorations.
     if (this.isUIAbilityMainWindow(windowId)) {
       const win = this.getWindow(windowId);
       if (!win) {
@@ -2264,27 +2794,141 @@ export class WindowManager {
           "setDecorations: main window %{public}d not found",
           windowId,
         );
-        return;
+        return false;
       }
+      // Two independent system calls, two independent try/catch blocks: the
+      // title-button strip API (14+) failing must not undo a successfully
+      // applied setWindowDecorVisible, and vice versa needs no rollback.
+      let decorApplied = false;
+      let titleButtonsApplied = false;
       try {
         win.setWindowDecorVisible(decorations);
-        hilog.info(
-          DOMAIN,
-          "WindowManager",
-          "setDecorations %{public}d setWindowDecorVisible(%{public}s) OK",
-          windowId,
-          String(decorations),
-        );
+        decorApplied = true;
       } catch (err) {
-        // 801: device not supported (phones); 1300002: abnormal window state. Does not affect other logic.
+        // 801: device not supported (phones); 1300002: abnormal window state.
         hilog.warn(
           DOMAIN,
           "WindowManager",
           "setDecorations %{public}d setWindowDecorVisible failed: %{public}s",
           windowId,
-          JSON.stringify(err),
+          String(err),
         );
       }
+      if (deviceInfo.sdkApiVersion >= 14) {
+        // The main tree's graft: the main window can retain its three-button overlay
+        // after its title bar is hidden — setWindowDecorVisible alone does
+        // not cover the button strip, so mirror the visibility there too.
+        try {
+          win.setWindowTitleButtonVisible(decorations, decorations, decorations);
+          titleButtonsApplied = true;
+        } catch (err) {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "setDecorations %{public}d setWindowTitleButtonVisible failed: %{public}s",
+            windowId,
+            String(err),
+          );
+        }
+      }
+      // Either system call landing counts as "handled": a device that rejects
+      // setWindowDecorVisible (801 on phones) may still accept the title-button
+      // strip, and reporting false there fails the bridge call even though the
+      // requested visibility was applied.
+      if (!decorApplied && !titleButtonsApplied) {
+        return false;
+      }
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "setDecorations %{public}d setWindowDecorVisible(%{public}s) OK",
+        windowId,
+        String(decorations),
+      );
+      // Decor visibility changes the drawable area WITHOUT changing the
+      // window rect, so the system fires no windowRectChange here
+      // (device-probed 2026-10-12,
+      // faultlogs/tao27-f2-decor-toggle-probe-20261012.md): the Rust
+      // inner-rect cache went stale and no Resized fired. Push synthetic
+      // rect changes — a fresh getWindowProperties() pair through the same
+      // throttled channel the real handler uses (same wrap shape as the
+      // floating sub-window post-load seed in createSubWindow); the Rust-side
+      // rect dedup makes a push with not-yet-settled (stale) properties a
+      // no-op. Immediate push covers the synchronous-property case; the
+      // delayed one lands after the ArkUI layout settles (~11-18ms
+      // observed on HAD-W32). (the main tree dropped this with the upstream void reorg; the
+      // probe evidence makes it load-bearing — kept.)
+      this.pushSyntheticRectChange(windowId);
+      setTimeout(() => this.pushSyntheticRectChange(windowId), 100);
+      return true;
+    }
+    // Sub-window: write LocalStorage to drive FloatPage title bar show/hide.
+    const entry = this.windows.get(windowId);
+    if (entry && entry.storage) {
+      entry.storage.setOrCreate("decorations", decorations);
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        `Decorations set to %{public}s for sub-window %{public}d (LocalStorage)`,
+        String(decorations),
+        windowId,
+      );
+      return true;
+    }
+    // Unknown window kind: the window id was not handled — signal the caller
+    // (the plugin arm surfaces this as an error instead of acking success).
+    return false;
+  }
+
+  /** Synthetic rect-change push after a decor visibility change: reads a
+   *  fresh windowRect+drawableRect snapshot pair and dispatches it through
+   *  the same throttled rect channel the real windowRectChange handler uses
+   *  (the rectChangeCallback fan-out registered by NativeAbility). The Rust
+   *  window_rect_change closure updates the inner-rect cache from the pair
+   *  and the ContentRectChange dedup suppresses unchanged rects, so a
+   *  redundant or not-yet-settled push is a no-op. */
+  private pushSyntheticRectChange(windowId: number): void {
+    const win = this.getWindow(windowId);
+    if (!win) {
+      return;
+    }
+    try {
+      const snapshot = WindowManager.readWindowRectSnapshot(win);
+      if (!snapshot) {
+        return;
+      }
+      const wrapped: WindowRectEventWrap = {
+        windowId,
+        reason: window.RectChangeReason.UNDEFINED,
+        rect: snapshot.rect,
+        drawable: snapshot.drawable,
+      };
+      this.throttledRectDispatch(
+        windowId,
+        wrapped,
+        (w: object) => {
+          this.emitRectChange(w as WindowRectEventWrap);
+        },
+        "rect",
+      );
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "pushSyntheticRectChange %{public}d drawable=%{public}d,%{public}d,%{public}d,%{public}d",
+        windowId,
+        snapshot.drawable.left,
+        snapshot.drawable.top,
+        snapshot.drawable.width,
+        snapshot.drawable.height,
+      );
+    } catch (e) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "pushSyntheticRectChange %{public}d failed: %{public}s",
+        windowId,
+        String(e),
+      );
     }
   }
 
@@ -2342,8 +2986,14 @@ export class WindowManager {
     }
   }
 
-  // Persist the per-window blur radius for WebView and the native XComponent.
-  // Each surface consumes the pending radius on attach and receives live updates.
+  // Window vibrancy: apply blur to the WebView container.
+  // Blur API selection (WebviewPlugin's BuildWebview):
+  // - transparent=true (main window): `backgroundBlurStyle` — samples content behind the window
+  // - transparent=false (opaque sub-windows): `backdropBlur` -- blurs in-surface pixels
+  // The radius is persisted (WindowAttachmentRegistry) and consumed when the webview node
+  // is built; a live webview is refreshed through the registered callback. The main tree's reworded
+  // one-liner also notes the native XComponent consumes the pending radius on attach
+  // (fireSurfaceBlurRefresh below) — both facts live here now.
   applyWindowBlur(windowId: number, radius: number): void {
     // windowId arrives from Rust NAPI as i64 → BigInt (1n). Normalize to number
     // so it matches the ArkTS number keys used by the per-window Maps.
@@ -2391,32 +3041,221 @@ export class WindowManager {
     this.rectThrottle.dispatch(windowId, payload, dispatchFn, kind);
   }
 
-  /** Phase 2 (design.md D3 注入小节): register the single rect-change fan-out callback.
+  /** Phase 2 (design.md D3 注入小节): register a rect-change fan-out callback.
    *  Called by NativeAbility.onWindowStageCreate; createSubWindow's per-window
-   *  windowRectChange handler wraps { windowId, reason, rect } and invokes it, which
-   *  forwards to every lifecycle.windowStageEventCallback.onWindowRectChange. */
-  registerRectChangeCallback(cb: (options: WindowRectEventWrap) => void): void {
-    this.rectChangeCallback = cb;
+   *  windowRectChange handler wraps { windowId, reason, rect } and invokes every
+   *  registered callback, which forwards to that instance's
+   *  lifecycle.windowStageEventCallback.onWindowRectChange. `owner` (a UIAbility
+   *  instance's window id) scopes the registration; omit it for the legacy
+   *  process-wide slot. Scoped registrations are additive — a joined instance's
+   *  stage create never replaces the primary's callback. */
+  registerRectChangeCallback(cb: (options: WindowRectEventWrap) => void, owner?: number): void {
+    if (owner === undefined) {
+      this.rectChangeCallback = cb;
+      return;
+    }
+    this.rectChangeCallbacks.set(owner, cb);
   }
 
-  registerFocusChangeCallback(cb: (options: WindowFocusEventWrap) => void): void {
-    this.focusChangeCallback = cb;
+  /**
+   * Register a focus-change fan-in callback. `owner` (a UIAbility instance's window id)
+   * scopes the registration to one instance; omit it for the legacy process-wide slot.
+   * Scoped registrations are additive — they never replace another instance's callback.
+   */
+  registerFocusChangeCallback(cb: (options: WindowFocusEventWrap) => void, owner?: number): void {
+    if (owner === undefined) {
+      this.focusChangeCallback = cb;
+      return;
+    }
+    this.focusChangeCallbacks.set(owner, cb);
   }
 
-  unregisterFocusChangeCallback(): void {
-    this.focusChangeCallback = undefined;
+  /**
+   * Remove the focus-change callback registered with the same `owner`. Without `owner`
+   * only the legacy process-wide slot is cleared; other instances' scoped callbacks
+   * stay registered.
+   */
+  unregisterFocusChangeCallback(owner?: number): void {
+    if (owner === undefined) {
+      this.focusChangeCallback = undefined;
+      return;
+    }
+    this.focusChangeCallbacks.delete(owner);
   }
 
-  registerAvoidAreaChangeCallback(cb: (options: WindowAvoidAreaEventWrap) => void): void {
-    this.avoidAreaChangeCallback = cb;
+  /** Same ownership contract as {@link registerFocusChangeCallback}. */
+  registerAvoidAreaChangeCallback(
+    cb: (options: WindowAvoidAreaEventWrap) => void,
+    owner?: number,
+  ): void {
+    if (owner === undefined) {
+      this.avoidAreaChangeCallback = cb;
+      return;
+    }
+    this.avoidAreaChangeCallbacks.set(owner, cb);
   }
 
-  unregisterAvoidAreaChangeCallback(): void {
-    this.avoidAreaChangeCallback = undefined;
+  /** Same ownership contract as {@link unregisterFocusChangeCallback}. */
+  unregisterAvoidAreaChangeCallback(owner?: number): void {
+    if (owner === undefined) {
+      this.avoidAreaChangeCallback = undefined;
+      return;
+    }
+    this.avoidAreaChangeCallbacks.delete(owner);
   }
 
-  unregisterRectChangeCallback(): void {
-    this.rectChangeCallback = undefined;
+  // Owner-scoped delivery: exactly one registered fan receives each event.
+  // Why not fan out to all: every live UIAbility instance registers its own
+  // owner-scoped callback, but the lifecycle bundles they forward into are
+  // shared process-wide (the creator's moduleRuntimes are the same objects a
+  // joined instance reads from ProcessInitializer.getLifecycles()). Fanning
+  // out therefore ran the same NAPI callback once per instance — N× duplicate
+  // rect/focus/avoid-area deliveries. Routing by the wrapped windowId gives
+  // the event's own instance the delivery; a sub-window event (no instance
+  // owns that id) falls back to the primary (id 0), then to the oldest
+  // registration (Map insertion order). Any single delivery reaches every
+  // shared bundle, so per-session exactly-once is preserved.
+  private emitFocusChange(wrapped: WindowFocusEventWrap): void {
+    this.focusChangeCallback?.(wrapped);
+    const exact = this.focusChangeCallbacks.get(wrapped.windowId);
+    if (exact !== undefined) {
+      exact(wrapped);
+      return;
+    }
+    const primary = this.focusChangeCallbacks.get(0);
+    if (primary !== undefined) {
+      primary(wrapped);
+      return;
+    }
+    const first = this.focusChangeCallbacks.values().next();
+    if (!first.done && first.value !== undefined) {
+      first.value(wrapped);
+    }
+  }
+
+  private emitRectChange(wrapped: WindowRectEventWrap): void {
+    this.rectChangeCallback?.(wrapped);
+    const exact = this.rectChangeCallbacks.get(wrapped.windowId);
+    if (exact !== undefined) {
+      exact(wrapped);
+      return;
+    }
+    const primary = this.rectChangeCallbacks.get(0);
+    if (primary !== undefined) {
+      primary(wrapped);
+      return;
+    }
+    const first = this.rectChangeCallbacks.values().next();
+    if (!first.done && first.value !== undefined) {
+      first.value(wrapped);
+    }
+  }
+
+  /** Same owner-scoped delivery contract as {@link emitFocusChange}. */
+  private deliverAvoidAreaChange(wrapped: WindowAvoidAreaEventWrap): void {
+    this.avoidAreaChangeCallback?.(wrapped);
+    const exact = this.avoidAreaChangeCallbacks.get(wrapped.windowId);
+    if (exact !== undefined) {
+      exact(wrapped);
+      return;
+    }
+    const primary = this.avoidAreaChangeCallbacks.get(0);
+    if (primary !== undefined) {
+      primary(wrapped);
+      return;
+    }
+    const first = this.avoidAreaChangeCallbacks.values().next();
+    if (!first.done && first.value !== undefined) {
+      first.value(wrapped);
+    }
+  }
+
+  /** Same ownership contract as {@link unregisterFocusChangeCallback}: `owner`
+   *  removes only that instance's rect fan; without it only the legacy
+   *  process-wide slot is cleared. */
+  unregisterRectChangeCallback(owner?: number): void {
+    if (owner === undefined) {
+      this.rectChangeCallback = undefined;
+      return;
+    }
+    this.rectChangeCallbacks.delete(owner);
+  }
+
+  /**
+   * Issue Eulogizethesun/tauri#97: synchronous drawableRect read for
+   * rect-change wraps. One getWindowProperties() snapshot — the system's own
+   * inner rect (position relative to the window, size = drawable area, px),
+   * replacing the removed window-rect − content-rect decor estimate (whose
+   * async races produced garbage values and the shrinking-window bug).
+   * Returns undefined when the call throws (window not created / content not
+   * loaded) or the rect is degenerate — callers omit the field and the Rust
+   * side keeps its last snapshot. Never returns an estimated value.
+   */
+  static readDrawableRect(win: window.Window): window.Rect | undefined {
+    try {
+      const drawable = win.getWindowProperties().drawableRect;
+      if (drawable.width > 0 && drawable.height > 0) {
+        // Typed local first — object literals into a union return type are an
+        // arkts-no-untyped-obj-literals compile risk.
+        const rect: window.Rect = {
+          left: drawable.left,
+          top: drawable.top,
+          width: drawable.width,
+          height: drawable.height,
+        };
+        return rect;
+      }
+    } catch (e) {
+      hilog.debug(
+        DOMAIN,
+        "WindowManager",
+        "readDrawableRect: getWindowProperties unavailable: %{public}s",
+        String(e),
+      );
+    }
+    return undefined;
+  }
+
+  /**
+   * Review R13: post-load seed snapshot — the WM (outer) rect AND the drawable
+   * (inner) rect from one getWindowProperties() call, both field-copied (not
+   * system object refs, per design.md D5). Returns undefined when the call
+   * throws or EITHER rect is degenerate: a seed must never plant half a pair
+   * (that is exactly the torn state the Rust side's pair-in/pair-out contract
+   * rejects — see set_window_rects), so callers skip the seed entirely and the
+   * pre-event fallback stays. Never returns an estimated value.
+   */
+  static readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
+    try {
+      const props = win.getWindowProperties();
+      const outer = props.windowRect;
+      const drawable = props.drawableRect;
+      if (outer.width > 0 && outer.height > 0 && drawable.width > 0 && drawable.height > 0) {
+        const snapshot: WindowRectSnapshot = {
+          rect: {
+            left: outer.left,
+            top: outer.top,
+            width: outer.width,
+            height: outer.height,
+          },
+          drawable: {
+            left: drawable.left,
+            top: drawable.top,
+            width: drawable.width,
+            height: drawable.height,
+          },
+        };
+        return snapshot;
+      }
+    } catch (e) {
+      hilog.debug(
+        DOMAIN,
+        "WindowManager",
+        "readWindowRectSnapshot: getWindowProperties unavailable: %{public}s",
+        String(e),
+      );
+    }
+    return undefined;
   }
 
   /** Get the current blur radius for a window (set by applyWindowBlur). Used by WebviewPlugin
@@ -2430,8 +3269,9 @@ export class WindowManager {
   // Register the per-window *attached* raw WebviewController. Called from
   // WebviewPlugin.handleControllerAttached (onControllerAttached callback) — by then
   // the controller is attached to a live Web component and runJavaScript is usable.
-  // Only sub-windows (windowId > 0) are registered: the main window (id=0) keeps the
-  // one-shot primaryWebviewControllerCallback path unchanged (captured first-attach main
+  // Only non-main windows (windowId > 0 — sub-windows or spawned UIAbility instances)
+  // are registered: the primary window (id=0) keeps the one-shot
+  // primaryWebviewControllerCallback path unchanged (captured first-attach main
   // controller into executor.controller), so this map never diverges from main behavior.
   registerWebviewController(windowId: number, controller: web_webview.WebviewController): void {
     this.attachments.registerWebviewController(windowId, controller);
@@ -2528,7 +3368,9 @@ export class WindowManager {
   // Apply per-webview clipboard / zoom-hotkey intercept flags for a window.
   // Called from WebviewPlugin.create (sub-window path) using payload.clipboard /
   // payload.zoomHotkeys. Undefined leaves the default (true = ArkWeb native).
-  // Clearing happens in removeWindow; do not clear per-webview (siblings share a window).
+  // Clearing happens in clearWindowState — the single cleanup sink reused by
+  // both removeWindow and unregisterUIAbilityStage (review finding F4 folded
+  // the list there) — do not clear per-webview (siblings share a window).
   // Cross-platform note: on OHOS `clipboard=false` blocks keyboard Ctrl+C/X/V (onKeyPreIme
   // swallows them), whereas on Windows (webview2) the `clipboard` property only gates JS
   // execCommand clipboard access, not keyboard. Sub-windows needing Ctrl+C must call
@@ -2542,15 +3384,25 @@ export class WindowManager {
   ): void {
     // Record the WebView policy even for omitted flags. Preserve any policy
     // already configured by another WebView in this window.
-    setClipboardEnabled(windowId, clipboard ?? isClipboardEnabled(windowId, win), win);
-    setZoomHotkeysEnabled(windowId, zoomHotkeys ?? isZoomHotkeysEnabled(windowId, win), win);
+    const resolvedClipboard = clipboard ?? isClipboardEnabled(windowId, win);
+    const resolvedZoom = zoomHotkeys ?? isZoomHotkeysEnabled(windowId, win);
+    setClipboardEnabled(windowId, resolvedClipboard, win);
+    setZoomHotkeysEnabled(windowId, resolvedZoom, win);
+    // Mirror into the id-keyed maps too: the WebviewPlugin build-time zoomAccess
+    // gate only has the window id (no window object), so isZoomHotkeysEnabled(id)
+    // would otherwise miss the WeakMap entry and fall back to the permissive
+    // default true, making zoom_hotkeys=false a no-op for pinch zoom (#4).
+    setClipboardEnabled(windowId, resolvedClipboard);
+    setZoomHotkeysEnabled(windowId, resolvedZoom);
   }
 
   // Remove window: clean up all per-window state to prevent memory leaks.
   // The shared cleanup list lives in clearWindowState (also used by
   // unregisterUIAbilityStage); this method additionally detaches the
-  // window-registry-specific pieces (rect listener, entry, accelerator flags).
+  // window-registry-specific pieces (rect listener, entry).
   removeWindow(windowId: number): void {
+    // The main tree's close-listener detach (the upstream close family): drop the registered
+    // close-requested listener before the window goes away.
     this.removeCloseListener(windowId);
     hilog.info(DOMAIN, "WindowManager", `Removing window %{public}d from all maps`, windowId);
     // Phase 2 (design.md D3): detach this window's windowRectChange listener before
@@ -2583,6 +3435,9 @@ export class WindowManager {
         );
       }
     }
+    // The main tree's avoid-area detach (his #93): the sub-window avoidAreaChange
+    // handler registered in initializeSubWindow must be explicitly off()'d —
+    // it is not auto-removed with the window.
     if (entry?.avoidAreaChangeHandler) {
       try {
         entry.window.off("avoidAreaChange", entry.avoidAreaChangeHandler);
@@ -2601,14 +3456,22 @@ export class WindowManager {
       this.lastUserInteractedWindowId = -1;
       hilog.info(DOMAIN, "WindowManager", "Cleared lastUserInteractedWindowId (removed window)");
     }
-    // Shared per-window state (kinds/attachments/op-queues/pre-maximize/throttle).
+    // Shared per-window state (kinds/attachments/op-queues/pre-maximize/throttle
+    // /accelerator flags) — clearWindowState is the single cleanup sink.
+    // Ordering (the main tree's, required by the WeakMap-keyed sink): windows.delete
+    // comes AFTER clearWindowState so the sink's getWindow(win)-keyed cleanup
+    // (op queues / pre-maximize / fullscreen-restore states) can still resolve
+    // this window's entry — the fork's number-keyed form allowed delete-first, the
+    // merged WeakMap form does not.
     this.clearWindowState(windowId);
     this.windows.delete(windowId);
-    // Clear per-window accelerator flags (clipboard / zoom-hotkey intercepts).
-    // These are keyed by windowId and set in WebviewPlugin.create; without
-    // clearing here they leak past window destruction. removeWindow is the
-    // window-lifetime sink — not removeWebview (per-webview), which would
-    // prematurely clear flags still in use by sibling webviews in the same window.
+    // Belt-and-braces (the main tree): the per-window accelerator flags are cleared
+    // unconditionally here too — clearWindowState's win-block skips them when
+    // the window object is already unresolvable, and they are keyed by
+    // windowId in the accelerator registry, not by the Window object.
+    // removeWindow is the window-lifetime sink — not removeWebview
+    // (per-webview), which would prematurely clear flags still in use by
+    // sibling webviews in the same window.
     clearClipboardEnabled(windowId);
     clearZoomHotkeysEnabled(windowId);
   }

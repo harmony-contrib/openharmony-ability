@@ -10,6 +10,7 @@ import {
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { synthesizeDomKeyEvent, isWebFocused } from "../helper/key_synthesis";
+import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { WindowManager } from "../window/WindowManager";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { invokeNativeBackPressInterceptor } from "../runtime/BackPress";
@@ -23,6 +24,13 @@ struct MainPage {
   @StorageProp("moduleName") moduleNames: string | string[] = "";
   // Subsequent UIAbility instances receive their windowId via LocalStorage
   @LocalStorageProp("windowId") windowId: number = MAIN_WINDOW_ID;
+  // Bridge session id (design.md D6/D12): the primary instance's own session,
+  // or the shared session id for a joined spawned instance. Delivered through
+  // the per-instance LocalStorage built in NativeAbility.loadWindowStageContent
+  // — NOT AppStorage, which is a process-global single value a spawned
+  // instance would overwrite mid-attachment. Passed down to
+  // DefaultXComponent as a plain @Prop.
+  @LocalStorageProp("bridgeSessionId") localBridgeSessionId: string = "";
 
   @StorageProp("loadMode") loadMode: "async" | "sync" = "async";
 
@@ -75,7 +83,11 @@ struct MainPage {
         NavigationTopSlotHost({ windowId: this.windowId })
         Stack({ alignContent: Alignment.Center }) {
           if (this.resolvedModuleName !== "") {
-            DefaultXComponent({ moduleName: this.resolvedModuleName, windowId: this.windowId })
+            DefaultXComponent({
+              moduleName: this.resolvedModuleName,
+              windowId: this.windowId,
+              bridgeSessionId: this.localBridgeSessionId,
+            })
               .width("100%")
               .height("100%");
           } else {
@@ -189,17 +201,14 @@ struct MainPage {
       }
     })
     // Track mouse cursor position for cursor_position() API.
-    // NDK DispatchMouseEvent doesn't fire when cursor is over WebView,
-    // so we use ArkTS onMouse which bubbles from all children.
+    // The feed goes through the shared helper (single source of truth for the
+    // screen-global coordinate extraction and guards). The module reference
+    // passed here is this page's OWN `this.nativeModule` -- deliberately NOT
+    // an AppStorage read: AppStorage is a process-global single value a spawned
+    // instance would overwrite mid-attachment.
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
-        try {
-          if (typeof this.nativeModule?.updateCursorPosition === "function") {
-            this.nativeModule.updateCursorPosition(event.x, event.y);
-          }
-        } catch (e) {
-          // Silently ignore — cursor tracking is best-effort
-        }
+        feedCursorFromMouse(this.nativeModule, event);
       }
     });
   }

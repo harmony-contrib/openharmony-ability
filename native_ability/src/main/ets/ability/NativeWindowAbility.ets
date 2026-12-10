@@ -9,6 +9,11 @@ import { DOMAIN } from "../helper/constants";
 export class NativeWindowAbility extends UIAbility {
   private windowId?: number;
   private moduleName?: string;
+  // Set only after attachAbilityWindow completed for this instance. A failed
+  // attach terminates this instance; its teardown must then leave the window
+  // entries alone — they belong to whichever instance won the pending claim
+  // (D4b: an intruder must never notify app close or remove the owner's window).
+  private windowStageAttached = false;
 
   onCreate(want: Want): void {
     const windowId = want.parameters?.[INDEPENDENT_WINDOW_ID_PARAMETER];
@@ -59,6 +64,9 @@ export class NativeWindowAbility extends UIAbility {
     }
     WindowManager.getInstance()
       .attachAbilityWindow(this.windowId, stage, this.context)
+      .then(() => {
+        this.windowStageAttached = true;
+      })
       .catch(async (error: Error): Promise<void> => {
         hilog.error(
           DOMAIN,
@@ -89,8 +97,26 @@ export class NativeWindowAbility extends UIAbility {
     if (windowId === undefined) {
       return;
     }
+    const attached = this.windowStageAttached;
     this.windowId = undefined;
+    this.windowStageAttached = false;
     const manager = WindowManager.getInstance();
+    if (!attached) {
+      // D4b: attach never completed (lost the pending claim, or creation rolled
+      // back and this instance was terminated). The id now belongs to the winning
+      // instance — notifying close or removing the window here would destroy a
+      // live window this instance never owned. The stage unregister below stays
+      // owner-checked and is a no-op for a foreign id.
+      hilog.warn(
+        DOMAIN,
+        "NativeWindowAbility",
+        "onWindowStageDestroy: attach did not complete for window %{public}d; leaving owner entries untouched (D4b)",
+        windowId,
+      );
+      manager.unregisterUIAbilityStage(windowId, this.context);
+      this.moduleName = undefined;
+      return;
+    }
     if (manager.isUIAbilityMainWindow(windowId)) {
       const nativeModule = this.moduleName
         ? NativeModuleLoader.getLoadedModule(this.moduleName)
@@ -99,7 +125,7 @@ export class NativeWindowAbility extends UIAbility {
       nativeModule?.notifyWindowClose?.(windowId);
       manager.removeWindow(windowId);
     }
-    manager.unregisterUIAbilityStage(windowId);
+    manager.unregisterUIAbilityStage(windowId, this.context);
     this.moduleName = undefined;
   }
 

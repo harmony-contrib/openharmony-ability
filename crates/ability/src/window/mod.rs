@@ -11,8 +11,9 @@ use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi_ohos::Env;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// Global window ID generator to ensure unique IDs across Rust and ArkTS.
 static NEXT_WINDOW_ID: AtomicI64 = AtomicI64::new(1);
@@ -39,7 +40,7 @@ pub struct WindowCreateParams {
     /// Target display for a floating sub-window. None uses the current display.
     pub display_id: Option<i64>,
     /// Whether to show window decorations (title bar, drag area, close button).
-    /// Phase 2: controls FloatPage conditional rendering via LocalStorage.
+    /// Phase 2: controls SubWindowPage conditional rendering via LocalStorage.
     pub decorations: bool,
     /// Allow normal windows to stack independently of their parent on API 26+.
     pub independent: bool,
@@ -76,18 +77,6 @@ impl Default for WindowCreateParams {
     }
 }
 
-/// Generates a unique window ID for use when creating sub-windows
-/// outside of `create_os_window` (e.g., from `handleWindowNew` when
-/// `window_kind == "window"`). Uses the same `NEXT_WINDOW_ID` counter to
-/// ensure no collision with Rust-created windows.
-///
-/// Currently unused — reserved for future when `OnWindowNewResult` carries
-/// a pre-generated window ID for ArkTS-side sub-window creation.
-#[allow(dead_code)]
-pub fn generate_window_id() -> i64 {
-    NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst)
-}
-
 /// Creates a new OS-level window on OpenHarmony.
 ///
 /// Uses `WindowCreateParams` to pass all window attributes (geometry, decorations,
@@ -112,6 +101,18 @@ pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
         }
     };
 
+    // Sub-window creation race fix (doc/OHOS窗口遗留问题.md issue-7 addendum): open the
+    // pending entry BEFORE dispatching, so window ops the embedding runtime
+    // dispatches between now and the ArkTS creation chain settling (tauri's
+    // post-build set_visible/set_focus, or user setters right after build)
+    // queue instead of racing the ArkTS-side registration. Registered AFTER
+    // the tsfn lookup so the "TSFN not initialized" early return leaks nothing.
+    // The ArkTS side settles the entry through
+    // `windowStageEventCallback.onFloatWindowRegistered`; the `.so` and the
+    // `@ohos-rs/ability` HAR are built from the same revision, so there is no
+    // separate capability switch for that wiring.
+    register_pending_float(id);
+
     let status = tsfn.call(
         (
             params.name,
@@ -134,6 +135,9 @@ pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
     );
 
     if status != Status::Ok {
+        // The dispatch failed — no ArkTS creation chain will ever settle this
+        // id, so the pending entry (if opened) must go.
+        unregister_pending_float(id);
         crate::error!("create_os_window: TSFN dispatch failed: {:?}", status);
         return Err(Error::from_reason(format!(
             "TSFN call failed: {:?}",
@@ -281,10 +285,101 @@ pub fn next_window_id() -> i64 {
 /// survived the startAbility call to the new instance.
 static LAST_UI_ABILITY_WINDOW_ID: AtomicI64 = AtomicI64::new(-1);
 
-/// NAPI: Called by the new EntryAbility instance's `onWindowStageCreate` (via
-/// ArkTS `WindowManager.registerUIAbilityStage`) to report the windowId
-/// it received from want.parameters. Records the id globally so automated tests
-/// can poll `get_last_ui_ability_window_id` and verify want-parameter forwarding.
+// ─── Multi-UIAbility handshake registry (design.md D7, openspec change
+// multi-uiability-windows) ───────────────────────────────────────────────────
+//
+// start_ui_ability pre-allocates a window id and fires the startAbility want
+// fire-and-forget; the new EntryAbility instance reports back asynchronously
+// from its onWindowStageCreate via `register_ui_ability_stage`. This registry
+// tracks that pending handshake so the embedding runtime can poll readiness
+// or attach a waker that fires the moment the stage registers. No blocking
+// wait exists anywhere in this chain (HC-5: no main-thread block_on/recv).
+//
+// Only handshakes opened by `register_pending_ui_ability` are tracked — the
+// process-launched first instance (id 0) and any untracked spawn never pass
+// through, and read as "ready" from `is_ui_ability_stage_ready`.
+
+struct PendingAbility {
+    stage_registered: bool,
+    /// Event-loop waker attached while waiting; consumed (and woken) when the
+    /// stage registers, so queued work for this window dispatches on the next
+    /// event-loop pass instead of waiting for an unrelated wake.
+    waker: Option<crate::OpenHarmonyWaker>,
+}
+
+static PENDING_UI_ABILITIES: Mutex<Option<HashMap<i64, PendingAbility>>> = Mutex::new(None);
+
+fn pending_ui_abilities() -> std::sync::MutexGuard<'static, Option<HashMap<i64, PendingAbility>>> {
+    // A poisoned lock means some other thread panicked mid-handshake; the
+    // registry contents are still consistent enough to keep serving.
+    PENDING_UI_ABILITIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Opens the pending-handshake entry for a UIAbility window id allocated via
+/// [`next_window_id`]. Called by the embedding runtime when it fires
+/// start_ui_ability; the entry flips to ready when the new instance calls
+/// [`register_ui_ability_stage`] with the same id.
+pub fn register_pending_ui_ability(id: i64) {
+    pending_ui_abilities()
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            id,
+            PendingAbility {
+                stage_registered: false,
+                waker: None,
+            },
+        );
+    crate::info!(
+        "register_pending_ui_ability: id={} (startAbility dispatched, awaiting stage registration)",
+        id
+    );
+}
+
+/// Attaches an event-loop waker to a pending handshake. If the stage has
+/// already registered by the time this is called, the waker fires
+/// immediately — the wait is already over.
+pub fn set_ui_ability_waker(id: i64, waker: crate::OpenHarmonyWaker) {
+    let mut immediate_wake = None;
+    {
+        let mut map = pending_ui_abilities();
+        match map.as_mut().and_then(|m| m.get_mut(&id)) {
+            Some(pending) if pending.stage_registered => immediate_wake = Some(waker),
+            Some(pending) => pending.waker = Some(waker),
+            // Unknown id: never opened as a pending handshake. Such an id reads
+            // as READY everywhere else (`is_ui_ability_stage_ready` returns
+            // true for unknown ids), so the waker must fire immediately rather
+            // than being dropped — dropping it would leave the event loop
+            // asleep even though there is nothing left to wait for.
+            None => immediate_wake = Some(waker),
+        }
+    }
+    // Wake outside the registry lock: the TSFN call is non-blocking, but the
+    // lock discipline stays uniform (never call out to ArkTS under a lock).
+    if let Some(waker) = immediate_wake {
+        waker.wake();
+    }
+}
+
+/// Whether the EntryAbility instance for `id` has registered its WindowStage.
+/// Unknown ids read as `true`: only handshakes opened by
+/// `register_pending_ui_ability` are tracked (the process-launched first
+/// instance, id 0, never passes through here).
+pub fn is_ui_ability_stage_ready(id: i64) -> bool {
+    pending_ui_abilities()
+        .as_ref()
+        .and_then(|m| m.get(&id))
+        .map(|p| p.stage_registered)
+        .unwrap_or(true)
+}
+
+/// NAPI: Called by each EntryAbility instance's `onWindowStageCreate` (via
+/// ArkTS `WindowManager.registerUIAbilityStage`) to report the windowId it
+/// received from want.parameters. Records the id globally for automated
+/// tests, and completes the multi-UIAbility handshake: marks the pending
+/// entry ready and wakes the event-loop waker the embedding runtime attached
+/// while waiting (see `register_pending_ui_ability`).
 #[napi]
 pub fn register_ui_ability_stage(window_id: i64) {
     crate::info!(
@@ -292,6 +387,355 @@ pub fn register_ui_ability_stage(window_id: i64) {
         window_id
     );
     LAST_UI_ABILITY_WINDOW_ID.store(window_id, Ordering::SeqCst);
+    let waker = {
+        let mut map = pending_ui_abilities();
+        match map.get_or_insert_with(HashMap::new).get_mut(&window_id) {
+            Some(pending) => {
+                pending.stage_registered = true;
+                pending.waker.take()
+            }
+            // First instance (id 0) or an untracked spawn — nothing pending.
+            None => None,
+        }
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// Removes the pending-handshake entry for a destroyed UIAbility instance
+/// (design.md D13). Window ids are never reused (`NEXT_WINDOW_ID` is
+/// monotonic), so a removed entry can never collide with a future spawn.
+/// Returns the registry's remaining size for the E4 ten-round leak check.
+/// Any waker still attached to the entry is woken after removal, so tasks
+/// queued against this handshake re-poll — with the entry gone, readiness
+/// now reads true and their queued ops can drain instead of waiting for an
+/// unrelated event-loop wake.
+///
+/// Known bounded edge: a startAbility that fails after
+/// `register_pending_ui_ability` never fires an ability-destroy callback.
+/// The tao caller rolls the entry back on failure (unregister +
+/// drop_pending_window_ops), and — for a rejection arriving after the bridge
+/// response already returned accepted (AMS refuses the deferred startAbility)
+/// — the ArkTS catch rolls it back through `notify_ui_ability_start_failed`
+/// below. `is_window_ready` — the combined gate
+/// behind tao's dispatch_or_queue/spawn_or_queue — is a direct consumer of
+/// this registry: a stale entry would silently hold that window's queued
+/// ops forever (G15).
+pub fn unregister_pending_ui_ability(id: i64) -> usize {
+    let (waker, len) = {
+        let mut guard = pending_ui_abilities();
+        let mut waker = None;
+        let mut len = 0;
+        if let Some(map) = guard.as_mut() {
+            waker = map.remove(&id).and_then(|pending| pending.waker);
+            len = map.len();
+        }
+        // Drop the container once empty so a long-lived process does not hold
+        // an allocation whose only lifetime anchor is the registry.
+        if guard.is_some() && len == 0 {
+            *guard = None;
+        }
+        (waker, len)
+    };
+    // Wake outside the registry lock (uniform lock discipline: never call out
+    // to ArkTS or wake under a lock).
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+    len
+}
+
+/// Called by the `ohos.app-control` bridge plugin's `on_main_thread_event`
+/// handler when its deferred `start-ui-ability` catch reports that AMS
+/// rejected the spawn AFTER the bridge response already returned
+/// accepted=true ("dispatched", not "created"). Completes the same rollback
+/// the synchronous failure legs perform (G15): drops the pending D7 handshake
+/// entry (tao's Err leg) and the label→id pairing (the app-control facade's
+/// Err leg). Without it, a rejected spawn leaves an entry no
+/// `register_ui_ability_stage` will ever flip — `is_window_ready` stays
+/// false and every op queued for that window is held silently forever.
+///
+/// tao's queued-op drop (`drop_pending_window_ops`) is not reachable from this
+/// crate: removing the pending entry makes the id read as ready, so the
+/// embedding runtime's next drain pass replays those ops and each fails loudly
+/// at the bridge — the blessed degradation for a rolled-back id, never an
+/// infinite silent queue. The loop wake mirrors `notify_window_close` so that
+/// drain pass runs promptly instead of waiting for an unrelated event.
+///
+/// Idempotent by construction: an id that never registered (or was already
+/// torn down) is a no-op for both registries. A stray id 0 cannot corrupt
+/// primary state either — id 0 never has a pending handshake entry, and an
+/// unknown label already falls back to the primary id on lookup.
+pub fn notify_ui_ability_start_failed(window_id: i64) {
+    let pending_len = unregister_pending_ui_ability(window_id);
+    crate::unregister_window_label(window_id);
+    crate::info!(
+        "notify_ui_ability_start_failed: id={} rolled back (pending registry now {} entries)",
+        window_id,
+        pending_len
+    );
+    // Wake the embedding runtime's event loop so queued ops drain (and fail
+    // loudly) on the next pass instead of sitting until an unrelated event —
+    // see the drop_pending_window_ops note above.
+    crate::waker::OpenHarmonyWaker::new().wake();
+}
+
+// ─── setColorMode deferred completion trace (issue Eulogizethesun/tauri#222) ─
+//
+// set-color-mode is a MainThreadSync bridge action whose actual setColorMode
+// call runs on a deferred tick (setTimeout(0) — ohos-constraints 4.3 deadlock
+// avoidance), so by construction the bridge response has already returned
+// accepted=true ("queued") before execution. An execution failure (e.g.
+// 16000011 "The context does not exist" teardown race) used to be swallowed
+// by an empty ArkTS catch — the caller's `!accepted` leg could never fire.
+// The AppControlPlugin now reports BOTH outcomes through the
+// `ohos.app-control` plugin's `on_main_thread_event` handler, which calls
+// notify_set_color_mode_failed / notify_set_color_mode_succeeded.
+//
+// Nothing is rolled back in this queue (no registry or queue is mutated by
+// set-color-mode; the failure correction is consumer-side — see
+// take_color_mode_completion below), so this is a diagnostic FIFO: every
+// completion (success AND failure) is queued, one per notification, and
+// consumed in arrival order — matching tao#31's THEME_RECEIPTS
+// one-receipt-per-completion semantics so two concurrent set-color-mode calls
+// each surface their own verdict instead of one overwriting the other. Keyed
+// by nothing — the app has exactly one application context.
+//
+// notify_set_color_mode_failed keeps its (code, message) signature for the
+// plugin call, but the queue records a bool completion instead of a failure
+// payload. The old take_color_mode_failure / note_color_mode_failed pair
+// (Mutex<Option<(i32, String)>>) had zero consumers — verified by grep across
+// the workspace — and was removed; the failure payload lives on in the error
+// log emitted by notify_set_color_mode_failed.
+
+static COLOR_MODE_COMPLETION: Mutex<VecDeque<bool>> = Mutex::new(VecDeque::new());
+
+/// Bound on the color-mode completion trace. Without an event loop draining
+/// it (non-Tauri consumers), failed/reported ticks would accumulate forever;
+/// the trace is diagnostic, so dropping the oldest verdicts is safe.
+const MAX_COLOR_MODE_COMPLETION: usize = 64;
+
+fn color_mode_completion() -> std::sync::MutexGuard<'static, VecDeque<bool>> {
+    // Poisoned lock: same policy as the pending registry — keep serving, the
+    // trace is diagnostic only.
+    COLOR_MODE_COMPLETION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Queues a deferred setColorMode completion reported by the ArkTS side:
+/// `false` = execution failed (deferred catch), `true` = the deferred tick
+/// executed setColorMode without throwing. FIFO — each notification is
+/// queued (never merged or overwritten); `take_color_mode_completion` pops
+/// the oldest. Bounded: once the trace is full the oldest verdict is dropped.
+fn note_color_mode_completion(ok: bool) {
+    let mut queue = color_mode_completion();
+    if queue.len() >= MAX_COLOR_MODE_COMPLETION {
+        queue.pop_front();
+    }
+    queue.push_back(ok);
+}
+
+/// Takes the OLDEST unconsumed setColorMode completion (FIFO): `Some(true)` =
+/// a deferred tick executed setColorMode, `Some(false)` = one failed,
+/// `None` = nothing reported since the last take. One completion per take:
+/// every recorded completion is eventually surfaced — concurrent calls are
+/// NOT merged into "latest wins". The consumer is tao's event loop drain
+/// (tao PR#31, `apply_color_mode_completion`): every MainEvent dispatch
+/// takes one entry from the queue head (both notify legs wake the loop) —
+/// a dispatch-head take, not a poller and not a bulk drain, so one
+/// dispatch surfaces one completion — and each `false` verdict feeds tao's
+/// FIFO theme-receipt channel
+/// (`set_theme_with_receipt`), which tauri's `set_app_theme` command turns
+/// into a JS Err — no worker migration is needed for that honest-Err leg;
+/// the bridge response itself stays accepted=true ("queued"), and the
+/// sync-failure/timeout residue is tracked in #264. This crate only builds
+/// the channel.
+pub fn take_color_mode_completion() -> Option<bool> {
+    color_mode_completion().pop_front()
+}
+
+/// Called by the `ohos.app-control` plugin's main-thread event handler when
+/// the deferred `set-color-mode` tick failed. The queue records
+/// completion=false (the old (code, message) payload had no consumer and
+/// lives on in this error log). No rollback applies (see the section note
+/// above) — this records the completion and wakes the embedding runtime's
+/// event loop so the dispatch-head consumer takes it promptly.
+pub fn notify_set_color_mode_failed(code: i32, message: String) {
+    note_color_mode_completion(false);
+    crate::error!(
+        "notify_set_color_mode_failed: code={} message={}",
+        code,
+        message
+    );
+    crate::waker::OpenHarmonyWaker::new().wake();
+}
+
+/// Called by the `ohos.app-control` plugin's main-thread event handler when
+/// the deferred `set-color-mode` tick executed without throwing — closes the
+/// completion loop so the dispatch-head consumer of
+/// `take_color_mode_completion` can distinguish "failed" from "nothing
+/// reported yet".
+pub fn notify_set_color_mode_succeeded() {
+    note_color_mode_completion(true);
+    crate::info!("notify_set_color_mode_succeeded: deferred setColorMode executed");
+    // No `OpenHarmonyWaker` handle in this context: the endpoint is resolved
+    // from the process-level `WAKER` slot at wake time, so a fresh handle is
+    // exactly that wake. No-op before lifecycle setup — the event stays queued
+    // and a later wake drains it.
+    crate::waker::OpenHarmonyWaker::new().wake();
+}
+
+// ─── Sub-window creation pending registry (creation-time race fix,
+// doc/OHOS窗口遗留问题.md issue-7 addendum) ─────────────────────────────────────────
+//
+// create_os_window pre-allocates an id and fires the createSubWindow TSFN
+// fire-and-forget; the ArkTS creation chain registers the window in
+// WindowManager.windows only after the createSubWindowWithOptions system
+// call resolves (tens to hundreds of ms later). Window ops dispatched by the
+// embedding runtime inside that window (tauri's post-build
+// set_visible/set_focus, or user setters immediately after build) raced the
+// registration and failed with "Unknown OS sub-window" — silently, 100% of
+// the time (22 warns per examples/api suite run).
+//
+// Mirrors the UIAbility pending registry above: create_os_window opens a
+// pending entry, the ArkTS ProcessInitializer TSFN wrapper reports settlement
+// through the ApplicationLifecycle `windowStageEventCallback`
+// (`onFloatWindowRegistered`) — success OR failure, both remove the entry and
+// wake — and the embedding runtime gates window-op dispatch on
+// is_window_ready. Ids that never passed through create_os_window read as
+// ready — the same "unknown means ready" contract as
+// is_ui_ability_stage_ready, so the main window (id 0), UIAbility ids and
+// zombie ids all keep today's fast path.
+//
+// The `.so` and the `@ohos/rs/ability` HAR are built from the same revision
+// and ship as a pair, so the settle callback needs no separate capability
+// switch. A mismatched pair (fresh .so, cached HAR) leaves the pending entry
+// unsettled; that pairing requirement is a build-time contract, not a
+// runtime-negotiated capability.
+
+/// Waker attached to a pending sub-window creation; consumed (and woken) when the
+/// ArkTS creation chain settles so the embedding runtime's queued ops replay
+/// on the next event-loop pass. Existence of the entry IS the pending state —
+/// settlement removes it (unlike PendingAbility, which lingers with a flag).
+struct PendingFloat {
+    waker: Option<crate::OpenHarmonyWaker>,
+}
+
+static PENDING_FLOAT_WINDOWS: Mutex<Option<HashMap<i64, PendingFloat>>> = Mutex::new(None);
+
+fn pending_float_windows() -> std::sync::MutexGuard<'static, Option<HashMap<i64, PendingFloat>>> {
+    PENDING_FLOAT_WINDOWS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Opens the pending entry for a sub-window id pre-allocated inside
+/// `create_os_window`.
+pub fn register_pending_float(id: i64) {
+    pending_float_windows()
+        .get_or_insert_with(HashMap::new)
+        .insert(id, PendingFloat { waker: None });
+    crate::info!(
+        "register_pending_float: id={} (createSubWindow TSFN dispatched, awaiting ArkTS registration)",
+        id
+    );
+}
+
+/// Whether the ArkTS creation chain for sub-window `id` has settled.
+/// Unknown ids read as `true`: only creations opened by
+/// `register_pending_float` are tracked.
+pub fn is_float_window_ready(id: i64) -> bool {
+    pending_float_windows()
+        .as_ref()
+        .map(|m| !m.contains_key(&id))
+        .unwrap_or(true)
+}
+
+/// Combined readiness for window-op gating: ready unless the id is a pending
+/// sub-window creation OR a pending UIAbility handshake. Unknown ids read as
+/// ready on both halves.
+pub fn is_window_ready(id: i64) -> bool {
+    is_ui_ability_stage_ready(id) && is_float_window_ready(id)
+}
+
+/// Attaches an event-loop waker to a pending sub-window creation.
+///
+/// Deviates from `set_ui_ability_waker` on unknown ids: it STILL wakes. The
+/// ArkTS creation chain can settle before the embedding runtime attaches
+/// this waker (WindowManager.createSubWindow has synchronous pre-throws that
+/// reject the promise immediately), and unlike the UIAbility registry the
+/// tao-side PENDING_WINDOW_OPS queue is a real consumer of the wake —
+/// without it, ops queued before the waker was attached would only drain on
+/// the next unrelated MainEvent, and an idle parked event loop would never
+/// replay them (review V2). A spurious wake is harmless: the drain pass
+/// simply finds nothing to do.
+pub fn set_float_window_waker(id: i64, waker: crate::OpenHarmonyWaker) {
+    // The waker is consumed inside the match (attached to the pending entry,
+    // or woken immediately for an unknown id); the deferred wake runs outside
+    // the registry lock (uniform lock discipline: never call out to ArkTS
+    // under a lock; the wake itself is TSFN non-blocking anyway).
+    let mut waker = Some(waker);
+    let wake_now = {
+        let mut map = pending_float_windows();
+        match map.as_mut().and_then(|m| m.get_mut(&id)) {
+            Some(pending) => {
+                pending.waker = waker.take();
+                false
+            }
+            None => true,
+        }
+    };
+    if let (true, Some(waker)) = (wake_now, waker) {
+        waker.wake();
+    }
+}
+
+/// Called by the ApplicationLifecycle `windowStageEventCallback`
+/// (`onFloatWindowRegistered`) when the ArkTS creation chain for window `id`
+/// settles — success or failure. Removes the pending entry (unknown-ids-ready
+/// semantics make removal equivalent to "settled") and wakes the attached
+/// event-loop waker so queued window ops replay. On failure the replayed ops
+/// hit the ArkTS registry and fail with today's "Unknown OS sub-window" warn
+/// — loud, never a silent hold.
+pub(crate) fn notify_float_window_registered(window_id: i64, registered: bool) {
+    let waker = {
+        let mut map = pending_float_windows();
+        match map.as_mut().and_then(|m| m.remove(&window_id)) {
+            Some(pending) => {
+                crate::info!(
+                    "notify_float_window_registered: id={} registered={} (draining queued window ops)",
+                    window_id,
+                    registered
+                );
+                pending.waker
+            }
+            // Never pending (the window handle was dropped and already
+            // unregistered) — nothing to drain, silent no-op (mirrors the
+            // register_ui_ability_stage None branch).
+            None => {
+                crate::debug!(
+                    "notify_float_window_registered: id={} registered={} but no pending entry (unregistered)",
+                    window_id,
+                    registered
+                );
+                None
+            }
+        }
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// Removes the pending entry for a destroyed sub-window (tao `Window::drop`).
+/// Idempotent; window ids are never reused (NEXT_WINDOW_ID is monotonic), so a
+/// removed entry can never collide with a future sub-window.
+pub fn unregister_pending_float(id: i64) {
+    if let Some(map) = pending_float_windows().as_mut() {
+        map.remove(&id);
+    }
 }
 
 /// Reads the last windowId reported by a subsequent instance. Returns -1 if no
@@ -299,6 +743,93 @@ pub fn register_ui_ability_stage(window_id: i64) {
 #[napi]
 pub fn get_last_ui_ability_window_id() -> i64 {
     LAST_UI_ABILITY_WINDOW_ID.load(Ordering::SeqCst)
+}
+
+// ─── Group G: content protection (OH_WindowManager_SetWindowPrivacyMode, NDK C API 15+) ───
+//
+// A privacy-mode window's content is excluded from screenshots, screen
+// recording, and casting (tao `set_content_protection`, issue #115). The call
+// is forwarded to the crates.io `ohos-window-manager-binding` binding
+// (`Window::from_id(..).set_privacy_mode(..)`, the binding's `api-15` feature).
+// The FFI path is compiled only under this crate's `api-15` feature (mirroring
+// `get_window_rects`); a default build returns `NotSupported` instead of
+// pulling the API 15 symbol into the `.so`, where musl's eager dynamic
+// resolution would make `dlopen` fail on API 12–14 devices.
+//
+// Requires ohos.permission.PRIVACY_WINDOW (normal / system_grant, API 9+).
+// HAR module.json5 declarations do not merge into the final HAP — the
+// permission must be declared in the app's entry module.json5 (tauri-cli
+// open-harmony templates).
+
+/// WindowManager C API error code for "capability not supported" (oh_window_comm.h).
+#[cfg(feature = "api-15")]
+const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
+
+/// Typed error for `set_window_privacy_mode`. tao only logs these (the public
+/// `set_content_protection` returns `()`), so `Display` carries the detail.
+#[derive(Debug)]
+pub enum WindowPrivacyError {
+    /// System does not support window privacy mode: the build lacks the
+    /// crate's `api-15` feature (the FFI call is compiled out), or the platform
+    /// call returned 801 (DEVICE_NOT_SUPPORTED).
+    NotSupported,
+    /// Platform error code: 201 (PRIVACY_WINDOW not declared in the entry
+    /// module), 1300002/1300003 (window state/service abnormal), or any other
+    /// nonzero.
+    OsCode(i32),
+    /// Caller-provided real window id is invalid (≤ 0) or the binding reported
+    /// a non-code failure (null pointer / interior NUL).
+    Bridge(String),
+}
+
+impl std::fmt::Display for WindowPrivacyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WindowPrivacyError::NotSupported => {
+                write!(f, "window privacy mode not supported on this device")
+            }
+            WindowPrivacyError::OsCode(code) => write!(f, "window manager error code {code}"),
+            WindowPrivacyError::Bridge(reason) => {
+                write!(f, "window privacy mode bridge failure: {reason}")
+            }
+        }
+    }
+}
+
+/// Marks a window as privacy mode (content excluded from screenshot/recording/
+/// casting) or clears the flag.
+///
+/// `real_window_id` is the REAL OHOS window instance id, resolved by tao via
+/// the plugin-window bridge (`get-real-window-id` action) before calling —
+/// same D3.7 contract as [`set_cursor_grab`].
+///
+/// Safe from any thread. Idempotent: setting an already-set (or
+/// already-cleared) window simply succeeds.
+pub fn set_window_privacy_mode(
+    real_window_id: i32,
+    is_privacy: bool,
+) -> std::result::Result<(), WindowPrivacyError> {
+    if real_window_id <= 0_i32 {
+        return Err(WindowPrivacyError::Bridge(format!(
+            "invalid real window id {real_window_id}"
+        )));
+    }
+    #[cfg(not(feature = "api-15"))]
+    {
+        // The FFI call is compiled out; the flag is intentionally unused.
+        let _ = is_privacy;
+        Err(WindowPrivacyError::NotSupported)
+    }
+    #[cfg(feature = "api-15")]
+    {
+        ohos_window_manager_binding::Window::from_id(real_window_id)
+            .set_privacy_mode(is_privacy)
+            .map_err(|error| match error.code() {
+                Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowPrivacyError::NotSupported,
+                Some(code) => WindowPrivacyError::OsCode(i32::try_from(code).unwrap_or(i32::MAX)),
+                None => WindowPrivacyError::Bridge(error.to_string()),
+            })
+    }
 }
 
 // ─── Cursor grab ─────────────────────────────────────────────────────────────
@@ -312,3 +843,167 @@ mod cursor_grab;
 mod snapshot;
 pub use cursor_grab::{set_cursor_grab, CursorGrabError};
 pub use snapshot::{snapshot_window, WindowSnapshot, WindowSnapshotError};
+
+// Window geometry reads and pointer APIs (Round-2 Rust sinks): same binding
+// family as the privacy/snapshot/grab paths above; the pointer module is
+// additionally gated by this crate's opt-in `api-20` / `api-22` features.
+mod pointer;
+mod properties;
+pub use pointer::PointerError;
+#[cfg(feature = "api-20")]
+pub use pointer::{pointer_location, GlobalPointerLocation};
+#[cfg(feature = "api-22")]
+pub use pointer::{set_pointer_style, set_pointer_visible};
+pub use properties::{get_window_rects, WindowPropertiesError, WindowRects};
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Serializes tests that touch the process-global pending registries.
+    /// Also used by `crate::app` tests that exercise window-registry teardown.
+    static WINDOW_REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn lock_window_registry_test() -> MutexGuard<'static, ()> {
+        WINDOW_REGISTRY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    // ── color-mode completion queue ──────────────────────────────────────────
+
+    #[test]
+    fn color_mode_fifo_one_verdict_per_completion() {
+        // Only this test touches the queue, so the cold-start state is empty.
+        assert!(take_color_mode_completion().is_none());
+        notify_set_color_mode_failed(16000011, "context does not exist".to_string());
+        assert_eq!(take_color_mode_completion(), Some(false));
+        assert!(take_color_mode_completion().is_none());
+        // FIFO: every completion is queued and taken in arrival order — a
+        // failure followed by successes surfaces ALL verdicts, in order,
+        // instead of the last one overwriting the rest (matches tao#31's
+        // one-receipt-per-completion THEME_RECEIPTS semantics; concurrent
+        // set-color-mode calls each get their own verdict). (Both notify fns
+        // also wake the installed app's event loop — a no-op here because
+        // lifecycle setup has not run in this test process.)
+        notify_set_color_mode_failed(401, "parameter error".to_string());
+        notify_set_color_mode_succeeded();
+        notify_set_color_mode_succeeded();
+        notify_set_color_mode_failed(16000011, "context does not exist".to_string());
+        assert_eq!(take_color_mode_completion(), Some(false)); // 401 failure
+        assert_eq!(take_color_mode_completion(), Some(true)); // first success
+        assert_eq!(take_color_mode_completion(), Some(true)); // second success
+        assert_eq!(take_color_mode_completion(), Some(false)); // 16000011 failure
+        assert!(take_color_mode_completion().is_none());
+    }
+
+    // ── sub-window / UIAbility pending registries ────────────────────────────
+
+    // Statics are process-global across tests — use distinct far-away ids
+    // (real ids start at 1 and increment slowly) so tests can't collide.
+    const A: i64 = 9_000_001;
+    const B: i64 = 9_000_002;
+    const C: i64 = 9_000_003;
+
+    #[test]
+    fn register_gates_and_notify_settles() {
+        let _guard = lock_window_registry_test();
+        register_pending_float(A);
+        assert!(!is_float_window_ready(A));
+        assert!(!is_window_ready(A));
+        notify_float_window_registered(A, true);
+        assert!(is_float_window_ready(A));
+        assert!(is_window_ready(A));
+    }
+
+    #[test]
+    fn notify_failure_also_settles() {
+        let _guard = lock_window_registry_test();
+        register_pending_float(B);
+        assert!(!is_window_ready(B));
+        // Failure settles identically (remove + wake) — replayed ops then
+        // fail loudly at ArkTS instead of being held forever.
+        notify_float_window_registered(B, false);
+        assert!(is_window_ready(B));
+    }
+
+    #[test]
+    fn unknown_ids_read_ready() {
+        let _guard = lock_window_registry_test();
+        // Main window (0), UIAbility ids, zombie ids — never gated.
+        assert!(is_window_ready(0));
+        assert!(is_window_ready(9_000_004));
+    }
+
+    #[test]
+    fn unregister_is_idempotent_and_settles() {
+        let _guard = lock_window_registry_test();
+        register_pending_float(C);
+        assert!(!is_window_ready(C));
+        unregister_pending_float(C);
+        unregister_pending_float(C); // second call must not panic
+        assert!(is_window_ready(C));
+        // A late notify after drop is a silent no-op (drop-then-settle race).
+        notify_float_window_registered(C, true);
+        assert!(is_window_ready(C));
+    }
+
+    #[test]
+    fn ui_ability_pending_also_blocks_combined_check() {
+        let _guard = lock_window_registry_test();
+        // The combined check is an AND: a pending UIAbility handshake gates
+        // is_window_ready through the other half.
+        register_pending_ui_ability(9_000_005);
+        assert!(!is_window_ready(9_000_005));
+        unregister_pending_ui_ability(9_000_005);
+        assert!(is_window_ready(9_000_005));
+    }
+
+    #[test]
+    fn start_failed_rollback_clears_pending_and_label() {
+        let _guard = lock_window_registry_test();
+        // An AMS rejection arriving after the bridge response returned
+        // accepted ("dispatched" ≠ "created") must roll back the same
+        // registries the synchronous Err leg does, or the id never becomes
+        // ready and its queued ops are held silently forever (G15).
+        register_pending_ui_ability(9_000_006);
+        crate::register_window_label("af3-rolled-back", 9_000_006);
+        assert!(!is_ui_ability_stage_ready(9_000_006));
+        notify_ui_ability_start_failed(9_000_006);
+        // The pending entry is gone (unknown id reads as ready) and the label
+        // resolves back to the primary id.
+        assert!(is_ui_ability_stage_ready(9_000_006));
+        assert_eq!(crate::window_id_for_label("af3-rolled-back"), 0);
+        // Repeated notifies — or one for a never-registered id — are no-ops.
+        notify_ui_ability_start_failed(9_000_006);
+        notify_ui_ability_start_failed(9_000_099);
+    }
+
+    // ── privacy mode parameter validation ────────────────────────────────────
+
+    #[test]
+    fn privacy_mode_rejects_invalid_ids_before_ffi() {
+        // Pure parameter validation: a real window id ≤ 0 (or no id at all)
+        // fails identically under every feature configuration, before any
+        // platform call.
+        assert!(matches!(
+            set_window_privacy_mode(0, true),
+            Err(WindowPrivacyError::Bridge(_))
+        ));
+        assert!(matches!(
+            set_window_privacy_mode(-1, false),
+            Err(WindowPrivacyError::Bridge(_))
+        ));
+    }
+
+    #[cfg(not(feature = "api-15"))]
+    #[test]
+    fn privacy_mode_reports_not_supported_without_api15() {
+        // The FFI call is compiled out, so the ArkTS fallback stays in charge.
+        assert!(matches!(
+            set_window_privacy_mode(1, true),
+            Err(WindowPrivacyError::NotSupported)
+        ));
+    }
+}

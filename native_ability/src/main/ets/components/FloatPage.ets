@@ -14,6 +14,7 @@ import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { window as arkWindow, CursorController } from "@kit.ArkUI";
 import { display } from "@kit.ArkUI";
 import { WindowManager } from "../window/WindowManager";
+import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
 
 export const RouteName = "FloatWindow";
@@ -32,6 +33,10 @@ struct FloatPage {
   @LocalStorageProp("resizable") resizable: boolean = true;
   // Window title (set by setWindowTitle → LocalStorage 'title')
   @LocalStorageProp("title") title: string = "";
+  // D12 join model: session id for the native render owner. A sub-window's
+  // LocalStorage does not carry it (createSubWindow is process-level); the
+  // DefaultXComponent falls back to AppStorage when this is empty.
+  @LocalStorageProp("bridgeSessionId") bridgeSessionId: string = "";
   @StorageProp("__openharmony_ability_is_desktop__") isDesktop: boolean = false;
   // Maximize toggle state (local UI state, not persisted)
   @State isMaximized: boolean = false;
@@ -71,6 +76,10 @@ struct FloatPage {
     } else if (event === arkWindow.WindowEventType.WINDOW_INACTIVE) {
       this.windowFocused = false;
     }
+    // The windowFocused state above drives the title-bar visuals. Rust gets
+    // the same transition from WindowManager.registerFocusTracking (every
+    // window, sub-windows included), which reaches the lifecycle
+    // onWindowFocusChange callback -- no per-page notify is needed.
   };
 
   private detachWindowListeners(): void {
@@ -277,7 +286,11 @@ struct FloatPage {
         // maximized Float window to its saved floating bounds.
         WindowManager.getInstance().recoverWindow(this.windowId);
       } else {
-        WindowManager.getInstance().maximizeWindow(this.windowId);
+        WindowManager.getInstance()
+          .maximizeWindow(this.windowId)
+          .catch((error: ESObject) => {
+            hilog.warn(DOMAIN, "FloatPage", "maximize failed: %{public}s", String(error));
+          });
       }
       // The system status callback updates the icon after the operation succeeds.
     } catch (error) {
@@ -352,9 +365,12 @@ struct FloatPage {
       Column() {
         // The floating window draws its own title controls. Keep them above the
         // menubar, matching the main window's system title bar and menubar order.
+        // Gated on `decorations` alone: with decorations off the window is
+        // fully borderless, so no 37vp title/drag strip may occupy the top.
         if (this.windowClass && this.decorations) {
           WindowTitleBar({
             title: this.title,
+            decorations: this.decorations,
             windowFocused: this.windowFocused,
             maximized: this.isMaximized,
             minimizable: this.minimizable,
@@ -378,7 +394,11 @@ struct FloatPage {
         }
         NavigationTopSlotHost({ windowId: this.windowId })
         Stack() {
-          DefaultXComponent({ moduleName: this.nativeModuleName, windowId: this.windowId })
+          DefaultXComponent({
+            moduleName: this.nativeModuleName,
+            windowId: this.windowId,
+            bridgeSessionId: this.bridgeSessionId,
+          })
             .width("100%")
             .height("100%")
         }
@@ -392,7 +412,9 @@ struct FloatPage {
 
       // Desktop resize handles remain available without decorations in floating mode.
       if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
-        // Right edge resize handle (offset below the title bar so it never overlaps close button)
+        // Right edge resize handle. The title bar (and its 37vp strip) is only
+        // rendered when decorations are on, so the offset below it is gated on
+        // the same flag; an undecorated window must be resizable from the top.
         Column() {
           if (this.decorations) {
             Blank().height(WINDOW_TITLE_BAR_HEIGHT);
@@ -549,6 +571,26 @@ struct FloatPage {
             String(e),
           );
         }
+      }
+    })
+    // ohos-cursor-passthrough: feed the process cursor snapshot from sub-windows
+    // too. This root-Stack onMouse sits at the same layer as onKeyPreIme/onTouch
+    // above; ArkUI onMouse bubbles from the whole subtree (WindowTitleBar +
+    // MenuBarSlotHost + DefaultXComponent/webview + resize handles) -- the same
+    // mechanism MainPage relies on in production ("NDK DispatchMouseEvent
+    // doesn't fire over the WebView, ArkTS onMouse bubbling works"). Without
+    // this, a cursor over a sub-window left the snapshot at the last main-
+    // window coordinate and the consumer's hit-test never matched (ignore
+    // stayed true -> the toolbar was unclickable). Move/Press guard mirrors
+    // MainPage (Release is never fed -- release-instant coordinates are noise).
+    .onMouse((event: MouseEvent) => {
+      if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
+        // AppStorage is safe here because ProcessInitializer seeds
+        // NATIVE_MODULE_STORAGE_KEY during process init, before any page feed
+        // point can fire. The helper deliberately takes the reference as a
+        // parameter -- it never reads AppStorage itself.
+        const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
+        feedCursorFromMouse(nativeModule, event);
       }
     });
   }

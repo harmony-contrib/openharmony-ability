@@ -13,8 +13,8 @@
 | 插件 ID | `ohos.app-control` |
 | 执行模式 | 主线程同步：`MainThreadSyncBridge` / `invokeSync` |
 | 前置 context | `ability` |
-| action | `restart`、`terminate`、`set-color-mode`、`hide-ability`、`show-ability` |
-| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`；`RestartRequest {}` → `RestartResponse { accepted }`；`SetColorModeRequest { colorMode }`；`HideAbilityRequest {}`；`ShowAbilityRequest {}` |
+| action | `terminate`、`restart`、`hide-ability`、`show-ability`、`set-color-mode`（同步）；`start-ui-ability`（同步派发，异步 facade） |
+| request → response | `ohos.app_control.TerminateRequest { code }` → `ohos.app_control.TerminateResponse { accepted }`；`ohos.app_control.RestartRequest {}` → `ohos.app_control.RestartResponse { accepted }`；`ohos.app_control.SetColorModeRequest { colorMode }`；`ohos.app_control.HideAbilityRequest {}`；`ohos.app_control.ShowAbilityRequest {}`；`ohos.app_control.StartUiAbilityRequest { window_id, label, url, transparent, width?, height?, left?, top? }` → `ohos.app_control.StartUiAbilityResponse { accepted }` |
 
 ## 接入
 
@@ -100,6 +100,51 @@ current_app()?.app_control()?.restart().await?;
 
 - 需要 `Env` 的方法是同步 API：禁止在 Rust worker、`async` future、`spawn` 任务或 `block_on` 中调用；
   只有 `AppControlClient::restart` 可在 worker 线程使用。
+
+## 派生 UIAbility 窗口
+
+`start_ui_ability` 为调用方的窗口 id 派发一个新的 UIAbility 实例。该 id 必须由宿主预分配，并在调用
+前登记到 pending 窗口注册表；启动结果通过 `register_ui_ability_stage` 握手观察，而不是该函数的返回
+值：
+
+```rust
+use napi_ohos::Result;
+use openharmony_ability::OpenHarmonyApp;
+use openharmony_ability_plugin_app_control::start_ui_ability;
+
+async fn spawn_secondary_window(app: &OpenHarmonyApp, window_id: i64) -> Result<()> {
+    start_ui_ability(
+        app,
+        window_id,
+        "secondary".into(),
+        "https://example.com".into(),
+        false,
+        Some((900, 640)),   // 窗口内容尺寸，物理像素；None 保持系统默认
+        Some((120, 80)),    // 窗口位置，物理像素；None 保持系统默认
+    )
+    .await
+}
+```
+
+与同步的 `AppControlExt` 方法不同，该 facade 是 `async` 的，必须在 N-API 主线程之外 await（例如
+tao 的 `BridgeExecutor` worker）；`call_sync_from_worker` 会直接拒绝主线程调用以避免自死锁。
+`Ok(())` 只表示 ArkTS 已校验载荷并排队 `startAbility`；若平台随后拒绝该 want，插件会发送
+`ui-ability-start-failed` 反向事件，回滚 pending 窗口与 label 注册表。
+
+## 反向事件
+
+插件在 N-API 主线程上通过 `BridgeMainThreadEvent` 处理两个 ArkTS → Rust 事件：
+
+| 事件 | 载荷 | 用途 |
+| --- | --- | --- |
+| `ui-ability-start-failed` | `ohos.app_control.UiAbilityStartFailedEvent { window_id, label? }` | 延迟 `startAbility` 失败：恢复被顶替的 label 绑定，并回滚该 id 的 pending 握手条目。 |
+| `set-color-mode-completed` | `ohos.app_control.SetColorModeCompletedEvent { success, code, message }` | 延迟 `setColorMode` 已完成，回填带外颜色模式结果。 |
+
+## 线程与生命周期限制
+
+- 需要 `Env` 的方法是同步 API：禁止在 Rust worker、`async` future、`spawn` 任务或 `block_on` 中调用；
+  只有 `AppControlClient::restart` 与 `start_ui_ability` 可在 worker 线程使用；后者还必须在
+  N-API 主线程之外 await。
 - `BridgeMainThread` 会校验活跃 N-API environment；bridge transport 在 native module session 初始化时
   建立，不依赖 `DefaultXComponent`。若 Ability context 未就绪、session 已关闭或 `Env` 不匹配，调用会
   立即报错。

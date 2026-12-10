@@ -56,7 +56,7 @@ Rust plugin facades (BridgePlugin) + application business code (run_loop)
 | `crates/ability` | Core: lifecycle/`run_loop`, bridge transport (`impl_bridge_napi_type!`, `BridgeNapiType`, `BridgePlugin`, `BridgeRuntime`, `BridgeHost`), ArkUI/xcomponent/ime binding re-exports |
 | `crates/derive` | `#[ability]` entry macro |
 | `crates/plugin-permission` | `ohos.permission` — async permission request |
-| `crates/plugin-app-control` | `ohos.app-control` — sync main-thread terminate |
+| `crates/plugin-app-control` | `ohos.app-control` — sync main-thread terminate/restart/hide/show/color-mode plus the `start-ui-ability` window spawn (async `start_ui_ability` facade) |
 | `crates/plugin-window` | `ohos.window` — async avoid-area and multi-window operations |
 | `crates/plugin-webview` | `ohos.webview` — WebView create, controller, custom protocol, JS proxy, callbacks; also hosts the main-thread-sync `ohos.webview-sync` (live URL) facade |
 | `crates/plugin-files` | `ohos.files` — file dialogs (open/save/folder) |

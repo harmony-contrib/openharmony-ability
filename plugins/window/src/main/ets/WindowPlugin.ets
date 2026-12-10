@@ -73,6 +73,7 @@ const ACKNOWLEDGEMENT_TYPE = "ohos.window.Acknowledgement";
 const STATE_RESPONSE_TYPE = "ohos.window.StateResponse";
 const IME_POSITION_RESPONSE_TYPE = "ohos.window.ImePositionResponse";
 const REAL_WINDOW_ID_RESPONSE_TYPE = "ohos.window.RealWindowIdResponse";
+const RECTS_RESPONSE_TYPE = "ohos.window.RectsResponse";
 const MAX_SAFE_INTEGER: number = 9007199254740991;
 const MAX_ARGB_COLOR: number = 0xffffffff;
 
@@ -370,6 +371,37 @@ class RealWindowIdResponse {
   }
 }
 
+/** Field-copied plain rect (deep copy of the system object, design.md D5). */
+class PlainRectResponse {
+  readonly top: number;
+  readonly left: number;
+  readonly width: number;
+  readonly height: number;
+
+  constructor(rect: window.Rect) {
+    this.top = rect.top;
+    this.left = rect.left;
+    this.width = rect.width;
+    this.height = rect.height;
+  }
+}
+
+/**
+ * Issue Eulogizethesun/tauri#97: one getWindowProperties() snapshot, both
+ * rects — windowRect (WM/outer, px) and drawableRect (drawable area, position
+ * relative to the window, px). The authoritative read-back source for
+ * verifying resize-inner landed the requested inner size.
+ */
+class WindowRectsResponse {
+  readonly windowRect: PlainRectResponse;
+  readonly drawableRect: PlainRectResponse;
+
+  constructor(windowRect: window.Rect, drawableRect: window.Rect) {
+    this.windowRect = new PlainRectResponse(windowRect);
+    this.drawableRect = new PlainRectResponse(drawableRect);
+  }
+}
+
 function parseAvoidAreaRequest(payload: BridgeTypedValue): AvoidAreaRequest {
   if (payload.typeName !== AVOID_AREA_REQUEST_TYPE || typeof payload.value !== "object") {
     throw new Error(`ohos.window.get-avoid-area requires bridge type ${AVOID_AREA_REQUEST_TYPE}`);
@@ -514,9 +546,12 @@ function parseMoveRequest(payload: BridgeTypedValue): WindowMoveRequest {
   return request;
 }
 
-function parseResizeRequest(payload: BridgeTypedValue): WindowResizeRequest {
+function parseResizeRequest(
+  payload: BridgeTypedValue,
+  action: string = "resize",
+): WindowResizeRequest {
   if (payload.typeName !== RESIZE_REQUEST_TYPE || typeof payload.value !== "object") {
-    throw new Error(`ohos.window.resize requires bridge type ${RESIZE_REQUEST_TYPE}`);
+    throw new Error(`ohos.window.${action} requires bridge type ${RESIZE_REQUEST_TYPE}`);
   }
   const request = payload.value as WindowResizeRequest;
   if (
@@ -526,7 +561,7 @@ function parseResizeRequest(payload: BridgeTypedValue): WindowResizeRequest {
     request.width <= 0 ||
     request.height <= 0
   ) {
-    throw new Error("resize.width and height must be positive");
+    throw new Error(`${action}.width and height must be positive`);
   }
   return request;
 }
@@ -687,7 +722,40 @@ export class WindowPlugin extends AsyncPluginBase {
   private readonly prompts: PromptDialogs = new PromptDialogs();
   private readonly promptChoices: PromptChoices = new PromptChoices();
   private readonly windows: Map<number, window.Window> = new Map();
+  // System-decoration state of plugin-owned windows (create-os-window and
+  // set-decorations). WindowManager never learns these windows' kind, so its
+  // resize/limit chrome compensation classifies them as undecorated sub-windows
+  // (chrome 0). A decorated plugin window must not take that shortcut when its
+  // drawableRect is unreadable (review finding). Every live plugin window has
+  // an entry: it is written on creation and dropped on plugin- and
+  // system-initiated destruction (windowEvent WINDOW_DESTROYED), so a missing
+  // entry really means "not a live plugin window" rather than "unknown".
+  private readonly decorationsByWindow: Map<number, boolean> = new Map();
   private removeCloseInterceptor?: () => void;
+
+  private isPluginWindowDecorated(windowId: number): boolean {
+    return this.decorationsByWindow.get(Number(windowId)) === true;
+  }
+
+  // Degraded chrome for a decorated window whose precise outer−drawable
+  // snapshot is unreadable: the system title-bar height (vp → px). Unlike the
+  // chrome-0 shortcut (reserved for decorEnabled:false sub-windows, where it is
+  // exact by construction) this is quantized to whole vp, but it keeps the
+  // compensation nonzero so inner limits are not silently treated as outer
+  // ones. Returns 0 when the API is unavailable (801) or the content is not
+  // loaded yet (1300002); callers keep the chrome-0 degradation and say so.
+  private decoratedChromeHeightPx(win: window.Window): number {
+    try {
+      const decorVp = win.getWindowDecorHeight();
+      if (!Number.isFinite(decorVp) || decorVp <= 0) {
+        return 0;
+      }
+      return Math.round(win.getUIContext().vp2px(decorVp));
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, "title-bar height fallback failed: %{public}s", String(error));
+      return 0;
+    }
+  }
 
   onComponentTouch(event: BridgeComponentTouchEvent, context: BridgePluginContext): void {
     if (
@@ -887,7 +955,7 @@ export class WindowPlugin extends AsyncPluginBase {
           ? "#00000000"
           : this.colorString(request.backgroundColor ?? 0xffffffff);
         created.setWindowBackgroundColor(backgroundColor);
-        // Float sub-windows also have a window container layer. Without making
+        // Sub-windows also have a window container layer. Without making
         // it transparent, an opaque container sits between the window background
         // and ArkUI content — blocking backgroundBlurStyle from sampling through
         // the transparent window (vibrancy/frosted glass effect invisible).
@@ -903,6 +971,16 @@ export class WindowPlugin extends AsyncPluginBase {
               hilog.warn(DOMAIN, TAG, "setWindowContainerColor failed: %{public}s", String(error));
             }
           }
+        } else if (request.transparent) {
+          // setWindowContainerColor is API 20+; below that the opaque container
+          // layer stays, so a transparent window background / blur (vibrancy)
+          // has no visible effect. Non-fatal: the window is still created.
+          hilog.warn(
+            DOMAIN,
+            TAG,
+            "create-os-window: transparent container requires API 20+, current %{public}d; container stays opaque (no visible blur)",
+            deviceInfo.sdkApiVersion,
+          );
         }
         await created.showWindow();
         this.assertCallActive(context);
@@ -927,6 +1005,31 @@ export class WindowPlugin extends AsyncPluginBase {
           await replaced.destroyWindow();
         }
         this.windows.set(windowId, created);
+        this.decorationsByWindow.set(windowId, request.decorations);
+        // Track system-initiated destruction (the title-bar close button):
+        // without this the `windows` / `decorationsByWindow` entries would
+        // leak, and a later resize-inner/set-limits on a reused id would
+        // misclassify the window as undecorated. The identity guard keeps a
+        // replacement window that took the same id from losing its entries.
+        try {
+          created.on("windowEvent", (eventType: window.WindowEventType): void => {
+            if (
+              eventType === window.WindowEventType.WINDOW_DESTROYED &&
+              this.windows.get(windowId) === created
+            ) {
+              this.windows.delete(windowId);
+              this.decorationsByWindow.delete(windowId);
+            }
+          });
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            TAG,
+            "create-os-window %{public}d: windowEvent listener unavailable: %{public}s",
+            windowId,
+            String(error),
+          );
+        }
         return { typeName: CREATE_RESPONSE_TYPE, value: new WindowCreateResponse(windowId) };
       } catch (error) {
         if (created !== undefined) {
@@ -940,26 +1043,63 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-decorations") {
       const request = parseDecorationsRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
-      try {
-        const manager = WindowManager.getInstance();
-        if (manager.isUIAbilityMainWindow(request.windowId) || this.windows.has(request.windowId)) {
-          win.setWindowDecorVisible(request.decorations);
-          if (manager.isUIAbilityMainWindow(request.windowId) && deviceInfo.sdkApiVersion >= 14) {
-            // The main window can retain its three-button overlay after its title bar is hidden.
-            win.setWindowTitleButtonVisible(
+      // A window created through this plugin's own create-os-window path lives
+      // only in `this.windows` — WindowManager never learns its kind, so the
+      // manager's decorations routing would report "unknown window". Apply the
+      // system calls on the plugin-owned handle directly.
+      const pluginWindow = this.windows.get(request.windowId);
+      if (pluginWindow !== undefined) {
+        try {
+          pluginWindow.setWindowDecorVisible(request.decorations);
+        } catch (error) {
+          throw new Error(`set-decorations failed: window ${request.windowId}: ${String(error)}`);
+        }
+        this.decorationsByWindow.set(request.windowId, request.decorations);
+        if (deviceInfo.sdkApiVersion >= 14) {
+          try {
+            pluginWindow.setWindowTitleButtonVisible(
               request.decorations,
               request.decorations,
               request.decorations,
             );
+          } catch (error) {
+            // Independent call: a button-strip failure must not undo the
+            // successfully applied title-bar visibility.
+            hilog.warn(
+              DOMAIN,
+              TAG,
+              "set-decorations title-button call failed for %{public}d: %{public}s",
+              request.windowId,
+              String(error),
+            );
           }
-        } else {
-          manager.setDecorations(request.windowId, request.decorations);
         }
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      } catch (error) {
-        throw new Error(`set-decorations failed: ${String(error)}`);
       }
+      // Validate the window id resolves (same throw semantics as before);
+      // the effect itself is delegated below.
+      await this.requireWindow(request.windowId, context);
+      // Delegate to WindowManager.setDecorations: dual-path by window kind —
+      // UIAbility main windows call setWindowDecorVisible (system title bar),
+      // SubWindow-kind sub-windows write LocalStorage('decorations') so
+      // FloatPage's @LocalStorageProp reactively shows/hides its
+      // self-drawn title bar.
+      // The inline win.setWindowDecorVisible call below was the pluginize-era
+      // migration of the legacy NAPI path and only implemented the UIAbility
+      // half: sub-windows are created with decorEnabled:false (system
+      // decoration permanently off), so the direct call was a silent no-op and
+      // the FloatPage title bar never reacted to setDecorations().
+      // setDecorations returns whether the window kind was handled (SubWindow
+      // LocalStorage write / UIAbility setWindowDecorVisible); false means the
+      // window is unknown or the system call threw — surface it to the Rust
+      // caller instead of acking success (the pre-pluginize handler threw on
+      // the setWindowDecorVisible error).
+      if (!WindowManager.getInstance().setDecorations(request.windowId, request.decorations)) {
+        throw new Error(`set-decorations failed: window ${request.windowId}`);
+      }
+      this.assertCallActive(context);
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-fullscreen") {
@@ -1017,6 +1157,8 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-blur") {
       const request = parseBlurRequest(payload);
+      // Resolve/validate the target window before touching the render tree; an
+      // unknown id must fail the call instead of applying blur to nothing.
       await this.requireWindow(request.windowId, context);
       hilog.info(
         DOMAIN,
@@ -1025,7 +1167,8 @@ export class WindowPlugin extends AsyncPluginBase {
         Number(request.windowId),
         request.radius,
       );
-      // Refresh both WebView and the native XComponent background layer.
+      // Use WindowManager.applyWindowBlur (backdropBlur on WebView container)
+      // instead of setWindowShadowRadius (window shadow — wrong API for vibrancy)
       WindowManager.getInstance().applyWindowBlur(request.windowId, request.radius);
       hilog.info(DOMAIN, TAG, "set-blur: applyWindowBlur returned, ack=true");
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
@@ -1033,6 +1176,71 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "focus") {
       const request = parseWindowIdRequest(payload);
+      if (request.windowId === 0) {
+        // Main window (issue Eulogizethesun/tauri#105): raiseToAppTop is
+        // subwindow-only per the official docs, so the old path was a silent
+        // no-effect for the main window. Use window.shiftAppWindowFocus
+        // (API 11+) — intra-app focus transfer between main/sub windows.
+        // Source window: the one the user last interacted with (typically the
+        // sub-window holding focus); falls back to the main window
+        // itself when untracked.
+        try {
+          const manager = WindowManager.getInstance();
+          // A minimized main window cannot take focus: reviving it is restore()'s
+          // job (showWindow/shiftAppWindowFocus do not leave MINIMIZE). Same
+          // precondition as the show command (#219); when the window is not
+          // minimized this also raises it before the intra-app transfer below.
+          const win = await this.requireWindow(0, context);
+          await manager.restoreWindow(0, {
+            window: win,
+            onlyIfMinimized: true,
+            focus: true,
+            beforeRun: (): void => this.assertCallActive(context),
+          });
+          const targetRealId = manager.getRealWindowId(0);
+          if (targetRealId < 0) {
+            throw new Error("main window not found");
+          }
+          let sourceRealId = targetRealId;
+          const lastInteracted = manager.getUserInteractedWindowId();
+          if (lastInteracted > 0) {
+            const resolved = manager.getRealWindowId(lastInteracted);
+            if (resolved >= 0) {
+              sourceRealId = resolved;
+            }
+          }
+          // Review R15 (issue #131): source==target means single-window /
+          // no tracked source (untracked, main-window, or the last-interacted
+          // sub-window was destroyed) — shiftAppWindowFocus(src, src) has no
+          // defined behavior in the official docs and the transfer is a
+          // semantic no-op; skip it and report success.
+          if (sourceRealId === targetRealId) {
+            hilog.info(
+              DOMAIN,
+              TAG,
+              "focus: source==target (last-interacted window untracked, main, or destroyed), skipping shiftAppWindowFocus",
+            );
+            return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+          }
+          // shiftAppWindowFocus is @since 12. arkts-no-ns-as-obj: a module
+          // namespace cannot be captured as ESObject for a runtime typeof
+          // probe — gate by API level instead.
+          if (deviceInfo.sdkApiVersion < 12) {
+            throw new Error("shiftAppWindowFocus is unavailable on this API level");
+          }
+          hilog.info(
+            DOMAIN,
+            TAG,
+            "focus: shiftAppWindowFocus src=%{public}d tgt=%{public}d",
+            sourceRealId,
+            targetRealId,
+          );
+          await window.shiftAppWindowFocus(sourceRealId, targetRealId);
+          return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+        } catch (error) {
+          throw new Error(`focus (main window) failed: ${String(error)}`);
+        }
+      }
       const manager = WindowManager.getInstance();
       manager.configureDeferredWindow(request.windowId, (options): void => {
         options.focus = true;
@@ -1176,6 +1384,105 @@ export class WindowPlugin extends AsyncPluginBase {
       }
     }
 
+    if (action === "resize-inner") {
+      // Issue Eulogizethesun/tauri#97: INNER-size resize with the precise
+      // system decor. getWindowProperties() is a SYNC call returning ONE
+      // atomic snapshot: windowRect (outer, px) + drawableRect (drawable area,
+      // position relative to the window, px). chrome = outer − drawable per
+      // axis is the system's own title-bar inset — not an estimate, and unlike
+      // getWindowDecorHeight() (integer vp → ±2px quantization at density
+      // 1.9) it needs no unit conversion. Computed at DISPATCH time so the
+      // requested inner size lands exactly in one shot; a decor change that
+      // happens afterwards is the caller's business (no post-hoc correction).
+      // If the snapshot is unreadable or degenerate we THROW (→ Rust Err →
+      // tao warns + skips) — never resize to a guessed size.
+      const request = parseResizeRequest(payload, "resize-inner");
+      const win = await this.requireWindow(request.windowId, context);
+      try {
+        const props = win.getWindowProperties();
+        const outer = props.windowRect;
+        const drawable = props.drawableRect;
+        let chromeWidth = 0;
+        let chromeHeight = 0;
+        if (drawable.width > 0 && drawable.height > 0) {
+          // Precise snapshot: both rects from one getWindowProperties() call.
+          if (outer.width <= 0 || outer.height <= 0) {
+            throw new Error(
+              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
+            );
+          }
+          chromeWidth = outer.width - drawable.width;
+          chromeHeight = outer.height - drawable.height;
+          if (chromeWidth < 0 || chromeHeight < 0) {
+            throw new Error(
+              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
+            );
+          }
+        } else if (WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
+          // System-managed UIAbility window (main id 0 or a spawned instance,
+          // which registers under its non-zero window id as
+          // WindowKind.UIAbility) with an unreadable/degenerate drawableRect
+          // (content not loaded yet, abnormal state) — no precise value:
+          // explicit failure, never resize to a guessed size.
+          // NOTE: classification is by window kind, not WindowProperties.type —
+          // this app's float sub-windows are created via createSubWindow(WithOptions),
+          // which the framework reports as an APP SUB window (not TYPE_FLOAT), so
+          // a type check would never match them (issue #97 review finding).
+          throw new Error(
+            `no precise decor available (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
+          );
+        } else if (this.isPluginWindowDecorated(request.windowId)) {
+          // Plugin-owned window created through create-os-window with system
+          // decorations ON: unlike the decorEnabled:false sub-windows below,
+          // its chrome is real, so the chrome-0 shortcut would resize it to an
+          // inner size off by the title-bar height. No precise value — fail
+          // loud instead of guessing (same policy as the main-window arm).
+          throw new Error(
+            `no precise decor available for decorated window ${request.windowId} (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
+          );
+        }
+        // else: undecorated sub-window (WindowKind.Float, or a plugin-created
+        // window without system decorations) with degenerate drawableRect —
+        // created with decorEnabled:false, so chrome 0 is exact BY CONSTRUCTION
+        // (not an estimate): outer = inner directly.
+        // Positive evidence for issue #97 verification: the exact chrome used.
+        hilog.info(
+          DOMAIN,
+          TAG,
+          "resize-inner %{public}d: inner=%{public}dx%{public}d chrome=%{public}dx%{public}d -> outer=%{public}dx%{public}d",
+          request.windowId,
+          request.width,
+          request.height,
+          chromeWidth,
+          chromeHeight,
+          request.width + chromeWidth,
+          request.height + chromeHeight,
+        );
+        await win.resize(request.width + chromeWidth, request.height + chromeHeight);
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      } catch (error) {
+        throw new Error(`resize-inner failed: ${String(error)}`);
+      }
+    }
+
+    if (action === "get-window-rects") {
+      // Issue Eulogizethesun/tauri#97: authoritative geometry read-back — one
+      // getWindowProperties() snapshot, both rects. Verification of
+      // resize-inner asserts against drawableRect here, never against a
+      // tao-side derived inner size.
+      const request = parseWindowIdRequest(payload);
+      const win = await this.requireWindow(request.windowId, context);
+      try {
+        const props = win.getWindowProperties();
+        return {
+          typeName: RECTS_RESPONSE_TYPE,
+          value: new WindowRectsResponse(props.windowRect, props.drawableRect),
+        };
+      } catch (error) {
+        throw new Error(`get-window-rects failed: ${String(error)}`);
+      }
+    }
+
     if (action === "minimize") {
       return await this.windowCommand("minimize", payload, context);
     }
@@ -1204,28 +1511,130 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "set-topmost") {
       // Delegates to WindowManager.setWindowTopmost (API14 guard + WINDOW_TOPMOST
       // permission handling live there, ported from upstream PR#45).
+      // #219: the platform promise is awaited -- a failed setWindowTopmost
+      // (801 non-freeform / 1300002 abnormal state / unknown window) rejects
+      // the invoke (Rust Err -> tao warn) instead of acking success.
       const request = parseTopmostRequest(payload);
-      WindowManager.getInstance().setWindowTopmost(request.windowId, request.topmost);
+      try {
+        await WindowManager.getInstance().setWindowTopmost(request.windowId, request.topmost);
+      } catch (error) {
+        throw new Error(`set-topmost failed: ${String(error)}`);
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-title") {
-      // Delegates to WindowManager.setWindowTitle (API9+, main window + Float sub-windows).
+      // Delegates to WindowManager.setWindowTitle (API9+, main window + sub-windows).
+      // #219: the platform promise is awaited -- a failed setWindowTitle (or an
+      // unknown/destroyed window) rejects the invoke instead of acking success.
       const request = parseTitleRequest(payload);
-      WindowManager.getInstance().setWindowTitle(request.windowId, request.title);
+      try {
+        await WindowManager.getInstance().setWindowTitle(request.windowId, request.title);
+      } catch (error) {
+        throw new Error(`set-title failed: ${String(error)}`);
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-limits") {
       // Delegates to WindowManager.setWindowLimits (API11+, px, 0 = no limit).
+      // Review R12: OHOS setWindowLimits constrains the OUTER windowRect while
+      // the caller's min/max are INNER sizes — compensate with the precise
+      // system chrome (the same one-snapshot algorithm as resize-inner above:
+      // chrome = windowRect − drawableRect per axis) so an inner min/max
+      // lands as an inner min/max. Only non-zero slots are compensated: 0
+      // means "no limit / system default" and must stay 0 (compensating it
+      // would pin the window at ~chrome px). A decor change after dispatch is
+      // the caller's business — same accepted limitation as resize-inner.
       const request = parseLimitsRequest(payload);
-      WindowManager.getInstance().setWindowLimits(
+      const win = await this.requireWindow(request.windowId, context);
+      const decoratedWindow =
+        WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) ||
+        this.isPluginWindowDecorated(request.windowId);
+      let chromeWidth = 0;
+      let chromeHeight = 0;
+      try {
+        const props = win.getWindowProperties();
+        const outer = props.windowRect;
+        const drawable = props.drawableRect;
+        if (drawable.width > 0 && drawable.height > 0) {
+          // Precise snapshot: both rects from one getWindowProperties() call.
+          if (outer.width <= 0 || outer.height <= 0) {
+            throw new Error(
+              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
+            );
+          }
+          chromeWidth = outer.width - drawable.width;
+          chromeHeight = outer.height - drawable.height;
+          if (chromeWidth < 0 || chromeHeight < 0) {
+            throw new Error(
+              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
+            );
+          }
+        } else if (!decoratedWindow) {
+          // Undecorated sub-window (a plain tao window or a plugin-created
+          // window without system decorations) with an unreadable/degenerate
+          // drawableRect — created with decorEnabled:false, so chrome 0 is
+          // exact BY CONSTRUCTION (same reasoning as the resize-inner branch
+          // above; keyed on the window kind, not the id, per the issue #97
+          // review finding).
+        } else {
+          // UIAbility main window or decorated plugin window with an
+          // unreadable drawableRect (content not loaded / abnormal state —
+          // e.g. the builder-time limits dispatch races content load). Do NOT
+          // take the chrome-0 shortcut here: fall back to the system
+          // title-bar height so the vertical chrome stays compensated.
+          chromeHeight = this.decoratedChromeHeightPx(win);
+          hilog.warn(
+            DOMAIN,
+            TAG,
+            "set-limits %{public}d: no precise decor (outer=%{public}dx%{public}d drawable=%{public}dx%{public}d) — using title-bar height fallback chrome=%{public}dx%{public}d",
+            request.windowId,
+            outer.width,
+            outer.height,
+            drawable.width,
+            drawable.height,
+            chromeWidth,
+            chromeHeight,
+          );
+        }
+      } catch (error) {
+        // Snapshot threw / was abnormal — same degradation as above, but
+        // decorated windows still get the title-bar-height fallback.
+        if (decoratedWindow) {
+          chromeHeight = this.decoratedChromeHeightPx(win);
+        }
+        hilog.warn(
+          DOMAIN,
+          TAG,
+          "set-limits %{public}d: chrome compensation degraded (%{public}s) — chrome=%{public}dx%{public}d",
+          request.windowId,
+          String(error),
+          chromeWidth,
+          chromeHeight,
+        );
+      }
+      const minW = request.minWidth > 0 ? request.minWidth + chromeWidth : 0;
+      const minH = request.minHeight > 0 ? request.minHeight + chromeHeight : 0;
+      const maxW = request.maxWidth > 0 ? request.maxWidth + chromeWidth : 0;
+      const maxH = request.maxHeight > 0 ? request.maxHeight + chromeHeight : 0;
+      hilog.info(
+        DOMAIN,
+        TAG,
+        "set-limits %{public}d: inner min=%{public}dx%{public}d max=%{public}dx%{public}d chrome=%{public}dx%{public}d -> outer min=%{public}dx%{public}d max=%{public}dx%{public}d",
         request.windowId,
         request.minWidth,
         request.minHeight,
         request.maxWidth,
         request.maxHeight,
+        chromeWidth,
+        chromeHeight,
+        minW,
+        minH,
+        maxW,
+        maxH,
       );
+      WindowManager.getInstance().setWindowLimits(request.windowId, minW, minH, maxW, maxH);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
@@ -1278,7 +1687,12 @@ export class WindowPlugin extends AsyncPluginBase {
             String(code),
           );
           // 1600004 = notification not enabled → pop the system authorization
-          // dialog (requestEnableNotification) and retry once.
+          // dialog (requestEnableNotification). The no-arg form is deprecated
+          // since API 12; the UIAbilityContext overload (API 10+) pops the same
+          // dialog and REJECTS with 1600004 when the user refuses, so the retry
+          // only runs after a real grant. (Ours' device-proven note: the official
+          // FAQ documents that non-first calls resolve success regardless of the
+          // user's choice; the retry flag below holds under either reading.)
           if (code === 1600004 && !retry) {
             try {
               await notificationManager.requestEnableNotification(context.abilityContext);
@@ -1379,6 +1793,60 @@ export class WindowPlugin extends AsyncPluginBase {
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
+    if (action === "set-resize-by-drag") {
+      // The real "resizable" switch (issue Eulogizethesun/tauri#104), distinct
+      // from the decoration-flag bit that only toggles title-bar button
+      // visibility. Routed by window kind, not by windowId: every system-managed
+      // UIAbility window (the main window id 0 AND spawned instances, which
+      // register under their non-zero window id as WindowKind.UIAbility)
+      // uses setResizeByDragEnabled; float sub-windows (WindowKind.Float) use
+      // enableDrag. Branching on `windowId === 0` would mis-classify spawned
+      // UIAbility windows as float windows.
+      // Capability face (each arm guards the API level and throws an explicit
+      // Error before the platform call, so nothing is silently skipped):
+      // - UIAbility window: setResizeByDragEnabled (API 14+) - only
+      //   effective in free-window state on PC/2in1 (silently ignored
+      //   otherwise, no error per official docs).
+      // - Float sub-window: enableDrag (API 20+). On API 14-19 the call is
+      //   rejected by the explicit API20+ guard below, before enableDrag is
+      //   reached.
+      const request = parseDraggableRequest(payload);
+      const manager = WindowManager.getInstance();
+      const win = await this.requireWindow(request.windowId, context);
+      try {
+        if (manager.isUIAbilityMainWindow(request.windowId)) {
+          if (deviceInfo.sdkApiVersion < 14) {
+            throw new Error(
+              `setResizeByDragEnabled requires API14+, current ${deviceInfo.sdkApiVersion}`,
+            );
+          }
+          hilog.info(
+            DOMAIN,
+            TAG,
+            "set-resize-by-drag: UIAbility window setResizeByDragEnabled=%{public}s",
+            String(request.enable),
+          );
+          await win.setResizeByDragEnabled(request.enable);
+        } else {
+          if (deviceInfo.sdkApiVersion < 20) {
+            throw new Error(
+              `enableDrag requires API20+ for float sub-windows, current ${deviceInfo.sdkApiVersion}`,
+            );
+          }
+          hilog.info(
+            DOMAIN,
+            TAG,
+            "set-resize-by-drag: float sub-window enableDrag=%{public}s",
+            String(request.enable),
+          );
+          await win.enableDrag(request.enable);
+        }
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      } catch (error) {
+        throw new Error(`set-resize-by-drag failed: ${String(error)}`);
+      }
+    }
+
     if (action === "get-real-window-id") {
       // Resolves tao's placeholder windowId (0 = main window) to the REAL OHOS
       // window id (getWindowProperties().id) required by native
@@ -1425,14 +1893,23 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "set-cursor-icon") {
+      // requireWindow resolves plugin-owned windows (this.windows) and the host
+      // window (id 0) — WindowManager.setPointerStyle alone only sees the
+      // manager registry, so a create-os-window target would miss. The real OHOS
+      // id comes from getWindowProperties().id; failures propagate and reject
+      // the invoke — the ack only lands when the style actually applied.
       const request = parseCursorIconRequest(payload);
       const win = await this.requireWindow(request.windowId, context);
-      pointer.setPointerStyleSync(
-        win.getWindowProperties().id,
-        request.style as pointer.PointerStyle,
-      );
-      this.assertCallActive(context);
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      try {
+        pointer.setPointerStyleSync(
+          win.getWindowProperties().id,
+          request.style as pointer.PointerStyle,
+        );
+        this.assertCallActive(context);
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      } catch (error) {
+        throw new Error(`set-cursor-icon failed: ${String(error)}`);
+      }
     }
 
     if (action === "set-cursor-visible") {
@@ -1454,11 +1931,17 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-decoration-flags") {
       // Applies the decoration flag bit-field (closable/maximizable/minimizable/
-      // resizable) to a Float sub-window's LocalStorage. The UIAbility main
-      // window is a no-op (its decorations are system-managed) — WindowManager
-      // logs and returns, still acknowledged.
+      // resizable) to a sub-window's LocalStorage. The UIAbility main window
+      // throws per #238 (platform cannot honor per-button flags; the bridge arm
+      // rejects the invoke) - sub-windows honor the flags via LocalStorage.
+      // #219: an unknown/destroyed window throws out of WindowManager and
+      // rejects the invoke.
       const request = parseDecorationFlagsRequest(payload);
-      WindowManager.getInstance().setDecorationFlags(request.windowId, request.flags);
+      try {
+        WindowManager.getInstance().setDecorationFlags(request.windowId, request.flags);
+      } catch (error) {
+        throw new Error(`set-decoration-flags failed: ${String(error)}`);
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
@@ -1661,7 +2144,7 @@ export class WindowPlugin extends AsyncPluginBase {
     const request = parseWindowIdRequest(payload);
 
     // destroy-window is idempotent: a window closed via the notify_window_close
-    // path (FloatPage ✕ button: removeWindow + destroyWindow; or system X:
+    // path (FloatPage close button: removeWindow + destroyWindow; or system X:
     // aboutToDisappear) is already destroyed by the time the Rust drain's
     // on_window_close spawns its safety destroy_window bridge call. requireWindow
     // would throw "Unknown OS sub-window" for those — instead soft-lookup and
@@ -1677,11 +2160,16 @@ export class WindowPlugin extends AsyncPluginBase {
       this.assertCallActive(context);
       const existing = this.windows.get(request.windowId);
       if (manager.isUIAbilityMainWindow(request.windowId) || existing === undefined) {
+        // Either a system-managed window (never decoration-tracked) or a
+        // plugin window already destroyed via the title-bar close button —
+        // drop any stale decoration entry so a reused id cannot inherit it.
+        this.decorationsByWindow.delete(request.windowId);
         await manager.destroyWindow(request.windowId);
       } else {
         await existing.destroyWindow();
         if (this.windows.get(request.windowId) === existing) {
           this.windows.delete(request.windowId);
+          this.decorationsByWindow.delete(request.windowId);
         }
       }
       this.assertCallActive(context);
@@ -1695,6 +2183,12 @@ export class WindowPlugin extends AsyncPluginBase {
     }
     const win = await this.requireWindow(request.windowId, context);
     try {
+      // restore/show are the actions that can arrive on an OS window in
+      // MINIMIZE state, and only restore() leaves it (#219/upstream PR#45).
+      // window.restore() is API 14+, so route through WindowManager.restoreWindow
+      // (API guard + serialization) instead of calling the raw method here.
+      // `show` takes this path only for a system-managed UIAbility window; a
+      // sub-window is revived by showWindow() below.
       if (
         action === "restore" ||
         (action === "show" && manager.isUIAbilityMainWindow(request.windowId))
@@ -1705,7 +2199,20 @@ export class WindowPlugin extends AsyncPluginBase {
           beforeRun: (): void => this.assertCallActive(context),
         });
       } else {
-        await manager.serializeOp(
+        // Route the raw window mutations through WindowManager's per-window serial
+        // op queue (#2). The ArkTS-internal paths (predefined menu, Esc, FloatPage
+        // buttons, setFullscreen) serialize via serializeOp; this
+        // bridge path used to inline-execute, forming a second disjoint serial domain
+        // from which a Rust maximize could interleave with a queued fullscreen-exit
+        // (recover) — the exact race serializeOp exists to prevent. runSerializedWindowOp
+        // joins the same queue while KEEPING this bridge's await-completion semantics
+        // (the constraint that barred delegating to the fire-and-forget maximizeWindow:
+        // callers immediately query is-maximized afterwards), and a failed op still
+        // rejects into the ack chain below instead of a fake success ack.
+        // destroy-window above stays outside the queue: it is idempotent
+        // (already-gone treated as success) and WindowManager tolerates a destroy
+        // racing an in-flight op (destroying flag + null-window soft-fail checks).
+        await manager.runSerializedWindowOp(
           request.windowId,
           async (): Promise<void> => {
             this.assertCallActive(context);
@@ -1719,9 +2226,8 @@ export class WindowPlugin extends AsyncPluginBase {
               // Snapshot the floating rect first: WMS recover() re-anchors the floating
               // position to the pointer (GetFullScreenToFloatingRect), so the paired
               // recover below must moveTo() back — see WindowManager.preMaximizeRects.
-              // Cannot delegate to WindowManager.maximizeWindow (fire-and-forget) without
-              // losing this bridge's await-completion semantics (callers immediately
-              // query is-maximized afterwards).
+              // The snapshot runs INSIDE the queued op so it cannot interleave with a
+              // pending recover either.
               manager.snapshotPreMaximizeRect(request.windowId, win);
               await win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING);
             } else if (action === "recover") {
@@ -1734,7 +2240,7 @@ export class WindowPlugin extends AsyncPluginBase {
               // the window visible, and showWindow() resets the window position to centered
               // state, causing the window to jump to the center of the screen.
             } else if (action === "show") {
-              // A hidden window can still report its pre-placement rectangle. The
+              // A hidden sub-window can still report its pre-placement rectangle. The
               // OS applies its pending move on show; replaying that snapshot loses it.
               const focusOnShow = manager.focusOnShow(request.windowId);
               if (deviceInfo.sdkApiVersion >= 20 && focusOnShow !== undefined) {

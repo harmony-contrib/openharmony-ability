@@ -47,6 +47,8 @@
 | `ohos.window` / `set-shadow` | `ohos.window.ShadowRequest` | `ohos.window.Acknowledgement` | 主窗口尝试 API 20+ `setWindowShadowEnabled`；子窗口尝试 API 17+ `setWindowShadowRadius`；不支持或无权限返回 `accepted: false` |
 | `ohos.window` / `get-title-button-rect` | `ohos.window.WindowIdRequest` | `ohos.window.TitleButtonRectResponse` | 返回 `{ available, right, top, width, height }`（单位 vp，`right` 为距窗口右边距） |
 | `ohos.window` / `set-input-region` | `ohos.window.InputRegionRequest` | `ohos.window.Acknowledgement` | 物理像素 `px`；空数组置 `setWindowTouchable(false)`；API 26+ 有权限时优先 `setTouchableAreas`，否则 `px2vp` 降级至根 FrameNode `responseRegion`/`mouseResponseRegion` |
+| `ohos.app-control` / `start-ui-ability` | `ohos.app_control.StartUiAbilityRequest` → `{ windowId, label, url, transparent, width?, height?, left?, top? }` | `ohos.app_control.StartUiAbilityResponse` → `{ accepted }` | sync / `ability`；windowId 由宿主预分配（>0）；want 参数全为字符串；startAbility 于下一 tick 派发，accepted=已派发；延迟失败经 `ui-ability-start-failed` 反向事件回滚 |
+| `ohos.app-control` / `restart`、`set-color-mode`、`hide-ability`、`show-ability` | `ohos.app_control.RestartRequest` / `SetColorModeRequest { colorMode }` / `HideAbilityRequest` / `ShowAbilityRequest` | 对应 `RestartResponse` / `SetColorModeResponse` / `HideAbilityResponse` / `ShowAbilityResponse` → `{ accepted }` | sync / `ability`；`set-color-mode` 延迟到下一 tick，结果经 `set-color-mode-completed` 反向事件回补 |
 | `ohos.files` / `trash-item` | `ohos.files.TrashItemRequest` | `ohos.files.TrashItemResponse` | 将文件/目录移入回收站（支持 `file://` 与沙箱路径） |
 | `ohos.files` / `get-file-icon` | `ohos.files.FileIconRequest` | `ohos.files.FileIconResponse` | 获取文件/UTD 图标 PNG（需 `ohos.permission.GET_FILE_ICON` 时有效；离屏快照 + 64 条 LRU 缓存） |
 | `ohos.notification` / `show` | `ohos.notification.ShowRequest` | `ohos.notification.Acknowledgement` | 统一通知入口：支持可选 `silent`（API 23+）、`group`、`senderName`、`image`（等比限边 512px）、`avatar`、`slot`（`"default" \| "social"`） |
@@ -59,6 +61,12 @@
 | `ohos.navigation` / 入站 `tab-selected`、`window-popped`、`stack-popped`、`bar-item-clicked` | `ohos.navigation.*Event` | `ohos.navigation.EventAcknowledgement` | scoped reverse event；用户切换标签、返回弹栈或点击顶部按钮时同步通知 Rust `navigation_event_receiver()` |
 
 所有新 action 均为 async；WebView 和窗口需要 ui-context，通知需要 ability。不新增全局回调缓存。
+
+例外：`ohos.app-control` 的 action（`start-ui-ability`、`restart`、`set-color-mode`、
+`hide-ability`、`show-ability`）保持 sync / `ability` 模式；其反向事件
+`ui-ability-start-failed`（`ohos.app_control.UiAbilityStartFailedEvent { windowId, label? }`）与
+`set-color-mode-completed`（`ohos.app_control.SetColorModeCompletedEvent { success, code, message }`）
+经 `invokeNativeSync` 回传，由 Rust 侧 `on_main_thread_event` 解码。
 
 ## 代码位置
 

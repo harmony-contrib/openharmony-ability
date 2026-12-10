@@ -22,3 +22,34 @@ pub fn set_main_thread_env(env: Env) {
 pub fn get_main_thread_env() -> Rc<RefCell<Option<Env>>> {
     MAIN_THREAD_ENV.with(Rc::clone)
 }
+
+/// Whether the running host is a desktop (PC/2-in-1) form factor.
+///
+/// Unifies the two probes that used to disagree: the compile-time
+/// `cfg(desktop)` emitted by this crate's build script (`OHOS_DEVICE_TYPE=desktop`)
+/// and the runtime device-type query used by the `#[napi] is_desktop_device()`
+/// entry point. A desktop build reports true everywhere; a mobile build also
+/// reports true when it actually runs on a 2-in-1 / PC device — the same answer
+/// either way, so Rust-side gating (tao/wry) and ArkTS-side gating
+/// (`is_desktop_device`) can no longer diverge.
+///
+/// Compiled from this crate's build-script cfg — `cargo:rustc-cfg` only
+/// applies to the crate whose build script emits it, so dependents (tao,
+/// wry) cannot see `cfg(desktop)`/`cfg(mobile)` themselves; this query is
+/// how they gate desktop-only behavior (e.g. tao's multi-UIAbility spawn)
+/// without duplicating the env-var logic in their own build scripts. The
+/// build-time half matches `tauri_utils::platform::is_mobile_target` (which
+/// drives the tauri lib's `cfg(desktop)`/`cfg(mobile)` aliases): both read the
+/// same `OHOS_DEVICE_TYPE`.
+///
+/// On non-OHOS targets neither cfg is set (the build script only emits
+/// them for `target_env = "ohos"`), and `device_type()` is unavailable, so
+/// this returns false — call sites in tao/wry are `cfg(target_env = "ohos")`-gated
+/// and never observe that value.
+pub fn is_desktop_form() -> bool {
+    cfg!(desktop)
+        || crate::version::device_type().is_some_and(|kind| {
+            let kind = kind.trim();
+            kind.eq_ignore_ascii_case("2in1") || kind.eq_ignore_ascii_case("pc")
+        })
+}

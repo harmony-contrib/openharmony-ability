@@ -12,6 +12,13 @@ export interface WindowAvoidAreaInfo {
   area: Object;
 }
 
+/** One display's position in physical pixels (`onDisplayLayoutChange` payload). */
+export interface DisplayPosition {
+  id: number;
+  x: number;
+  y: number;
+}
+
 export interface ApplicationLifecycle {
   bridgePlugins: BridgePluginDeclaration[];
   environmentCallback: EnvironmentCallback;
@@ -19,13 +26,21 @@ export interface ApplicationLifecycle {
   keyboardEventCallback: KeyboardCallback;
 }
 
+// Trailing windowId parameters (multi-UIAbility, design.md D3/D8): 0 = the
+// process's first instance, or a spawned instance's pre-allocated tauri window
+// id. Payload-object callbacks whose object already wraps windowId
+// (onWindowSizeChange / onWindowRectChange) keep their single-arg shape.
 export interface EnvironmentCallback {
-  onConfigurationUpdated: (arg: object) => void;
-  onMemoryLevel: (arg: number) => void;
+  onConfigurationUpdated: (arg: object, windowId: number) => void;
+  onMemoryLevel: (arg: number, windowId: number) => void;
+  // Multi-display layout (display.getAllDisplays() → one entry per display,
+  // physical px). Pushed after display listeners are registered and on every
+  // display add/remove/change event.
+  onDisplayLayoutChange?: (layout: Array<DisplayPosition>) => void;
 }
 
 export interface KeyboardCallback {
-  onKeyboardHeightChange: (height: number) => void;
+  onKeyboardHeightChange: (height: number, windowId: number) => void;
   /**
    * Pre-IME key forward consumed by Rust (Eulogizethesun/tauri#109). Optional so
    * this HAR keeps working against a native `.so` built before the field existed.
@@ -60,18 +75,31 @@ export interface CreateWithWantData {
 }
 
 export interface WindowStageEventCallback {
-  onWindowStageCreate: () => void;
-  onWindowStageDestroy: () => void;
-  onAbilityCreate: (arg: string) => void;
-  onAbilityCreateWithWant: (data: CreateWithWantData) => void;
-  onAbilityDestroy: () => void;
-  onAbilitySaveState: () => string;
-  onWindowStageEvent: (arg: number) => void;
+  onWindowStageCreate: (windowId: number) => void;
+  onWindowStageDestroy: (windowId: number) => void;
+  onAbilityCreate: (arg: string, windowId: number) => void;
+  onAbilityCreateWithWant: (data: CreateWithWantData, windowId: number) => void;
+  onAbilityDestroy: (windowId: number) => void;
+  onAbilitySaveState: (windowId: number) => void;
+  onWindowStageEvent: (arg: number, windowId: number) => void;
   onWindowSizeChange: (arg: object) => void;
   onWindowRectChange: (arg: object) => void;
+  onAvoidAreaChange: (arg: object, windowId: number) => void;
+  onNewWant: (data: NewWantData, windowId: number) => void;
+  // Window focus/avoid-area dispatch through the main tree's typed wraps (#93): the
+  // WindowManager registry fans these out per window; the wrap carries the
+  // windowId inside (WindowFocusEventWrap/WindowAvoidAreaEventWrap).
   onWindowFocusChange: (arg: object) => void;
-  onAvoidAreaChange: (arg: object) => void;
-  onNewWant: (data: NewWantData) => void;
+  // Settlement of a legacy createSubWindow dispatch: called with
+  // (windowId, registered=true) once the sub-window is registered, or
+  // registered=false when creation rejected. Releases the pending-window
+  // gate so queued window ops replay.
+  onFloatWindowRegistered?: (windowId: number, registered: boolean) => void;
+  // PC/2in1 pre-close probe (onPrepareToTerminateAsync). Return true to CANCEL
+  // this termination, false to allow it (normal destroy chain follows). The
+  // windowId identifies the instance routing the probe; implementations that
+  // do not need it keep the zero-arg shape (optional parameter).
+  onPrepareToTerminate: (windowId?: number) => boolean;
 }
 
 export interface WebViewComponentEventCallback {
@@ -145,6 +173,9 @@ export interface AbilityInitContext {
   prefPath?: string;
   preferredLocales?: string;
   moduleName?: string;
+  /** HAP module name from `currentHapModuleInfo.name` (e.g. `entry_desktop`)
+   * -- NOT the .so library name carried by `moduleName`. */
+  hapModuleName?: string;
   resourceManager?: resourceManager.ResourceManager;
   configuration?: NormalizedConfiguration;
 }
@@ -182,10 +213,14 @@ export interface Module {
   /**
    * Opens this native module's Ability-session bridge before any component is rendered. The
    * owner is unique per Ability session and guards a later session from stale cleanup.
+   *
+   * Back-compat: legacy native modules (built before the pluginize refactor) expose
+   * `init(context?: AbilityInitContext): ApplicationLifecycle`. Callers that bridge both
+   * shapes (ProcessInitializer) type the module as ESObject before invoking.
    */
   init: (
-    bindings: BridgeBindings,
-    bridgeOwner: string,
+    bindings: BridgeBindings | ESObject,
+    bridgeOwner?: string,
     context?: AbilityInitContext,
   ) => ApplicationLifecycle;
   /** Releases only the matching Ability-session bridge; stale owners are ignored. */
@@ -230,19 +265,23 @@ export interface Module {
   /** `is_desktop_device` — desktop form-factor probe (setupMenuPopup guard,
    *  FloatPage `__openharmony_ability_is_desktop__`). */
   isDesktopDevice?: () => boolean;
-  /** `notify_window_close` — Float close-button / FloatPage aboutToDisappear. */
+  /** `notify_window_close` -- sub-window close-button / FloatPage aboutToDisappear. */
   notifyWindowClose?: (windowId: number) => void;
   /** `notify_window_status` — NativeAbility windowStatusChange fan-in. */
   notifyWindowStatus?: (windowId: number, status: number) => void;
   /** `read_continue_snapshot` — onContinue source-side snapshot read. */
   readContinueSnapshot?: () => string;
-  /** `update_cursor_position` — MainPage onMouse cursor tracking. */
+  /** `update_cursor_position` -- onMouse cursor tracking (MainPage AND
+   *  FloatPage, fed via helper/cursor_feed.ets -- ohos-cursor-passthrough D2;
+   *  the values are screen-global vp since the same change). */
   updateCursorPosition?: (x: number, y: number) => void;
   /** `register_create_sub_window_tsfn` — legacy create_os_window path hookup. */
   registerCreateSubWindowTsfn?: (createSubWindow: (config: ESObject) => Promise<number>) => void;
   /**
    * Synchronous ArkTS platform callback -> Rust plugin decision. The value is a named N-API
-   * object and must be returned before the platform callback resumes.
+   * object and must be returned before the platform callback resumes. `windowId` identifies the
+   * emitting UIAbility instance so the Rust registry gates the event on THAT session's
+   * readiness; it is optional only for wire compatibility with an older native module.
    */
   onBridgeSyncEvent?: (
     pluginId: string,
@@ -250,8 +289,9 @@ export interface Module {
     requestTypeName: string,
     responseTypeName: string,
     value: ESObject,
+    windowId?: number,
   ) => ESObject;
-  onBridgeLifecycle?: (kind: string) => void;
+  onBridgeLifecycle?: (kind: string, windowId: number) => void;
   /**
    * Legacy opt-in for native modules that register a custom `webview` URL scheme. Retained so
    * ProcessInitializer can probe for web-engine requirements on pre-pluginize modules. New

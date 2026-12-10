@@ -516,20 +516,38 @@ export default function localUnitTest() {
       BridgeHostRegistry.beginClosing(sessionId);
       await BridgeHostRegistry.dispose(sessionId);
     });
-    it("oneNativeModuleCannotBelongToTwoActiveAbilities", 0, async () => {
+    it("spawnedAbilityJoinsTheSessionOwningItsNativeModules", 0, async () => {
       const firstSession = BridgeHostRegistry.prepare(
         ["module_owner_test"],
         {} as common.UIAbilityContext,
         [],
       );
       BridgeHostRegistry.configurePlugins(firstSession, "module_owner_test", []);
-      let duplicateError = "";
+      // D12 join model: a spawned UIAbility reusing the same process-level
+      // native module joins the primary's session instead of failing —
+      // module.init cannot run twice.
+      const joinedSession = BridgeHostRegistry.prepare(
+        ["module_owner_test"],
+        {} as common.UIAbilityContext,
+        [],
+      );
+      expect(joinedSession).assertEqual(firstSession);
+      expect(BridgeHostRegistry.activeSessionForModules(["module_owner_test"])).assertEqual(
+        firstSession,
+      );
+      // Mixed ownership (one module owned, one free) is still rejected: a
+      // half-joined session would leave teardown ownership ambiguous.
+      let mixedError = "";
       try {
-        BridgeHostRegistry.prepare(["module_owner_test"], {} as common.UIAbilityContext, []);
+        BridgeHostRegistry.prepare(
+          ["module_owner_test", "module_owner_free"],
+          {} as common.UIAbilityContext,
+          [],
+        );
       } catch (error) {
-        duplicateError = String(error);
+        mixedError = String(error);
       }
-      expect(duplicateError.indexOf("already belongs to active Ability") >= 0).assertTrue();
+      expect(mixedError.indexOf("already belongs to active Ability") >= 0).assertTrue();
 
       BridgeHostRegistry.beginClosing(firstSession);
       await BridgeHostRegistry.dispose(firstSession);

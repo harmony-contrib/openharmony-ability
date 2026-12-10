@@ -72,6 +72,57 @@ impl AbilityInitConfiguration {
         })
     }
 
+    /// Merges a device-level `ResourceManager` snapshot (cold-start seeding).
+    ///
+    /// The system only fires `onConfigurationUpdate` on *change*, so the
+    /// per-Ability `Configuration` snapshot can lag the live theme/device
+    /// values on a cold start. The ResourceManager snapshot is authoritative
+    /// for those keys. `language` stays as delivered by ArkTS when present:
+    /// the system callback carries BCP-47 (`zh-Hans-CN`) while the
+    /// ResourceManager locale is ICU-form (`zh_Hans_CN`), and consumers expect
+    /// the callback's shape. `mcc`/`mnc` of 0 mean "not reported" and must not
+    /// become the literal `"0"`.
+    pub fn apply_device_configuration(
+        &mut self,
+        device: &ohos_resource_manager_binding::Configuration,
+    ) {
+        if self.language.as_deref().unwrap_or("").is_empty() {
+            if let Some(locale) = &device.locale {
+                self.language = Some(locale.replace('_', "-"));
+            }
+        }
+        self.color_mode = match device.color_mode {
+            ohos_resource_manager_binding::ColorMode::Dark => Some(0),
+            ohos_resource_manager_binding::ColorMode::Light => Some(1),
+            _ => self.color_mode,
+        };
+        self.direction = match device.direction {
+            ohos_resource_manager_binding::Direction::Vertical => Some(0),
+            ohos_resource_manager_binding::Direction::Horizontal => Some(1),
+            _ => self.direction,
+        };
+        if let Some(density) = device.screen_density {
+            let density_value = match density {
+                ohos_resource_manager_binding::ScreenDensity::ScreenSDPI => Some(120),
+                ohos_resource_manager_binding::ScreenDensity::ScreenMDPI => Some(160),
+                ohos_resource_manager_binding::ScreenDensity::ScreenLDPI => Some(240),
+                ohos_resource_manager_binding::ScreenDensity::ScreenXLDPI => Some(320),
+                ohos_resource_manager_binding::ScreenDensity::ScreenXXLDPI => Some(480),
+                ohos_resource_manager_binding::ScreenDensity::ScreenXXXLDPI => Some(640),
+                _ => None,
+            };
+            if let Some(value) = density_value {
+                self.screen_density = Some(value);
+            }
+        }
+        if device.mcc != 0 {
+            self.mcc = Some(device.mcc.to_string());
+        }
+        if device.mnc != 0 {
+            self.mnc = Some(device.mnc.to_string());
+        }
+    }
+
     pub fn apply_to(&self, base: &Configuration) -> Configuration {
         Configuration {
             language: self
@@ -151,5 +202,50 @@ mod tests {
         assert_eq!(merged.direction, Direction::Horizontal);
         assert_eq!(merged.screen_density, ScreenDensity::XLDPI);
         assert!(merged.has_pointer_device);
+    }
+
+    #[test]
+    fn apply_device_configuration_overrides_stale_arkts_fields() {
+        use ohos_resource_manager_binding::{
+            ColorMode as DeviceColorMode, DeviceType, Direction as DeviceDirection,
+            ScreenDensity as DeviceScreenDensity,
+        };
+
+        let device = ohos_resource_manager_binding::Configuration {
+            direction: DeviceDirection::Vertical,
+            locale: Some("zh_Hans_CN".to_string()),
+            device_type: DeviceType::Phone,
+            screen_density: Some(DeviceScreenDensity::ScreenSDPI),
+            raw_screen_density: 1,
+            color_mode: DeviceColorMode::Dark,
+            mcc: 0,
+            mnc: 0,
+        };
+        let mut update = AbilityInitConfiguration {
+            color_mode: Some(1),
+            direction: Some(1),
+            screen_density: Some(160),
+            mcc: Some("460".to_string()),
+            mnc: Some("01".to_string()),
+            ..Default::default()
+        };
+
+        update.apply_device_configuration(&device);
+        // The ResourceManager snapshot is authoritative for these keys on cold start.
+        assert_eq!(update.color_mode, Some(0));
+        assert_eq!(update.direction, Some(0));
+        assert_eq!(update.screen_density, Some(120));
+        assert_eq!(update.language.as_deref(), Some("zh-Hans-CN"));
+        // mcc/mnc 0 mean "not reported" and must not overwrite delivered values.
+        assert_eq!(update.mcc.as_deref(), Some("460"));
+        assert_eq!(update.mnc.as_deref(), Some("01"));
+
+        // A language delivered by ArkTS (BCP-47) wins over the ICU-form locale.
+        let mut keep = AbilityInitConfiguration {
+            language: Some("zh-Hans-CN".to_string()),
+            ..Default::default()
+        };
+        keep.apply_device_configuration(&device);
+        assert_eq!(keep.language.as_deref(), Some("zh-Hans-CN"));
     }
 }
