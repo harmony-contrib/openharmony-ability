@@ -568,7 +568,7 @@ export class NativeAbility extends UIAbility {
         // (lifecycle.rs → store_initial_want_uri_for_window). Without this,
         // deep-link getCurrent() lazy-take returns null on cold start.
         // isContinuation/parametersJson additionally feed the Rust-side continuation
-        // storage (app.rs CONTINUATION_RESTORE/CONTINUATION_DATA) for cross-device
+        // storage (OpenHarmonyAppInner in app.rs) for cross-device
         // app-continuation restore; launchReason is compared symbolically here (never
         // sent as a raw number across the bridge).
         try {
@@ -1498,8 +1498,21 @@ export class NativeAbility extends UIAbility {
           for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
             const callback = lifecycle.environmentCallback.onDisplayLayoutChange;
             if (typeof callback === "function") {
-              callback(layout);
               delivered = true;
+              // Per-module containment: one module's callback throwing must not
+              // skip the remaining modules' layout pushes (same policy as
+              // forEachLifecycle).
+              try {
+                callback(layout);
+              } catch (e) {
+                const error = e as Error;
+                hilog.error(
+                  DOMAIN,
+                  "NativeAbility",
+                  "onDisplayLayoutChange callback error: %{public}s",
+                  `${String(e)}\n${error.stack ?? ""}`,
+                );
+              }
             }
           }
           if (!delivered) {

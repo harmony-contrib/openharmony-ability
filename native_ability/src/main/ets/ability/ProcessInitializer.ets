@@ -187,8 +187,21 @@ export class ProcessInitializer {
           for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
             const callback = lifecycle.windowStageEventCallback.onFloatWindowRegistered;
             if (typeof callback === "function") {
-              callback(windowId, registered);
               delivered = true;
+              // Per-module containment: a throwing module must not skip the
+              // remaining modules' settle signal (they would keep their
+              // pending entries forever).
+              try {
+                callback(windowId, registered);
+              } catch (e) {
+                const error = e as Error;
+                hilog.error(
+                  DOMAIN,
+                  "ProcessInitializer",
+                  "onFloatWindowRegistered callback error: %{public}s",
+                  `${String(e)}\n${error.stack ?? ""}`,
+                );
+              }
             }
           }
           if (!delivered) {

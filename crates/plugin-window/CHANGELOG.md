@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `api-15` feature now forwards to `openharmony-ability/api-15` (which
+  selects the core crate's `window` feature) instead of only
+  `openharmony-ability/window`, so the native `get_window_rects` fast path is
+  really compiled in and the `api-14` display enumeration it builds on stays
+  in the ladder.
+
 ## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-window-v1.0.0-beta.7...openharmony-ability-plugin-window-v1.0.0-beta.8) - 2026-12-08
 
 ### Other

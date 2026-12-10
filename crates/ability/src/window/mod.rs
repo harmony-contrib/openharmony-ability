@@ -580,7 +580,11 @@ pub fn notify_set_color_mode_failed(code: i32, message: String) {
 pub fn notify_set_color_mode_succeeded() {
     note_color_mode_completion(true);
     crate::info!("notify_set_color_mode_succeeded: deferred setColorMode executed");
-    crate::waker::wake_installed_app();
+    // No `OpenHarmonyWaker` handle in this context: the endpoint is resolved
+    // from the process-level `WAKER` slot at wake time, so a fresh handle is
+    // exactly that wake. No-op before lifecycle setup — the event stays queued
+    // and a later wake drains it.
+    crate::waker::OpenHarmonyWaker::new().wake();
 }
 
 // ─── Sub-window creation pending registry (creation-time race fix,
@@ -746,9 +750,11 @@ pub fn get_last_ui_ability_window_id() -> i64 {
 // A privacy-mode window's content is excluded from screenshots, screen
 // recording, and casting (tao `set_content_protection`, issue #115). The call
 // is forwarded to the crates.io `ohos-window-manager-binding` binding
-// (`Window::from_id(..).set_privacy_mode(..)`, the binding's `api-15` feature,
-// enabled through the `window` dependency's `api-22` features) instead of a
-// hand-written dlopen/dlsym pair.
+// (`Window::from_id(..).set_privacy_mode(..)`, the binding's `api-15` feature).
+// The FFI path is compiled only under this crate's `api-15` feature (mirroring
+// `get_window_rects`); a default build returns `NotSupported` instead of
+// pulling the API 15 symbol into the `.so`, where musl's eager dynamic
+// resolution would make `dlopen` fail on API 12–14 devices.
 //
 // Requires ohos.permission.PRIVACY_WINDOW (normal / system_grant, API 9+).
 // HAR module.json5 declarations do not merge into the final HAP — the
@@ -756,6 +762,7 @@ pub fn get_last_ui_ability_window_id() -> i64 {
 // open-harmony templates).
 
 /// WindowManager C API error code for "capability not supported" (oh_window_comm.h).
+#[cfg(feature = "api-15")]
 const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
 
 /// First API level with `OH_WindowManager_SetWindowPrivacyMode`.
@@ -812,13 +819,21 @@ pub fn set_window_privacy_mode(
     if crate::version::sdk_api_version() < MIN_PRIVACY_API_VERSION {
         return Err(WindowPrivacyError::NotSupported);
     }
-    ohos_window_manager_binding::Window::from_id(real_window_id)
-        .set_privacy_mode(is_privacy)
-        .map_err(|error| match error.code() {
-            Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowPrivacyError::NotSupported,
-            Some(code) => WindowPrivacyError::OsCode(i32::try_from(code).unwrap_or(i32::MAX)),
-            None => WindowPrivacyError::Bridge(error.to_string()),
-        })
+    #[cfg(not(feature = "api-15"))]
+    {
+        let _ = is_privacy;
+        Err(WindowPrivacyError::NotSupported)
+    }
+    #[cfg(feature = "api-15")]
+    {
+        ohos_window_manager_binding::Window::from_id(real_window_id)
+            .set_privacy_mode(is_privacy)
+            .map_err(|error| match error.code() {
+                Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowPrivacyError::NotSupported,
+                Some(code) => WindowPrivacyError::OsCode(i32::try_from(code).unwrap_or(i32::MAX)),
+                None => WindowPrivacyError::Bridge(error.to_string()),
+            })
+    }
 }
 
 // ─── Cursor grab ─────────────────────────────────────────────────────────────

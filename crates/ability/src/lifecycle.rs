@@ -447,13 +447,13 @@ pub fn create_lifecycle_handle<'a>(
         if window_id == 0 {
             // isContinuation is optional-with-fallback: missing or wrong type
             // (older HAR payload) degrades to false rather than failing the callback.
-            // Continuation statics are primary-instance-only (NG5 defers
+            // Continuation state is primary-instance-only (NG5 defers
             // multi-instance continuation): a spawned instance's new want must not
             // clear the primary's pending continuation payload.
             let is_continuation = data
                 .get_named_property::<bool>("isContinuation")
                 .unwrap_or(false);
-            crate::app::store_continuation(is_continuation, &parameters_json);
+            on_new_want_app.store_continuation(is_continuation, &parameters_json);
             if let Some(ref mut h) = *on_new_want_app.event_loop.borrow_mut() {
                 h(Event::NewWant { uri })
             }
@@ -487,7 +487,8 @@ pub fn create_lifecycle_handle<'a>(
                 let parameters_json = data
                     .get_named_property::<String>("parametersJson")
                     .unwrap_or_default();
-                crate::app::store_continuation(is_continuation, &parameters_json);
+                on_ability_create_with_want_app
+                    .store_continuation(is_continuation, &parameters_json);
             }
             Ok(())
         })?;

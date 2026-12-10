@@ -4,9 +4,10 @@
 //! Pure NDK FFI — safe to call from any thread without N-API `Env` access.
 //! Below API 15 the explicit `version::sdk_api_version()` gate returns
 //! [`WindowPropertiesError::NotSupported`] without resolving the NDK symbols.
-//! The window-manager binding is enabled by this crate's `window` feature
-//! (`api-15` is implied by the binding's `api-22`), so no extra feature flag
-//! is required here.
+//! The call itself is compiled only under this crate's `api-15` feature (the
+//! window-manager binding's own gate); a build without it returns
+//! `NotSupported` and leaves the ArkTS `get-window-rects` fallback in charge,
+//! so the default build never references the API 15 symbols at `dlopen`.
 
 use crate::version;
 use crate::Rect;
@@ -15,6 +16,7 @@ use crate::Rect;
 const WINDOW_PROPERTIES_API_LEVEL: i32 = 15;
 
 /// WindowManager C API error code for "capability not supported" (`oh_window_comm.h`).
+#[cfg(feature = "api-15")]
 const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
 
 /// One atomic `getWindowProperties()` snapshot: the WM (outer) rect in display
@@ -78,27 +80,37 @@ pub fn get_window_rects(
     if version::sdk_api_version() < WINDOW_PROPERTIES_API_LEVEL {
         return Err(WindowPropertiesError::NotSupported);
     }
-    let props = ohos_window_manager_binding::Window::from_id(real_window_id)
-        .properties()
-        .map_err(|error| match error.code() {
-            Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowPropertiesError::NotSupported,
-            Some(code) => WindowPropertiesError::OsCode(i32::try_from(code).unwrap_or(i32::MAX)),
-            None => WindowPropertiesError::Bridge(error.to_string()),
-        })?;
-    Ok(WindowRects {
-        window_rect: Rect {
-            top: props.window_rect.y,
-            left: props.window_rect.x,
-            width: i32::try_from(props.window_rect.width).unwrap_or(i32::MAX),
-            height: i32::try_from(props.window_rect.height).unwrap_or(i32::MAX),
-        },
-        drawable_rect: Rect {
-            top: props.drawable_rect.y,
-            left: props.drawable_rect.x,
-            width: i32::try_from(props.drawable_rect.width).unwrap_or(i32::MAX),
-            height: i32::try_from(props.drawable_rect.height).unwrap_or(i32::MAX),
-        },
-    })
+    #[cfg(not(feature = "api-15"))]
+    {
+        let _ = real_window_id;
+        Err(WindowPropertiesError::NotSupported)
+    }
+    #[cfg(feature = "api-15")]
+    {
+        let props = ohos_window_manager_binding::Window::from_id(real_window_id)
+            .properties()
+            .map_err(|error| match error.code() {
+                Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowPropertiesError::NotSupported,
+                Some(code) => {
+                    WindowPropertiesError::OsCode(i32::try_from(code).unwrap_or(i32::MAX))
+                }
+                None => WindowPropertiesError::Bridge(error.to_string()),
+            })?;
+        Ok(WindowRects {
+            window_rect: Rect {
+                top: props.window_rect.y,
+                left: props.window_rect.x,
+                width: i32::try_from(props.window_rect.width).unwrap_or(i32::MAX),
+                height: i32::try_from(props.window_rect.height).unwrap_or(i32::MAX),
+            },
+            drawable_rect: Rect {
+                top: props.drawable_rect.y,
+                left: props.drawable_rect.x,
+                width: i32::try_from(props.drawable_rect.width).unwrap_or(i32::MAX),
+                height: i32::try_from(props.drawable_rect.height).unwrap_or(i32::MAX),
+            },
+        })
+    }
 }
 
 #[cfg(test)]

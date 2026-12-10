@@ -48,7 +48,7 @@ ohos-pasteboard-binding = { version = "0.1.3", features = ["api-13"] }
 ohos-ime-binding = { version = "0.4.1" }
 ohos-web-binding = { version = "0.3.6" }
 ohos-device-binding = { version = "0.1.0" }
-ohos-display-binding = { version = "0.2.1", features = ["api-20"] }
+ohos-display-binding = { version = "0.2.1" }
 ohos-init-binding = { version = "0.1.4" }
 ohos-resource-manager-binding = { version = "0.3.7" }
 ohos-hilog-binding = { version = "0.2.6" }

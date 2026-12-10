@@ -12,11 +12,28 @@ window = ["dep:ohos-window-manager-binding", "dep:ohos-image-native-binding"]
 # ArkUI keyboard snapshots and consumption are opt-in; raw XComponent keys remain available.
 keyboard = ["ohos-arkui-binding/api-15"]
 # These features select linked NDK APIs and raise the application's minimum API.
+# Display enumeration (OH_NativeDisplayManager_CreateAllDisplays, @since 14) used
+# by the multi-display layout; without it the layout falls back to the single
+# default-display snapshot built from the API 12 queries and the ArkTS-pushed
+# positions.
+api-14 = ["ohos-display-binding/api-14"]
+# Window geometry / privacy mode (OH_WindowManager_GetWindowProperties and
+# OH_WindowManager_SetWindowPrivacyMode, @since 15). Without it those entry
+# points degrade to `NotSupported` at compile time and the ArkTS bridge
+# fallbacks (e.g. `get-window-rects`) remain in charge.
+api-15 = ["api-14", "window", "ohos-window-manager-binding/api-15"]
 api-19 = ["ohos-arkui-binding/api-19"]
 # Pointer location (OH_Input_GetPointerLocation, @since 20) via the crates.io
 # ohos-multi-modal-input-binding; opt-in because it links libohinput. The gated
 # APIs live in the `window` module, so the feature also selects `window`.
-api-20 = ["window", "api-19", "dep:ohos-multi-modal-input-binding", "ohos-multi-modal-input-binding/api-20"]
+api-20 = [
+    "window",
+    "api-19",
+    "api-15",
+    "dep:ohos-multi-modal-input-binding",
+    "ohos-multi-modal-input-binding/api-20",
+    "ohos-display-binding/api-20",
+]
 # Pointer style / visibility (OH_Input_SetPointerStyle/SetPointerVisible, @since 22).
 api-22 = ["api-20", "ohos-multi-modal-input-binding/api-22"]
 api-26 = ["api-19", "ohos-ime-binding/api-26"]

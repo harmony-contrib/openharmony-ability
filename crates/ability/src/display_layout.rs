@@ -17,6 +17,14 @@
 //!    `display.on('add'|'remove'|'change')` event; a missing/absent entry
 //!    degrades to (0,0).
 //!
+//! The high-level NDK entry points are opt-in through this crate's Cargo
+//! features: `api-14` compiles in `all_displays` and `api-20` the position
+//! query (the latter is also selected by `api-20` / `api-22`). OpenHarmony's
+//! musl dynamic loader resolves every `UND` symbol at `dlopen`, so a default
+//! build must not reference API 14+ display symbols — without the features
+//! the code below takes the API 12 single-display fallback and the ArkTS
+//! positions only.
+//!
 //! The raw binding stays re-exported from the crate root as
 //! `openharmony_ability::display`, so downstream users of
 //! `openharmony_ability::display::*` keep working; this module's own items
@@ -25,18 +33,24 @@
 use std::sync::Mutex;
 
 use napi_derive_ohos::napi;
+#[cfg(feature = "api-20")]
+use ohos_display_binding::display_position;
+#[cfg(feature = "api-14")]
+use ohos_display_binding::{all_displays as binding_all_displays, DisplayInfo};
 use ohos_display_binding::{
-    all_displays as binding_all_displays, default_display_height, default_display_id,
-    default_display_refresh_rate, default_display_scaled_density,
-    default_display_virtual_pixel_ratio, default_display_width, display_position, DisplayInfo,
+    default_display_height, default_display_id, default_display_refresh_rate,
+    default_display_scaled_density, default_display_virtual_pixel_ratio, default_display_width,
 };
 
+#[cfg(feature = "api-14")]
 use crate::version::sdk_api_version;
 
 /// First API level with the C display-manager enumeration entry points.
+#[cfg(feature = "api-14")]
 const MIN_ENUM_API_VERSION: i32 = 14;
 
 /// First API level with `OH_NativeDisplayManager_GetDisplayPosition`.
+#[cfg(feature = "api-20")]
 const MIN_POSITION_API_VERSION: i32 = 20;
 
 // ─── Position overlay (pushed from ArkTS) ───────────────────────────────────
@@ -86,9 +100,11 @@ fn position_of(display_id: u32) -> Option<(i32, i32)> {
     })
 }
 
-/// Position for one display: the native query on API 20+, the ArkTS-pushed
-/// layout otherwise (and as the native query's fallback). Degrades to (0,0).
+/// Position for one display: the native query on API 20+ when the `api-20`
+/// feature is compiled in, the ArkTS-pushed layout otherwise (and as the
+/// native query's fallback). Degrades to (0,0).
 fn position_for(display_id: u32) -> (i32, i32) {
+    #[cfg(feature = "api-20")]
     if sdk_api_version() >= MIN_POSITION_API_VERSION {
         if let Ok(position) = display_position(display_id as u64) {
             return position;
@@ -154,6 +170,7 @@ pub struct DisplaySnapshot {
     pub scale: f64,
 }
 
+#[cfg(feature = "api-14")]
 fn snapshot_of(info: &DisplayInfo) -> DisplaySnapshot {
     let (x, y) = position_for(info.id);
     DisplaySnapshot {
@@ -168,29 +185,28 @@ fn snapshot_of(info: &DisplayInfo) -> DisplaySnapshot {
     }
 }
 
-/// Enumerate all displays. Falls back to a single (default) display snapshot
-/// when the device is below API 14 or the query fails; the fallback can still
-/// carry an ArkTS-pushed position for the default display.
+/// Enumerate all displays. Without the `api-14` feature (or on devices below
+/// API 14 / when the query fails) this is a single (default) display snapshot
+/// built from the API 12 queries; the fallback can still carry an
+/// ArkTS-pushed position for the default display.
 pub fn all_displays() -> Vec<DisplaySnapshot> {
-    if sdk_api_version() < MIN_ENUM_API_VERSION {
-        return default_display_fallback();
-    }
-    match binding_all_displays() {
-        Ok(displays) => {
-            let snapshots: Vec<DisplaySnapshot> = displays.iter().map(snapshot_of).collect();
-            if snapshots.is_empty() {
-                default_display_fallback()
-            } else {
-                snapshots
+    #[cfg(feature = "api-14")]
+    if sdk_api_version() >= MIN_ENUM_API_VERSION {
+        match binding_all_displays() {
+            Ok(displays) => {
+                let snapshots: Vec<DisplaySnapshot> = displays.iter().map(snapshot_of).collect();
+                if !snapshots.is_empty() {
+                    return snapshots;
+                }
+            }
+            Err(error) => {
+                crate::warn!(
+                    "[ohos-display] all_displays failed ({error:?}) — single-display fallback"
+                );
             }
         }
-        Err(error) => {
-            crate::warn!(
-                "[ohos-display] all_displays failed ({error:?}) — single-display fallback"
-            );
-            default_display_fallback()
-        }
     }
+    default_display_fallback()
 }
 
 /// Single-snapshot fallback built from the default-display queries (API 12).

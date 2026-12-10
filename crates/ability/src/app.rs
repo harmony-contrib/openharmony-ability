@@ -170,9 +170,13 @@ pub struct OpenHarmonyAppInner {
     pub(crate) want_parameters: HashMap<i64, String>,
     /// Initial `want.uri` from cold-start `onCreate`, keyed by tauri window id.
     pub(crate) initial_want_uris: HashMap<i64, String>,
-    // Continuation state is deliberately module-level (not here): it is
-    // launch-scoped (primary instance only, NG5) and read by both the lifecycle
-    // closures and the `plugin-continuation` facade.
+    /// Whether the current launch is an app-continuation restore (peek-only).
+    /// Launch-scoped (primary instance only, NG5): it rides the app instance so
+    /// the lifecycle closures and the `plugin-continuation` facade observe the
+    /// same state as every other session field.
+    pub(crate) continuation_restore: bool,
+    /// Continuation payload JSON from a continuation-restore launch (drained on take).
+    pub(crate) continuation_data: String,
 }
 
 #[derive(Clone)]
@@ -250,6 +254,8 @@ impl OpenHarmonyAppInner {
             init_context: AbilityInitContext::default(),
             want_parameters: HashMap::new(),
             initial_want_uris: HashMap::new(),
+            continuation_restore: false,
+            continuation_data: String::new(),
         }
     }
 
@@ -582,6 +588,34 @@ impl OpenHarmonyAppInner {
     // deep-link facade operate on the same app clone, so writes and reads
     // observe one store per module. The accessors below also expose the
     // primary instance (window id 0) for the pre-multi-instance API.
+
+    // --- Continuation state ---
+    //
+    // Launch-scoped (primary instance only, NG5): the flag and payload ride
+    // this app instance like every other session field, so the lifecycle
+    // closures and the `plugin-continuation` facade observe one store per
+    // module instead of a process-wide slot.
+
+    /// `is_continuation == true` writes both the flag and the payload (passed
+    /// through verbatim — the wantParam schema is an application-level contract).
+    /// `is_continuation == false` clears both: a plain relaunch must not observe
+    /// the previous session's continuation payload.
+    pub(crate) fn store_continuation(&mut self, is_continuation: bool, parameters_json: &str) {
+        self.continuation_restore = is_continuation;
+        self.continuation_data = if is_continuation {
+            parameters_json.to_string()
+        } else {
+            String::new()
+        };
+    }
+
+    pub(crate) fn is_continuation_restore(&self) -> bool {
+        self.continuation_restore
+    }
+
+    pub(crate) fn take_continuation_data(&mut self) -> String {
+        std::mem::take(&mut self.continuation_data)
+    }
 }
 
 type EventLoop = Arc<RefCell<Option<Box<dyn FnMut(Event)>>>>;
@@ -872,26 +906,34 @@ impl OpenHarmonyApp {
         self.take_initial_want_uri_for_window(0)
     }
 
-    /// Stores the continuation signal from a lifecycle callback.
-    ///
-    /// Thin delegate to the module-level [`store_continuation`] so the app
-    /// handle and the `plugin-continuation` facade observe the SAME launch
-    /// state (see the free function for the clear-on-false contract). Retained
-    /// for API compatibility with the pre-multi-UIIAbility facade.
+    /// Stores the continuation signal from a lifecycle callback
+    /// (see [`OpenHarmonyAppInner::store_continuation`] for the clear-on-false
+    /// contract). The lifecycle closures and the `plugin-continuation` facade
+    /// operate on the same app handle, so both observe one store per module.
     pub fn store_continuation(&self, is_continuation: bool, parameters_json: &str) {
-        store_continuation(is_continuation, parameters_json);
+        if let Ok(mut inner) = self.inner.write() {
+            inner.store_continuation(is_continuation, parameters_json);
+        }
     }
 
     /// Returns whether the current launch is an app-continuation restore.
-    /// Peek-only. Delegates to the module-level [`is_continuation_restore`].
+    /// Peek-only. Consumed by the `plugin-continuation` facade (`ContinuationClient`).
     pub fn is_continuation_restore(&self) -> bool {
-        is_continuation_restore()
+        self.inner
+            .read()
+            .ok()
+            .map(|inner| inner.is_continuation_restore())
+            .unwrap_or(false)
     }
 
     /// Takes the continuation payload JSON (draining the stored value).
-    /// Delegates to the module-level [`take_continuation_data`].
+    /// Consumed by the `plugin-continuation` facade (`ContinuationClient`).
     pub fn take_continuation_data(&self) -> String {
-        take_continuation_data()
+        self.inner
+            .write()
+            .ok()
+            .map(|mut inner| inner.take_continuation_data())
+            .unwrap_or_default()
     }
 
     /// Chooses continuous display callbacks or external, on-demand frame scheduling.
@@ -2299,64 +2341,6 @@ pub fn unregister_window_label(window_id: i64) {
     }
 }
 
-// --- app-continuation storage (launchReason === CONTINUATION restore) ---
-
-/// Marks whether the current launch is an app-continuation restore.
-///
-/// Peek-only (never drained): queries are idempotent and can be repeated
-/// without consuming the continuation payload.
-pub(crate) static CONTINUATION_RESTORE: Mutex<bool> = Mutex::new(false);
-
-/// Stores the continuation payload JSON (`want.parameters`) from a
-/// continuation-restore launch (cold start `onCreate` or warm `onNewWant`).
-pub(crate) static CONTINUATION_DATA: Mutex<String> = Mutex::new(String::new());
-
-/// Stores the continuation signal from a lifecycle callback.
-///
-/// `is_continuation == true` writes both the flag and the payload (passed
-/// through verbatim -- the wantParam schema is an application-level contract).
-/// `is_continuation == false` clears both: the statics survive across Ability
-/// instances, so a plain relaunch must not observe the previous session's
-/// continuation payload.
-///
-/// Public (not `pub(crate)`) because the `OpenHarmonyApp` methods of the same
-/// name delegate here and the `plugin-continuation` crate's unit tests drive
-/// the statics directly; production callers are the lifecycle closures.
-pub fn store_continuation(is_continuation: bool, parameters_json: &str) {
-    if let (Ok(mut flag), Ok(mut data)) = (CONTINUATION_RESTORE.lock(), CONTINUATION_DATA.lock()) {
-        *flag = is_continuation;
-        *data = if is_continuation {
-            parameters_json.to_string()
-        } else {
-            String::new()
-        };
-    } else {
-        crate::error!("continuation mutex poisoned in store");
-    }
-}
-
-/// Returns whether the current launch is an app-continuation restore.
-///
-/// Peek-only: does not consume [`take_continuation_data`], safe to call
-/// repeatedly. Consumed by the `plugin-continuation` facade
-/// (`ContinuationClient`).
-pub fn is_continuation_restore() -> bool {
-    CONTINUATION_RESTORE.lock().map(|f| *f).unwrap_or(false)
-}
-
-/// Takes the continuation payload JSON (draining the stored value).
-///
-/// Safe to call from any thread. The value is consumed (replaced with an empty
-/// `String`), so a second call returns `""` -- empty also means the launch was
-/// not a continuation restore. Consumed by the `plugin-continuation` facade
-/// (`ContinuationClient`).
-pub fn take_continuation_data() -> String {
-    CONTINUATION_DATA
-        .lock()
-        .map(|mut d| std::mem::take(&mut *d))
-        .unwrap_or_default()
-}
-
 // --- app-continuation source-side snapshot (onContinue save) ---
 
 /// Source-side continuation snapshot, pre-registered by the application via
@@ -2434,7 +2418,6 @@ mod continuation_tests {
 
     #[test]
     fn test_take_continuation_data_drains() {
-        let _guard = lock();
         let app = OpenHarmonyApp::new();
         app.store_continuation(true, r#"{"scrollOffset":120,"route":"/article/42"}"#);
         assert_eq!(
@@ -2445,15 +2428,13 @@ mod continuation_tests {
         assert_eq!(app.take_continuation_data(), "");
         // Flag survives the data take (peek does not drain).
         assert!(app.is_continuation_restore());
-        app.store_continuation(false, "");
     }
 
     #[test]
     fn test_non_continuation_launch_clears_stale_payload() {
-        let _guard = lock();
         let app = OpenHarmonyApp::new();
         app.store_continuation(true, r#"{"stale":true}"#);
-        // A plain relaunch stores isContinuation=false -- must clear both.
+        // A plain relaunch stores isContinuation=false — must clear both.
         app.store_continuation(false, r#"{}"#);
         assert!(!app.is_continuation_restore());
         assert_eq!(app.take_continuation_data(), "");
@@ -2461,7 +2442,6 @@ mod continuation_tests {
 
     #[test]
     fn test_is_continuation_restore_idempotent() {
-        let _guard = lock();
         let app = OpenHarmonyApp::new();
         app.store_continuation(true, r#"{"a":1}"#);
         assert!(app.is_continuation_restore());
@@ -2469,25 +2449,22 @@ mod continuation_tests {
         assert!(app.is_continuation_restore());
         // Data still intact after repeated peeks.
         assert_eq!(app.take_continuation_data(), r#"{"a":1}"#);
-        app.store_continuation(false, "");
     }
 
     #[test]
-    fn test_app_facade_shares_process_continuation_state() {
-        // Continuation is launch-scoped (primary instance only, NG5): the app
-        // handle and the module-level free functions (which the
-        // plugin-continuation facade calls) must observe ONE store, so a
-        // lifecycle-written signal is readable through either path.
-        let _guard = lock();
-        let app = OpenHarmonyApp::new();
-        store_continuation(true, r#"{"probe":"process"}"#);
-        assert!(app.is_continuation_restore());
-        assert_eq!(app.take_continuation_data(), r#"{"probe":"process"}"#);
-        // And the app-handle write is visible to the free functions.
-        app.store_continuation(true, r#"{"probe":"app"}"#);
-        assert!(is_continuation_restore());
-        assert_eq!(take_continuation_data(), r#"{"probe":"app"}"#);
-        app.store_continuation(false, "");
+    fn test_session_state_is_per_app_instance() {
+        // Issue #87 major-9: the migrated state rides the app instance, so two
+        // app handles no longer share one process-level slot.
+        let app_a = OpenHarmonyApp::new();
+        let app_b = OpenHarmonyApp::new();
+        app_a.store_continuation(true, r#"{"app":"a"}"#);
+        app_b.store_want_parameters(r#"{"app":"b"}"#);
+        assert!(app_a.is_continuation_restore());
+        assert!(!app_b.is_continuation_restore());
+        assert_eq!(app_a.take_continuation_data(), r#"{"app":"a"}"#);
+        assert_eq!(app_b.take_continuation_data(), "");
+        assert_eq!(app_b.take_want_parameters(), r#"{"app":"b"}"#);
+        assert_eq!(app_a.take_want_parameters(), "");
     }
 
     // --- CONTINUATION_SNAPSHOT stays process-level (NAPI reader) ---

@@ -12,7 +12,9 @@ default = []
 # the ArkTS `get-window-rects` / `set-cursor-icon` / `set-cursor-visible`
 # actions remain the fallback on older devices.
 # OH_WindowManager_GetWindowProperties (@since 15): get_window_rects_sync.
-api-15 = ["openharmony-ability/window"]
+# Forwards to the core crate's api-15 so the native read path is compiled in
+# (the core crate otherwise keeps it behind that feature).
+api-15 = ["openharmony-ability/api-15"]
 # OH_Input_GetPointerLocation (@since 20): pointer_location_sync.
 # Cumulative ladder: selecting a newer API level keeps the older fast paths.
 api-20 = ["api-15", "openharmony-ability/api-20"]

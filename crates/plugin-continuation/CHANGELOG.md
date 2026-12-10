@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `ContinuationClient` now holds an `OpenHarmonyApp` handle instead of being
+  zero-sized: restore state lives in the app instance's session state
+  (`OpenHarmonyAppInner`, same as the deep-link cold-start path), so two app
+  handles no longer share one process-level slot. The public method signatures
+  are unchanged.
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-continuation-v1.0.0-beta.5...openharmony-ability-plugin-continuation-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

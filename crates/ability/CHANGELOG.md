@@ -58,10 +58,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for multi-display enumeration and ArkTS-pushed positions.
   `openharmony_ability::display` remains the re-exported
   `ohos_display_binding` raw API, unchanged from previous releases.
+- The native display/window fast paths are opt-in through cargo features, each
+  of which raises the minimum API: `api-14` compiles in
+  `all_displays` (`OH_NativeDisplayManager_CreateAllDisplays`, @since 14) and
+  `api-15` the window geometry / privacy reads
+  (`OH_WindowManager_GetWindowProperties`, `SetWindowPrivacyMode`, @since 15).
+  Without them the default build never references those symbols at `dlopen`
+  (OpenHarmony's musl loader resolves every `UND` symbol eagerly): the display
+  layout degrades to the single default-display snapshot built from the API 12
+  queries plus the ArkTS-pushed positions, and `get_window_rects` /
+  `set_window_privacy_mode` return `NotSupported` so the ArkTS bridge
+  fallbacks stay in charge.
 - `OpenHarmonyApp::{store_continuation, is_continuation_restore,
-  take_continuation_data}` delegate to the process-level continuation state
-  (continuation is launch-scoped and primary-instance only), so the app handle
-  and the `plugin-continuation` facade observe the same values.
+  take_continuation_data}` read and write the app instance's session state
+  (`OpenHarmonyAppInner`) like every other session field; continuation stays
+  launch-scoped (primary instance only), and the `plugin-continuation` facade
+  holds the same app handle so both observe one store per module.
 
 ### Removed
 
