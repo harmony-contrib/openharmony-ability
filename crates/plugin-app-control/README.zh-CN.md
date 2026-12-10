@@ -14,7 +14,7 @@
 | 执行模式 | 主线程同步：`MainThreadSyncBridge` / `invokeSync` |
 | 前置 context | `ability` |
 | action | `restart`、`terminate`、`set-color-mode`、`hide-ability`、`show-ability` |
-| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`；`RestartRequest {}` → `RestartResponse { accepted }`；`SetColorModeRequest { colorMode }`；`HideAbilityRequest {}`；`ShowAbilityRequest {}` |
+| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`；`RestartRequest {}` → `RestartResponse { accepted }`；`SetColorModeRequest { colorMode, requestId? }` → `SetColorModeResponse { accepted }`；`HideAbilityRequest {}`；`ShowAbilityRequest {}` |
 
 ## 接入
 
@@ -99,7 +99,9 @@ current_app()?.app_control()?.restart().await?;
 ## 线程与生命周期限制
 
 - 需要 `Env` 的方法是同步 API：禁止在 Rust worker、`async` future、`spawn` 任务或 `block_on` 中调用；
-  只有 `AppControlClient::restart` 可在 worker 线程使用。
+  `AppControlClient::restart` 与 `AppControlClient::set_color_mode`（通过 `requestId` 与
+  `set-color-mode-completed` 反向事件一对一回填延迟执行结果）可在 worker 线程使用，并须在 N-API
+  主线程之外 await。
 - `BridgeMainThread` 会校验活跃 N-API environment；bridge transport 在 native module session 初始化时
   建立，不依赖 `DefaultXComponent`。若 Ability context 未就绪、session 已关闭或 `Env` 不匹配，调用会
   立即报错。

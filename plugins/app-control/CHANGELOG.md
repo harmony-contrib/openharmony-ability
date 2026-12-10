@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests `terminateSelf()`; the requested exit code is only logged. The
   previous synchronous `ProcessManager.exit(code)` made appspawn treat the
   call as SIGABRT / cppcrash. `restart` now fails fast below API 12.
+- Support optional `requestId` correlation on `set-color-mode`, reporting the
+  deferred `applicationContext.setColorMode` execution outcome through the
+  `set-color-mode-completed` main-thread reverse event.
 
 
 

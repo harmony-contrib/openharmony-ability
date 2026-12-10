@@ -67,6 +67,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ohos-web-binding`; ArkTS retains only the API 23+ structured cookie listings and `get-url`. The
   `cookies-with-url`, `set-cookie`, `default-set-cookie`, `clear-cookies` and
   `default-clear-cookies` bridge actions are removed.
+- Add multi-display enumeration (`display_layout`), per-window `drawableRect` geometry and native
+  window/pointer fast paths (`api-14`..`api-22`), creation-settlement gating for `create_os_window`
+  (covering sub-windows and `NativeWindowAbility`), PC/2in1 `Event::PrepareToTerminate`, and
+  request-correlated `AppControlClient::set_color_mode`.
+- **Breaking**: `Event::{WindowDestroy, GainedFocus, LostFocus}` carry `window_id` (`0` = primary),
+  `OpenHarmonyApp::cursor_position` returns `Result<(f64, f64), CursorUntracked>` (using
+  `virtual_pixel_ratio`), and `set_window_rect` / `decor_height*` are replaced by
+  `set_window_rects(window_id, outer, drawable)`. See the
+  [ability crate changelog](crates/ability/CHANGELOG.md).
 
 ## [1.0.0-beta.3]
 

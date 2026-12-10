@@ -46,7 +46,7 @@ Rust 必须同时注册 `AppControlBridgePlugin`，并只在当前 N-API callbac
 | `execution` | `sync-main-thread` |
 | `requires` | `["ability"]` |
 | 支持 action | `restart`、`terminate`、`set-color-mode`、`hide-ability`、`show-ability` |
-| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`；`RestartRequest {}` → `RestartResponse { accepted }`；`SetColorModeRequest { colorMode }`；`HideAbilityRequest {}`；`ShowAbilityRequest {}` |
+| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`；`RestartRequest {}` → `RestartResponse { accepted }`；`SetColorModeRequest { colorMode, requestId? }` → `SetColorModeResponse { accepted }`；`HideAbilityRequest {}`；`ShowAbilityRequest {}` |
 
 `restart` 对调用方 Ability 同步调用 `ApplicationContext.restartApp(want)` 并立即返回 `accepted`；
 平台在该调用中报告的错误（如 Ability 不在 UI 顶层 — 16000053，或距上次重启不足 3 秒 — 16000064）

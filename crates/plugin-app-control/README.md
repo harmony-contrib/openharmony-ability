@@ -17,7 +17,7 @@ synchronous main-thread plugin.
 | Execution | `MainThreadSyncBridge` / `invokeSync` |
 | Required context | `ability` |
 | actions | `restart`, `terminate`, `set-color-mode`, `hide-ability`, `show-ability` |
-| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`; `RestartRequest {}` → `RestartResponse { accepted }`; `SetColorModeRequest { colorMode }`; `HideAbilityRequest {}`; `ShowAbilityRequest {}` |
+| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`; `RestartRequest {}` → `RestartResponse { accepted }`; `SetColorModeRequest { colorMode, requestId? }` → `SetColorModeResponse { accepted }`; `HideAbilityRequest {}`; `ShowAbilityRequest {}` |
 
 ## Integration
 
@@ -106,7 +106,10 @@ initializer and `ProcessPlugin` from `bridgePlugins`, then register `AppControlB
 ## Threading and lifecycle constraints
 
 - The `Env`-based methods are sync APIs. Do not call them from a Rust worker, async future,
-  spawned task or `block_on`. Only `AppControlClient::restart` is worker-safe.
+  spawned task or `block_on`. `AppControlClient::restart` and
+  `AppControlClient::set_color_mode` (which correlates the deferred `setColorMode` execution via
+  `requestId` and the `set-color-mode-completed` reverse event) are worker-safe and must be
+  awaited off the N-API main thread.
 - `BridgeMainThread` validates the active N-API environment. Session initialization opens the
   transport independently of `DefaultXComponent`. An unavailable Ability, closed session or
   mismatched `Env` fails immediately.
