@@ -22,23 +22,23 @@ api-14 = ["ohos-display-binding/api-14"]
 # points are compiled out: the functions return `NotSupported` and the ArkTS
 # bridge fallbacks (e.g. `get-window-rects`) remain in charge.
 api-15 = ["api-14", "window", "ohos-window-manager-binding/api-15"]
-api-19 = ["ohos-arkui-binding/api-19"]
-# Cumulative ladder: pointer location (OH_Input_GetPointerLocation, @since 20)
-# via the crates.io ohos-multi-modal-input-binding (opt-in because it links
-# libohinput; the gated APIs live in the `window` module, so the feature also
-# selects `window`), plus the API 15 window helpers and the API 20 display
-# position query it builds on.
+# Cumulative ladder: each level implies its predecessors, so `cfg(feature = "api-15")`
+# covers every higher level too. ArkUI keyboard snapshots are @since 19.
+api-19 = ["api-15", "ohos-arkui-binding/api-19"]
+# Pointer location (OH_Input_GetPointerLocation, @since 20) via the crates.io
+# ohos-multi-modal-input-binding (opt-in because it links libohinput), plus the
+# API 20 display position query. Builds on the api-19 ladder (which already
+# brings `window` and the API 15 helpers).
 api-20 = [
-    "window",
     "api-19",
-    "api-15",
     "dep:ohos-multi-modal-input-binding",
     "ohos-multi-modal-input-binding/api-20",
     "ohos-display-binding/api-20",
 ]
 # Pointer style / visibility (OH_Input_SetPointerStyle/SetPointerVisible, @since 22).
 api-22 = ["api-20", "ohos-multi-modal-input-binding/api-22"]
-api-26 = ["api-19", "ohos-ime-binding/api-26"]
+# IME queries (@since 26), cumulative over the api-22 ladder.
+api-26 = ["api-22", "ohos-ime-binding/api-26"]
 # API-18 mouse cancellation is opt-in; basic XComponent mouse input remains available.
 mouse = ["ohos-xcomponent-binding/api-18", "ohos-arkui-binding/api-17"]
 stylus = ["ohos-arkui-binding/api-17"]

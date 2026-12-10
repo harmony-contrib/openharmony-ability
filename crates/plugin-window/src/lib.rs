@@ -738,7 +738,10 @@ pub struct WindowClient {
 
 /// Formats an error from the native (NDK fast-path) window APIs, prefixed with
 /// the operation so callers can tell it apart from a bridge rejection.
-#[cfg(any(feature = "api-15", feature = "api-20", feature = "api-22"))]
+///
+/// The crate's feature ladder is monotone (`api-22` ⇒ `api-20` ⇒ `api-15`),
+/// so `api-15` covers every native fast path.
+#[cfg(feature = "api-15")]
 fn window_native_error(context: &str, error: impl std::fmt::Display) -> Error {
     Error::from_reason(format!("{context}: {error}"))
 }
@@ -1272,8 +1275,10 @@ impl WindowClient {
     /// `set_cursor_visible` on the Rust side even though the ArkTS
     /// WindowManager.setPointerVisible implementation survived.
     ///
-    /// With the `api-22` feature the NDK fast path is tried first; devices
-    /// below API 22 fall back to the ArkTS action.
+    /// With the `api-22` feature the NDK fast path is compiled in (the build
+    /// then requires an API 22+ system — musl resolves the symbol eagerly);
+    /// when the platform reports 801 (capability not supported) the call
+    /// falls back to the ArkTS action.
     pub async fn set_cursor_visible(&self, visible: bool) -> Result<()> {
         #[cfg(feature = "api-22")]
         match openharmony_ability::set_pointer_visible(visible) {
@@ -1292,8 +1297,10 @@ impl WindowClient {
     /// Returns false when the device cannot control pointer visibility. Other
     /// platform failures remain errors so callers can retry transient failures.
     ///
-    /// With the `api-22` feature the NDK fast path is tried first; devices
-    /// below API 22 fall back to the ArkTS action.
+    /// With the `api-22` feature the NDK fast path is compiled in (the build
+    /// then requires an API 22+ system — musl resolves the symbol eagerly);
+    /// when the platform reports 801 (capability not supported) the call
+    /// falls back to the ArkTS action.
     pub async fn try_set_cursor_visible(&self, visible: bool) -> Result<bool> {
         #[cfg(feature = "api-22")]
         match openharmony_ability::set_pointer_visible(visible) {

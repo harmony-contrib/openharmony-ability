@@ -765,16 +765,13 @@ pub fn get_last_ui_ability_window_id() -> i64 {
 #[cfg(feature = "api-15")]
 const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
 
-/// First API level with `OH_WindowManager_SetWindowPrivacyMode`.
-const MIN_PRIVACY_API_VERSION: i32 = 15;
-
 /// Typed error for `set_window_privacy_mode`. tao only logs these (the public
 /// `set_content_protection` returns `()`), so `Display` carries the detail.
 #[derive(Debug)]
 pub enum WindowPrivacyError {
-    /// System does not support window privacy mode: API level below 15, the
-    /// build lacks the crate's `api-15` feature (the FFI call is compiled out),
-    /// or the platform call returned 801 (DEVICE_NOT_SUPPORTED).
+    /// System does not support window privacy mode: the build lacks the
+    /// crate's `api-15` feature (the FFI call is compiled out), or the platform
+    /// call returned 801 (DEVICE_NOT_SUPPORTED).
     NotSupported,
     /// Platform error code: 201 (PRIVACY_WINDOW not declared in the entry
     /// module), 1300002/1300003 (window state/service abnormal), or any other
@@ -816,9 +813,6 @@ pub fn set_window_privacy_mode(
         return Err(WindowPrivacyError::Bridge(format!(
             "invalid real window id {real_window_id}"
         )));
-    }
-    if crate::version::sdk_api_version() < MIN_PRIVACY_API_VERSION {
-        return Err(WindowPrivacyError::NotSupported);
     }
     #[cfg(not(feature = "api-15"))]
     {
