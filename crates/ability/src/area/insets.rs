@@ -136,10 +136,35 @@ impl WindowGeometryMaps {
     }
 }
 
+/// One native window-geometry sample with framework client-side decorations (CSD)
+/// applied, in physical px.
+///
+/// `window_rect` and `os_drawable_rect` come from one atomic
+/// `OH_WindowManager_GetWindowProperties` call. `csd_insets` is the last value
+/// ArkTS published for this window through its rect events (FloatPage title bar
+/// visibility and measured height live in ArkUI on the main thread), so it is
+/// *eventually consistent*: right after a decoration / fullscreen toggle, or before
+/// the first rect event of a new window, it may lag the native rects by one
+/// event. `client_rect` is `os_drawable_rect` inset by `csd_insets`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowClientRects {
+    /// Window-manager outer rectangle in display coordinates.
+    pub window_rect: Rect,
+    /// Raw OS drawable rectangle (window-relative; deducts only system SSD chrome).
+    pub os_drawable_rect: Rect,
+    /// Normalized client rectangle (window-relative; deducts SSD and CSD chrome).
+    pub client_rect: Rect,
+    /// Cached CSD chrome insets applied to `os_drawable_rect`.
+    pub csd_insets: EdgeInsets,
+}
+
 /// Worker-safe (`Send + Sync`) per-session cache of client-side decoration (CSD)
 /// chrome insets, correlating logical `window_id` values with native OHOS window IDs
-/// so synchronous NDK `OH_WindowManager_GetWindowProperties` reads stay consistent
-/// with ArkTS-normalized client rectangles.
+/// so synchronous NDK `OH_WindowManager_GetWindowProperties` reads can be normalized
+/// like ArkTS client rectangles.
+///
+/// The cache is fed exclusively by the ArkTS rect-event path of this session; the
+/// public surface is read-only.
 #[derive(Clone, Default)]
 pub struct WindowGeometryCache {
     inner: Arc<RwLock<WindowGeometryMaps>>,
@@ -153,7 +178,7 @@ impl std::fmt::Debug for WindowGeometryCache {
 }
 
 impl WindowGeometryCache {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -187,7 +212,7 @@ impl WindowGeometryCache {
     }
 
     /// Records CSD insets and/or native window ID correlation from a window-rect update.
-    pub fn record_rect_metadata(
+    pub(crate) fn record_rect_metadata(
         &self,
         window_id: i64,
         csd_insets: Option<EdgeInsets>,
@@ -199,34 +224,35 @@ impl WindowGeometryCache {
     }
 
     /// Associates logical `window_id` with its native OHOS `real_window_id`.
-    pub fn bind_real_window_id(&self, window_id: i64, real_window_id: i32) {
+    pub(crate) fn bind_real_window_id(&self, window_id: i64, real_window_id: i32) {
         if let Ok(mut maps) = self.inner.write() {
             maps.bind_real_id(window_id, real_window_id);
         }
     }
 
     /// Prunes cached CSD metadata for a closed window.
-    pub fn remove_window(&self, window_id: i64) {
+    pub(crate) fn remove_window(&self, window_id: i64) {
         if let Ok(mut maps) = self.inner.write() {
             maps.remove_window(window_id);
         }
     }
 
     /// Clears all cached window geometry metadata for this session.
-    pub fn clear(&self) {
+    pub(crate) fn clear(&self) {
         if let Ok(mut maps) = self.inner.write() {
             maps.clear();
         }
     }
 
     /// Queries the native OHOS window properties via `OH_WindowManager_GetWindowProperties`
-    /// and deducts any active framework client-side decoration (CSD) chrome insets from
-    /// `drawable_rect`, matching the normalized client rectangle reported by ArkTS.
+    /// and normalizes them with the cached framework client-side decoration (CSD) insets.
+    ///
+    /// See [`WindowClientRects`] for the consistency guarantees of each field.
     #[cfg(feature = "window")]
     pub fn get_effective_window_rects(
         &self,
         real_window_id: i32,
-    ) -> std::result::Result<crate::window::WindowRects, crate::window::WindowPropertiesError> {
+    ) -> std::result::Result<WindowClientRects, crate::window::WindowPropertiesError> {
         let raw = crate::window::get_window_rects(real_window_id)?;
         Ok(self.apply_csd_to_raw_rects(real_window_id, raw))
     }
@@ -237,11 +263,13 @@ impl WindowGeometryCache {
         &self,
         real_window_id: i32,
         raw: crate::window::WindowRects,
-    ) -> crate::window::WindowRects {
-        let csd = self.csd_insets_for_real_window(real_window_id);
-        crate::window::WindowRects {
+    ) -> WindowClientRects {
+        let csd = self.csd_insets_for_real_window(real_window_id).clamped();
+        WindowClientRects {
             window_rect: raw.window_rect,
-            drawable_rect: csd.apply_to_drawable(raw.drawable_rect),
+            os_drawable_rect: raw.drawable_rect,
+            client_rect: csd.apply_to_drawable(raw.drawable_rect),
+            csd_insets: csd,
         }
     }
 }
@@ -368,8 +396,9 @@ mod tests {
         };
         let effective = cache.apply_csd_to_raw_rects(108, raw);
         assert_eq!(effective.window_rect, raw.window_rect);
+        assert_eq!(effective.os_drawable_rect, raw.drawable_rect);
         assert_eq!(
-            effective.drawable_rect,
+            effective.client_rect,
             Rect {
                 top: 74,
                 left: 0,
@@ -377,8 +406,12 @@ mod tests {
                 height: 450,
             }
         );
+        assert_eq!(effective.csd_insets.top, 74);
 
         // Unregistered / SSD window keeps raw OS drawable rect untouched.
-        assert_eq!(cache.apply_csd_to_raw_rects(109, raw), raw);
+        let ssd = cache.apply_csd_to_raw_rects(109, raw);
+        assert_eq!(ssd.client_rect, raw.drawable_rect);
+        assert_eq!(ssd.os_drawable_rect, raw.drawable_rect);
+        assert_eq!(ssd.csd_insets, EdgeInsets::ZERO);
     }
 }

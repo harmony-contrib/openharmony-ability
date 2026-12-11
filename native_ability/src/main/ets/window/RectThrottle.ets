@@ -76,9 +76,15 @@ export interface WindowRectSnapshot {
  * flag) is injected as a callback so the class stays decoupled from the window
  * registry.
  *
+ * - Slots: throttle state is keyed by `(kind, channel, windowId)`. A channel names one
+ *   delivery target (the WindowManager per-window registry, one NativeAbility main-window
+ *   fan-out, one BridgeHost component binding). Two sources that both address logical
+ *   windowId 0 but observe different native windows or deliver to different lifecycles
+ *   therefore never coalesce into each other's slot.
  * - Leading: first event within a 16ms window fires immediately (hilog edge=leading).
  * - Trailing: subsequent events within the window are stored as pending; when the timer
- *   fires, only the last pending payload is dispatched (hilog edge=trailing).
+ *   fires, only the last pending payload is dispatched (hilog edge=trailing) through the
+ *   dispatch function supplied with THAT payload (never the leading caller's function).
  * - destroying guard: if the injected isDestroying(windowId) returns true (set by
  *   destroyWindow/closeWindow before win.destroyWindow()), events are discarded.
  *   Main window (id=0) is not in the windows Map; undefined→falsy→unaffected.
@@ -91,21 +97,25 @@ export interface WindowRectSnapshot {
  * Q1 (design.md Open Questions): stale listeners after onWindowStageDestroy may still
  * fire — the try/catch around dispatch swallows errors. If hilog shows stale triggers,
  * add win.off() in unregisterUIAbilityStage.
- *
- * Q2 (design.md Open Questions): BridgeHost and NativeAbility register on possibly
- * different window instances (main window vs component window) — [THROTTLE-IN] hilog
- * shows whether the two sources interleave for windowId=0.
  */
+interface ThrottlePending {
+  payload: object;
+  dispatchFn: (w: object) => void;
+}
+
+interface ThrottleSlot {
+  windowId: number;
+  channel: string;
+  timer: number;
+  pending?: ThrottlePending;
+}
+
+/** Channel used by WindowManager's per-window registry (logical window IDs are unique). */
+export const REGISTRY_THROTTLE_CHANNEL: string = "registry";
+
 export class RectThrottle {
   private static readonly THROTTLE_MS: number = 16;
-  // rect throttle state
-  private rectTimers: Map<number, number> = new Map();
-  private rectPending: Map<number, WindowRectEventWrap> = new Map();
-  private rectLeading: Map<number, boolean> = new Map();
-  // size throttle state
-  private sizeTimers: Map<number, number> = new Map();
-  private sizePending: Map<number, WindowSizeEventWrap> = new Map();
-  private sizeLeading: Map<number, boolean> = new Map();
+  private slots: Map<string, ThrottleSlot> = new Map();
 
   // Injected window-lifetime probe: true = window is being torn down, discard events.
   private readonly isDestroying: (windowId: number) => boolean;
@@ -114,93 +124,108 @@ export class RectThrottle {
     this.isDestroying = isDestroying;
   }
 
-  dispatch(windowId: number, payload: object, dispatchFn: (w: object) => void, kind: string): void {
-    hilog.debug(DOMAIN, "WindowManager", `[THROTTLE-IN] wid=${windowId} kind=${kind}`);
+  private static slotKey(kind: string, channel: string, windowId: number): string {
+    return `${kind}|${channel}|${windowId}`;
+  }
+
+  dispatch(
+    windowId: number,
+    payload: object,
+    dispatchFn: (w: object) => void,
+    kind: string,
+    channel: string = REGISTRY_THROTTLE_CHANNEL,
+  ): void {
+    hilog.debug(
+      DOMAIN,
+      "WindowManager",
+      `[THROTTLE-IN] wid=${windowId} kind=${kind} channel=${channel}`,
+    );
     // Discard events for windows being destroyed (main window id=0 not in Map → unaffected)
     if (this.isDestroying(windowId)) {
       return;
     }
 
-    const timersMap = kind === "rect" ? this.rectTimers : this.sizeTimers;
-    const pendingMap = kind === "rect" ? this.rectPending : this.sizePending;
-    const leadingMap = kind === "rect" ? this.rectLeading : this.sizeLeading;
+    const key = RectThrottle.slotKey(kind, channel, windowId);
+    const existing = this.slots.get(key);
+    if (existing !== undefined) {
+      // Trailing: keep only the latest payload together with its own delivery target.
+      existing.pending = { payload, dispatchFn };
+      return;
+    }
 
-    // Leading: first event in the window fires immediately
-    if (!leadingMap.get(windowId)) {
-      leadingMap.set(windowId, true);
+    // Leading: first event in the window fires immediately.
+    hilog.debug(
+      DOMAIN,
+      "WindowManager",
+      `[THROTTLE-OUT] wid=${windowId} kind=${kind} channel=${channel} edge=leading`,
+    );
+    try {
+      dispatchFn(payload);
+    } catch (e) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        `[THROTTLE] leading dispatch failed wid=${windowId} kind=${kind}: ${String(e)}`,
+      );
+    }
+    const slot: ThrottleSlot = { windowId, channel, timer: -1 };
+    slot.timer = setTimeout(() => {
+      // Only the slot that armed this timer may flush/delete it.
+      if (this.slots.get(key) !== slot) {
+        return;
+      }
+      this.slots.delete(key);
+      if (this.isDestroying(windowId)) {
+        return;
+      }
+      const pending = slot.pending;
+      if (pending === undefined) {
+        return;
+      }
       hilog.debug(
         DOMAIN,
         "WindowManager",
-        `[THROTTLE-OUT] wid=${windowId} kind=${kind} edge=leading`,
+        `[THROTTLE-OUT] wid=${windowId} kind=${kind} channel=${channel} edge=trailing`,
       );
       try {
-        dispatchFn(payload);
+        pending.dispatchFn(pending.payload);
       } catch (e) {
         hilog.warn(
           DOMAIN,
           "WindowManager",
-          `[THROTTLE] leading dispatch failed wid=${windowId} kind=${kind}: ${String(e)}`,
+          `[THROTTLE] trailing dispatch failed wid=${windowId} kind=${kind}: ${String(e)}`,
         );
       }
-      // Set timer to end the leading window and flush trailing
-      const timer = setTimeout(() => {
-        try {
-          // Re-check destroying in case the window was destroyed during the timer
-          if (this.isDestroying(windowId)) {
-            timersMap.delete(windowId);
-            pendingMap.delete(windowId);
-            leadingMap.delete(windowId);
-            return;
-          }
-          const pending = pendingMap.get(windowId);
-          if (pending !== undefined) {
-            hilog.debug(
-              DOMAIN,
-              "WindowManager",
-              `[THROTTLE-OUT] wid=${windowId} kind=${kind} edge=trailing`,
-            );
-            dispatchFn(pending);
-          }
-        } catch (e) {
-          hilog.warn(
-            DOMAIN,
-            "WindowManager",
-            `[THROTTLE] trailing dispatch failed wid=${windowId} kind=${kind}: ${String(e)}`,
-          );
-        } finally {
-          timersMap.delete(windowId);
-          pendingMap.delete(windowId);
-          leadingMap.delete(windowId);
-        }
-      }, RectThrottle.THROTTLE_MS);
-      timersMap.set(windowId, timer);
-    } else {
-      // Trailing: store pending (caller already deep-copied fields into the wrapped object)
-      if (kind === "rect") {
-        this.rectPending.set(windowId, payload as WindowRectEventWrap);
-      } else {
-        this.sizePending.set(windowId, payload as WindowSizeEventWrap);
-      }
-    }
+    }, RectThrottle.THROTTLE_MS);
+    this.slots.set(key, slot);
   }
 
-  // Clear all throttle state (timers + pending + leading) for a window.
+  // Clear all throttle state (timers + pending) for a logical window in every channel.
   // clearTimeout is the "already removed" guard (ArkTS single-threaded event loop
   // guarantees timer callback cannot interleave with a synchronous clear).
   clearWindow(windowId: number): void {
-    const rectTimer = this.rectTimers.get(windowId);
-    if (rectTimer !== undefined) {
-      clearTimeout(rectTimer);
+    this.clearWhere((slot: ThrottleSlot): boolean => slot.windowId === windowId);
+  }
+
+  // Clear all throttle state owned by one delivery channel (e.g. a detached BridgeHost
+  // component binding), discarding its pending trailing payloads.
+  clearChannel(channel: string): void {
+    this.clearWhere((slot: ThrottleSlot): boolean => slot.channel === channel);
+  }
+
+  private clearWhere(predicate: (slot: ThrottleSlot) => boolean): void {
+    const keys: string[] = [];
+    this.slots.forEach((slot: ThrottleSlot, key: string): void => {
+      if (predicate(slot)) {
+        keys.push(key);
+      }
+    });
+    for (const key of keys) {
+      const slot = this.slots.get(key);
+      if (slot !== undefined) {
+        clearTimeout(slot.timer);
+        this.slots.delete(key);
+      }
     }
-    const sizeTimer = this.sizeTimers.get(windowId);
-    if (sizeTimer !== undefined) {
-      clearTimeout(sizeTimer);
-    }
-    this.rectTimers.delete(windowId);
-    this.rectPending.delete(windowId);
-    this.rectLeading.delete(windowId);
-    this.sizeTimers.delete(windowId);
-    this.sizePending.delete(windowId);
-    this.sizeLeading.delete(windowId);
   }
 }

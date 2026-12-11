@@ -37,6 +37,8 @@ import { ProcessInitializer } from "./ProcessInitializer";
 
 export const STATE_KEY = "ohos.rs.ability.application.state";
 
+let nextMainWindowThrottleSeq: number = 1;
+
 interface LoadedNativeModule {
   moduleName: string;
   module: Module;
@@ -73,6 +75,10 @@ export class NativeAbility extends UIAbility {
   private windowStageGeneration: number = 0;
   private windowStageActive: boolean = false;
   private observedWindowStage?: window.WindowStage;
+  // Own throttle channel for this Ability's main-window fan-out: every NativeAbility
+  // instance (and every BridgeHost binding) addresses its window as logical id 0.
+  private readonly mainWindowThrottleChannel: string = `ability#${nextMainWindowThrottleSeq++}`;
+  private removeMainRectRefreshObserver?: () => void;
 
   // Kept as an arrow-function field so detachWindowListeners can pass the exact same
   // reference to windowStage.off("windowStageEvent", ...).
@@ -109,6 +115,36 @@ export class NativeAbility extends UIAbility {
           DOMAIN,
           "NativeAbility",
           "Lifecycle callback error: %{public}s",
+          `${String(e)}\n${error.stack ?? ""}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Fan-out for window-scoped events of this Ability's main window (size / rect /
+   * avoid-area / keyboard, addressed as logical windowId 0). Modules whose
+   * DefaultXComponent is bound receive those events from their BridgeHost binding on
+   * the component's actual Window instead: that window may be a sub-window, and for
+   * main-window components the binding already delivers the same events.
+   */
+  protected forEachMainWindowLifecycle(handler: (lifecycle: ApplicationLifecycle) => void): void {
+    const sessionId = this.bridgeSessionId;
+    for (const runtime of this.moduleRuntimes) {
+      if (
+        sessionId &&
+        BridgeHostRegistry.hasComponentWindowBinding(sessionId, runtime.moduleName)
+      ) {
+        continue;
+      }
+      try {
+        handler(runtime.lifecycle);
+      } catch (e) {
+        const error = e as Error;
+        hilog.error(
+          DOMAIN,
+          "NativeAbility",
+          "Main-window lifecycle callback error: %{public}s",
           `${String(e)}\n${error.stack ?? ""}`,
         );
       }
@@ -614,11 +650,12 @@ export class NativeAbility extends UIAbility {
 
       try {
         const win = await windowStage.getMainWindow();
+        // Window-scoped main-window events go through forEachMainWindowLifecycle: modules
+        // with a bound DefaultXComponent get them from their BridgeHost binding on the
+        // component's actual Window, never as a main-window broadcast.
         win.on("windowSizeChange", (size: window.Size) => {
-          // Phase 3 (design.md D2/D3): wrap with typed interface and route through
-          // per-window(0) throttle (leading+trailing 16ms). windowId=0 = main window.
-          // Double-registration dedup: BridgeHost also registers onSizeChange for the
-          // same windowId=0 — the throttle merges both sources automatically.
+          // Phase 3 (design.md D2/D3): wrap with typed interface and route through this
+          // Ability's own main-window throttle channel (leading+trailing 16ms).
           const wrapped: WindowSizeEventWrap = {
             windowId: 0,
             width: size.width,
@@ -628,11 +665,12 @@ export class NativeAbility extends UIAbility {
             0,
             wrapped,
             (w: object) => {
-              this.forEachLifecycle((lifecycle) =>
+              this.forEachMainWindowLifecycle((lifecycle) =>
                 lifecycle.windowStageEventCallback.onWindowSizeChange(w),
               );
             },
             "size",
+            this.mainWindowThrottleChannel,
           );
         });
         win.on("windowRectChange", (options: window.RectChangeOptions) => {
@@ -643,32 +681,29 @@ export class NativeAbility extends UIAbility {
           if (options.reason === window.RectChangeReason.RECOVER) {
             getMenuBarPort(win)?.onMenubarVisibility(MAIN_WINDOW_ID, true);
           }
-          // Phase 3 (design.md D2/D5): rect dispatch through per-window(0) throttle.
-          // Deep-copy rect fields (not system object ref) per design.md D5.
-          const wrapped = WindowManager.buildRectEventWrap(0, options.reason, options.rect, win);
-          WindowManager.getInstance().throttledRectDispatch(
-            0,
-            wrapped,
-            (w: object) => {
-              this.forEachLifecycle((lifecycle) =>
-                lifecycle.windowStageEventCallback.onWindowRectChange(w),
-              );
-            },
-            "rect",
-          );
+          this.dispatchMainWindowRect(win, options);
         });
+        // Decoration / fullscreen chrome changes that WMS does not report re-sample the
+        // main window through the same filtered fan-out.
+        this.removeMainRectRefreshObserver?.();
+        this.removeMainRectRefreshObserver = WindowManager.getInstance().addRectRefreshObserver(
+          win,
+          (): void => {
+            this.dispatchMainWindowRect(win, WindowManager.syntheticRectChangeOptions(win));
+          },
+        );
         win.on("avoidAreaChange", (options: window.AvoidAreaOptions) => {
           const wrapped: WindowAvoidAreaEventWrap = {
             windowId: 0,
             type: options.type,
             area: options.area,
           };
-          this.forEachLifecycle((lifecycle) =>
+          this.forEachMainWindowLifecycle((lifecycle) =>
             lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped),
           );
         });
         win.on("keyboardHeightChange", (height) => {
-          this.forEachLifecycle((lifecycle) =>
+          this.forEachMainWindowLifecycle((lifecycle) =>
             lifecycle.keyboardEventCallback.onKeyboardHeightChange(height),
           );
         });
@@ -713,35 +748,40 @@ export class NativeAbility extends UIAbility {
       await this.loadWindowStageContent(windowStage);
       this.assertWindowStageActive(generation);
 
-      // Seed outer + drawable rect caches right after content load (drawableRect
+      // Seed outer + client rect caches right after content load (drawableRect
       // only becomes readable after loadContent in Stage model).
       try {
         const seedWindow = await windowStage.getMainWindow();
-        const snapshot = WindowManager.readWindowRectSnapshot(seedWindow);
-        if (snapshot) {
-          const wrapped: WindowRectEventWrap = {
-            windowId: 0,
-            reason: window.RectChangeReason.UNDEFINED,
-            rect: snapshot.rect,
-            drawable: snapshot.drawable,
-            csdInsets: snapshot.csdInsets,
-            realWindowId: snapshot.realWindowId,
-          };
-          WindowManager.getInstance().throttledRectDispatch(
-            0,
-            wrapped,
-            (w: object) => {
-              this.forEachLifecycle((lifecycle) =>
-                lifecycle.windowStageEventCallback.onWindowRectChange(w),
-              );
-            },
-            "rect",
+        if (WindowManager.readWindowRectSnapshot(seedWindow) !== undefined) {
+          this.dispatchMainWindowRect(
+            seedWindow,
+            WindowManager.syntheticRectChangeOptions(seedWindow),
           );
         }
       } catch (e) {
         hilog.warn(DOMAIN, "NativeAbility", "rect cache seed failed: %{public}s", String(e));
       }
     });
+  }
+
+  /**
+   * Samples the main window's normalized geometry and delivers it as logical windowId 0
+   * through this Ability's own throttle channel to modules without a bound component.
+   */
+  private dispatchMainWindowRect(win: window.Window, options: window.RectChangeOptions): void {
+    // Phase 3 (design.md D2/D5): deep-copy rect fields (not system object ref).
+    const wrapped = WindowManager.buildRectEventWrap(0, options.reason, options.rect, win);
+    WindowManager.getInstance().throttledRectDispatch(
+      0,
+      wrapped,
+      (w: object) => {
+        this.forEachMainWindowLifecycle((lifecycle) =>
+          lifecycle.windowStageEventCallback.onWindowRectChange(w),
+        );
+      },
+      "rect",
+      this.mainWindowThrottleChannel,
+    );
   }
 
   // App-continuation target-side restore entry. When the system launches the target
@@ -974,6 +1014,9 @@ export class NativeAbility extends UIAbility {
 
   private detachWindowListeners(): void {
     const wm = WindowManager.getInstance();
+    this.removeMainRectRefreshObserver?.();
+    this.removeMainRectRefreshObserver = undefined;
+    wm.clearThrottleChannel(this.mainWindowThrottleChannel);
     wm.unregisterFocusChangeCallback();
     wm.unregisterAvoidAreaChangeCallback();
     wm.unregisterRectChangeCallback();

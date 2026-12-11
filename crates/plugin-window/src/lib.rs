@@ -524,8 +524,10 @@ pub struct RealWindowIdResponse {
 impl_bridge_napi_type!(RealWindowIdResponse, "ohos.window.RealWindowIdResponse");
 
 /// Atomic geometry snapshot for one window from `win.getWindowProperties()`:
-/// `window_rect` (WM outer rect) and `drawable_rect` (window-relative content area),
-/// both in physical px.
+/// `window_rect` (WM outer rect) and `drawable_rect` (window-relative normalized
+/// client rect: OS `drawableRect` minus framework client-side decorations such as
+/// the `FloatPage` title bar), both in physical px. The wire field keeps its
+/// historical `drawableRect` name; for windows without CSD it equals the OS value.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WindowRectsResponse {
@@ -871,8 +873,13 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Queries the outer (WM) and drawable (content) rects for one window in a
-    /// single atomic `getWindowProperties()` snapshot (physical px).
+    /// Queries the outer (WM) rect and the normalized window-relative client rect for
+    /// one window from a single atomic `getWindowProperties()` snapshot (physical px).
+    ///
+    /// The second rect (`ohos.window.RectsResponse.drawableRect` on the wire) is the
+    /// client rect: OS `drawableRect` minus framework client-side decorations (the
+    /// `FloatPage` title bar), i.e. the same box as [`OpenHarmonyApp::inner_rect_for`]
+    /// and the space `resize-inner` / `set-limits` operate in.
     pub async fn get_window_rects(&self, window_id: i64) -> Result<(Rect, Rect)> {
         validate_window_id(window_id)?;
         let response = self
@@ -888,18 +895,31 @@ impl WindowClient {
     /// `OH_WindowManager_GetWindowProperties`. `real_window_id` is the native
     /// OHOS window id (`getWindowProperties().id`).
     ///
-    /// Deducts any active framework client-side decoration (CSD) insets cached
-    /// for `real_window_id` so the returned client rectangle stays identical to
-    /// [`Self::get_window_rects`] and [`OpenHarmonyApp::inner_rect_for`].
+    /// Returns `(window_rect, client_rect)`. The native rects are atomic, but the
+    /// framework client-side decoration (CSD) insets deducted from them are the
+    /// last value ArkTS published for this window, so they are eventually
+    /// consistent (see [`openharmony_ability::WindowClientRects`]). Use
+    /// [`Self::get_window_geometry_sync`] to inspect the raw drawable rect and the
+    /// applied insets separately.
     #[cfg(feature = "api-15")]
     pub fn get_window_rects_sync(&self, real_window_id: i64) -> Result<(Rect, Rect)> {
+        let rects = self.get_window_geometry_sync(real_window_id)?;
+        Ok((rects.window_rect, rects.client_rect))
+    }
+
+    /// Synchronous API 15+ native geometry sample with its components exposed:
+    /// outer rect, raw OS drawable rect, cached CSD insets and the resulting
+    /// client rect. See [`openharmony_ability::WindowClientRects`].
+    #[cfg(feature = "api-15")]
+    pub fn get_window_geometry_sync(
+        &self,
+        real_window_id: i64,
+    ) -> Result<openharmony_ability::WindowClientRects> {
         let real_window_id = i32::try_from(real_window_id)
             .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
-        let rects = self
-            .geometry
+        self.geometry
             .get_effective_window_rects(real_window_id)
-            .map_err(|error| window_native_error("get-window-rects", error))?;
-        Ok((rects.window_rect, rects.drawable_rect))
+            .map_err(|error| window_native_error("get-window-rects", error))
     }
 
     pub async fn minimize_window(&self, window_id: i64) -> Result<()> {

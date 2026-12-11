@@ -1678,7 +1678,9 @@ impl OpenHarmonyApp {
 
     /// Stores one rect-change event's outer and normalized client-rect snapshots
     /// alongside any client-side decoration (CSD) chrome insets and native window ID.
-    pub fn set_window_rects_with_csd(
+    ///
+    /// Crate-private: only the ArkTS rect-event path may feed the CSD cache.
+    pub(crate) fn set_window_rects_with_csd(
         &self,
         window_id: i64,
         outer: Rect,
@@ -1691,7 +1693,8 @@ impl OpenHarmonyApp {
         self.set_window_rects(window_id, outer, drawable);
     }
 
-    /// Returns the worker-safe (`Send + Sync`) window-geometry CSD cache for this session.
+    /// Returns a read-only, worker-safe (`Send + Sync`) handle to this session's
+    /// window-geometry CSD cache (used by synchronous NDK geometry reads).
     pub fn window_geometry_cache(&self) -> crate::WindowGeometryCache {
         self.window_geometry.clone()
     }
@@ -1767,8 +1770,13 @@ impl OpenHarmonyApp {
         self.window_creation.unregister_pending(id);
     }
 
-    /// Inner (content-area) rect for `window_id` in physical px, composed from
-    /// the outer WM rect and the system `drawableRect` snapshot under one lock.
+    /// Inner (client-area) rect for `window_id` in physical px, composed from the
+    /// outer WM rect and the normalized client-rect snapshot under one lock.
+    ///
+    /// The client rect deducts window-level frame chrome regardless of who draws
+    /// it: system container-modal decorations (SSD) and the framework `FloatPage`
+    /// title bar (CSD). Client-area shell slots (menubar, navigation bars) stay
+    /// inside; see [`Self::content_rect_for`] for the render surface itself.
     pub fn inner_rect_for(&self, window_id: i64) -> Rect {
         self.inner
             .read()

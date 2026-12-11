@@ -5,7 +5,6 @@ import window from "@ohos.window";
 import {
   WindowManager,
   WindowSizeEventWrap,
-  WindowRectEventWrap,
   WindowAvoidAreaEventWrap,
 } from "../window/WindowManager";
 import {
@@ -89,7 +88,13 @@ interface ComponentWindowBinding {
   onRectChange: (options: window.RectChangeOptions) => void;
   onAvoidAreaChange: (options: window.AvoidAreaOptions) => void;
   onKeyboardHeightChange: (height: number) => void;
+  /** Throttle channel owned by this binding (logical windowId 0 is shared by every host). */
+  throttleChannel: string;
+  /** Disposer of the WindowManager synthetic rect refresh observer for `componentWindow`. */
+  removeRectRefreshObserver?: () => void;
 }
+
+let nextComponentBindingSeq: number = 1;
 
 const NODE_SURFACE_PLUGIN_ID = "ohos.node";
 
@@ -609,14 +614,17 @@ class BridgeHost {
       return;
     }
     const componentWindow = this.requireComponentWindow(state);
+    // Every host addresses its component window as logical windowId 0, so the throttle
+    // channel — not the windowId — is what keeps different native windows (and the
+    // NativeAbility main-window fan-out) from coalescing into each other's payloads.
+    const throttleChannel = `host#${nextComponentBindingSeq++}:${this.sessionId}:${this.moduleName}`;
+    const isLive = (): boolean => this.component === state && !this.closing && !this.disposed;
     const onSizeChange = (size: window.Size): void => {
-      if (this.component !== state || this.closing || this.disposed) {
+      if (!isLive()) {
         return;
       }
       try {
-        // Phase 3 (design.md D2/D3): route through per-window(0) throttle. This is the
-        // main-window component window's second windowSizeChange registration (the first
-        // is in NativeAbility.ets) — the throttle merges both sources for windowId=0.
+        // Phase 3 (design.md D2/D3): route through this binding's own throttle channel.
         const wrapped: WindowSizeEventWrap = {
           windowId: 0,
           width: size.width,
@@ -626,21 +634,22 @@ class BridgeHost {
           0,
           wrapped,
           (w: object) => {
-            if (this.component !== state || this.closing || this.disposed) {
+            if (!isLive()) {
               return;
             }
             this.applicationLifecycle?.windowStageEventCallback.onWindowSizeChange(w);
           },
           "size",
+          throttleChannel,
         );
       } catch {}
     };
     const onRectChange = (options: window.RectChangeOptions): void => {
-      if (this.component !== state || this.closing || this.disposed) {
+      if (!isLive()) {
         return;
       }
       try {
-        // Phase 3 (design.md D2/D3/D5): route through per-window(0) throttle.
+        // Phase 3 (design.md D2/D3/D5): route through this binding's own throttle channel.
         // Deep-copy rect fields (not system object ref) per design.md D5.
         const wrapped = WindowManager.buildRectEventWrap(
           0,
@@ -652,17 +661,18 @@ class BridgeHost {
           0,
           wrapped,
           (w: object) => {
-            if (this.component !== state || this.closing || this.disposed) {
+            if (!isLive()) {
               return;
             }
             this.applicationLifecycle?.windowStageEventCallback.onWindowRectChange(w);
           },
           "rect",
+          throttleChannel,
         );
       } catch {}
     };
     const onAvoidAreaChange = (options: window.AvoidAreaOptions): void => {
-      if (this.component !== state || this.closing || this.disposed) {
+      if (!isLive()) {
         return;
       }
       try {
@@ -675,20 +685,22 @@ class BridgeHost {
       } catch {}
     };
     const onKeyboardHeightChange = (height: number): void => {
-      if (this.component !== state || this.closing || this.disposed) {
+      if (!isLive()) {
         return;
       }
       try {
         this.applicationLifecycle?.keyboardEventCallback.onKeyboardHeightChange(height);
       } catch {}
     };
-    state.windowBinding = {
+    const binding: ComponentWindowBinding = {
       componentWindow,
       onSizeChange,
       onRectChange,
       onAvoidAreaChange,
       onKeyboardHeightChange,
+      throttleChannel,
     };
+    state.windowBinding = binding;
     try {
       componentWindow.on("windowSizeChange", onSizeChange);
     } catch {}
@@ -701,34 +713,26 @@ class BridgeHost {
     try {
       componentWindow.on("keyboardHeightChange", onKeyboardHeightChange);
     } catch {}
-
-    // Seed outer + drawable rect caches once the component's UIContext is attached.
+    // Geometry changes WMS does not report (decoration toggles, FloatPage CSD title-bar
+    // measurement, fullscreen chrome) are re-sampled through the same rect path.
+    const resample = (): void => {
+      onRectChange(WindowManager.syntheticRectChangeOptions(componentWindow));
+    };
     try {
-      if (this.component === state && !this.closing && !this.disposed) {
-        const snapshot = WindowManager.readWindowRectSnapshot(componentWindow);
-        if (snapshot) {
-          const wrapped: WindowRectEventWrap = {
-            windowId: 0,
-            reason: window.RectChangeReason.UNDEFINED,
-            rect: snapshot.rect,
-            drawable: snapshot.drawable,
-            csdInsets: snapshot.csdInsets,
-            realWindowId: snapshot.realWindowId,
-          };
-          WindowManager.getInstance().throttledRectDispatch(
-            0,
-            wrapped,
-            (w: object) => {
-              if (this.component !== state || this.closing || this.disposed) {
-                return;
-              }
-              this.applicationLifecycle?.windowStageEventCallback.onWindowRectChange(w);
-            },
-            "rect",
-          );
-        }
-      }
+      binding.removeRectRefreshObserver = WindowManager.getInstance().addRectRefreshObserver(
+        componentWindow,
+        resample,
+      );
     } catch {}
+
+    // Seed outer + client rect caches once the component's UIContext is attached.
+    try {
+      resample();
+    } catch {}
+  }
+
+  hasComponentWindowBinding(): boolean {
+    return this.component?.windowBinding !== undefined && !this.closing && !this.disposed;
   }
 
   private detachComponentWindow(state: HostComponentState): void {
@@ -737,6 +741,12 @@ class BridgeHost {
     if (binding === undefined) {
       return;
     }
+    try {
+      binding.removeRectRefreshObserver?.();
+    } catch {}
+    try {
+      WindowManager.getInstance().clearThrottleChannel(binding.throttleChannel);
+    } catch {}
     try {
       binding.componentWindow.off("windowSizeChange", binding.onSizeChange);
     } catch {}
@@ -2326,6 +2336,20 @@ export class BridgeHostRegistry {
 
   static invalidateWindowStage(sessionId: string, moduleName: string): void {
     BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.invalidateWindowStage();
+  }
+
+  /**
+   * Whether the module's DefaultXComponent currently owns window-scoped event delivery
+   * (size / rect / avoid-area / keyboard of the component's actual Window). NativeAbility
+   * must not additionally fan its main-window events out to such a module as logical
+   * windowId 0: the component may live in a different window, and even in the main
+   * window the binding already delivers the same events.
+   */
+  static hasComponentWindowBinding(sessionId: string, moduleName: string): boolean {
+    return (
+      BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.hasComponentWindowBinding() ===
+      true
+    );
   }
 
   /** Binds the module to its one DefaultXComponent/root tree. */

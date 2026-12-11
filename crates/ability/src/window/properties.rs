@@ -58,8 +58,9 @@ impl std::error::Error for WindowPropertiesError {}
 /// Note: this low-level NDK wrapper returns the raw OS `drawable_rect` (which only
 /// deducts system container-modal decorations). To also deduct active framework
 /// client-side decorations (CSD, such as `FloatPage`'s in-page title bar), use
-/// [`crate::WindowGeometryCache::get_effective_window_rects`] or
-/// `WindowClient::get_window_rects_sync`.
+/// [`crate::WindowGeometryCache::get_effective_window_rects`] (returns
+/// [`crate::WindowClientRects`]) or `WindowClient::get_window_rects_sync` /
+/// `WindowClient::get_window_geometry_sync`.
 pub fn get_window_rects(
     real_window_id: i32,
 ) -> std::result::Result<WindowRects, WindowPropertiesError> {
