@@ -645,17 +645,7 @@ export class NativeAbility extends UIAbility {
           }
           // Phase 3 (design.md D2/D5): rect dispatch through per-window(0) throttle.
           // Deep-copy rect fields (not system object ref) per design.md D5.
-          const wrapped: WindowRectEventWrap = {
-            windowId: 0,
-            reason: options.reason,
-            rect: {
-              left: options.rect.left,
-              top: options.rect.top,
-              width: options.rect.width,
-              height: options.rect.height,
-            },
-            drawable: WindowManager.readDrawableRect(win),
-          };
+          const wrapped = WindowManager.buildRectEventWrap(0, options.reason, options.rect, win);
           WindowManager.getInstance().throttledRectDispatch(
             0,
             wrapped,
@@ -734,6 +724,8 @@ export class NativeAbility extends UIAbility {
             reason: window.RectChangeReason.UNDEFINED,
             rect: snapshot.rect,
             drawable: snapshot.drawable,
+            csdInsets: snapshot.csdInsets,
+            realWindowId: snapshot.realWindowId,
           };
           WindowManager.getInstance().throttledRectDispatch(
             0,

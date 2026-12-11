@@ -642,17 +642,12 @@ class BridgeHost {
       try {
         // Phase 3 (design.md D2/D3/D5): route through per-window(0) throttle.
         // Deep-copy rect fields (not system object ref) per design.md D5.
-        const wrapped: WindowRectEventWrap = {
-          windowId: 0,
-          reason: options.reason,
-          rect: {
-            left: options.rect.left,
-            top: options.rect.top,
-            width: options.rect.width,
-            height: options.rect.height,
-          },
-          drawable: WindowManager.readDrawableRect(componentWindow),
-        };
+        const wrapped = WindowManager.buildRectEventWrap(
+          0,
+          options.reason,
+          options.rect,
+          componentWindow,
+        );
         WindowManager.getInstance().throttledRectDispatch(
           0,
           wrapped,
@@ -717,6 +712,8 @@ class BridgeHost {
             reason: window.RectChangeReason.UNDEFINED,
             rect: snapshot.rect,
             drawable: snapshot.drawable,
+            csdInsets: snapshot.csdInsets,
+            realWindowId: snapshot.realWindowId,
           };
           WindowManager.getInstance().throttledRectDispatch(
             0,

@@ -642,6 +642,8 @@ fn validate_resize_args(window_id: i64, width: i64, height: i64) -> Result<()> {
 #[derive(Clone)]
 pub struct WindowClient {
     bridge: BridgeRuntime,
+    #[cfg_attr(not(feature = "api-15"), allow(dead_code))]
+    geometry: openharmony_ability::WindowGeometryCache,
 }
 
 #[cfg(feature = "api-15")]
@@ -653,6 +655,7 @@ impl WindowClient {
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
         Ok(Self {
             bridge: app.bridge()?,
+            geometry: app.window_geometry_cache(),
         })
     }
 
@@ -884,11 +887,17 @@ impl WindowClient {
     /// Synchronous API 15+ fast path for [`Self::get_window_rects`] via
     /// `OH_WindowManager_GetWindowProperties`. `real_window_id` is the native
     /// OHOS window id (`getWindowProperties().id`).
+    ///
+    /// Deducts any active framework client-side decoration (CSD) insets cached
+    /// for `real_window_id` so the returned client rectangle stays identical to
+    /// [`Self::get_window_rects`] and [`OpenHarmonyApp::inner_rect_for`].
     #[cfg(feature = "api-15")]
     pub fn get_window_rects_sync(&self, real_window_id: i64) -> Result<(Rect, Rect)> {
         let real_window_id = i32::try_from(real_window_id)
             .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
-        let rects = openharmony_ability::get_window_rects(real_window_id)
+        let rects = self
+            .geometry
+            .get_effective_window_rects(real_window_id)
             .map_err(|error| window_native_error("get-window-rects", error))?;
         Ok((rects.window_rect, rects.drawable_rect))
     }
@@ -1588,5 +1597,11 @@ mod tests {
         assert!(validate_resize_args(0, 800, -1).is_err());
         assert!(validate_resize_args(-1, 800, 600).is_err());
         assert!(validate_resize_args(0, MAX_SAFE_JAVASCRIPT_INTEGER + 1, 600).is_err());
+    }
+
+    #[test]
+    fn window_client_remains_worker_safe_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<super::WindowClient>();
     }
 }

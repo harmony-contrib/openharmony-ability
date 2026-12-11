@@ -666,6 +666,7 @@ pub struct OpenHarmonyApp {
     bridge_session: Arc<RwLock<Option<ActiveBridgeSession>>>,
     bridge_plugins: Arc<BridgePluginRegistry>,
     pub(crate) cursor_tracker: Arc<crate::cursor::CursorTracker>,
+    pub(crate) window_geometry: crate::WindowGeometryCache,
     #[cfg(feature = "window")]
     pub(crate) window_creation: Arc<crate::window::WindowCreationRegistry>,
     pub(crate) attached_ime: Arc<Cell<Option<i64>>>,
@@ -732,6 +733,7 @@ impl OpenHarmonyApp {
             bridge_session: Arc::new(RwLock::new(None)),
             bridge_plugins: Arc::new(BridgePluginRegistry::default()),
             cursor_tracker: Arc::new(crate::cursor::CursorTracker::new()),
+            window_geometry: crate::WindowGeometryCache::new(),
             #[cfg(feature = "window")]
             window_creation: Arc::new(crate::window::WindowCreationRegistry::new()),
             #[allow(clippy::arc_with_non_send_sync)]
@@ -1300,12 +1302,19 @@ impl OpenHarmonyApp {
     }
 
     pub(crate) fn clear_window_caches(&self, window_id: i64) {
+        if window_id > 0 {
+            self.window_geometry.remove_window(window_id);
+        }
         if let Ok(mut inner) = self.inner.write() {
             inner.clear_window_caches(window_id);
         }
     }
 
     pub(crate) fn observe_window_mouse(&self, window_id: i64, native_window_id: i32) -> bool {
+        if native_window_id > 0 {
+            self.window_geometry
+                .bind_real_window_id(window_id, native_window_id);
+        }
         #[cfg(feature = "api-15")]
         {
             if let Ok(mut inner) = self.inner.write() {
@@ -1512,6 +1521,7 @@ impl OpenHarmonyApp {
                 crate::window::clear_active_window_creation(&self.window_creation);
             }
             self.clear_all_window_mouse_observers();
+            self.window_geometry.clear();
             if let Ok(mut inner) = self.inner.write() {
                 inner.set_init_context(AbilityInitContext::default());
             }
@@ -1666,6 +1676,31 @@ impl OpenHarmonyApp {
             .set_window_rects(window_id, outer, drawable);
     }
 
+    /// Stores one rect-change event's outer and normalized client-rect snapshots
+    /// alongside any client-side decoration (CSD) chrome insets and native window ID.
+    pub fn set_window_rects_with_csd(
+        &self,
+        window_id: i64,
+        outer: Rect,
+        drawable: Option<Rect>,
+        csd_insets: Option<crate::EdgeInsets>,
+        real_window_id: Option<i32>,
+    ) {
+        self.window_geometry
+            .record_rect_metadata(window_id, csd_insets, real_window_id);
+        self.set_window_rects(window_id, outer, drawable);
+    }
+
+    /// Returns the worker-safe (`Send + Sync`) window-geometry CSD cache for this session.
+    pub fn window_geometry_cache(&self) -> crate::WindowGeometryCache {
+        self.window_geometry.clone()
+    }
+
+    /// Active client-side decoration (CSD) chrome insets in physical `px` for `window_id`.
+    pub fn csd_insets_for(&self, window_id: i64) -> crate::EdgeInsets {
+        self.window_geometry.csd_insets_for(window_id)
+    }
+
     /// Last known cursor position in global physical `px`.
     ///
     /// - With `api-20`, queries `OH_Input_GetPointerLocation` synchronously on
@@ -1700,6 +1735,18 @@ impl OpenHarmonyApp {
     #[cfg(feature = "window")]
     pub fn create_os_window(&self, params: crate::window::WindowCreateParams) -> Result<i64> {
         self.window_creation.create_os_window(params)
+    }
+
+    /// Creates a new OS-level window interpreting `params.width` and `params.height`
+    /// in `size_space` (`Outer` WM frame vs `Client` inner area).
+    #[cfg(feature = "window")]
+    pub fn create_os_window_with_size_space(
+        &self,
+        params: crate::window::WindowCreateParams,
+        size_space: crate::window::WindowSizeSpace,
+    ) -> Result<i64> {
+        self.window_creation
+            .create_os_window_with_size_space(params, size_space)
     }
 
     /// Whether the ArkTS creation chain for window `id` has settled on this app.
@@ -2499,5 +2546,87 @@ mod tests {
         });
         assert_eq!(app.config().color_mode, crate::ColorMode::Light);
         assert!(app.apply_init_context_configuration().is_none());
+    }
+
+    #[test]
+    fn set_window_rects_with_csd_synchronizes_inner_rect_and_prunes_on_close() {
+        let app_a = OpenHarmonyApp::new();
+        let app_b = OpenHarmonyApp::new();
+        let csd = crate::EdgeInsets {
+            top: 74,
+            right: 0,
+            bottom: 0,
+            left: 0,
+        };
+
+        // Decorated Float sub-window: outer=600x524, normalized client=600x450 at top+74.
+        app_a.set_window_rects_with_csd(
+            2,
+            Rect {
+                top: 100,
+                left: 200,
+                width: 600,
+                height: 524,
+            },
+            Some(Rect {
+                top: 74,
+                left: 0,
+                width: 600,
+                height: 450,
+            }),
+            Some(csd),
+            Some(502),
+        );
+
+        assert_eq!(
+            app_a.inner_rect_for(2),
+            Rect {
+                top: 174,
+                left: 200,
+                width: 600,
+                height: 450,
+            }
+        );
+        assert_eq!(app_a.csd_insets_for(2), csd);
+        assert_eq!(
+            app_a
+                .window_geometry_cache()
+                .csd_insets_for_real_window(502),
+            csd
+        );
+        // Sibling app instance stays completely isolated.
+        assert_eq!(app_b.csd_insets_for(2), crate::EdgeInsets::ZERO);
+
+        // Subsequent resize event without drawable preserves the 74px CSD chrome inset.
+        app_a.set_window_rects(
+            2,
+            Rect {
+                top: 100,
+                left: 200,
+                width: 800,
+                height: 674,
+            },
+            None,
+        );
+        assert_eq!(
+            app_a.inner_rect_for(2),
+            Rect {
+                top: 174,
+                left: 200,
+                width: 800,
+                height: 600,
+            }
+        );
+
+        // Closing the sub-window prunes both inner rects and CSD cache entries.
+        app_a.dispatch_sub_window_closed(2);
+        assert_eq!(app_a.inner_rect_for(2), Rect::default());
+        assert_eq!(app_a.csd_insets_for(2), crate::EdgeInsets::ZERO);
+        assert_eq!(
+            app_a
+                .window_geometry_cache()
+                .csd_insets_for_real_window(502),
+            crate::EdgeInsets::ZERO
+        );
     }
 }

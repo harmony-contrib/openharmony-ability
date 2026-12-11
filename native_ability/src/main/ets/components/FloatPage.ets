@@ -12,7 +12,7 @@ import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { window as arkWindow, CursorController } from "@kit.ArkUI";
 import { display } from "@kit.ArkUI";
-import { WindowManager } from "../window/WindowManager";
+import { WindowManager, ZERO_EDGE_INSETS } from "../window/WindowManager";
 import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { DOMAIN } from "../helper/constants";
 
@@ -24,7 +24,8 @@ struct FloatPage {
   // Receive windowId from WindowManager.createSubWindow
   @LocalStorageProp("windowId") windowId: number = 0;
   @LocalStorageProp("nativeModuleName") nativeModuleName: string = "";
-  @LocalStorageProp("decorations") decorations: boolean = true;
+  @LocalStorageProp("decorations") @Watch("onChromeVisibilityChange") decorations: boolean = true;
+  @LocalStorageProp("fullscreen") @Watch("onChromeVisibilityChange") isFullscreen: boolean = false;
   // D group: decoration button availability (all available by default). Written by WindowManager.setDecorationFlags.
   @LocalStorageProp("closable") closable: boolean = true;
   @LocalStorageProp("maximizable") maximizable: boolean = true;
@@ -51,6 +52,19 @@ struct FloatPage {
 
   // Prevent double NAPI notification when window is closed via multiple paths
   private closeNotified: boolean = false;
+
+  private shouldRenderTitleBar(): boolean {
+    return this.windowClass !== null && this.decorations && !this.isFullscreen;
+  }
+
+  onChromeVisibilityChange(): void {
+    if (this.windowId <= 0 || this.shouldRenderTitleBar()) {
+      return;
+    }
+    try {
+      WindowManager.getInstance().reportCsdInsets(this.windowId, ZERO_EDGE_INSETS);
+    } catch {}
+  }
 
   private onWindowStatusChange = (status: arkWindow.WindowStatusType): void => {
     // System/tao transitions drive the restore icon, including changes that did
@@ -327,7 +341,7 @@ struct FloatPage {
       Column() {
         // The floating window draws its own title controls. Keep them above the
         // menubar, matching the main window's system title bar and menubar order.
-        if (this.windowClass && this.decorations) {
+        if (this.shouldRenderTitleBar()) {
           WindowTitleBar({
             title: this.title,
             windowFocused: this.windowFocused,
@@ -340,6 +354,16 @@ struct FloatPage {
             onMaximize: () => this.toggleMaximize(),
             onClose: () => {
               this.closeWindow();
+            },
+            onMeasuredHeightPx: (heightPx: number): void => {
+              try {
+                WindowManager.getInstance().reportCsdInsets(this.windowId, {
+                  top: heightPx,
+                  right: 0,
+                  bottom: 0,
+                  left: 0,
+                });
+              } catch {}
             },
           });
         }
@@ -366,7 +390,13 @@ struct FloatPage {
       .backgroundColor(Color.Transparent)
 
       // Desktop resize handles remain available without decorations in floating mode.
-      if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
+      if (
+        this.isDesktop &&
+        this.windowClass &&
+        this.resizable &&
+        !this.isMaximized &&
+        !this.isFullscreen
+      ) {
         // Right edge resize handle (offset below the title bar so it never overlaps close button)
         Column() {
           if (this.decorations) {
