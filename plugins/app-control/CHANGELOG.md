@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.9] - 2026-12-11
+
 - **Breaking (behavioral):** `terminate` returns `accepted` first and then
   requests `terminateSelf()`; the requested exit code is only logged. The
   previous synchronous `ProcessManager.exit(code)` made appspawn treat the
@@ -14,11 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Support optional `requestId` correlation on `set-color-mode`, reporting the
   deferred `applicationContext.setColorMode` execution outcome through the
   `set-color-mode-completed` main-thread reverse event.
-
-
-
-
-
 
 ## [1.0.0-beta.8] - 2026-12-02
 

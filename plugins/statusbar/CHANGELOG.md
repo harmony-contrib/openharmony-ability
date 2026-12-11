@@ -7,13 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.9] - 2026-12-11
+
 - Fail fast below API 14 in `add` / `add-items` / `remove`: the awaited
   `AsyncCallback` overload never settles on older systems and would hang the
   bridge call.
-
-
-
-
 
 ## [1.0.0-beta.8] - 2026-12-02
 

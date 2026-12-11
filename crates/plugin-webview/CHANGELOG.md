@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.10](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.9...openharmony-ability-plugin-webview-v1.0.0-beta.10) - 2026-12-11
+
+### Added
+- *(webview)* route scale/fullscreen events and capture HTTPS request data (part 3/5 of #129) ([#138](https://github.com/harmony-contrib/openharmony-ability/pull/138)) ([#129](https://github.com/harmony-contrib/openharmony-ability/issues/129) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#116](https://github.com/harmony-contrib/openharmony-ability/issues/116) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) [#129](https://github.com/harmony-contrib/openharmony-ability/issues/129) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#116](https://github.com/harmony-contrib/openharmony-ability/issues/116) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) )
+- *(webview)* add synchronous cookie and URL bridge plugins (part 4/5 of #129) ([#139](https://github.com/harmony-contrib/openharmony-ability/pull/139)) ([#129](https://github.com/harmony-contrib/openharmony-ability/issues/129) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) [#129](https://github.com/harmony-contrib/openharmony-ability/issues/129) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) )
+
 ### Added
 - add the `ohos.webview-sync` main-thread-sync facade
   (`WebviewSyncBridgePlugin` + `WebviewSyncExt::get_url_sync`)

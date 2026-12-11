@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.10] - 2026-12-11
+
 - Download start/end payloads may omit `tempPath` (the bridge encodes an absent
   `Option<String>` as no property); the download decision accepts the omitted
   form and fails closed.

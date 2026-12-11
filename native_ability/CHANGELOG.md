@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.9] - 2026-12-11
+
 - `WindowManager.setWindowLimits` clamps a zero minimum width/height to 1 px.
   The system treats 0 as "keep the current value", so an existing minimum
   could never be lifted.
@@ -24,11 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ApplicationLifecycle` / `BridgeBindings` / `BridgeHostRegistry` instead of top-level `Module`
   free functions and `AppStorage` raw-module lookups, and skip `.onMouse` N-API cursor feeds on
   windows tracked natively via `api-15` mouse event filters (#144).
-
-
-
-
-
 
 ## [1.0.0-beta.8] - 2026-12-02
 

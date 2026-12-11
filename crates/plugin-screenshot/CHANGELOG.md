@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.10](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-screenshot-v1.0.0-beta.9...openharmony-ability-plugin-screenshot-v1.0.0-beta.10) - 2026-12-11
+
+### Other
+- updated the following local packages: openharmony-ability, openharmony-ability-plugin-webview
+
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-screenshot-v1.0.0-beta.8...openharmony-ability-plugin-screenshot-v1.0.0-beta.9) - 2026-12-08
 
 ### Other

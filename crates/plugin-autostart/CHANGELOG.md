@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-autostart-v1.0.0-beta.6...openharmony-ability-plugin-autostart-v1.0.0-beta.7) - 2026-12-11
+
+### Fixed
+- crash and stability fixes (part 1/5 of #129) ([#136](https://github.com/harmony-contrib/openharmony-ability/pull/136))
+
 ### Fixed
 
 - `enable`/`disable` are refused on devices other than 2-in-1 / PC: the

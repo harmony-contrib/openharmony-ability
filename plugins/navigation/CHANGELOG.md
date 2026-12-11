@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.9] - 2026-12-11
+
+### Other
+- updated the following local packages: openharmony-ability
+
 ## [1.0.0-beta.7] - 2026-12-02
 
 - Introduce the `ohos.navigation` async plugin (`NavigationPlugin`) for native HarmonyOS mobile top navigation bars (back button, title, trailing action items) and bottom tab bars (PNG pixel-map icons, badges, active state).

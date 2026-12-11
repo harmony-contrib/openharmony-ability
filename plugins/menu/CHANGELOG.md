@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [1.0.0-beta.9] - 2026-12-11
+
+- refactor(abi)!: remove legacy top-level N-API free functions and add three-tier cursor tracking (#146)
+- feat: window and multi-display enhancements (converged #137, part 2/5 of #129) (#145)
+
 ## [1.0.0-beta.8] - 2026-12-02
 
 - Align the package version to `1.0.0-beta.8` and resolve internal HAR dependencies through `workspace:*`.

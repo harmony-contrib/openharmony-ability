@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-continuation-v1.0.0-beta.6...openharmony-ability-plugin-continuation-v1.0.0-beta.7) - 2026-12-11
+
+### Other
+- *(abi)* [**breaking**] remove legacy top-level N-API free functions and add three-tier cursor tracking ([#146](https://github.com/harmony-contrib/openharmony-ability/pull/146)) ([#146](https://github.com/harmony-contrib/openharmony-ability/issues/146) [#144](https://github.com/harmony-contrib/openharmony-ability/issues/144) [#146](https://github.com/harmony-contrib/openharmony-ability/issues/146) [#144](https://github.com/harmony-contrib/openharmony-ability/issues/144) )
+
 ### Changed
 
 - **Breaking:** Move source-side continuation snapshot registration from the process-global free
