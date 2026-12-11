@@ -7,6 +7,7 @@ import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import display from "@ohos.display";
 import * as FloatPage from "../components/FloatPage";
 import { getMenuBarPort } from "../components/MenuBarSlot";
+import { WINDOW_TITLE_BAR_HEIGHT } from "../components/WindowTitleBar";
 import { DOMAIN } from "../helper/constants";
 import {
   clearClipboardEnabled,
@@ -2226,6 +2227,45 @@ export class WindowManager {
     }
     const entry = this.windows.get(wid);
     return entry?.window;
+  }
+
+  /**
+   * In-page (client-side) chrome height in px for a Float sub-window, or 0.
+   *
+   * Float sub-windows are created with `decorEnabled: false` and FloatPage draws
+   * its own title bar inside the window (when decorations are enabled), so
+   * `drawableRect` still covers that bar and the system-chrome term
+   * (windowRect − drawableRect) is 0. Any caller translating an INNER (content)
+   * size into an outer resize or inner window limits must add this band, or the
+   * content area ends up one title bar short. Returns 0 for UIAbility main
+   * windows (system decoration, toggled via setWindowDecorVisible) and for
+   * windows not created by `initializeSubWindow` (e.g. the window plugin's own
+   * create-os-window sub-windows, which load no FloatPage content).
+   */
+  getInPageChromeHeight(windowId: number): number {
+    const wid = Number(windowId);
+    if (this.windowKinds.get(wid) !== WindowKind.Float) {
+      return 0;
+    }
+    const entry = this.windows.get(wid);
+    if (!entry?.storage) {
+      return 0;
+    }
+    if (entry.storage.get<boolean>("decorations") !== true) {
+      return 0;
+    }
+    try {
+      return entry.window.getUIContext().vp2px(WINDOW_TITLE_BAR_HEIGHT);
+    } catch (e) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "getInPageChromeHeight %{public}d: UIContext unavailable (%{public}s)",
+        wid,
+        String(e),
+      );
+      return 0;
+    }
   }
 
   getAllWindowIds(): number[] {

@@ -1301,6 +1301,27 @@ export class WindowPlugin extends AsyncPluginBase {
             `no precise decor available for decorated window ${request.windowId} (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
           );
         }
+        // In-page chrome: a decorated Float sub-window draws its own title bar
+        // inside the client area (FloatPage; the OS decor is disabled at
+        // creation), so `outer − drawable` above is 0 there and the bar must be
+        // added to the outer resize just like the system chrome. Returns 0 for
+        // the main window, independent NativeWindowAbility windows and
+        // undecorated floats.
+        const inPageChrome = WindowManager.getInstance().getInPageChromeHeight(request.windowId);
+        chromeHeight += inPageChrome;
+        hilog.info(
+          DOMAIN,
+          TAG,
+          "resize-inner %{public}d: inner=%{public}dx%{public}d chrome=%{public}dx%{public}d in-page=%{public}d -> outer=%{public}dx%{public}d",
+          request.windowId,
+          request.width,
+          request.height,
+          chromeWidth,
+          chromeHeight - inPageChrome,
+          inPageChrome,
+          request.width + chromeWidth,
+          request.height + chromeHeight,
+        );
         await win.resize(request.width + chromeWidth, request.height + chromeHeight);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
@@ -1409,6 +1430,10 @@ export class WindowPlugin extends AsyncPluginBase {
           chromeHeight,
         );
       }
+      // Same in-page chrome term as resize-inner: a decorated Float
+      // sub-window's own title bar shares the drawable area, so inner limits
+      // must carry it to land as inner limits.
+      chromeHeight += WindowManager.getInstance().getInPageChromeHeight(request.windowId);
       const minW = request.minWidth > 0 ? request.minWidth + chromeWidth : 0;
       const minH = request.minHeight > 0 ? request.minHeight + chromeHeight : 0;
       const maxW = request.maxWidth > 0 ? request.maxWidth + chromeWidth : 0;
