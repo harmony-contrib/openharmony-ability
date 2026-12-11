@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-app-control-v1.0.0-beta.6...openharmony-ability-plugin-app-control-v1.0.0-beta.7) - 2026-12-11
+
+### Added
+- window and multi-display enhancements (converged #137, part 2/5 of #129) ([#145](https://github.com/harmony-contrib/openharmony-ability/pull/145))
+
+### Fixed
+- crash and stability fixes (part 1/5 of #129) ([#136](https://github.com/harmony-contrib/openharmony-ability/pull/136))
+
+### Other
+- [**breaking**] remove plugin-process and plugin-global-shortcut; add worker-safe restart (part 5/5 of #129) ([#140](https://github.com/harmony-contrib/openharmony-ability/pull/140))
+
 ### Added
 
 - `AppControlClient` / `AppControlExt::app_control()` with worker-safe `restart` and

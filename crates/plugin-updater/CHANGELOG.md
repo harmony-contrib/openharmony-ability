@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-updater-v1.0.0-beta.6...openharmony-ability-plugin-updater-v1.0.0-beta.7) - 2026-12-11
+
+### Fixed
+- crash and stability fixes (part 1/5 of #129) ([#136](https://github.com/harmony-contrib/openharmony-ability/pull/136))
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-updater-v1.0.0-beta.5...openharmony-ability-plugin-updater-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

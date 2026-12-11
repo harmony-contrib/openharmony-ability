@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-window-v1.0.0-beta.8...openharmony-ability-plugin-window-v1.0.0-beta.9) - 2026-12-11
+
+### Added
+- window and multi-display enhancements (converged #137, part 2/5 of #129) ([#145](https://github.com/harmony-contrib/openharmony-ability/pull/145))
+
 ### Added
 
 - Window geometry and resize APIs: `get_window_rects` (outer and drawable rects from one

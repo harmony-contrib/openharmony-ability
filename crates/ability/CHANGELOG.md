@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.6...openharmony-ability-v1.0.0-beta.7) - 2026-12-11
+
+### Added
+- window and multi-display enhancements (converged #137, part 2/5 of #129) ([#145](https://github.com/harmony-contrib/openharmony-ability/pull/145))
+- *(webview)* route scale/fullscreen events and capture HTTPS request data (part 3/5 of #129) ([#138](https://github.com/harmony-contrib/openharmony-ability/pull/138)) ([#129](https://github.com/harmony-contrib/openharmony-ability/issues/129) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#116](https://github.com/harmony-contrib/openharmony-ability/issues/116) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) [#129](https://github.com/harmony-contrib/openharmony-ability/issues/129) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#116](https://github.com/harmony-contrib/openharmony-ability/issues/116) [#138](https://github.com/harmony-contrib/openharmony-ability/issues/138) [#139](https://github.com/harmony-contrib/openharmony-ability/issues/139) )
+
+### Fixed
+- crash and stability fixes (part 1/5 of #129) ([#136](https://github.com/harmony-contrib/openharmony-ability/pull/136))
+
+### Other
+- *(abi)* [**breaking**] remove legacy top-level N-API free functions and add three-tier cursor tracking ([#146](https://github.com/harmony-contrib/openharmony-ability/pull/146)) ([#146](https://github.com/harmony-contrib/openharmony-ability/issues/146) [#144](https://github.com/harmony-contrib/openharmony-ability/issues/144) [#146](https://github.com/harmony-contrib/openharmony-ability/issues/146) [#144](https://github.com/harmony-contrib/openharmony-ability/issues/144) )
+
 ### Added
 
 - Expose `BridgeRuntime::is_main_thread` so plugins can tell whether they already run on the
