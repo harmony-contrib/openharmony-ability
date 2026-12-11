@@ -27,7 +27,7 @@ pub fn get_main_thread_env() -> Rc<RefCell<Option<Env>>> {
 ///
 /// Unifies the compile-time `cfg(desktop)` emitted by this crate's build script
 /// (`OHOS_DEVICE_TYPE=desktop`) with the runtime `device_type()` query (`"2in1"` / `"pc"`),
-/// so Rust-side gating and the `#[napi] is_desktop_device()` export always agree.
+/// so Rust-side gating and `ApplicationLifecycle.isDesktop` always agree.
 pub fn is_desktop_form() -> bool {
     cfg!(desktop)
         || crate::version::device_type().is_some_and(|kind| {

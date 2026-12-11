@@ -23,7 +23,7 @@ pub struct EnvironmentCallback<'a> {
 
 #[napi(object)]
 pub struct WindowStageEventCallback<'a> {
-    pub on_window_stage_create: Function<'a, (), ()>,
+    pub on_window_stage_create: Function<'a, Option<i32>, bool>,
     pub on_window_stage_destroy: Function<'a, (), ()>,
     pub on_ability_create: Function<'a, String, ()>,
     pub on_ability_destroy: Function<'a, (), ()>,
@@ -34,10 +34,21 @@ pub struct WindowStageEventCallback<'a> {
     pub on_window_rect_change: Function<'a, Object<'a>, ()>,
     pub on_window_focus_change: Function<'a, Object<'a>, ()>,
     pub on_avoid_area_change: Function<'a, Object<'a>, ()>,
-    /// Settles a pending [`crate::window::create_os_window`] entry (`(windowId, registered)`).
-    pub on_float_window_registered: Function<'a, FnArgs<(i64, bool)>, ()>,
-    /// Prunes per-window rect and avoid-area caches when a non-main window (`windowId > 0`) closes.
+    /// Settles a pending [`crate::window::create_os_window`] entry
+    /// (`(windowId, registered, nativeWindowId?)`). Returns `true` when passive
+    /// `api-15` native mouse observation is active for `windowId`.
+    pub on_float_window_registered: Function<'a, FnArgs<(i64, bool, Option<i32>)>, bool>,
+    /// Prunes per-window caches and emits [`Event::SubWindowClosed`] when a
+    /// non-main window (`windowId > 0`) closes.
     pub on_sub_window_closed: Function<'a, i64, ()>,
+    /// Dispatches [`Event::WindowCloseRequested`] before ArkTS destroys a window.
+    pub on_window_close_requested: Function<'a, i64, ()>,
+    /// Dispatches [`Event::WindowStatusChanged`] (`(windowId, status)`).
+    pub on_window_status_change: Function<'a, FnArgs<(i64, i32)>, ()>,
+    /// Feeds screen-global `vp` cursor position on API 12 fallback paths.
+    pub on_cursor_move: Function<'a, FnArgs<(f64, f64)>, ()>,
+    /// Reads the pre-registered source-side continuation snapshot for `onContinue`.
+    pub on_read_continue_snapshot: Function<'a, (), String>,
     pub on_new_want: Function<'a, Object<'a>, ()>,
     pub on_ability_create_with_want: Function<'a, Object<'a>, ()>,
     /// PC/2in1 pre-close probe (`UIAbility.onPrepareToTerminateAsync`). Returns
@@ -57,6 +68,7 @@ pub struct KeyboardCallback<'a> {
 
 #[napi(object)]
 pub struct ApplicationLifecycle<'a> {
+    pub is_desktop: bool,
     pub bridge_plugins: Vec<BridgePluginDeclaration>,
     pub environment_callback: EnvironmentCallback<'a>,
     pub window_stage_event_callback: WindowStageEventCallback<'a>,
@@ -287,40 +299,88 @@ pub fn create_lifecycle_handle<'a>(
         Ok(())
     })?;
 
-    let float_registered =
-        env.create_function_from_closure("float_window_registered", move |ctx| {
+    let float_registered_app = app.clone();
+    let float_registered: Function<'_, FnArgs<(i64, bool, Option<i32>)>, bool> = env
+        .create_function_from_closure("float_window_registered", move |ctx| {
             let window_id = ctx.first_arg::<i64>()?;
             let registered = ctx.get::<Option<bool>>(1).ok().flatten().unwrap_or(false);
+            let native_window_id = ctx.get::<Option<i32>>(2).ok().flatten().unwrap_or(0);
             #[cfg(feature = "window")]
-            crate::window::notify_float_window_registered(window_id, registered);
+            float_registered_app
+                .window_creation
+                .settle(window_id, registered);
             #[cfg(not(feature = "window"))]
             let _ = (window_id, registered);
-            Ok(())
+            let native_mouse_tracked = if registered && native_window_id > 0 {
+                float_registered_app.observe_window_mouse(window_id, native_window_id)
+            } else {
+                false
+            };
+            Ok(native_mouse_tracked)
         })?;
 
     let sub_window_closed_app = app.clone();
     let on_sub_window_closed: Function<'_, i64, ()> =
         env.create_function_from_closure("sub_window_closed", move |ctx| {
             let window_id = ctx.first_arg::<i64>()?;
-            sub_window_closed_app.clear_window_caches(window_id);
+            sub_window_closed_app.dispatch_sub_window_closed(window_id);
             Ok(())
         })?;
 
+    let window_close_requested_app = app.clone();
+    let on_window_close_requested: Function<'_, i64, ()> =
+        env.create_function_from_closure("window_close_requested", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            window_close_requested_app.dispatch_window_close_requested(window_id);
+            Ok(())
+        })?;
+
+    let window_status_change_app = app.clone();
+    let on_window_status_change: Function<'_, FnArgs<(i64, i32)>, ()> = env
+        .create_function_from_closure("window_status_change", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            let status = ctx.get::<i32>(1)?;
+            window_status_change_app.dispatch_window_status_changed(window_id, status);
+            Ok(())
+        })?;
+
+    let cursor_move_app = app.clone();
+    let on_cursor_move: Function<'_, FnArgs<(f64, f64)>, ()> =
+        env.create_function_from_closure("cursor_move", move |ctx| {
+            let x = ctx.first_arg::<f64>()?;
+            let y = ctx.get::<f64>(1)?;
+            cursor_move_app.record_cursor_vp(x, y);
+            Ok(())
+        })?;
+
+    let read_continue_snapshot_app = app.clone();
+    let on_read_continue_snapshot: Function<'_, (), String> = env
+        .create_function_from_closure("read_continue_snapshot", move |_ctx| {
+            Ok(read_continue_snapshot_app.continue_snapshot())
+        })?;
+
     let on_window_stage_create_app = app.clone();
-    let on_window_stage_create =
-        env.create_function_from_closure("on_window_stage_create", move |_ctx| {
+    let on_window_stage_create: Function<'_, Option<i32>, bool> = env
+        .create_function_from_closure("on_window_stage_create", move |ctx| {
+            let native_window_id = ctx.get::<Option<i32>>(0).ok().flatten().unwrap_or(0);
+            let native_mouse_tracked = if native_window_id > 0 {
+                on_window_stage_create_app.observe_window_mouse(0, native_window_id)
+            } else {
+                false
+            };
             let _ = on_window_stage_create_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageCreated);
             if let Some(ref mut h) = *on_window_stage_create_app.event_loop.borrow_mut() {
                 h(Event::WindowCreate)
             }
-            Ok(())
+            Ok(native_mouse_tracked)
         })?;
 
     let on_window_stage_destroy_app = app.clone();
     let on_window_stage_destroy =
         env.create_function_from_closure("on_window_stage_destroy", move |ctx| {
             let window_id = window_id_arg(&ctx, 0);
+            on_window_stage_destroy_app.unobserve_window_mouse(window_id);
             let _ = on_window_stage_destroy_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageDestroyed);
             if let Some(ref mut h) = *on_window_stage_destroy_app.event_loop.borrow_mut() {
@@ -353,6 +413,7 @@ pub fn create_lifecycle_handle<'a>(
     let on_ability_destroy_app = app.clone();
     let on_ability_destroy =
         env.create_function_from_closure("on_ability_destroy", move |_ctx| {
+            on_ability_destroy_app.clear_all_window_mouse_observers();
             let _ = on_ability_destroy_app
                 .dispatch_plugin_lifecycle(PluginLifecycleEvent::AbilityDestroyed);
             if let Some(ref mut h) = *on_ability_destroy_app.event_loop.borrow_mut() {
@@ -489,6 +550,7 @@ pub fn create_lifecycle_handle<'a>(
         })?;
 
     Ok(ApplicationLifecycle {
+        is_desktop: crate::is_desktop_form(),
         bridge_plugins,
         environment_callback: EnvironmentCallback {
             on_configuration_updated,
@@ -508,6 +570,10 @@ pub fn create_lifecycle_handle<'a>(
             on_avoid_area_change: avoid_area_change,
             on_float_window_registered: float_registered,
             on_sub_window_closed,
+            on_window_close_requested,
+            on_window_status_change,
+            on_cursor_move,
+            on_read_continue_snapshot,
             on_window_stage_event: window_stage_event,
             on_new_want,
             on_ability_create_with_want,

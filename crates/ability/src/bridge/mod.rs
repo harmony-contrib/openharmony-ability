@@ -1185,6 +1185,8 @@ pub struct BridgeRuntime {
 pub(crate) struct BridgeBindings {
     pub(crate) runtime: BridgeRuntime,
     pub(crate) main_thread_endpoint: MainThreadBridgeEndpoint,
+    #[cfg(feature = "window")]
+    pub(crate) create_sub_window_tsfn: Option<crate::window::CreateSubWindowTsfn>,
 }
 
 /// Builds and installs one module's Ability-session transport before any component render is
@@ -1197,7 +1199,13 @@ pub fn attach_bridge_session(
     app: &crate::OpenHarmonyApp,
 ) -> Result<()> {
     let bindings = BridgeRuntime::from_bindings(env, &bindings)?;
-    app.begin_bridge_session(owner, bindings.runtime, bindings.main_thread_endpoint)
+    app.begin_bridge_session(
+        owner,
+        bindings.runtime,
+        bindings.main_thread_endpoint,
+        #[cfg(feature = "window")]
+        bindings.create_sub_window_tsfn,
+    )
 }
 
 impl BridgeRuntime {
@@ -1269,6 +1277,9 @@ impl BridgeRuntime {
                 Ok(())
             })?;
 
+        #[cfg(feature = "window")]
+        let create_sub_window_tsfn = crate::window::parse_create_sub_window_tsfn(&bindings)?;
+
         Ok(BridgeBindings {
             runtime: Self {
                 client: BridgeClient {
@@ -1285,6 +1296,8 @@ impl BridgeRuntime {
                 owner_env: env.raw() as usize,
                 invoke_sync: invoke_sync_ref,
             },
+            #[cfg(feature = "window")]
+            create_sub_window_tsfn,
         })
     }
 

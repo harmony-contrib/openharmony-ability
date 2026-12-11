@@ -66,6 +66,11 @@ fn position_of(display_id: u32) -> Option<(i32, i32)> {
     })
 }
 
+#[cfg(feature = "api-15")]
+pub(crate) fn display_origin(display_id: u32) -> (i32, i32) {
+    position_for(display_id)
+}
+
 fn position_for(display_id: u32) -> (i32, i32) {
     #[cfg(feature = "api-20")]
     if let Ok(position) = display_position(display_id as u64) {

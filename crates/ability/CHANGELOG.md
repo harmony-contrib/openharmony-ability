@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_pointer_style` / `set_pointer_visible` (`api-22`).
 - Cold-start `ResourceManager::configuration()` merging in `AbilityInitContext` plus
   `hap_module_name`.
+- First-class `Event::WindowCloseRequested { window_id }` and
+  `Event::WindowStatusChanged { window_id, status }` events, per-session
+  `OpenHarmonyApp::{create_os_window, set_continue_snapshot, continue_snapshot}`,
+  `ApplicationLifecycle.is_desktop`, and three-tier cursor tracking (`api-15` passive
+  `ohos_window_manager_binding::Window::on_mouse_event` observer + `api-20` on-demand
+  `ohos_multi_modal_input_binding::pointer_location` query with per-session cache fallback).
 
 ### Changed
 
@@ -53,6 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   register_decor_change_callback, remove_decor_change_callback}` and unused window-id helpers
   (`generate_window_id`, `next_window_id`, `register_ui_ability_stage`,
   `get_last_ui_ability_window_id`).
+- **Breaking:** Top-level `#[napi]` free-function exports (`update_cursor_position`,
+  `notify_window_close`, `notify_window_status`, `read_continue_snapshot`,
+  `register_create_sub_window_tsfn`, and the N-API export on `is_desktop_device`) together with
+  `drain_pending_window_closes`, `drain_pending_window_status`, `store_continue_snapshot` and
+  `peek_continue_snapshot` (#144).
 
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.5...openharmony-ability-v1.0.0-beta.6) - 2026-12-08
 

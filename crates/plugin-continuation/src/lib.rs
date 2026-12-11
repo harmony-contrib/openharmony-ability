@@ -1,35 +1,28 @@
-//! App continuation facade (passive restore side).
+//! App continuation facade (restore + source-side snapshot).
 //!
 //! OHOS app continuation is lifecycle-driven: on the target device the system
 //! launches the ability with `launchParam.launchReason === CONTINUATION` and the
 //! source device's `wantParam` in `want.parameters`. `NativeAbility.onCreate` /
 //! `onNewWant` forward that signal (as the boolean `isContinuation`, never a raw
 //! enum number) into the lifecycle closures, which store it in the app's
-//! session state (`OpenHarmonyAppInner`, since issue #87 major-9) — the same
-//! pattern the deep-link cold-start path uses.
+//! session state (`OpenHarmonyAppInner`) — the same pattern the deep-link
+//! cold-start path uses.
 //!
-//! This facade is a **pure synchronous** reader of that state: no bridge
-//! plugin, no ArkTS action, no main-thread dispatch. Active migration (source
-//! device initiating hand-off) is system-UI-exclusive on OHOS and is not
-//! covered. Source-side state saving goes through
-//! [`ContinuationClient::set_continuation_data`]: the snapshot is stored in the
-//! process-level `CONTINUATION_SNAPSHOT` global and read synchronously by the
-//! ArkTS `onContinue` callback (via the `read_continue_snapshot` NAPI export)
-//! when the system initiates a migration.
+//! This facade is a **pure synchronous** reader/writer of that per-app state: no
+//! bridge plugin, no ArkTS action, no main-thread dispatch. Source-side state
+//! saving goes through [`ContinuationClient::set_continuation_data`]: the
+//! snapshot is stored in `OpenHarmonyAppInner` and read synchronously by the
+//! ArkTS `onContinue` callback via
+//! `ApplicationLifecycle.windowStageEventCallback.onReadContinueSnapshot` when
+//! the system initiates a migration.
 
 use openharmony_ability::OpenHarmonyApp;
 
 // ── Client facade ─────────────────────────────────────────────────────────────
 
-/// Sync facade for app-continuation restore queries.
+/// Sync facade for app-continuation restore queries and source-side snapshots.
 ///
-/// Holds an [`OpenHarmonyApp`] clone and performs no ArkTS round-trips. The
-/// continuation signal is captured by the lifecycle callbacks in
-/// `onAbilityCreateWithWant`, which runs AFTER the embedding runtime's entry
-/// (`module.init` builds and runs the Tauri app first) — queries made from a
-/// plugin `setup`/initialize hook during a continuation cold start still read
-/// `false`/`""`. JS callers are unaffected (webviews load much later); Rust
-/// callers must query after setup completes.
+/// Holds an [`OpenHarmonyApp`] clone and performs no ArkTS round-trips.
 #[derive(Clone, Debug)]
 pub struct ContinuationClient {
     app: OpenHarmonyApp,
@@ -54,24 +47,26 @@ impl ContinuationClient {
     pub fn take_continuation_data(&self) -> String {
         self.app.take_continuation_data()
     }
-}
 
-/// Pre-registers the source-side continuation snapshot (overwrite).
-///
-/// A free function, not a `ContinuationClient` method: the snapshot is
-/// process-level state (the ArkTS `onContinue` callback reads it synchronously
-/// via the `read_continue_snapshot` NAPI export — an entry point with no app
-/// receiver), so it does not ride the app instance like the restore state.
-///
-/// The application calls this **while running** on the source device; the
-/// ArkTS `onContinue` callback later reads the snapshot synchronously and
-/// forwards it as `wantParam.continuationData`. `""` clears the snapshot
-/// (an empty snapshot makes `onContinue` refuse the migration with
-/// MISMATCH). Peek-only on read: a cancelled migration leaves the snapshot
-/// intact for a retry. No size validation here — the 96 KiB wantParam
-/// budget is enforced at the JS command layer (`set_continuation_data`).
-pub fn set_continuation_data(data: String) {
-    openharmony_ability::store_continue_snapshot(&data);
+    /// Pre-registers the source-side continuation snapshot (overwrite semantics).
+    ///
+    /// The application calls this while running on the source device; the ArkTS
+    /// `onContinue` callback later reads the snapshot synchronously via
+    /// `ApplicationLifecycle.windowStageEventCallback.onReadContinueSnapshot`
+    /// and forwards it as `wantParam.continuationData`. Passing `""` clears the
+    /// snapshot (`onContinue` then refuses the migration with `MISMATCH`).
+    /// Peek-only on read: a cancelled migration leaves the snapshot intact for
+    /// a retry.
+    pub fn set_continuation_data(&self, data: impl Into<String>) {
+        let data = data.into();
+        self.app.set_continue_snapshot(&data);
+    }
+
+    /// Returns the currently registered source-side continuation snapshot
+    /// without consuming it (peek-only).
+    pub fn continuation_snapshot(&self) -> String {
+        self.app.continue_snapshot()
+    }
 }
 
 pub trait ContinuationExt {
@@ -99,32 +94,28 @@ mod tests {
     }
 
     #[test]
-    fn facade_delegates_to_app_state() {
-        // Delegate wiring only — per-app state semantics are covered by the
-        // continuation_tests module in openharmony-ability (app.rs).
-        let app = OpenHarmonyApp::new();
-        let client = app.continuation();
-        app.store_continuation(true, r#"{"probe":1}"#);
-        assert!(client.is_continuation_restore());
-        assert_eq!(client.take_continuation_data(), r#"{"probe":1}"#);
-    }
+    fn facade_delegates_restore_and_snapshot_per_app_instance() {
+        let app_a = OpenHarmonyApp::new();
+        let app_b = OpenHarmonyApp::new();
+        let client_a = app_a.continuation();
+        let client_b = app_b.continuation();
 
-    #[test]
-    fn facade_snapshot_delegates_and_does_not_drain() {
-        // The snapshot stays process-level (NAPI reader), so save/restore the
-        // prior value for parallel tests sharing the static.
-        let before = openharmony_ability::peek_continue_snapshot();
-        set_continuation_data("snapshot-probe".to_string());
-        // Repeated reads see the same value (peek, not drain).
-        assert_eq!(
-            openharmony_ability::peek_continue_snapshot(),
-            "snapshot-probe"
-        );
-        assert_eq!(
-            openharmony_ability::peek_continue_snapshot(),
-            "snapshot-probe"
-        );
-        // Restore prior state so parallel tests are unaffected.
-        set_continuation_data(before);
+        app_a.store_continuation(true, r#"{"probe":1}"#);
+        client_a.set_continuation_data("snapshot-a");
+        client_b.set_continuation_data("snapshot-b");
+
+        assert!(client_a.is_continuation_restore());
+        assert!(!client_b.is_continuation_restore());
+        assert_eq!(client_a.take_continuation_data(), r#"{"probe":1}"#);
+        assert_eq!(client_b.take_continuation_data(), "");
+
+        // Repeated reads see the same value (peek, not drain), isolated per app.
+        assert_eq!(client_a.continuation_snapshot(), "snapshot-a");
+        assert_eq!(client_a.continuation_snapshot(), "snapshot-a");
+        assert_eq!(client_b.continuation_snapshot(), "snapshot-b");
+
+        client_a.set_continuation_data("");
+        assert_eq!(client_a.continuation_snapshot(), "");
+        assert_eq!(client_b.continuation_snapshot(), "snapshot-b");
     }
 }

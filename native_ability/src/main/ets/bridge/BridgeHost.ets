@@ -1222,6 +1222,17 @@ class BridgeHost {
     }
   }
 
+  dispatchCursorPosition(x: number, y: number): void {
+    if (!this.abilityReady || this.closing || this.disposed) {
+      return;
+    }
+    try {
+      this.applicationLifecycle?.windowStageEventCallback.onCursorMove?.(x, y);
+    } catch {
+      // Cursor tracking is best-effort.
+    }
+  }
+
   private invokeNativeSync(
     pluginId: string,
     event: string,
@@ -2220,6 +2231,21 @@ export class BridgeHostRegistry {
    */
   static dispatchKeyEvent(sessionId: string, moduleName: string, event: KeyEventPayload): void {
     BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.dispatchKeyEvent(event);
+  }
+
+  /**
+   * Forwards screen-global `vp` cursor coordinates to every active module in
+   * `sessionId` on API 12 fallback paths (skipped automatically on `api-15`+
+   * windows where native `OH_NativeWindowManager_RegisterMouseEventFilter` is active).
+   */
+  static dispatchCursorPosition(sessionId: string, x: number, y: number): void {
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (!hosts) {
+      return;
+    }
+    for (const host of hosts.values()) {
+      host.dispatchCursorPosition(x, y);
+    }
   }
 
   static async invokeAsync(

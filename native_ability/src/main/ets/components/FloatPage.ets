@@ -1,6 +1,5 @@
 import { DefaultXComponent } from "./DefaultXComponent";
 import { WINDOW_TITLE_BAR_HEIGHT, WindowTitleBar } from "./WindowTitleBar";
-import { Module } from "../ability/type";
 import { getMenuBarPort, MenuBarSlotHost } from "./MenuBarSlot";
 import {
   getNavigationPort,
@@ -15,7 +14,7 @@ import { window as arkWindow, CursorController } from "@kit.ArkUI";
 import { display } from "@kit.ArkUI";
 import { WindowManager } from "../window/WindowManager";
 import { feedCursorFromMouse } from "../helper/cursor_feed";
-import { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
+import { DOMAIN } from "../helper/constants";
 
 export const RouteName = "FloatWindow";
 
@@ -34,6 +33,7 @@ struct FloatPage {
   // Window title (set by setWindowTitle → LocalStorage 'title')
   @LocalStorageProp("title") title: string = "";
   @StorageProp("__openharmony_ability_is_desktop__") isDesktop: boolean = false;
+  @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
   // Maximize toggle state (local UI state, not persisted)
   @State isMaximized: boolean = false;
   @State private windowFocused: boolean = true;
@@ -60,10 +60,7 @@ struct FloatPage {
     this.isMaximized =
       status === arkWindow.WindowStatusType.MAXIMIZE ||
       status === arkWindow.WindowStatusType.FULL_SCREEN;
-    const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-    if (nativeModule && typeof nativeModule.notifyWindowStatus === "function") {
-      nativeModule.notifyWindowStatus(this.windowId, status);
-    }
+    WindowManager.getInstance().notifyWindowStatusChange(this.windowId, status);
   };
 
   private onWindowEvent = (event: arkWindow.WindowEventType): void => {
@@ -122,19 +119,7 @@ struct FloatPage {
     );
     this.closeNotified = true;
     try {
-      const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-      if (this.nativeModuleName && nativeModule?.notifyNativeWindowClose) {
-        nativeModule.notifyNativeWindowClose(this.windowId);
-      }
-      if (nativeModule && typeof nativeModule.notifyWindowClose === "function") {
-        nativeModule.notifyWindowClose(this.windowId);
-        hilog.info(
-          DOMAIN,
-          "FloatPage",
-          "Window %{public}d close notified via NAPI (system close)",
-          this.windowId,
-        );
-      }
+      wm.notifyWindowCloseRequested(this.windowId);
       wm.removeWindow(this.windowId);
     } catch (e) {
       hilog.error(
@@ -209,10 +194,8 @@ struct FloatPage {
           } catch (e) {
             hilog.error(DOMAIN, "FloatPage", "Failed to get window rect: %{public}s", String(e));
           }
-          // 回灌系统窗口状态到 tao 镜像位(问题五 5.3)。
-          // Float 子窗口的 maximize/minimize/fullscreen 系统状态变化经
-          // notifyWindowStatus NAPI 入队,runtime-wry drain 路由到对应 tao Window。
-          // API 11+;不支持则静默降级。详见 doc/OHOS窗口遗留问题.md。
+          // Forward Float/NativeWindowAbility system window status transitions
+          // through WindowManager -> ApplicationLifecycle.windowStageEventCallback.onWindowStatusChange.
           try {
             this.windowClass.on("windowStatusChange", this.onWindowStatusChange);
             this.onWindowStatusChange(this.windowClass.getWindowStatus());
@@ -295,8 +278,8 @@ struct FloatPage {
     if (this.closeNotified) {
       return;
     }
-    // Check closable flag BEFORE anything else (问题四: 拦截 API 执行路径)
-    // Must be before notifyWindowClose — otherwise Rust triggers close event chain.
+    // Check closable flag BEFORE anything else (must precede notifyWindowCloseRequested
+    // so blocked closes never trigger the Rust close event chain).
     if (!WindowManager.getInstance().getDecorationFlag(this.windowId, "closable")) {
       hilog.warn(
         DOMAIN,
@@ -311,27 +294,14 @@ struct FloatPage {
     }
     this.closeNotified = true;
     try {
-      // Notify Rust event loop before destroying the OHOS window,
-      // so CloseRequested → Destroyed → WindowsStore cleanup can run.
-      const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-      if (this.nativeModuleName && nativeModule?.notifyNativeWindowClose) {
-        nativeModule.notifyNativeWindowClose(this.windowId);
-      }
-      if (nativeModule && typeof nativeModule.notifyWindowClose === "function") {
-        nativeModule.notifyWindowClose(this.windowId);
-        hilog.info(DOMAIN, "FloatPage", "Window %{public}d close notified via NAPI", this.windowId);
-      } else {
-        hilog.warn(
-          DOMAIN,
-          "FloatPage",
-          "NAPI notifyWindowClose not available for window %{public}d",
-          this.windowId,
-        );
-      }
+      // Notify Rust event loop before destroying the OHOS window so
+      // WindowCloseRequested → SubWindowClosed cleanup runs deterministically.
+      const wm = WindowManager.getInstance();
+      wm.notifyWindowCloseRequested(this.windowId);
 
       // removeWindow BEFORE destroyWindow so that aboutToDisappear
       // sees the window as already handled (consistent with ArkHelper.onCloseWindow)
-      WindowManager.getInstance().removeWindow(this.windowId);
+      wm.removeWindow(this.windowId);
       if (this.windowClass) {
         await this.windowClass.destroyWindow();
         hilog.info(
@@ -558,8 +528,7 @@ struct FloatPage {
     })
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
-        const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-        feedCursorFromMouse(nativeModule, event);
+        feedCursorFromMouse(this.bridgeSessionId, this.windowId, event);
       }
     });
   }

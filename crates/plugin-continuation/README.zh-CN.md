@@ -10,7 +10,7 @@
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-continuation` |
 | 平台集成 | `NativeAbility.onCreate` / `onNewWant` / `onContinue` |
-| 执行方式 | 同步读取 Rust app 状态；源快照由 core export 读取 |
+| 执行方式 | 同步读取 Rust app 状态；源快照经 `ApplicationLifecycle.windowStageEventCallback.onReadContinueSnapshot` 读取 |
 | 插件注册 | 无需额外注册 |
 
 ## 接入
@@ -26,7 +26,7 @@ openharmony-ability-plugin-continuation = "1.0.0-beta.3"
 
 ```rust
 use openharmony_ability::OpenHarmonyApp;
-use openharmony_ability_plugin_continuation::{set_continuation_data, ContinuationExt};
+use openharmony_ability_plugin_continuation::ContinuationExt;
 
 fn restore(app: &OpenHarmonyApp) -> Option<String> {
     let continuation = app.continuation();
@@ -37,8 +37,8 @@ fn restore(app: &OpenHarmonyApp) -> Option<String> {
     }
 }
 
-fn prepare_snapshot(snapshot: String) {
-    set_continuation_data(snapshot);
+fn prepare_snapshot(app: &OpenHarmonyApp, snapshot: String) {
+    app.continuation().set_continuation_data(snapshot);
 }
 ```
 
@@ -46,7 +46,8 @@ fn prepare_snapshot(snapshot: String) {
 | --- | --- |
 | `is_continuation_restore` | 重复查询恢复标记，不消费数据。 |
 | `take_continuation_data` | 取出并清空恢复数据，之后返回空字符串。 |
-| `set_continuation_data` | 覆盖进程级源快照，等待系统调用 `onContinue`。 |
+| `set_continuation_data` | 覆盖当前 app 会话的源快照，等待系统调用 `onContinue`。 |
+| `continuation_snapshot` | 查看当前已登记的源快照，不消费数据。 |
 
 ## 时序与限制
 

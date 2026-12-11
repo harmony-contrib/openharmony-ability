@@ -2,20 +2,19 @@
 //!
 //! Window operations go through the typed bridge facade `WindowClient` in the
 //! `plugin-window` crate (e.g. `app.window()?.focus_window(id).await`). Window
-//! creation uses `create_os_window` / `WindowCreateParams` — a runtime
-//! integration-layer API consumed directly by the embedding runtime for both
-//! floating sub-windows (`independent: false`) and independent `NativeWindowAbility`
-//! windows (`independent: true`).
+//! creation uses [`create_os_window`] / [`WindowCreateParams`] (or
+//! [`crate::OpenHarmonyApp::create_os_window`]) for both floating sub-windows
+//! (`independent: false`) and independent `NativeWindowAbility` windows
+//! (`independent: true`).
 
-use napi_derive_ohos::napi;
 use napi_ohos::bindgen_prelude::*;
 use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
-use napi_ohos::Env;
+use napi_ohos::{Env, ValueType};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 
 /// Global window ID generator to ensure unique IDs across Rust and ArkTS.
 static NEXT_WINDOW_ID: AtomicI64 = AtomicI64::new(1);
@@ -44,7 +43,7 @@ pub struct WindowCreateParams {
     pub display_id: Option<i64>,
     /// Whether to show window decorations (title bar, drag area, close button).
     pub decorations: bool,
-    /// When `true` on supported desktop/tablet hosts with an configured
+    /// When `true` on supported desktop/tablet hosts with a configured
     /// `independentWindowAbility` (`NativeWindowAbility`), spawns an independent
     /// OS-level UIAbility window instead of a child sub-window.
     pub independent: bool,
@@ -79,68 +78,7 @@ impl Default for WindowCreateParams {
     }
 }
 
-/// Creates a new OS-level window on OpenHarmony (either a sub-window or an
-/// independent `NativeWindowAbility` window when `params.independent` is `true`).
-///
-/// Pre-allocates a unique window ID, opens a pending readiness entry gated by
-/// [`is_window_ready`], and dispatches the creation request asynchronously to
-/// the ArkTS UI thread via TSFN. `ProcessInitializer` settles the pending entry
-/// through `windowStageEventCallback.onFloatWindowRegistered` once the ArkTS
-/// creation promise resolves or rejects.
-pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
-    let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst);
-    crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
-
-    let tsfn = match TSFN_CREATE_SUB_WINDOW.get() {
-        Some(tsfn) => tsfn,
-        None => {
-            crate::error!(
-                "create_os_window: TSFN not initialized (register_create_sub_window_tsfn not called)"
-            );
-            return Err(Error::from_reason("create_sub_window TSFN not initialized"));
-        }
-    };
-
-    register_pending_float(id);
-
-    let status = tsfn.call(
-        (
-            params.name,
-            params.native_module_name,
-            id,
-            params.width,
-            params.height,
-            params.x,
-            params.y,
-            params.display_id,
-            params.decorations,
-            params.independent,
-            params.show,
-            params.focus,
-            params.modal,
-            params.transparent,
-            params.background_color,
-        ),
-        ThreadsafeFunctionCallMode::NonBlocking,
-    );
-
-    if status != Status::Ok {
-        unregister_pending_float(id);
-        crate::error!("create_os_window: TSFN dispatch failed: {:?}", status);
-        return Err(Error::from_reason(format!(
-            "TSFN call failed: {:?}",
-            status
-        )));
-    }
-
-    crate::debug!(
-        "create_os_window: Dispatched ArkTS createSubWindow for ID: {}",
-        id
-    );
-    Ok(id)
-}
-
-type CreateSubWindowParams = (
+pub(crate) type CreateSubWindowParams = (
     String,
     Option<String>,
     i64,
@@ -157,29 +95,198 @@ type CreateSubWindowParams = (
     bool,
     Option<u32>,
 );
-type CreateSubWindowTsfn =
-    ThreadsafeFunction<CreateSubWindowParams, (), FnArgs<(Object<'static>,)>, Status, false>;
-static TSFN_CREATE_SUB_WINDOW: OnceLock<CreateSubWindowTsfn> = OnceLock::new();
 
-/// Registers the ArkTS `createSubWindow` wrapper as a `ThreadsafeFunction`.
-#[napi(ts_args_type = "createFn: (config: ESObject) => Promise<number>")]
-pub fn register_create_sub_window_tsfn(
-    _env: Env,
-    create_fn: Function<'static, Object<'static>, ()>,
-) -> Result<()> {
-    if TSFN_CREATE_SUB_WINDOW.get().is_some() {
-        crate::info!("create_sub_window TSFN already registered");
-        return Ok(());
+pub(crate) type CreateSubWindowTsfn =
+    ThreadsafeFunction<CreateSubWindowParams, (), FnArgs<(Object<'static>,)>, Status, false>;
+
+struct PendingFloat {
+    waker: Option<crate::OpenHarmonyWaker>,
+}
+
+/// Per-[`crate::OpenHarmonyApp`] window creation transport and readiness registry.
+#[derive(Default)]
+pub(crate) struct WindowCreationRegistry {
+    tsfn: RwLock<Option<CreateSubWindowTsfn>>,
+    pending: Mutex<Option<HashMap<i64, PendingFloat>>>,
+}
+
+impl WindowCreationRegistry {
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
+
+    pub(crate) fn set_tsfn(&self, tsfn: Option<CreateSubWindowTsfn>) {
+        if let Ok(mut slot) = self.tsfn.write() {
+            *slot = tsfn;
+        }
+    }
+
+    fn pending_guard(&self) -> std::sync::MutexGuard<'_, Option<HashMap<i64, PendingFloat>>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn create_os_window(&self, params: WindowCreateParams) -> napi_ohos::Result<i64> {
+        let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst);
+        crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
+
+        let tsfn_guard = self
+            .tsfn
+            .read()
+            .map_err(|_| Error::from_reason("create_sub_window TSFN lock poisoned"))?;
+        let Some(tsfn) = tsfn_guard.as_ref() else {
+            crate::error!(
+                "create_os_window: TSFN not initialized (BridgeBindings.createSubWindow not attached)"
+            );
+            return Err(Error::from_reason("create_sub_window TSFN not initialized"));
+        };
+
+        self.register_pending(id);
+
+        let status = tsfn.call(
+            (
+                params.name,
+                params.native_module_name,
+                id,
+                params.width,
+                params.height,
+                params.x,
+                params.y,
+                params.display_id,
+                params.decorations,
+                params.independent,
+                params.show,
+                params.focus,
+                params.modal,
+                params.transparent,
+                params.background_color,
+            ),
+            ThreadsafeFunctionCallMode::NonBlocking,
+        );
+
+        if status != Status::Ok {
+            self.unregister_pending(id);
+            crate::error!("create_os_window: TSFN dispatch failed: {:?}", status);
+            return Err(Error::from_reason(format!(
+                "create_sub_window TSFN call failed: {status:?}"
+            )));
+        }
+
+        crate::debug!(
+            "create_os_window: Dispatched ArkTS createSubWindow for ID: {}",
+            id
+        );
+        Ok(id)
+    }
+
+    pub(crate) fn register_pending(&self, id: i64) {
+        self.pending_guard()
+            .get_or_insert_with(HashMap::new)
+            .insert(id, PendingFloat { waker: None });
+        crate::info!(
+            "register_pending_float: id={} (createSubWindow dispatched, awaiting ArkTS settlement)",
+            id
+        );
+    }
+
+    pub(crate) fn is_ready(&self, id: i64) -> bool {
+        self.pending_guard()
+            .as_ref()
+            .map(|m| !m.contains_key(&id))
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn set_waker(&self, id: i64, waker: crate::OpenHarmonyWaker) {
+        let mut waker = Some(waker);
+        let wake_now = {
+            let mut map = self.pending_guard();
+            match map.as_mut().and_then(|m| m.get_mut(&id)) {
+                Some(pending) => {
+                    pending.waker = waker.take();
+                    false
+                }
+                None => true,
+            }
+        };
+        if let (true, Some(waker)) = (wake_now, waker) {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn settle(&self, window_id: i64, registered: bool) {
+        let waker = {
+            let mut guard = self.pending_guard();
+            let mut waker = None;
+            let mut empty = false;
+            if let Some(map) = guard.as_mut() {
+                match map.remove(&window_id) {
+                    Some(pending) => {
+                        crate::info!(
+                            "notify_float_window_registered: id={} registered={} (draining queued window ops)",
+                            window_id,
+                            registered
+                        );
+                        waker = pending.waker;
+                    }
+                    None => {
+                        crate::debug!(
+                            "notify_float_window_registered: id={} registered={} (already settled)",
+                            window_id,
+                            registered
+                        );
+                    }
+                }
+                empty = map.is_empty();
+            }
+            if empty {
+                *guard = None;
+            }
+            waker
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn unregister_pending(&self, id: i64) {
+        let waker = {
+            let mut guard = self.pending_guard();
+            let mut waker = None;
+            let mut empty = false;
+            if let Some(map) = guard.as_mut() {
+                waker = map.remove(&id).and_then(|p| p.waker);
+                empty = map.is_empty();
+            }
+            if empty {
+                *guard = None;
+            }
+            waker
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+pub(crate) fn parse_create_sub_window_tsfn(
+    bindings: &Object<'_>,
+) -> Result<Option<CreateSubWindowTsfn>> {
+    if !bindings.has_named_property("createSubWindow")? {
+        return Ok(None);
+    }
+    let prop: Unknown<'_> = bindings.get_named_property("createSubWindow")?;
+    if prop.get_type()? != ValueType::Function {
+        return Ok(None);
+    }
+    let create_fn: Function<'_, Object<'_>, ()> = bindings.get_named_property("createSubWindow")?;
     let tsfn = create_fn
         .build_threadsafe_function::<CreateSubWindowParams>()
         .callee_handled::<false>()
         .build_callback(move |ctx: ThreadsafeCallContext<CreateSubWindowParams>| {
             build_create_sub_window_args(ctx.env, ctx.value).map(|args| FnArgs { data: args })
         })?;
-    let _ = TSFN_CREATE_SUB_WINDOW.set(tsfn);
-    crate::info!("Registered create_sub_window TSFN");
-    Ok(())
+    Ok(Some(tsfn))
 }
 
 fn build_create_sub_window_args(
@@ -230,39 +337,56 @@ fn build_create_sub_window_args(
     Ok((config,))
 }
 
-// ─── Window creation pending registry (covers sub-windows & independent NativeWindowAbility) ─
+static ACTIVE_WINDOW_CREATION: LazyLock<RwLock<Option<Weak<WindowCreationRegistry>>>> =
+    LazyLock::new(|| RwLock::new(None));
+static FALLBACK_WINDOW_CREATION: LazyLock<Arc<WindowCreationRegistry>> =
+    LazyLock::new(|| Arc::new(WindowCreationRegistry::new()));
 
-struct PendingFloat {
-    waker: Option<crate::OpenHarmonyWaker>,
+pub(crate) fn set_active_window_creation(registry: &Arc<WindowCreationRegistry>) {
+    if let Ok(mut slot) = ACTIVE_WINDOW_CREATION.write() {
+        *slot = Some(Arc::downgrade(registry));
+    }
 }
 
-static PENDING_FLOAT_WINDOWS: Mutex<Option<HashMap<i64, PendingFloat>>> = Mutex::new(None);
+pub(crate) fn clear_active_window_creation(registry: &Arc<WindowCreationRegistry>) {
+    if let Ok(mut slot) = ACTIVE_WINDOW_CREATION.write() {
+        let matches = slot
+            .as_ref()
+            .is_some_and(|current| Weak::ptr_eq(current, &Arc::downgrade(registry)));
+        if matches {
+            *slot = None;
+        }
+    }
+}
 
-fn pending_float_windows() -> std::sync::MutexGuard<'static, Option<HashMap<i64, PendingFloat>>> {
-    PENDING_FLOAT_WINDOWS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn active_window_creation() -> Arc<WindowCreationRegistry> {
+    ACTIVE_WINDOW_CREATION
+        .read()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(Weak::upgrade))
+        .unwrap_or_else(|| FALLBACK_WINDOW_CREATION.clone())
+}
+
+/// Creates a new OS-level window on OpenHarmony (either a sub-window or an
+/// independent `NativeWindowAbility` window when `params.independent` is `true`).
+///
+/// Pre-allocates a unique window ID, opens a pending readiness entry gated by
+/// [`is_window_ready`], and dispatches the creation request asynchronously to
+/// the ArkTS UI thread via the session's `BridgeBindings.createSubWindow` TSFN.
+pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
+    active_window_creation().create_os_window(params)
 }
 
 /// Opens the pending readiness entry for an OS window id pre-allocated by
 /// [`create_os_window`].
 pub fn register_pending_float(id: i64) {
-    pending_float_windows()
-        .get_or_insert_with(HashMap::new)
-        .insert(id, PendingFloat { waker: None });
-    crate::info!(
-        "register_pending_float: id={} (createSubWindow dispatched, awaiting ArkTS settlement)",
-        id
-    );
+    active_window_creation().register_pending(id);
 }
 
 /// Whether the ArkTS creation chain for window `id` has settled.
 /// Unknown ids (including main window `0`) read as `true`.
 pub fn is_float_window_ready(id: i64) -> bool {
-    pending_float_windows()
-        .as_ref()
-        .map(|m| !m.contains_key(&id))
-        .unwrap_or(true)
+    active_window_creation().is_ready(id)
 }
 
 /// Readiness gate for window-operation queuing: `true` unless `id` is currently
@@ -275,76 +399,12 @@ pub fn is_window_ready(id: i64) -> bool {
 /// already settled (or `id` was never pending), wakes immediately so queued
 /// operations drain on the next pass.
 pub fn set_float_window_waker(id: i64, waker: crate::OpenHarmonyWaker) {
-    let mut waker = Some(waker);
-    let wake_now = {
-        let mut map = pending_float_windows();
-        match map.as_mut().and_then(|m| m.get_mut(&id)) {
-            Some(pending) => {
-                pending.waker = waker.take();
-                false
-            }
-            None => true,
-        }
-    };
-    if let (true, Some(waker)) = (wake_now, waker) {
-        waker.wake();
-    }
-}
-
-/// Settles a pending window creation from `windowStageEventCallback.onFloatWindowRegistered`.
-pub(crate) fn notify_float_window_registered(window_id: i64, registered: bool) {
-    let waker = {
-        let mut guard = pending_float_windows();
-        let mut waker = None;
-        let mut empty = false;
-        if let Some(map) = guard.as_mut() {
-            match map.remove(&window_id) {
-                Some(pending) => {
-                    crate::info!(
-                        "notify_float_window_registered: id={} registered={} (draining queued window ops)",
-                        window_id,
-                        registered
-                    );
-                    waker = pending.waker;
-                }
-                None => {
-                    crate::debug!(
-                        "notify_float_window_registered: id={} registered={} (already settled)",
-                        window_id,
-                        registered
-                    );
-                }
-            }
-            empty = map.is_empty();
-        }
-        if empty {
-            *guard = None;
-        }
-        waker
-    };
-    if let Some(waker) = waker {
-        waker.wake();
-    }
+    active_window_creation().set_waker(id, waker);
 }
 
 /// Removes the pending entry for a destroyed or dropped window handle.
 pub fn unregister_pending_float(id: i64) {
-    let waker = {
-        let mut guard = pending_float_windows();
-        let mut waker = None;
-        let mut empty = false;
-        if let Some(map) = guard.as_mut() {
-            waker = map.remove(&id).and_then(|p| p.waker);
-            empty = map.is_empty();
-        }
-        if empty {
-            *guard = None;
-        }
-        waker
-    };
-    if let Some(waker) = waker {
-        waker.wake();
-    }
+    active_window_creation().unregister_pending(id);
 }
 
 // ─── Content protection (OH_WindowManager_SetWindowPrivacyMode, API 15+) ─────
@@ -450,7 +510,7 @@ mod tests {
         register_pending_float(A);
         assert!(!is_float_window_ready(A));
         assert!(!is_window_ready(A));
-        notify_float_window_registered(A, true);
+        active_window_creation().settle(A, true);
         assert!(is_float_window_ready(A));
         assert!(is_window_ready(A));
     }
@@ -460,7 +520,7 @@ mod tests {
         let _guard = lock_registry();
         register_pending_float(B);
         assert!(!is_window_ready(B));
-        notify_float_window_registered(B, false);
+        active_window_creation().settle(B, false);
         assert!(is_window_ready(B));
     }
 
@@ -475,8 +535,19 @@ mod tests {
         unregister_pending_float(C);
         unregister_pending_float(C);
         assert!(is_window_ready(C));
-        notify_float_window_registered(C, true);
+        active_window_creation().settle(C, true);
         assert!(is_window_ready(C));
+    }
+
+    #[test]
+    fn per_registry_pending_state_is_isolated() {
+        let reg_a = WindowCreationRegistry::new();
+        let reg_b = WindowCreationRegistry::new();
+        reg_a.register_pending(42);
+        assert!(!reg_a.is_ready(42));
+        assert!(reg_b.is_ready(42));
+        reg_a.settle(42, true);
+        assert!(reg_a.is_ready(42));
     }
 
     #[test]

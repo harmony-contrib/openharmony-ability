@@ -1869,13 +1869,11 @@ export class WindowPlugin extends AsyncPluginBase {
   ): Promise<BridgeTypedValue> {
     const request = parseWindowIdRequest(payload);
 
-    // destroy-window is idempotent: a window closed via the notify_window_close
-    // path (FloatPage ✕ button: removeWindow + destroyWindow; or system X:
-    // aboutToDisappear) is already destroyed by the time the Rust drain's
-    // on_window_close spawns its safety destroy_window bridge call. requireWindow
-    // would throw "Unknown OS sub-window" for those — instead soft-lookup and
-    // treat already-gone as success, so the safety spawn is a clean no-op rather
-    // than an error-log every close. See doc/OHOS窗口遗留问题.md (问题一).
+    // destroy-window is idempotent: a window closed via FloatPage ✕ / system X
+    // (`notifyWindowCloseRequested` + `removeWindow` + `destroyWindow`) is already
+    // destroyed by the time the Rust event loop's close handler spawns its safety
+    // destroy_window bridge call. requireWindow would throw "Unknown OS sub-window"
+    // for those — instead soft-lookup and treat already-gone as success.
     if (action === "destroy-window") {
       if (request.windowId === 0) {
         throw new Error("Cannot destroy the main Ability window (id 0)");

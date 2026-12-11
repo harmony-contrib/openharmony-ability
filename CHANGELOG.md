@@ -76,6 +76,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `virtual_pixel_ratio`), and `set_window_rect` / `decor_height*` are replaced by
   `set_window_rects(window_id, outer, drawable)`. See the
   [ability crate changelog](crates/ability/CHANGELOG.md).
+- Tighten the native module N-API ABI (#144) by removing all remaining top-level free-function
+  exports (`update_cursor_position`, `notify_window_close`, `notify_window_status`,
+  `read_continue_snapshot`, `is_desktop_device`, `register_create_sub_window_tsfn`, and
+  `#[ability]`'s `notify_native_window_close`) and their module-level global statics in favor of
+  session-scoped `ApplicationLifecycle` callbacks, `BridgeBindings.createSubWindow`, and
+  first-class `Event::{WindowCloseRequested, WindowStatusChanged}` variants.
+- Optimize `OpenHarmonyApp::cursor_position()` across API tiers (#144): API 12 routes `vp` samples
+  into per-session `CursorTracker`; `api-15` observes native window mouse events directly in Rust
+  via `ohos-window-manager-binding` 0.2 `Window::on_mouse_event` (suppressing `.onMouse` N-API
+  calls); `api-20` queries `ohos_multi_modal_input_binding::pointer_location` on demand with
+  multi-display origin offset and unfocused cache fallback.
+- **Breaking**: `drain_pending_window_closes` / `drain_pending_window_status` are replaced by
+  `Event::WindowCloseRequested { window_id }` / `Event::WindowStatusChanged { window_id, status }`,
+  and `openharmony_ability_plugin_continuation::set_continuation_data` moves onto
+  `ContinuationClient::set_continuation_data(&self, data)`.
 
 ## [1.0.0-beta.3]
 

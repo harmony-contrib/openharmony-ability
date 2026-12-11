@@ -2,13 +2,11 @@ import { UIAbility, Want } from "@kit.AbilityKit";
 import window from "@ohos.window";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { ProcessInitializer } from "./ProcessInitializer";
-import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { WindowManager, INDEPENDENT_WINDOW_ID_PARAMETER } from "../window/WindowManager";
 import { DOMAIN } from "../helper/constants";
 
 export class NativeWindowAbility extends UIAbility {
   private windowId?: number;
-  private moduleName?: string;
 
   onCreate(want: Want): void {
     const windowId = want.parameters?.[INDEPENDENT_WINDOW_ID_PARAMETER];
@@ -20,7 +18,6 @@ export class NativeWindowAbility extends UIAbility {
       WindowManager.getInstance().hasPendingAbilityWindow(windowId)
     ) {
       this.windowId = windowId;
-      this.moduleName = WindowManager.getInstance().pendingWindowModuleName(windowId);
       return;
     }
     // Only the entry Ability initializes process-wide modules after process death.
@@ -96,15 +93,10 @@ export class NativeWindowAbility extends UIAbility {
     this.windowId = undefined;
     const manager = WindowManager.getInstance();
     if (manager.isUIAbilityMainWindow(windowId)) {
-      const nativeModule = this.moduleName
-        ? NativeModuleLoader.getLoadedModule(this.moduleName)
-        : undefined;
-      nativeModule?.notifyNativeWindowClose?.(windowId);
-      nativeModule?.notifyWindowClose?.(windowId);
+      manager.notifyWindowCloseRequested(windowId);
       manager.removeWindow(windowId);
     }
     manager.unregisterUIAbilityStage(windowId);
-    this.moduleName = undefined;
   }
 
   onDestroy(): void {

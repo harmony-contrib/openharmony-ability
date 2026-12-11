@@ -28,7 +28,7 @@ openharmony-ability-plugin-fault-injection = { workspace = true }
 openharmony-ability-plugin-autostart = { workspace = true }
 ohos-hilog-binding = { workspace = true }
 futures-channel = { workspace = true }
-futures-executor = "0.3"
+futures-executor = { workspace = true }
 http = { workspace = true }
 # Required because the #[ability(...)] macro expands to code that calls log::info!
 log = "0.4"

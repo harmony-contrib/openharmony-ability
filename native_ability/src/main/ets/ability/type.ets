@@ -20,6 +20,7 @@ export interface DisplayPosition {
 }
 
 export interface ApplicationLifecycle {
+  isDesktop?: boolean;
   bridgePlugins: BridgePluginDeclaration[];
   environmentCallback: EnvironmentCallback;
   windowStageEventCallback: WindowStageEventCallback;
@@ -68,7 +69,7 @@ export interface CreateWithWantData {
 }
 
 export interface WindowStageEventCallback {
-  onWindowStageCreate: () => void;
+  onWindowStageCreate: (nativeWindowId?: number) => boolean | void;
   onWindowStageDestroy: (windowId?: number) => void;
   onAbilityCreate: (arg: string) => void;
   onAbilityCreateWithWant: (data: CreateWithWantData) => void;
@@ -79,8 +80,16 @@ export interface WindowStageEventCallback {
   onWindowRectChange: (arg: object) => void;
   onWindowFocusChange: (arg: object) => void;
   onAvoidAreaChange: (arg: object) => void;
-  onFloatWindowRegistered?: (windowId: number, registered: boolean) => void;
+  onFloatWindowRegistered?: (
+    windowId: number,
+    registered: boolean,
+    nativeWindowId?: number,
+  ) => boolean | void;
   onSubWindowClosed?: (windowId: number) => void;
+  onWindowCloseRequested?: (windowId: number) => void;
+  onWindowStatusChange?: (windowId: number, status: number) => void;
+  onCursorMove?: (x: number, y: number) => void;
+  onReadContinueSnapshot?: () => string;
   onNewWant: (data: NewWantData) => void;
   onPrepareToTerminate?: () => boolean;
 }
@@ -189,6 +198,7 @@ export interface BridgeBindings {
     value: ESObject,
   ) => ESObject;
   bridgeDispatch: () => void;
+  createSubWindow?: (config: SubWindowOptions) => Promise<number>;
 }
 
 export interface Module {
@@ -216,7 +226,6 @@ export interface Module {
     windowId: number,
     nativeWindowId?: number,
   ) => void;
-  notifyNativeWindowClose?: (windowId: number) => void;
   /** Releases only the render tree owned by `renderOwner`. */
   disposeRender: (renderOwner: string) => void;
   /** Releases the remaining render tree when the WindowStage is torn down. */
@@ -236,23 +245,6 @@ export interface Module {
   onBackPressIntercept?: () => boolean;
   /** Legacy N-API spelling retained for modules built before camel-case code generation. */
   on_back_press_intercept?: () => boolean;
-  // ─── Optional NAPI free-function exports (issue #87 minor-4) ───
-  // Crate-level `#[napi]` fns that the platform layer calls directly. Declared
-  // optional: pre-pluginize legacy modules lack them, so callers keep their
-  // typeof-probes before invoking. These used to be duck-typed via `as ESObject`.
-  /** `is_desktop_device` — desktop form-factor probe (setupMenuPopup guard,
-   *  FloatPage `__openharmony_ability_is_desktop__`). */
-  isDesktopDevice?: () => boolean;
-  /** `notify_window_close` — Float close-button / FloatPage aboutToDisappear. */
-  notifyWindowClose?: (windowId: number) => void;
-  /** `notify_window_status` — NativeAbility windowStatusChange fan-in. */
-  notifyWindowStatus?: (windowId: number, status: number) => void;
-  /** `read_continue_snapshot` — onContinue source-side snapshot read. */
-  readContinueSnapshot?: () => string;
-  /** `update_cursor_position` — MainPage onMouse cursor tracking. */
-  updateCursorPosition?: (x: number, y: number) => void;
-  /** `register_create_sub_window_tsfn` — legacy create_os_window path hookup. */
-  registerCreateSubWindowTsfn?: (createSubWindow: (config: ESObject) => Promise<number>) => void;
   /**
    * Synchronous ArkTS platform callback -> Rust plugin decision. The value is a named N-API
    * object and must be returned before the platform callback resumes.
@@ -273,18 +265,27 @@ export interface Module {
   registerCustomProtocol?: () => void;
 }
 
-export interface WindowConfig {
+export interface SubWindowOptions {
   name: string;
-  /** @deprecated Unused — OHOS createSubWindow only accepts name. Retained for NAPI compat. */
-  type: number;
+  nativeModuleName?: string;
   windowId: number;
   width?: number;
   height?: number;
   x?: number;
   y?: number;
-  decorations?: boolean; // Phase 2: show/hide title bar, default true
-  transparent?: boolean; // Phase 3: window background transparent, default false
-  backgroundColor?: number; // Phase 3: window background color in 0xAARRGGBB format
+  displayId?: number;
+  decorations?: boolean;
+  independent?: boolean;
+  show?: boolean;
+  focus?: boolean;
+  modal?: boolean;
+  transparent?: boolean;
+  backgroundColor?: number;
+}
+
+export interface WindowConfig extends SubWindowOptions {
+  /** @deprecated Unused — OHOS createSubWindow only accepts name. Retained for NAPI compat. */
+  type?: number;
 }
 
 /**
