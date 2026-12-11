@@ -12,6 +12,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expose `BridgeRuntime::is_main_thread` so plugins can tell whether they already run on the
   N-API main thread before choosing between a direct native call and the main-thread scheduler
   (`BridgeRuntime::main_thread`), which would deadlock if awaited from the main thread itself.
+- Multi-display enumeration (`all_displays`, `default_display`, `DisplaySnapshot`,
+  `virtual_pixel_ratio`) in `display_layout` (re-exported at the crate root), merging native
+  `ohos-display-binding` queries with ArkTS-pushed `DisplayPosition` overlays
+  (`environmentCallback.onDisplayLayoutChange`). `openharmony_ability::display` continues to
+  re-export raw `ohos_display_binding`.
+- Per-window `drawableRect` geometry (`set_window_rects`, `inner_rect_for`), replacing the
+  surface-latched `decor_height` estimate and preserving the last known chrome inset across
+  resize events when `drawableRect` is omitted.
+- Window creation readiness gating (`is_window_ready`, `is_float_window_ready`,
+  `set_float_window_waker`, `unregister_pending_float`) settled via
+  `windowStageEventCallback.onFloatWindowRegistered`, plus deterministic non-main window rect /
+  avoid-area cache pruning (`onSubWindowClosed`).
+- PC/2in1 pre-close interception (`Event::PrepareToTerminate`, `TerminateAnswer`) and
+  `is_desktop_form()`.
+- Opt-in NDK window and pointer fast paths behind a cumulative Cargo feature ladder
+  (`api-26` ⇒ `api-22` ⇒ `api-20` ⇒ `api-19` ⇒ `api-15` ⇒ `api-14`): `get_window_rects` and
+  `set_window_privacy_mode` (`api-15`), `pointer_location` (`api-20`), and
+  `set_pointer_style` / `set_pointer_visible` (`api-22`).
+- Cold-start `ResourceManager::configuration()` merging in `AbilityInitContext` plus
+  `hap_module_name`.
 
 ### Changed
 
@@ -19,6 +39,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrecognized window-stage code now returns `Err(<code>)` and the lifecycle dispatcher
   logs and drops that event instead of panicking the bridge thread. Callers of
   `StageEventType::from(code)` must switch to `try_from(code)` and handle the error.
+- **Breaking:** `Event::{WindowDestroy, GainedFocus, LostFocus}` are now struct variants carrying
+  `window_id` (`0` = primary), and `Event` gains `PrepareToTerminate { answer }`.
+- **Breaking:** `OpenHarmonyApp::cursor_position` returns `Result<(f64, f64), CursorUntracked>`
+  and scales screen-global `vp` coordinates by `virtual_pixel_ratio()` rather than
+  font-scaled `scaledDensity`.
+- **Breaking:** `OpenHarmonyApp::set_window_rect` is replaced by
+  `set_window_rects(window_id, outer, drawable)`.
+
+### Removed
+
+- **Breaking:** `OpenHarmonyApp::{decor_height, decor_height_for,
+  register_decor_change_callback, remove_decor_change_callback}` and unused window-id helpers
+  (`generate_window_id`, `next_window_id`, `register_ui_ability_stage`,
+  `get_last_ui_ability_window_id`).
 
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.5...openharmony-ability-v1.0.0-beta.6) - 2026-12-08
 

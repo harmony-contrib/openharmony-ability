@@ -1,33 +1,25 @@
-import { AbilityConstant, Configuration, ConfigurationConstant, Want } from "@kit.AbilityKit";
+import { Configuration, ConfigurationConstant, Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { Module, AbilityInitContext, NormalizedConfiguration } from "./type";
+import {
+  Module,
+  AbilityInitContext,
+  ApplicationLifecycle,
+  NormalizedConfiguration,
+  WindowConfig,
+} from "./type";
 import { Loadable } from "../helper/loadable";
 import { WindowManager } from "../window/WindowManager";
 import { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
 
 /**
  * ProcessInitializer — process-level initialization, executed only once.
- *
- * Extracts process-level initialization code from NativeAbility.onCreate that is
- * independent of any single UIAbility instance:
- * - WindowManager singleton initialization
- * - native module (.so dynamic library) loading
- * - custom scheme registration
- * - Web engine initialization
- *
- * Per-session bridge session creation (module.init → BridgeHostRegistry) now lives
- * in NativeAbility.onCreate, which owns the per-Ability lifecycle. This class only
- * loads the modules and probes for custom protocols; it no longer calls module.init.
- *
- * Subsequent UIAbility instances skip these initializations (initialized=true) to
- * avoid panicking from duplicate global-singleton initialization.
- * WebViews of subsequent instances are driven by the WebviewPlugin controller-attach path.
  */
 export class ProcessInitializer {
   private static initialized: boolean = false;
   private static nativeModules: Module[] = [];
   private static loadedModuleNames: string[] = [];
+  private static lifecycleByModule: Map<string, ApplicationLifecycle> = new Map();
 
   static isInitialized(): boolean {
     return ProcessInitializer.initialized;
@@ -39,6 +31,20 @@ export class ProcessInitializer {
 
   static getLoadedModuleNames(): string[] {
     return ProcessInitializer.loadedModuleNames;
+  }
+
+  static rememberLifecycle(moduleName: string, lifecycle: ApplicationLifecycle): void {
+    ProcessInitializer.lifecycleByModule.set(moduleName, lifecycle);
+  }
+
+  static getLifecycles(): Map<string, ApplicationLifecycle> {
+    return ProcessInitializer.lifecycleByModule;
+  }
+
+  static forgetLifecycles(moduleNames: string[]): void {
+    for (const name of moduleNames) {
+      ProcessInitializer.lifecycleByModule.delete(name);
+    }
   }
 
   static normalizeConfiguration(
@@ -78,30 +84,25 @@ export class ProcessInitializer {
       prefPath: context?.filesDir ?? "",
       preferredLocales: configuration.language,
       moduleName,
+      hapModuleName: context?.currentHapModuleInfo?.name ?? "",
       resourceManager: context?.resourceManager,
       configuration,
     };
   }
 
-  /**
-   * Process-level initialization. The first instance runs the full flow; later
-   * instances return immediately.
-   */
   static async initialize(
     context: common.UIAbilityContext,
     moduleName: string | string[],
     loadMode: "async" | "sync",
-    want: Want,
+    _want: Want,
   ): Promise<void> {
     if (ProcessInitializer.initialized) {
       hilog.info(DOMAIN, "ProcessInitializer", "Already initialized, skipping");
       return;
     }
 
-    // 1. WindowManager singleton initialization
     WindowManager.init(context);
 
-    // 2. Load native module (.so dynamic library, process-level)
     const requestedModules = Loadable.resolveModuleNames(moduleName);
     if (requestedModules.length === 0) {
       throw new Error("moduleName must contain at least one module");
@@ -119,38 +120,53 @@ export class ProcessInitializer {
       }
     }
 
-    // 3. Web engine initialization
     if (webEngineRequired) {
-      // Loading ArkWeb blocks native-only applications before Ability startup.
-      // Keep its native module outside that path as well as engine initialization.
       const webview = await import("@ohos.web.webview");
       webview.default.WebviewController.initializeWebEngine();
     }
 
-    // 4. Register WindowManager.createSubWindow as TSFN for legacy create_os_window path.
-    // The windowing backend's Window::new() calls create_os_window() synchronously, which needs a TSFN
-    // (not the async bridge plugin path) to fire-and-forget sub-window creation on ArkTS.
+    // Register WindowManager.createSubWindow as TSFN for create_os_window
+    // (both sub-windows and independent NativeWindowAbility windows), reporting
+    // settlement to every active module lifecycle so pending window ops drain.
     const wm = WindowManager.getInstance();
+    const settle = (windowId: number, registered: boolean): void => {
+      for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
+        const callback = lifecycle.windowStageEventCallback.onFloatWindowRegistered;
+        if (typeof callback === "function") {
+          try {
+            callback(windowId, registered);
+          } catch (e) {
+            const error = e as Error;
+            hilog.error(
+              DOMAIN,
+              "ProcessInitializer",
+              "onFloatWindowRegistered callback error: %{public}s",
+              `${String(e)}\n${error.stack ?? ""}`,
+            );
+          }
+        }
+      }
+    };
     for (const module of ProcessInitializer.nativeModules) {
       if (typeof module.registerCreateSubWindowTsfn === "function") {
-        module.registerCreateSubWindowTsfn(
-          (config: ESObject): Promise<number> => wm.createSubWindow(config),
-        );
+        module.registerCreateSubWindowTsfn((config: ESObject): Promise<number> => {
+          const windowId: number = (config as WindowConfig).windowId;
+          return wm
+            .createSubWindow(config)
+            .then((id: number): number => {
+              settle(windowId, true);
+              return id;
+            })
+            .catch((err: ESObject) => {
+              settle(windowId, false);
+              throw err instanceof Error ? err : new Error(String(err));
+            });
+        });
         hilog.info(DOMAIN, "ProcessInitializer", "Registered createSubWindow TSFN");
         break;
       }
     }
 
-    // module.init → bridge session creation is now performed by NativeAbility.onCreate,
-    // which owns the per-Ability lifecycle and constructs BridgeHostRegistry sessions.
-
-    // Publish the primary native module to AppStorage so ArkUI components (FloatPage ×
-    // button / aboutToDisappear, menu.ets closeWindow, NativeAbility windowStatusChange)
-    // can call NAPI fns (notifyWindowClose / notifyWindowStatus). Without this, every
-    // AppStorage.get(NATIVE_MODULE_STORAGE_KEY) returns undefined → notifyWindowClose is
-    // never invoked → ArkTS destroys the Float window but the Rust tauri manager keeps a
-    // zombie entry → getByLabel returns a dead handle → same-label windows can't rebuild
-    // (manual_tests §二十八 close lifecycle defect).
     if (ProcessInitializer.nativeModules.length > 0) {
       AppStorage.setOrCreate<Module>(
         NATIVE_MODULE_STORAGE_KEY,

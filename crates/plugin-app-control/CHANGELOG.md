@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `AppControlClient` / `AppControlExt::app_control()` with a worker-safe `restart` method that
-  replaces the removed `ohos.process` async facade; the `Env`-based methods are unchanged.
+- `AppControlClient` / `AppControlExt::app_control()` with worker-safe `restart` and
+  request-correlated `set_color_mode` methods; the `Env`-based methods are unchanged.
 
 ### Changed
 

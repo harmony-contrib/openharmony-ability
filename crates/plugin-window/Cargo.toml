@@ -5,6 +5,19 @@ edition.workspace = true
 license.workspace = true
 description = "Window bridge plugin facade for openharmony-ability"
 
+[features]
+default = []
+# Native fast paths backed by the ohos-*-binding family. Each level is opt-in
+# because it links the corresponding NDK library and raises the minimum API;
+# ArkTS bridge actions remain the fallback on older devices.
+# OH_WindowManager_GetWindowProperties (@since 15): get_window_rects_sync.
+api-15 = ["openharmony-ability/api-15"]
+# OH_Input_GetPointerLocation (@since 20): pointer_location_sync.
+api-20 = ["api-15", "openharmony-ability/api-20"]
+# OH_Input_SetPointerStyle / OH_Input_SetPointerVisible (@since 22):
+# set_cursor_icon_sync, plus native first attempt in [try_]set_cursor_visible.
+api-22 = ["api-20", "openharmony-ability/api-22"]
+
 [dependencies]
 openharmony-ability = { workspace = true }
 napi-ohos = { workspace = true }

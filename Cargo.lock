@@ -610,6 +610,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cf38704ff06be3ca77de9595511c6462dc3c4f3cc02ebe0c0b5fa10aecc3357"
 
 [[package]]
+name = "ohos-multi-modal-input-binding"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02d92b10493ffced7de98b4d689b72232b900aa674b0627dce4e729c9c19ca0e"
+dependencies = [
+ "ohos-enum-derive",
+ "ohos-image-native-binding",
+ "ohos-multi-modal-input-sys",
+]
+
+[[package]]
 name = "ohos-multi-modal-input-sys"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -800,6 +811,7 @@ dependencies = [
  "ohos-image-native-binding",
  "ohos-ime-binding",
  "ohos-init-binding",
+ "ohos-multi-modal-input-binding",
  "ohos-resource-manager-binding",
  "ohos-udmf-binding",
  "ohos-window-manager-binding",
@@ -845,6 +857,7 @@ dependencies = [
 name = "openharmony-ability-plugin-app-control"
 version = "1.0.0-beta.6"
 dependencies = [
+ "futures-channel",
  "napi-derive-ohos",
  "napi-ohos",
  "openharmony-ability",

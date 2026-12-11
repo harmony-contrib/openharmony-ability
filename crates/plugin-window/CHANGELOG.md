@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Window geometry and resize APIs: `get_window_rects` (outer and drawable rects from one
+  snapshot), `resize_inner_window` and `set_resize_by_drag`, backed by the ArkTS
+  `get-window-rects`, `resize-inner` and `set-resize-by-drag` actions.
+- Opt-in synchronous NDK fast paths behind a monotone Cargo feature ladder
+  (`api-22` ⇒ `api-20` ⇒ `api-15`): `get_window_rects_sync` (`@since 15`),
+  `pointer_location_sync` (`@since 20`) and `set_cursor_icon_sync` (`@since 22`).
+
+### Changed
+
+- `set_cursor_visible` / `try_set_cursor_visible` try native `OH_Input_SetPointerVisible` first
+  when `api-22` is enabled and fall back to the ArkTS bridge action on `801` (`NotSupported`).
+
 ## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-window-v1.0.0-beta.7...openharmony-ability-plugin-window-v1.0.0-beta.8) - 2026-12-08
 
 ### Other

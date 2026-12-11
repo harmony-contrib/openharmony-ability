@@ -1,4 +1,4 @@
-import { window, UIContext } from "@kit.ArkUI";
+import { FrameCallback, window, UIContext } from "@kit.ArkUI";
 import { FrameNode } from "@ohos.arkui.node";
 import { common } from "@kit.AbilityKit";
 import pointer from "@ohos.multimodalInput.pointer";
@@ -18,13 +18,33 @@ import {
 } from "../helper/window_flags";
 import { unregisterKeySynthesisController, unregisterWebFocus } from "../helper/key_synthesis";
 import web_webview from "@ohos.web.webview";
-import { RectThrottle, WindowRectEventWrap, WindowSizeEventWrap } from "./RectThrottle";
+import {
+  RectThrottle,
+  WindowRectEventWrap,
+  WindowRectSnapshot,
+  WindowSizeEventWrap,
+} from "./RectThrottle";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
 import { BridgeSurfaceRegion } from "../ability/type";
 
 // Event payload types moved to RectThrottle (issue #87 major-5); re-exported here so
 // existing importers (`import {...} from "../window/WindowManager"`) keep working.
-export { WindowRectEventWrap, WindowSizeEventWrap } from "./RectThrottle";
+export { WindowRectEventWrap, WindowRectSnapshot, WindowSizeEventWrap } from "./RectThrottle";
+
+class PostLayoutFrameCallback extends FrameCallback {
+  private readonly callback: () => void;
+
+  constructor(callback: () => void) {
+    super();
+    this.callback = callback;
+  }
+
+  override onIdle(_timeLeftInNano: number): void {}
+
+  override onFrame(_frameTimeInNano: number): void {
+    this.callback();
+  }
+}
 
 export interface WindowFocusEventWrap {
   windowId: number;
@@ -245,6 +265,7 @@ export class WindowManager {
   private rectChangeCallback?: (options: WindowRectEventWrap) => void;
   private focusChangeCallback?: (options: WindowFocusEventWrap) => void;
   private avoidAreaChangeCallback?: (options: WindowAvoidAreaEventWrap) => void;
+  private windowClosedCallback?: (windowId: number) => void;
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -357,33 +378,24 @@ export class WindowManager {
       clearClipboardEnabled(wid, win);
       clearZoomHotkeysEnabled(wid, win);
     }
+    clearClipboardEnabled(wid);
+    clearZoomHotkeysEnabled(wid);
     this.uiAbilityContexts.delete(wid);
     this.windowKinds.delete(wid);
     this.transparentFlags.delete(wid);
     this.attachments.clearWindow(wid);
     this.rectThrottle.clearWindow(wid);
-    // A spawned UIAbility window closes via terminateSelf, which bypasses
-    // removeWindow — the focus tracker and the key-synthesis controller had no
-    // removal point on the UIAbility teardown path and leaked one entry per
-    // closed instance across create/destroy rounds.
-    // The attachment-backed maps (blur radii, refresh callbacks, deferred
-    // componentRoot callbacks) are cleared by attachments.clearWindow above.
     if (this.lastFocusedWindowId === wid) {
-      // Clear BOTH the id and the Window reference — keeping the object would
-      // pin the destroyed ability's window and block GC.
       this.lastFocusedWindowId = -1;
       this.lastFocusedWindow = null;
     }
-    // Key-synthesis controllers are registered only for the legacy primary
-    // webview (`usesLegacyWebviewKeyboard` requires window id 0), but this map
-    // has no other removal point. The entry is dropped for window 0 as well:
-    // once its Web binding is gone the controller is a stale pointer, and the
-    // next attach re-registers it (notifyKeySynthesisController is idempotent).
+    if (this.lastUserInteractedWindowId === wid) {
+      this.lastUserInteractedWindowId = -1;
+    }
+    if (wid > 0) {
+      this.windowClosedCallback?.(wid);
+    }
     unregisterKeySynthesisController(wid);
-    // Web-focus entries are per-window state with no other removal point.
-    // Drop the entry for the main window too: a continuation restore rebuilds
-    // the Web, whose onFocus re-sets the flag as soon as it takes focus; a
-    // stale `true` here would keep the pre-IME forward gate open until then.
     unregisterWebFocus(wid);
   }
 
@@ -494,6 +506,14 @@ export class WindowManager {
     });
     this.windowOpQueues.set(win, next);
     return result;
+  }
+
+  runSerializedWindowOp(
+    windowId: number,
+    op: () => Promise<void>,
+    win: window.Window | undefined = this.getWindow(windowId),
+  ): Promise<void> {
+    return this.serializeOp(windowId, op, win);
   }
 
   // Apply transparent background + container color to a UIAbility main window.
@@ -667,7 +687,7 @@ export class WindowManager {
    * serializeOp slot stays held for the whole deferred minimize — a subsequent
    * queued op (maximize/recover) cannot reorder ahead of it.
    */
-  private minimizeWithRestoreGuard(win: window.Window): Promise<void> {
+  private minimizeWithRestoreGuard(win: window.Window, windowId: number): Promise<void> {
     return new Promise<void>((resolve) => {
       let consumed = false;
       const finish = () => {
@@ -687,8 +707,9 @@ export class WindowManager {
             hilog.warn(
               DOMAIN,
               "WindowManager",
-              "minimizeWithRestoreGuard minimize failed: %{public}s",
-              JSON.stringify(err),
+              "minimizeWithRestoreGuard minimize failed (window %{public}d): %{public}s",
+              windowId,
+              String(err),
             );
             resolve();
           });
@@ -738,7 +759,7 @@ export class WindowManager {
       // Promise keeps the serialization slot held until the deferred minimize
       // settles, preserving op ordering.
       this.serializeOp(windowId, () =>
-        this.minimizeWithRestoreGuard(win).then(() => {
+        this.minimizeWithRestoreGuard(win, windowId).then(() => {
           // Only reset tracking if the minimized window was the last interacted one
           if (this.lastUserInteractedWindowId === windowId) {
             this.resetUserInteractionTracking();
@@ -837,13 +858,12 @@ export class WindowManager {
         "WindowManager",
         "restorePreMaximizeRect %{public}d moveTo failed: %{public}s",
         wid,
-        JSON.stringify(err),
+        String(err),
       );
     }
   }
 
-  maximizeWindow(windowId: number): void {
-    // 拦截:FLAG_MAXIMIZABLE 为 0 时,不允许最大化(问题四:语义错位修复)
+  maximizeWindow(windowId: number, options: WindowOperationOptions = {}): Promise<void> {
     if (!this.getDecorationFlag(windowId, "maximizable")) {
       hilog.warn(
         DOMAIN,
@@ -851,29 +871,25 @@ export class WindowManager {
         "maximizeWindow blocked: maximizable flag not set (window %{public}d)",
         windowId,
       );
-      return;
+      return Promise.resolve();
     }
-    this.withWindow(windowId, "maximizeWindow", (win: window.Window) => {
-      // Serialize: maximize can race with fullscreen-exit (recover) or minimize.
-      this.serializeOp(windowId, () => {
-        // Snapshot the floating rect BEFORE maximizing (see snapshotPreMaximizeRect).
+    const win = options.window ?? this.getWindow(windowId);
+    return this.serializeOp(
+      windowId,
+      async (): Promise<void> => {
+        options.beforeRun?.();
+        if (!win) {
+          throw new Error(`maximizeWindow: window ${windowId} not found`);
+        }
         this.snapshotPreMaximizeRect(windowId, win);
-        // Use FOLLOW_APP_IMMERSIVE_SETTING (not ENTER_IMMERSIVE) to preserve the existing
-        // fullscreen layout mode. ENTER_IMMERSIVE explicitly enters fullscreen on maximize and
-        // exits it on recover, causing a layout gap (white bar at bottom where navigation bar was).
-        // FOLLOW_APP_IMMERSIVE_SETTING preserves setWindowLayoutFullScreen(true) set at init.
-        return win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING).then(() => {
-          hilog.info(DOMAIN, "WindowManager", "maximizeWindow %{public}d OK", windowId);
-        });
-      });
-    });
+        await win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING);
+        hilog.info(DOMAIN, "WindowManager", "maximizeWindow %{public}d OK", windowId);
+      },
+      win,
+    );
   }
 
-  setWindowTopmost(windowId: number, topmost: boolean): void {
-    // win.setWindowTopmost() is API14+. Requires ohos.permission.WINDOW_TOPMOST
-    // (system_grant, declared in module.json5). Main window only — Float sub-windows
-    // will error (non-fatal). Only effective in freeform window mode; returns 801
-    // on devices without freeform support (phone/tablet).
+  async setWindowTopmost(windowId: number, topmost: boolean): Promise<void> {
     if (deviceInfo.sdkApiVersion < 14) {
       hilog.warn(
         DOMAIN,
@@ -883,40 +899,37 @@ export class WindowManager {
       );
       return;
     }
-    this.withWindow(windowId, "setWindowTopmost", (win: window.Window) => {
-      // 801: non-freeform device/state; sub-window call; 1300002: window state abnormal — non-fatal
-      this.fireAndForget(win.setWindowTopmost(topmost), "setWindowTopmost", windowId, () => {
-        hilog.info(
-          DOMAIN,
-          "WindowManager",
-          "setWindowTopmost %{public}d topmost=%{public}s OK",
-          windowId,
-          String(topmost),
-        );
-      });
-    });
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`setWindowTopmost: window ${windowId} not found`);
+    }
+    await win.setWindowTopmost(topmost);
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      "setWindowTopmost %{public}d topmost=%{public}s OK",
+      windowId,
+      String(topmost),
+    );
   }
 
-  setWindowTitle(windowId: number, title: string): void {
-    // win.setWindowTitle(title) is Promise form (1 arg). Main window + Float sub-windows
-    // both support title text (icon is NOT changeable at runtime). No extra permission
-    // for main window. Only visible when window decorations are enabled (decorEnabled=true).
-    this.withWindow(windowId, "setWindowTitle", (win: window.Window) => {
-      // Also update LocalStorage 'title' so FloatPage @LocalStorageProp('title') refreshes the title bar text.
-      const entry = this.windows.get(windowId);
-      if (entry?.storage) {
-        entry.storage.setOrCreate("title", title);
-      }
-      this.fireAndForget(win.setWindowTitle(title), "setWindowTitle", windowId, () => {
-        hilog.info(
-          DOMAIN,
-          "WindowManager",
-          'setWindowTitle %{public}d title="%{public}s" OK',
-          windowId,
-          title,
-        );
-      });
-    });
+  async setWindowTitle(windowId: number, title: string): Promise<void> {
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`setWindowTitle: window ${windowId} not found`);
+    }
+    const entry = this.windows.get(windowId);
+    if (entry?.storage) {
+      entry.storage.setOrCreate("title", title);
+    }
+    await win.setWindowTitle(title);
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      'setWindowTitle %{public}d title="%{public}s" OK',
+      windowId,
+      title,
+    );
   }
 
   setWindowLimits(windowId: number, minW: number, minH: number, maxW: number, maxH: number): void {
@@ -1021,38 +1034,26 @@ export class WindowManager {
     });
   }
 
-  showWindowMethod(windowId: number): void {
-    // UIAbility main window: hideWindow did win.minimize() → window is in MINIMIZE state.
-    // showWindow() cannot restore from MINIMIZE (it only shows a hidden window / raises an
-    // already-shown main window to the top). The documented inverse of minimize() for the
-    // main window is restore() (the minimize() API doc links restore() for restoration;
-    // API14+, guarded inside restoreWindow). This replaces the prior
-    // startAbility(instanceKey='main') path: under launchType "standard" (tauri-cli
-    // template) instanceKey is ignored and every startAbility spawns a DUPLICATE
-    // EntryAbility. The demo masked this (its module.json5 omits launchType → singleton →
-    // onNewWant). Restore only when actually minimized so a redundant set_visible(true) on
-    // a visible maximized window does not un-maximize it. (PR#45 review F3/D)
+  async showWindowMethod(windowId: number): Promise<void> {
     if (this.isUIAbilityMainWindow(windowId)) {
-      void this.restoreWindow(windowId, { onlyIfMinimized: true });
+      if (this.isMinimized(windowId)) {
+        await this.restoreWindow(windowId, { onlyIfMinimized: true });
+        return;
+      }
+      const win = this.getWindow(windowId);
+      if (!win) {
+        throw new Error(`showWindowMethod: window ${windowId} not found`);
+      }
+      await win.showWindow();
+      hilog.info(DOMAIN, "WindowManager", "showWindowMethod raise %{public}d OK", windowId);
       return;
     }
-    // Sub-window: showWindow() restores from minimize (symmetric with hideWindow's minimize).
-    this.withWindow(windowId, "showWindowMethod", (win: window.Window) => {
-      this.fireAndForget(win.showWindow(), "showWindowMethod", windowId, () => {
-        hilog.info(DOMAIN, "WindowManager", "showWindowMethod %{public}d OK", windowId);
-      });
-    });
-  }
-
-  // hide: main window uses win.minimize() (hideAbility not supported on PC/2in1 — StartOptions check failed).
-  // show: main window uses restore() — the documented inverse of minimize() (see showWindowMethod).
-  // Sub-window: minimize + showWindow (symmetric, works).
-  hideWindow(windowId: number): void {
-    this.withWindow(windowId, "hideWindow", (win: window.Window) => {
-      this.fireAndForget(win.minimize(), "hideWindow", windowId, () => {
-        hilog.info(DOMAIN, "WindowManager", "hideWindow(minimize) %{public}d OK", windowId);
-      });
-    });
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`showWindowMethod: window ${windowId} not found`);
+    }
+    await win.showWindow();
+    hilog.info(DOMAIN, "WindowManager", "showWindowMethod %{public}d OK", windowId);
   }
 
   setFullscreen(windowId: number, on: boolean): void {
@@ -1142,23 +1143,13 @@ export class WindowManager {
 
   setDecorationFlags(windowId: number, flags: number): void {
     if (this.isUIAbilityMainWindow(windowId)) {
-      hilog.info(
-        DOMAIN,
-        "WindowManager",
-        "setDecorationFlags: UIAbility main window (id=%{public}d) no-op",
-        windowId,
+      throw new Error(
+        `Decoration button flags are not supported on the OpenHarmony main window (id=${windowId})`,
       );
-      return;
     }
     const entry = this.windows.get(windowId);
     if (!entry || !entry.storage) {
-      hilog.warn(
-        DOMAIN,
-        "WindowManager",
-        "setDecorationFlags: window %{public}d not found",
-        windowId,
-      );
-      return;
+      throw new Error(`setDecorationFlags: window ${windowId} not found`);
     }
     entry.storage.setOrCreate("closable", (flags & 1) !== 0);
     entry.storage.setOrCreate("maximizable", (flags & 2) !== 0);
@@ -1327,7 +1318,7 @@ export class WindowManager {
         "%{public}s %{public}d failed: %{public}s",
         op,
         windowId,
-        JSON.stringify(err),
+        String(err),
       );
     });
   }
@@ -1847,12 +1838,7 @@ export class WindowManager {
       }
       hilog.info(DOMAIN, "WindowManager", `Sub-window created successfully: %{public}d`, windowId);
     } catch (err) {
-      hilog.error(
-        DOMAIN,
-        "WindowManager",
-        `Failed to create sub-window: %{public}s`,
-        JSON.stringify(err),
-      );
+      hilog.error(DOMAIN, "WindowManager", `Failed to create sub-window: %{public}s`, String(err));
       throw err as Error;
     }
 
@@ -1920,6 +1906,9 @@ export class WindowManager {
       focusOnShow: opts.modal === true ? undefined : (opts.focus ?? true),
       destroying: false,
     });
+    if (!this.windowKinds.has(windowId)) {
+      this.windowKinds.set(windowId, WindowKind.Float);
+    }
 
     // Phase 2 (design.md D3): register this sub-window's windowRectChange handler.
     // This is the only clean registration point for Float sub-windows — createSubWindow
@@ -1945,6 +1934,7 @@ export class WindowManager {
             width: options.rect.width,
             height: options.rect.height,
           },
+          drawable: WindowManager.readDrawableRect(win),
         };
         this.throttledRectDispatch(
           windowId,
@@ -2026,6 +2016,35 @@ export class WindowManager {
         windowId,
       );
 
+      // Seed outer + drawable rect caches right after content load.
+      try {
+        const snapshot = WindowManager.readWindowRectSnapshot(win);
+        if (snapshot) {
+          const wrapped: WindowRectEventWrap = {
+            windowId,
+            reason: window.RectChangeReason.UNDEFINED,
+            rect: snapshot.rect,
+            drawable: snapshot.drawable,
+          };
+          this.throttledRectDispatch(
+            windowId,
+            wrapped,
+            (w: object) => {
+              this.rectChangeCallback?.(w as WindowRectEventWrap);
+            },
+            "rect",
+          );
+        }
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          `Rect cache seed failed for window %{public}d: %{public}s`,
+          windowId,
+          String(e),
+        );
+      }
+
       // Register sub-window's UIContext
       try {
         const uiCtx = win.getUIContext();
@@ -2044,7 +2063,7 @@ export class WindowManager {
           "WindowManager",
           `Failed to get UIContext for window %{public}d: %{public}s`,
           windowId,
-          JSON.stringify(e),
+          String(e),
         );
       }
     } catch (err) {
@@ -2053,7 +2072,7 @@ export class WindowManager {
         "WindowManager",
         `Failed to load content for window %{public}d: %{public}s`,
         windowId,
-        JSON.stringify(err),
+        String(err),
       );
       throw err as Error;
     }
@@ -2162,7 +2181,7 @@ export class WindowManager {
         DOMAIN,
         "WindowManager",
         `Failed to resize/move/show window: %{public}s`,
-        JSON.stringify(err),
+        String(err),
       );
       throw err as Error;
     }
@@ -2231,7 +2250,7 @@ export class WindowManager {
   //   which was wrong — status bar != title bar.
   //   May be unsupported on phones (throws 801); the catch fallback does not affect other logic.
   // Float sub-window: LocalStorage setOrCreate('decorations') — FloatPage @LocalStorageProp reactively re-renders.
-  setDecorations(windowId: number, decorations: boolean): void {
+  setDecorations(windowId: number, decorations: boolean): boolean {
     hilog.info(
       DOMAIN,
       "WindowManager",
@@ -2239,22 +2258,10 @@ export class WindowManager {
       windowId,
       String(decorations),
     );
-    // Float sub-window: write LocalStorage to drive FloatPage title bar show/hide
-    const entry = this.windows.get(windowId);
-    if (entry && entry.storage) {
-      entry.storage.setOrCreate(
-        "decorations",
-        this.isUIAbilityMainWindow(windowId) ? false : decorations,
-      );
-      hilog.info(
-        DOMAIN,
-        "WindowManager",
-        `Decorations set to %{public}s for Float window %{public}d (LocalStorage)`,
-        String(decorations),
-        windowId,
-      );
-    }
-    // UIAbility main window: call setWindowDecorVisible directly to control the system title bar
+    // UIAbility main windows (primary id 0 and NativeWindowAbility windows) control
+    // system title-bar decorations directly. Check this BEFORE `this.windows` so an
+    // independent NativeWindowAbility (which also registers a `windows` entry) is
+    // routed to the system decoration API rather than LocalStorage.
     if (this.isUIAbilityMainWindow(windowId)) {
       const win = this.getWindow(windowId);
       if (!win) {
@@ -2264,27 +2271,108 @@ export class WindowManager {
           "setDecorations: main window %{public}d not found",
           windowId,
         );
-        return;
+        return false;
       }
+      let decorApplied = false;
+      let titleButtonsApplied = false;
       try {
         win.setWindowDecorVisible(decorations);
-        hilog.info(
-          DOMAIN,
-          "WindowManager",
-          "setDecorations %{public}d setWindowDecorVisible(%{public}s) OK",
-          windowId,
-          String(decorations),
-        );
+        decorApplied = true;
       } catch (err) {
-        // 801: device not supported (phones); 1300002: abnormal window state. Does not affect other logic.
         hilog.warn(
           DOMAIN,
           "WindowManager",
           "setDecorations %{public}d setWindowDecorVisible failed: %{public}s",
           windowId,
-          JSON.stringify(err),
+          String(err),
         );
       }
+      if (deviceInfo.sdkApiVersion >= 14) {
+        try {
+          win.setWindowTitleButtonVisible(decorations, decorations, decorations);
+          titleButtonsApplied = true;
+        } catch (err) {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "setDecorations %{public}d setWindowTitleButtonVisible failed: %{public}s",
+            windowId,
+            String(err),
+          );
+        }
+      }
+      if (!decorApplied && !titleButtonsApplied) {
+        return false;
+      }
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "setDecorations %{public}d setWindowDecorVisible(%{public}s) OK",
+        windowId,
+        String(decorations),
+      );
+      // Toggling system decorations changes `drawableRect` without changing `windowRect`,
+      // so WMS does not emit `windowRectChange`. Refresh immediately and on the next
+      // rendered ArkUI frame once container-modal layout settles.
+      this.pushSyntheticRectChange(windowId);
+      try {
+        win
+          .getUIContext()
+          .postFrameCallback(
+            new PostLayoutFrameCallback(() => this.pushSyntheticRectChange(windowId)),
+          );
+      } catch {
+        setTimeout(() => this.pushSyntheticRectChange(windowId), 0);
+      }
+      return true;
+    }
+    const entry = this.windows.get(windowId);
+    if (entry && entry.storage) {
+      entry.storage.setOrCreate("decorations", decorations);
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        `Decorations set to %{public}s for sub-window %{public}d (LocalStorage)`,
+        String(decorations),
+        windowId,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  private pushSyntheticRectChange(windowId: number): void {
+    const win = this.getWindow(windowId);
+    if (!win) {
+      return;
+    }
+    try {
+      const snapshot = WindowManager.readWindowRectSnapshot(win);
+      if (!snapshot) {
+        return;
+      }
+      const wrapped: WindowRectEventWrap = {
+        windowId,
+        reason: window.RectChangeReason.UNDEFINED,
+        rect: snapshot.rect,
+        drawable: snapshot.drawable,
+      };
+      this.throttledRectDispatch(
+        windowId,
+        wrapped,
+        (w: object) => {
+          this.rectChangeCallback?.(w as WindowRectEventWrap);
+        },
+        "rect",
+      );
+    } catch (e) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "pushSyntheticRectChange %{public}d failed: %{public}s",
+        windowId,
+        String(e),
+      );
     }
   }
 
@@ -2419,6 +2507,70 @@ export class WindowManager {
     this.rectChangeCallback = undefined;
   }
 
+  registerWindowClosedCallback(cb: (windowId: number) => void): void {
+    this.windowClosedCallback = cb;
+  }
+
+  unregisterWindowClosedCallback(): void {
+    this.windowClosedCallback = undefined;
+  }
+
+  static readDrawableRect(win: window.Window): window.Rect | undefined {
+    try {
+      const drawable = win.getWindowProperties().drawableRect;
+      if (drawable.width > 0 && drawable.height > 0) {
+        const rect: window.Rect = {
+          left: drawable.left,
+          top: drawable.top,
+          width: drawable.width,
+          height: drawable.height,
+        };
+        return rect;
+      }
+    } catch (e) {
+      hilog.debug(
+        DOMAIN,
+        "WindowManager",
+        "readDrawableRect: getWindowProperties unavailable: %{public}s",
+        String(e),
+      );
+    }
+    return undefined;
+  }
+
+  static readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
+    try {
+      const props = win.getWindowProperties();
+      const outer = props.windowRect;
+      const drawable = props.drawableRect;
+      if (outer.width > 0 && outer.height > 0 && drawable.width > 0 && drawable.height > 0) {
+        const snapshot: WindowRectSnapshot = {
+          rect: {
+            left: outer.left,
+            top: outer.top,
+            width: outer.width,
+            height: outer.height,
+          },
+          drawable: {
+            left: drawable.left,
+            top: drawable.top,
+            width: drawable.width,
+            height: drawable.height,
+          },
+        };
+        return snapshot;
+      }
+    } catch (e) {
+      hilog.debug(
+        DOMAIN,
+        "WindowManager",
+        "readWindowRectSnapshot: getWindowProperties unavailable: %{public}s",
+        String(e),
+      );
+    }
+    return undefined;
+  }
+
   /** Get the current blur radius for a window (set by applyWindowBlur). Used by WebviewPlugin
    *  BuildWebview to apply the blur at webview creation time. Returns 0 if no blur was set. */
   getPendingBlur(windowId: number): number {
@@ -2542,8 +2694,12 @@ export class WindowManager {
   ): void {
     // Record the WebView policy even for omitted flags. Preserve any policy
     // already configured by another WebView in this window.
-    setClipboardEnabled(windowId, clipboard ?? isClipboardEnabled(windowId, win), win);
-    setZoomHotkeysEnabled(windowId, zoomHotkeys ?? isZoomHotkeysEnabled(windowId, win), win);
+    const resolvedClipboard = clipboard ?? isClipboardEnabled(windowId, win);
+    const resolvedZoom = zoomHotkeys ?? isZoomHotkeysEnabled(windowId, win);
+    setClipboardEnabled(windowId, resolvedClipboard, win);
+    setZoomHotkeysEnabled(windowId, resolvedZoom, win);
+    setClipboardEnabled(windowId, resolvedClipboard);
+    setZoomHotkeysEnabled(windowId, resolvedZoom);
   }
 
   // Remove window: clean up all per-window state to prevent memory leaks.

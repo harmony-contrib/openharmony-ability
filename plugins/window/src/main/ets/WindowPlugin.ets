@@ -73,6 +73,7 @@ const ACKNOWLEDGEMENT_TYPE = "ohos.window.Acknowledgement";
 const STATE_RESPONSE_TYPE = "ohos.window.StateResponse";
 const IME_POSITION_RESPONSE_TYPE = "ohos.window.ImePositionResponse";
 const REAL_WINDOW_ID_RESPONSE_TYPE = "ohos.window.RealWindowIdResponse";
+const RECTS_RESPONSE_TYPE = "ohos.window.RectsResponse";
 const MAX_SAFE_INTEGER: number = 9007199254740991;
 const MAX_ARGB_COLOR: number = 0xffffffff;
 
@@ -370,6 +371,30 @@ class RealWindowIdResponse {
   }
 }
 
+class PlainRectResponse {
+  readonly top: number;
+  readonly left: number;
+  readonly width: number;
+  readonly height: number;
+
+  constructor(rect: window.Rect) {
+    this.top = rect.top;
+    this.left = rect.left;
+    this.width = rect.width;
+    this.height = rect.height;
+  }
+}
+
+class WindowRectsResponse {
+  readonly windowRect: PlainRectResponse;
+  readonly drawableRect: PlainRectResponse;
+
+  constructor(windowRect: window.Rect, drawableRect: window.Rect) {
+    this.windowRect = new PlainRectResponse(windowRect);
+    this.drawableRect = new PlainRectResponse(drawableRect);
+  }
+}
+
 function parseAvoidAreaRequest(payload: BridgeTypedValue): AvoidAreaRequest {
   if (payload.typeName !== AVOID_AREA_REQUEST_TYPE || typeof payload.value !== "object") {
     throw new Error(`ohos.window.get-avoid-area requires bridge type ${AVOID_AREA_REQUEST_TYPE}`);
@@ -514,9 +539,12 @@ function parseMoveRequest(payload: BridgeTypedValue): WindowMoveRequest {
   return request;
 }
 
-function parseResizeRequest(payload: BridgeTypedValue): WindowResizeRequest {
+function parseResizeRequest(
+  payload: BridgeTypedValue,
+  action: string = "resize",
+): WindowResizeRequest {
   if (payload.typeName !== RESIZE_REQUEST_TYPE || typeof payload.value !== "object") {
-    throw new Error(`ohos.window.resize requires bridge type ${RESIZE_REQUEST_TYPE}`);
+    throw new Error(`ohos.window.${action} requires bridge type ${RESIZE_REQUEST_TYPE}`);
   }
   const request = payload.value as WindowResizeRequest;
   if (
@@ -526,7 +554,7 @@ function parseResizeRequest(payload: BridgeTypedValue): WindowResizeRequest {
     request.width <= 0 ||
     request.height <= 0
   ) {
-    throw new Error("resize.width and height must be positive");
+    throw new Error(`${action}.width and height must be positive`);
   }
   return request;
 }
@@ -687,7 +715,25 @@ export class WindowPlugin extends AsyncPluginBase {
   private readonly prompts: PromptDialogs = new PromptDialogs();
   private readonly promptChoices: PromptChoices = new PromptChoices();
   private readonly windows: Map<number, window.Window> = new Map();
+  private readonly decorationsByWindow: Map<number, boolean> = new Map();
   private removeCloseInterceptor?: () => void;
+
+  private isPluginWindowDecorated(windowId: number): boolean {
+    return this.decorationsByWindow.get(Number(windowId)) === true;
+  }
+
+  private decoratedChromeHeightPx(win: window.Window): number {
+    try {
+      const decorVp = win.getWindowDecorHeight();
+      if (!Number.isFinite(decorVp) || decorVp <= 0) {
+        return 0;
+      }
+      return Math.round(win.getUIContext().vp2px(decorVp));
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, "title-bar height fallback failed: %{public}s", String(error));
+      return 0;
+    }
+  }
 
   onComponentTouch(event: BridgeComponentTouchEvent, context: BridgePluginContext): void {
     if (
@@ -927,6 +973,26 @@ export class WindowPlugin extends AsyncPluginBase {
           await replaced.destroyWindow();
         }
         this.windows.set(windowId, created);
+        this.decorationsByWindow.set(windowId, request.decorations);
+        try {
+          created.on("windowEvent", (eventType: window.WindowEventType): void => {
+            if (
+              eventType === window.WindowEventType.WINDOW_DESTROYED &&
+              this.windows.get(windowId) === created
+            ) {
+              this.windows.delete(windowId);
+              this.decorationsByWindow.delete(windowId);
+            }
+          });
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            TAG,
+            "create-os-window %{public}d: windowEvent listener unavailable: %{public}s",
+            windowId,
+            String(error),
+          );
+        }
         return { typeName: CREATE_RESPONSE_TYPE, value: new WindowCreateResponse(windowId) };
       } catch (error) {
         if (created !== undefined) {
@@ -940,26 +1006,40 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-decorations") {
       const request = parseDecorationsRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
-      try {
-        const manager = WindowManager.getInstance();
-        if (manager.isUIAbilityMainWindow(request.windowId) || this.windows.has(request.windowId)) {
-          win.setWindowDecorVisible(request.decorations);
-          if (manager.isUIAbilityMainWindow(request.windowId) && deviceInfo.sdkApiVersion >= 14) {
-            // The main window can retain its three-button overlay after its title bar is hidden.
-            win.setWindowTitleButtonVisible(
+      const pluginWindow = this.windows.get(request.windowId);
+      if (pluginWindow !== undefined) {
+        try {
+          pluginWindow.setWindowDecorVisible(request.decorations);
+        } catch (error) {
+          throw new Error(`set-decorations failed: window ${request.windowId}: ${String(error)}`);
+        }
+        this.decorationsByWindow.set(request.windowId, request.decorations);
+        if (deviceInfo.sdkApiVersion >= 14) {
+          try {
+            pluginWindow.setWindowTitleButtonVisible(
               request.decorations,
               request.decorations,
               request.decorations,
             );
+          } catch (error) {
+            hilog.warn(
+              DOMAIN,
+              TAG,
+              "set-decorations title-button call failed for %{public}d: %{public}s",
+              request.windowId,
+              String(error),
+            );
           }
-        } else {
-          manager.setDecorations(request.windowId, request.decorations);
         }
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      } catch (error) {
-        throw new Error(`set-decorations failed: ${String(error)}`);
       }
+      await this.requireWindow(request.windowId, context);
+      if (!WindowManager.getInstance().setDecorations(request.windowId, request.decorations)) {
+        throw new Error(`set-decorations failed: window ${request.windowId}`);
+      }
+      this.assertCallActive(context);
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-fullscreen") {
@@ -1047,6 +1127,20 @@ export class WindowPlugin extends AsyncPluginBase {
             focus: true,
             beforeRun: (): void => this.assertCallActive(context),
           });
+          // Transfer intra-stage focus when focusing the primary window (id 0)
+          // while a child sub-window on the same WindowStage holds focus.
+          // Independent NativeWindowAbility windows own a separate WindowStage,
+          // so never pass them to shiftAppWindowFocus.
+          if (request.windowId === 0 && deviceInfo.sdkApiVersion >= 12) {
+            const lastInteracted = manager.getUserInteractedWindowId();
+            if (lastInteracted > 0 && !manager.isUIAbilityMainWindow(lastInteracted)) {
+              const targetRealId = manager.getRealWindowId(0);
+              const sourceRealId = manager.getRealWindowId(lastInteracted);
+              if (sourceRealId >= 0 && targetRealId >= 0 && sourceRealId !== targetRealId) {
+                await window.shiftAppWindowFocus(sourceRealId, targetRealId);
+              }
+            }
+          }
         } else {
           await manager.serializeOp(
             request.windowId,
@@ -1176,6 +1270,58 @@ export class WindowPlugin extends AsyncPluginBase {
       }
     }
 
+    if (action === "resize-inner") {
+      const request = parseResizeRequest(payload, "resize-inner");
+      const win = await this.requireWindow(request.windowId, context);
+      try {
+        const props = win.getWindowProperties();
+        const outer = props.windowRect;
+        const drawable = props.drawableRect;
+        let chromeWidth = 0;
+        let chromeHeight = 0;
+        if (drawable.width > 0 && drawable.height > 0) {
+          if (outer.width <= 0 || outer.height <= 0) {
+            throw new Error(
+              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
+            );
+          }
+          chromeWidth = outer.width - drawable.width;
+          chromeHeight = outer.height - drawable.height;
+          if (chromeWidth < 0 || chromeHeight < 0) {
+            throw new Error(
+              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
+            );
+          }
+        } else if (WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
+          throw new Error(
+            `no precise decor available (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
+          );
+        } else if (this.isPluginWindowDecorated(request.windowId)) {
+          throw new Error(
+            `no precise decor available for decorated window ${request.windowId} (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
+          );
+        }
+        await win.resize(request.width + chromeWidth, request.height + chromeHeight);
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      } catch (error) {
+        throw new Error(`resize-inner failed: ${String(error)}`);
+      }
+    }
+
+    if (action === "get-window-rects") {
+      const request = parseWindowIdRequest(payload);
+      const win = await this.requireWindow(request.windowId, context);
+      try {
+        const props = win.getWindowProperties();
+        return {
+          typeName: RECTS_RESPONSE_TYPE,
+          value: new WindowRectsResponse(props.windowRect, props.drawableRect),
+        };
+      } catch (error) {
+        throw new Error(`get-window-rects failed: ${String(error)}`);
+      }
+    }
+
     if (action === "minimize") {
       return await this.windowCommand("minimize", payload, context);
     }
@@ -1202,30 +1348,72 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "set-topmost") {
-      // Delegates to WindowManager.setWindowTopmost (API14 guard + WINDOW_TOPMOST
-      // permission handling live there, ported from upstream PR#45).
       const request = parseTopmostRequest(payload);
-      WindowManager.getInstance().setWindowTopmost(request.windowId, request.topmost);
+      try {
+        await WindowManager.getInstance().setWindowTopmost(request.windowId, request.topmost);
+      } catch (error) {
+        throw new Error(`set-topmost failed: ${String(error)}`);
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-title") {
-      // Delegates to WindowManager.setWindowTitle (API9+, main window + Float sub-windows).
       const request = parseTitleRequest(payload);
-      WindowManager.getInstance().setWindowTitle(request.windowId, request.title);
+      try {
+        await WindowManager.getInstance().setWindowTitle(request.windowId, request.title);
+      } catch (error) {
+        throw new Error(`set-title failed: ${String(error)}`);
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-limits") {
-      // Delegates to WindowManager.setWindowLimits (API11+, px, 0 = no limit).
       const request = parseLimitsRequest(payload);
-      WindowManager.getInstance().setWindowLimits(
-        request.windowId,
-        request.minWidth,
-        request.minHeight,
-        request.maxWidth,
-        request.maxHeight,
-      );
+      const win = await this.requireWindow(request.windowId, context);
+      const decoratedWindow =
+        WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) ||
+        this.isPluginWindowDecorated(request.windowId);
+      let chromeWidth = 0;
+      let chromeHeight = 0;
+      try {
+        const props = win.getWindowProperties();
+        const outer = props.windowRect;
+        const drawable = props.drawableRect;
+        if (drawable.width > 0 && drawable.height > 0) {
+          if (outer.width <= 0 || outer.height <= 0) {
+            throw new Error(
+              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
+            );
+          }
+          chromeWidth = outer.width - drawable.width;
+          chromeHeight = outer.height - drawable.height;
+          if (chromeWidth < 0 || chromeHeight < 0) {
+            throw new Error(
+              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
+            );
+          }
+        } else if (decoratedWindow) {
+          chromeHeight = this.decoratedChromeHeightPx(win);
+        }
+      } catch (error) {
+        if (decoratedWindow) {
+          chromeHeight = this.decoratedChromeHeightPx(win);
+        }
+        hilog.warn(
+          DOMAIN,
+          TAG,
+          "set-limits %{public}d: chrome compensation degraded (%{public}s) — chrome=%{public}dx%{public}d",
+          request.windowId,
+          String(error),
+          chromeWidth,
+          chromeHeight,
+        );
+      }
+      const minW = request.minWidth > 0 ? request.minWidth + chromeWidth : 0;
+      const minH = request.minHeight > 0 ? request.minHeight + chromeHeight : 0;
+      const maxW = request.maxWidth > 0 ? request.maxWidth + chromeWidth : 0;
+      const maxH = request.maxHeight > 0 ? request.maxHeight + chromeHeight : 0;
+      WindowManager.getInstance().setWindowLimits(request.windowId, minW, minH, maxW, maxH);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
@@ -1349,17 +1537,11 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "set-draggable") {
-      // enableDrag (API20+) — allow/forbid edge-drag resizing. The bridge context
-      // propagates errors cleanly, so unsupported API levels surface as a real
-      // error instead of the old ArkHelper no-op.
       const request = parseDraggableRequest(payload);
       if (deviceInfo.sdkApiVersion < 20) {
         throw new Error(`set-draggable requires API20+, current ${deviceInfo.sdkApiVersion}`);
       }
-      const win = WindowManager.getInstance().getWindow(request.windowId);
-      if (!win) {
-        throw new Error(`set-draggable: window ${request.windowId} not found`);
-      }
+      const win = await this.requireWindow(request.windowId, context);
       try {
         await win.enableDrag(request.enable);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
@@ -1370,13 +1552,36 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-keep-screen-on") {
       const request = parseKeepScreenOnRequest(payload);
-      const win = WindowManager.getInstance().getWindow(request.windowId);
-      if (!win) {
-        throw new Error(`set-keep-screen-on: window ${request.windowId} not found`);
-      }
+      const win = await this.requireWindow(request.windowId, context);
       await win.setWindowKeepScreenOn(request.on);
       this.assertCallActive(context);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+    }
+
+    if (action === "set-resize-by-drag") {
+      const request = parseDraggableRequest(payload);
+      const manager = WindowManager.getInstance();
+      const win = await this.requireWindow(request.windowId, context);
+      try {
+        if (manager.isUIAbilityMainWindow(request.windowId)) {
+          if (deviceInfo.sdkApiVersion < 14) {
+            throw new Error(
+              `setResizeByDragEnabled requires API14+, current ${deviceInfo.sdkApiVersion}`,
+            );
+          }
+          await win.setResizeByDragEnabled(request.enable);
+        } else {
+          if (deviceInfo.sdkApiVersion < 20) {
+            throw new Error(
+              `enableDrag requires API20+ for float sub-windows, current ${deviceInfo.sdkApiVersion}`,
+            );
+          }
+          await win.enableDrag(request.enable);
+        }
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      } catch (error) {
+        throw new Error(`set-resize-by-drag failed: ${String(error)}`);
+      }
     }
 
     if (action === "get-real-window-id") {
@@ -1427,12 +1632,16 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "set-cursor-icon") {
       const request = parseCursorIconRequest(payload);
       const win = await this.requireWindow(request.windowId, context);
-      pointer.setPointerStyleSync(
-        win.getWindowProperties().id,
-        request.style as pointer.PointerStyle,
-      );
-      this.assertCallActive(context);
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      try {
+        pointer.setPointerStyleSync(
+          win.getWindowProperties().id,
+          request.style as pointer.PointerStyle,
+        );
+        this.assertCallActive(context);
+        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+      } catch (error) {
+        throw new Error(`set-cursor-icon failed: ${String(error)}`);
+      }
     }
 
     if (action === "set-cursor-visible") {
@@ -1453,12 +1662,12 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "set-decoration-flags") {
-      // Applies the decoration flag bit-field (closable/maximizable/minimizable/
-      // resizable) to a Float sub-window's LocalStorage. The UIAbility main
-      // window is a no-op (its decorations are system-managed) — WindowManager
-      // logs and returns, still acknowledged.
       const request = parseDecorationFlagsRequest(payload);
-      WindowManager.getInstance().setDecorationFlags(request.windowId, request.flags);
+      try {
+        WindowManager.getInstance().setDecorationFlags(request.windowId, request.flags);
+      } catch (error) {
+        throw new Error(`set-decoration-flags failed: ${String(error)}`);
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
@@ -1677,11 +1886,13 @@ export class WindowPlugin extends AsyncPluginBase {
       this.assertCallActive(context);
       const existing = this.windows.get(request.windowId);
       if (manager.isUIAbilityMainWindow(request.windowId) || existing === undefined) {
+        this.decorationsByWindow.delete(request.windowId);
         await manager.destroyWindow(request.windowId);
       } else {
         await existing.destroyWindow();
         if (this.windows.get(request.windowId) === existing) {
           this.windows.delete(request.windowId);
+          this.decorationsByWindow.delete(request.windowId);
         }
       }
       this.assertCallActive(context);
@@ -1705,7 +1916,7 @@ export class WindowPlugin extends AsyncPluginBase {
           beforeRun: (): void => this.assertCallActive(context),
         });
       } else {
-        await manager.serializeOp(
+        await manager.runSerializedWindowOp(
           request.windowId,
           async (): Promise<void> => {
             this.assertCallActive(context);
@@ -1812,6 +2023,7 @@ export class WindowPlugin extends AsyncPluginBase {
     this.promptChoices.dispose();
     const windows = Array.from(this.windows.values());
     this.windows.clear();
+    this.decorationsByWindow.clear();
     await Promise.all(
       windows.map(async (win: window.Window): Promise<void> => {
         try {

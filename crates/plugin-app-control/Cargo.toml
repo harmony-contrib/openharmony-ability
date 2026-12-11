@@ -9,3 +9,4 @@ description = "Application control bridge plugin facade for openharmony-ability"
 openharmony-ability = { workspace = true }
 napi-ohos = { workspace = true }
 napi-derive-ohos = { workspace = true }
+futures-channel = { workspace = true }

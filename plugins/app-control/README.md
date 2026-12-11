@@ -42,7 +42,7 @@ Register `AppControlBridgePlugin` in Rust and call `AppControlExt::terminate` on
 | `execution` | `sync-main-thread` |
 | `requires` | `["ability"]` |
 | Actions | `restart`, `terminate`, `set-color-mode`, `hide-ability`, `show-ability` |
-| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`; `RestartRequest {}` → `RestartResponse { accepted }`; `SetColorModeRequest { colorMode }`; `HideAbilityRequest {}`; `ShowAbilityRequest {}` |
+| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`; `RestartRequest {}` → `RestartResponse { accepted }`; `SetColorModeRequest { colorMode, requestId? }` → `SetColorModeResponse { accepted }`; `HideAbilityRequest {}`; `ShowAbilityRequest {}` |
 
 `restart` calls `ApplicationContext.restartApp(want)` for the calling Ability and returns
 `accepted` immediately. The call is synchronous: platform errors such as an Ability that is not
