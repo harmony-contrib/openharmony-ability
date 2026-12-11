@@ -10,7 +10,7 @@ Read system continuation restore state and pre-register the source-device snapsh
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-continuation` |
 | Platform integration | `NativeAbility.onCreate` / `onNewWant` / `onContinue` |
-| Execution | Synchronous Rust app-state access; the source snapshot is read through a core export |
+| Execution | Synchronous Rust app-state access; the source snapshot is read through `ApplicationLifecycle.windowStageEventCallback.onReadContinueSnapshot` |
 | Plugin registration | No additional registration |
 
 ## Integration
@@ -26,7 +26,7 @@ Keep the application's existing `NativeAbility` and `#[ability]` lifecycle integ
 
 ```rust
 use openharmony_ability::OpenHarmonyApp;
-use openharmony_ability_plugin_continuation::{set_continuation_data, ContinuationExt};
+use openharmony_ability_plugin_continuation::ContinuationExt;
 
 fn restore(app: &OpenHarmonyApp) -> Option<String> {
     let continuation = app.continuation();
@@ -37,8 +37,8 @@ fn restore(app: &OpenHarmonyApp) -> Option<String> {
     }
 }
 
-fn prepare_snapshot(snapshot: String) {
-    set_continuation_data(snapshot);
+fn prepare_snapshot(app: &OpenHarmonyApp, snapshot: String) {
+    app.continuation().set_continuation_data(snapshot);
 }
 ```
 
@@ -46,7 +46,8 @@ fn prepare_snapshot(snapshot: String) {
 | --- | --- |
 | `is_continuation_restore` | Read the restore flag without consuming data. |
 | `take_continuation_data` | Take and clear restore data; subsequent calls return an empty string. |
-| `set_continuation_data` | Replace the process-level source snapshot for a later system `onContinue` call. |
+| `set_continuation_data` | Replace this app session's source snapshot for a later system `onContinue` call. |
+| `continuation_snapshot` | Peek the currently registered source snapshot without consuming it. |
 
 ## Timing and constraints
 

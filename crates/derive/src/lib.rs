@@ -79,13 +79,6 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
 
         #[napi_derive_ohos::napi]
-        pub fn notify_native_window_close(window_id: u32) {
-            if window_id > 0 {
-                (*APP).dispatch_sub_window_closed(i64::from(window_id));
-            }
-        }
-
-        #[napi_derive_ohos::napi]
         pub fn dispose_render(render_owner: String) {
             ROOT_NODE.with(|node| {
                 let owns_render = node

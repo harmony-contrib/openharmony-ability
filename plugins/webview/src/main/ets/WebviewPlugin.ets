@@ -28,8 +28,6 @@ import {
   BridgeContextRequirement,
   BridgeLifecycleEvent,
   BridgeAcknowledgement,
-  NATIVE_MODULE_STORAGE_KEY,
-  Module,
   WindowManager,
   expectBridgeRequestType,
   notifyPrimaryWebviewController,
@@ -3383,9 +3381,8 @@ class WebviewSurface {
     const entry = new WebviewEntry(data, node, builderUiCtx);
     // Wire up close-window callback: when the webview navigates to close-window.invalid,
     // destroy the Float sub-window via WindowManager. Notify Rust FIRST (mirrors menu.ets
-    // closeWindow and FloatPage × button) so the tauri manager drains PENDING_WINDOW_CLOSES
-    // and removes its registry entry — otherwise getByLabel returns a zombie handle and the
-    // same-label window can never be rebuilt (manual_tests §二十八 close lifecycle defect).
+    // closeWindow and FloatPage × button) so the embedding runtime receives
+    // Event::WindowCloseRequested and removes its registry entry before destruction.
     if (windowId > 0) {
       data.onCloseWindow = (): void => {
         hilog.info(
@@ -3394,21 +3391,9 @@ class WebviewSurface {
           "onCloseWindow: destroying windowId=%{public}d",
           windowId,
         );
-        try {
-          const nativeModule: Module | undefined =
-            AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-          if (nativeModule && typeof nativeModule.notifyWindowClose === "function") {
-            nativeModule.notifyWindowClose(windowId);
-          }
-        } catch (e) {
-          hilog.warn(
-            0x1999,
-            "WebviewSurface",
-            "onCloseWindow notifyWindowClose failed: %{public}s",
-            String(e),
-          );
-        }
-        WindowManager.getInstance().destroyWindow(windowId);
+        const wm = WindowManager.getInstance();
+        wm.notifyWindowCloseRequested(windowId);
+        wm.destroyWindow(windowId);
       };
     }
     data.beginControllerAttach = (): boolean => entry.beginControllerAttach();

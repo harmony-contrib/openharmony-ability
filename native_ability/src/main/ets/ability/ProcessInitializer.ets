@@ -6,11 +6,12 @@ import {
   AbilityInitContext,
   ApplicationLifecycle,
   NormalizedConfiguration,
-  WindowConfig,
+  SubWindowOptions,
 } from "./type";
 import { Loadable } from "../helper/loadable";
+import { setWindowNativeMouseTracked } from "../helper/cursor_feed";
 import { WindowManager } from "../window/WindowManager";
-import { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
+import { DOMAIN } from "../helper/constants";
 
 /**
  * ProcessInitializer — process-level initialization, executed only once.
@@ -90,6 +91,61 @@ export class ProcessInitializer {
     };
   }
 
+  private static settleWindowCreation(
+    moduleName: string,
+    windowId: number,
+    registered: boolean,
+    nativeWindowId: number,
+  ): void {
+    const target = ProcessInitializer.lifecycleByModule.get(moduleName);
+    const lifecycles: ApplicationLifecycle[] = target
+      ? [target]
+      : Array.from(ProcessInitializer.lifecycleByModule.values());
+    let allNativeMouseTracked = registered && lifecycles.length > 0;
+    for (const lifecycle of lifecycles) {
+      const callback = lifecycle.windowStageEventCallback.onFloatWindowRegistered;
+      if (typeof callback === "function") {
+        try {
+          const tracked = callback(windowId, registered, nativeWindowId);
+          if (tracked !== true) {
+            allNativeMouseTracked = false;
+          }
+        } catch (e) {
+          allNativeMouseTracked = false;
+          const error = e as Error;
+          hilog.error(
+            DOMAIN,
+            "ProcessInitializer",
+            "onFloatWindowRegistered callback error: %{public}s",
+            `${String(e)}\n${error.stack ?? ""}`,
+          );
+        }
+      } else {
+        allNativeMouseTracked = false;
+      }
+    }
+    setWindowNativeMouseTracked(windowId, allNativeMouseTracked);
+  }
+
+  static createSubWindowForModule(moduleName: string, config: SubWindowOptions): Promise<number> {
+    const wm = WindowManager.getInstance();
+    const windowId: number = config.windowId;
+    return wm
+      .createSubWindow(config)
+      .then((id: number): number => {
+        let nativeWindowId = 0;
+        try {
+          nativeWindowId = wm.getWindow(id)?.getWindowProperties().id ?? 0;
+        } catch {}
+        ProcessInitializer.settleWindowCreation(moduleName, windowId, true, nativeWindowId);
+        return id;
+      })
+      .catch((err: Error): never => {
+        ProcessInitializer.settleWindowCreation(moduleName, windowId, false, 0);
+        throw err instanceof Error ? err : new Error(String(err));
+      });
+  }
+
   static async initialize(
     context: common.UIAbilityContext,
     moduleName: string | string[],
@@ -123,55 +179,6 @@ export class ProcessInitializer {
     if (webEngineRequired) {
       const webview = await import("@ohos.web.webview");
       webview.default.WebviewController.initializeWebEngine();
-    }
-
-    // Register WindowManager.createSubWindow as TSFN for create_os_window
-    // (both sub-windows and independent NativeWindowAbility windows), reporting
-    // settlement to every active module lifecycle so pending window ops drain.
-    const wm = WindowManager.getInstance();
-    const settle = (windowId: number, registered: boolean): void => {
-      for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
-        const callback = lifecycle.windowStageEventCallback.onFloatWindowRegistered;
-        if (typeof callback === "function") {
-          try {
-            callback(windowId, registered);
-          } catch (e) {
-            const error = e as Error;
-            hilog.error(
-              DOMAIN,
-              "ProcessInitializer",
-              "onFloatWindowRegistered callback error: %{public}s",
-              `${String(e)}\n${error.stack ?? ""}`,
-            );
-          }
-        }
-      }
-    };
-    for (const module of ProcessInitializer.nativeModules) {
-      if (typeof module.registerCreateSubWindowTsfn === "function") {
-        module.registerCreateSubWindowTsfn((config: ESObject): Promise<number> => {
-          const windowId: number = (config as WindowConfig).windowId;
-          return wm
-            .createSubWindow(config)
-            .then((id: number): number => {
-              settle(windowId, true);
-              return id;
-            })
-            .catch((err: ESObject) => {
-              settle(windowId, false);
-              throw err instanceof Error ? err : new Error(String(err));
-            });
-        });
-        hilog.info(DOMAIN, "ProcessInitializer", "Registered createSubWindow TSFN");
-        break;
-      }
-    }
-
-    if (ProcessInitializer.nativeModules.length > 0) {
-      AppStorage.setOrCreate<Module>(
-        NATIVE_MODULE_STORAGE_KEY,
-        ProcessInitializer.nativeModules[0],
-      );
     }
 
     ProcessInitializer.initialized = true;

@@ -2,6 +2,7 @@ import { AbilityConstant, Configuration, UIAbility, Want } from "@kit.AbilityKit
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
 import display from "@ohos.display";
+import { deviceInfo } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import * as Entry from "../components/MainPage";
 import { BridgeHostRegistry } from "../bridge/BridgeHost";
@@ -20,6 +21,7 @@ import {
   BridgeWindowStageEventLifecyclePayload,
   DisplayPosition,
   Module,
+  SubWindowOptions,
 } from "./type";
 import { getMenuBarPort } from "../components/MenuBarSlot";
 import {
@@ -29,7 +31,8 @@ import {
   WindowFocusEventWrap,
   WindowAvoidAreaEventWrap,
 } from "../window/WindowManager";
-import { DOMAIN, MAIN_WINDOW_ID, NATIVE_MODULE_STORAGE_KEY } from "../helper/constants";
+import { clearWindowNativeMouseTracked, setWindowNativeMouseTracked } from "../helper/cursor_feed";
+import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { ProcessInitializer } from "./ProcessInitializer";
 
 export const STATE_KEY = "ohos.rs.ability.application.state";
@@ -447,6 +450,8 @@ export class NativeAbility extends UIAbility {
       // MainThreadScheduler runs the Rust closure inside this TSFN callback before invoking this
       // no-op function. It intentionally carries no component or capability state.
       bridgeDispatch: (): void => {},
+      createSubWindow: (config: SubWindowOptions): Promise<number> =>
+        ProcessInitializer.createSubWindowForModule(moduleName, config),
     };
   }
 
@@ -522,9 +527,18 @@ export class NativeAbility extends UIAbility {
       }
       await Promise.all(stageAssignments);
       this.assertWindowStageActive(generation);
-      this.forEachLifecycle((lifecycle) =>
-        lifecycle.windowStageEventCallback.onWindowStageCreate(),
-      );
+      let mainNativeWindowId = 0;
+      try {
+        mainNativeWindowId = windowStage.getMainWindowSync().getWindowProperties().id;
+      } catch {}
+      let allNativeMouseTracked = this.moduleRuntimes.length > 0;
+      this.forEachLifecycle((lifecycle) => {
+        const tracked = lifecycle.windowStageEventCallback.onWindowStageCreate(mainNativeWindowId);
+        if (tracked !== true) {
+          allNativeMouseTracked = false;
+        }
+      });
+      setWindowNativeMouseTracked(MAIN_WINDOW_ID, allNativeMouseTracked);
       this.windowStageActive = true;
       await this.notifyBridgeLifecycle({
         kind: "window-stage-create",
@@ -572,6 +586,24 @@ export class NativeAbility extends UIAbility {
           }
         });
       });
+      WindowManager.getInstance().registerWindowCloseRequestedCallback(
+        (closingWindowId: number) => {
+          this.forEachLifecycle((lifecycle) => {
+            if (typeof lifecycle.windowStageEventCallback.onWindowCloseRequested === "function") {
+              lifecycle.windowStageEventCallback.onWindowCloseRequested(closingWindowId);
+            }
+          });
+        },
+      );
+      WindowManager.getInstance().registerWindowStatusChangeCallback(
+        (targetWindowId: number, statusType: number) => {
+          this.forEachLifecycle((lifecycle) => {
+            if (typeof lifecycle.windowStageEventCallback.onWindowStatusChange === "function") {
+              lifecycle.windowStageEventCallback.onWindowStatusChange(targetWindowId, statusType);
+            }
+          });
+        },
+      );
 
       try {
         this.observedWindowStage = windowStage;
@@ -650,27 +682,15 @@ export class NativeAbility extends UIAbility {
             lifecycle.keyboardEventCallback.onKeyboardHeightChange(height),
           );
         });
-        // 回灌系统窗口状态到 tao 镜像位(问题五 5.3):
-        // 最大化/最小化/全屏/悬浮等系统状态变化经 notifyWindowStatus NAPI 入队,
-        // runtime-wry drain 后用真实 windowId 路由到对应 tao Window 更新镜像位。
-        // API 11+;不支持则静默降级(不比现状差)。详见 doc/OHOS窗口遗留问题.md。
+        // Forward system window status transitions (maximize/minimize/fullscreen/floating)
+        // to Rust via WindowManager -> ApplicationLifecycle.windowStageEventCallback.onWindowStatusChange.
         try {
           win.on("windowStatusChange", (statusType: window.WindowStatusType) => {
-            const nativeModule: Module | undefined =
-              AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-            if (nativeModule && typeof nativeModule.notifyWindowStatus === "function") {
-              // 本地单 UIAbility 架构:主窗口恒为 tao windowId=0(upstream 的
-              // readWindowId() 首实例也返回 0);runtime-wry 按 tao window_id 路由。
-              nativeModule.notifyWindowStatus(0, statusType);
-            }
+            WindowManager.getInstance().notifyWindowStatusChange(MAIN_WINDOW_ID, statusType);
           });
-          // seed 初始态(官方 updateWindowInfo 模式),避免漏掉注册前状态。
+          // Seed initial status so listeners observe pre-registration maximized/fullscreen states.
           const initialStatus = win.getWindowStatus();
-          const nativeModule: Module | undefined =
-            AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-          if (nativeModule && typeof nativeModule.notifyWindowStatus === "function") {
-            nativeModule.notifyWindowStatus(0, initialStatus);
-          }
+          WindowManager.getInstance().notifyWindowStatusChange(MAIN_WINDOW_ID, initialStatus);
         } catch (e) {
           hilog.warn(
             DOMAIN,
@@ -966,6 +986,9 @@ export class NativeAbility extends UIAbility {
     wm.unregisterAvoidAreaChangeCallback();
     wm.unregisterRectChangeCallback();
     wm.unregisterWindowClosedCallback();
+    wm.unregisterWindowCloseRequestedCallback();
+    wm.unregisterWindowStatusChangeCallback();
+    clearWindowNativeMouseTracked(MAIN_WINDOW_ID);
     const windowStage = this.observedWindowStage;
     this.observedWindowStage = undefined;
     if (windowStage !== undefined) {
@@ -997,19 +1020,10 @@ export class NativeAbility extends UIAbility {
    * lifecycle fires earlier in the same queue operation, before the pages load.
    */
   private setupDesktopFlag(): void {
-    const nativeModules = ProcessInitializer.getNativeModules();
-    const primaryModule: Module | undefined = nativeModules[0];
-    // Probe a live NAPI surface member as the "is this a real openharmony-ability
-    // module" guard. This used to probe the onMenuRequest stub — dead code whose
-    // registration body never executed (the Rust side discarded the callback);
-    // the stub has been deleted (issue #87 major-4), so probe isDesktopDevice
-    // instead, which is what FloatPage's __openharmony_ability_is_desktop__
-    // AppStorage flag below is derived from.
-    if (!primaryModule || typeof primaryModule.isDesktopDevice !== "function") {
-      return;
-    }
-
-    AppStorage.setOrCreate("__openharmony_ability_is_desktop__", primaryModule.isDesktopDevice());
+    const lifecycleDesktop = this.moduleRuntimes[0]?.lifecycle.isDesktop;
+    const isDesktop =
+      typeof lifecycleDesktop === "boolean" ? lifecycleDesktop : deviceInfo.deviceType === "2in1";
+    AppStorage.setOrCreate("__openharmony_ability_is_desktop__", isDesktop);
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
@@ -1166,21 +1180,26 @@ export class NativeAbility extends UIAbility {
     }
   }
 
-  // Source-side app-continuation save. The snapshot is PRE-REGISTERED by the JS
-  // side (`setContinuationData` → Rust `CONTINUATION_SNAPSHOT`); this callback
-  // only reads it synchronously via NAPI (`readContinueSnapshot`). onContinue is
-  // a synchronous callback — never await a Promise or block here (the snapshot
-  // pattern exists precisely so we don't have to). Empty snapshot → MISMATCH
-  // (explicit opt-in: an app that never registered data refuses to migrate).
+  // Source-side app-continuation save. The snapshot is PRE-REGISTERED by the
+  // application (`ContinuationClient::set_continuation_data` → per-app
+  // `OpenHarmonyAppInner.continuation_snapshot`); this synchronous callback
+  // reads it via `windowStageEventCallback.onReadContinueSnapshot`. Empty
+  // snapshot → MISMATCH (explicit opt-in: an app that never registered data
+  // refuses to migrate).
   // NOTE: EntryAbility subclasses must NOT override onContinue — that would
   // shadow this snapshot logic.
   onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
     let snapshot: string = "";
     try {
-      const nativeModules = ProcessInitializer.getNativeModules();
-      const primaryModule: Module | undefined = nativeModules[0];
-      if (primaryModule && typeof primaryModule.readContinueSnapshot === "function") {
-        snapshot = primaryModule.readContinueSnapshot();
+      for (const runtime of this.moduleRuntimes) {
+        const readSnapshot = runtime.lifecycle.windowStageEventCallback.onReadContinueSnapshot;
+        if (typeof readSnapshot === "function") {
+          const candidate = readSnapshot();
+          if (candidate.length > 0) {
+            snapshot = candidate;
+            break;
+          }
+        }
       }
     } catch (e) {
       hilog.error(

@@ -194,7 +194,7 @@ struct MainPage {
     // so we use ArkTS onMouse which bubbles from all children.
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
-        feedCursorFromMouse(this.nativeModule, event);
+        feedCursorFromMouse(this.bridgeSessionId, this.windowId, event);
       }
     });
   }

@@ -52,8 +52,8 @@ ohos-display-binding = { version = "0.2.1" }
 ohos-init-binding = { version = "0.1.4" }
 ohos-resource-manager-binding = { version = "0.3.7" }
 ohos-hilog-binding = { version = "0.2.6" }
-ohos-window-manager-binding = { version = "0.1.5" }
-ohos-multi-modal-input-binding = { version = "0.1.2" }
+ohos-window-manager-binding = { version = "0.2.0" }
+ohos-multi-modal-input-binding = { version = "0.1.3" }
 ohos-image-native-binding = { version = "0.1.0", features = ["api-15"] }
 
 # Bridge runtime and examples use these without pinning versions in member manifests.
@@ -63,8 +63,6 @@ http = { version = "1" }
 
 # Local dependencies used by legacy feature-gated modules
 crossbeam-channel = { version = "0.5" }
-uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "time"] }
 png = "0.17"

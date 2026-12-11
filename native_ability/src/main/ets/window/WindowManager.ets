@@ -17,6 +17,7 @@ import {
   setZoomHotkeysEnabled,
 } from "../helper/window_flags";
 import { unregisterKeySynthesisController, unregisterWebFocus } from "../helper/key_synthesis";
+import { clearWindowNativeMouseTracked } from "../helper/cursor_feed";
 import web_webview from "@ohos.web.webview";
 import {
   RectThrottle,
@@ -25,7 +26,9 @@ import {
   WindowSizeEventWrap,
 } from "./RectThrottle";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
-import { BridgeSurfaceRegion } from "../ability/type";
+import { BridgeSurfaceRegion, SubWindowOptions } from "../ability/type";
+
+export { SubWindowOptions } from "../ability/type";
 
 // Event payload types moved to RectThrottle (issue #87 major-5); re-exported here so
 // existing importers (`import {...} from "../window/WindowManager"`) keep working.
@@ -71,25 +74,6 @@ interface WindowEntry {
   // path calls win.destroyWindow(). throttledRectDispatch checks this to discard
   // in-flight events for a window being torn down (no consumers left).
   destroying: boolean;
-}
-
-// Encapsulates all parameters for sub-window creation, replacing a 10-arg signature.
-export interface SubWindowOptions {
-  name: string;
-  nativeModuleName?: string;
-  windowId: number;
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  displayId?: number;
-  decorations?: boolean;
-  independent?: boolean;
-  show?: boolean;
-  focus?: boolean;
-  modal?: boolean;
-  transparent?: boolean;
-  backgroundColor?: number;
 }
 
 export const INDEPENDENT_WINDOW_ID_PARAMETER = "openharmony.ability.windowId";
@@ -266,6 +250,8 @@ export class WindowManager {
   private focusChangeCallback?: (options: WindowFocusEventWrap) => void;
   private avoidAreaChangeCallback?: (options: WindowAvoidAreaEventWrap) => void;
   private windowClosedCallback?: (windowId: number) => void;
+  private windowCloseRequestedCallback?: (windowId: number) => void;
+  private windowStatusChangeCallback?: (windowId: number, status: number) => void;
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -395,6 +381,7 @@ export class WindowManager {
     if (wid > 0) {
       this.windowClosedCallback?.(wid);
     }
+    clearWindowNativeMouseTracked(wid);
     unregisterKeySynthesisController(wid);
     unregisterWebFocus(wid);
   }
@@ -2513,6 +2500,30 @@ export class WindowManager {
 
   unregisterWindowClosedCallback(): void {
     this.windowClosedCallback = undefined;
+  }
+
+  registerWindowCloseRequestedCallback(cb: (windowId: number) => void): void {
+    this.windowCloseRequestedCallback = cb;
+  }
+
+  unregisterWindowCloseRequestedCallback(): void {
+    this.windowCloseRequestedCallback = undefined;
+  }
+
+  notifyWindowCloseRequested(windowId: number): void {
+    this.windowCloseRequestedCallback?.(windowId);
+  }
+
+  registerWindowStatusChangeCallback(cb: (windowId: number, status: number) => void): void {
+    this.windowStatusChangeCallback = cb;
+  }
+
+  unregisterWindowStatusChangeCallback(): void {
+    this.windowStatusChangeCallback = undefined;
+  }
+
+  notifyWindowStatusChange(windowId: number, status: number): void {
+    this.windowStatusChangeCallback?.(windowId, status);
   }
 
   static readDrawableRect(win: window.Window): window.Rect | undefined {

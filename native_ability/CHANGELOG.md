@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`onSubWindowClosed`) and PC/2in1 `onPrepareToTerminateAsync` probes through
   `ApplicationLifecycle`, seed `drawableRect` snapshots post-load, and feed
   screen-global cursor positions from both `MainPage` and `FloatPage`.
+- Route window close requests, `windowStatusChange`, `onContinue` snapshot reads, desktop
+  form-factor detection, `createSubWindow` binding, and API 12 cursor fallback through
+  `ApplicationLifecycle` / `BridgeBindings` / `BridgeHostRegistry` instead of top-level `Module`
+  free functions and `AppStorage` raw-module lookups, and skip `.onMouse` N-API cursor feeds on
+  windows tracked natively via `api-15` mouse event filters (#144).
 
 
 

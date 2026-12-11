@@ -116,6 +116,17 @@ pub enum Event<'a> {
         window_id: i64,
         focused: bool,
     },
+    /// Close requested for an OHOS window (`0` = primary Ability window,
+    /// `> 0` = sub-window or independent `NativeWindowAbility` window).
+    WindowCloseRequested {
+        window_id: i64,
+    },
+    /// System window status change (`WindowStatusType`: `1` = FULL_SCREEN,
+    /// `2` = MAXIMIZE, `3` = MINIMIZE, `4` = FLOATING, `5` = SPLIT_SCREEN).
+    WindowStatusChanged {
+        window_id: i64,
+        status: i32,
+    },
     /// window resume
     /// alias WindowStageEventType.RESUMED
     Resume(SaveLoader<'a>),
@@ -202,6 +213,8 @@ impl<'a> Event<'a> {
             Event::GainedFocus { .. } => "GainedFocus",
             Event::LostFocus { .. } => "LostFocus",
             Event::WindowFocusChanged { .. } => "WindowFocusChanged",
+            Event::WindowCloseRequested { .. } => "WindowCloseRequested",
+            Event::WindowStatusChanged { .. } => "WindowStatusChanged",
             Event::Resume(_) => "Resume",
             Event::Pause => "Pause",
             Event::Stop => "Stop",

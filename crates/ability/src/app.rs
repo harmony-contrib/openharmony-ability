@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, RwLock,
     },
 };
 
@@ -142,6 +142,11 @@ pub struct OpenHarmonyAppInner {
     pub(crate) continuation_restore: bool,
     /// Continuation payload JSON from a continuation-restore launch (drained on take).
     pub(crate) continuation_data: String,
+    /// Source-side continuation snapshot pre-registered for `onContinue` (peek-only).
+    pub(crate) continuation_snapshot: String,
+    /// Logical window ID -> native window ID for active `api-15` passive mouse filters.
+    #[cfg(feature = "api-15")]
+    pub(crate) observed_native_windows: HashMap<i64, i32>,
 }
 
 #[derive(Clone)]
@@ -220,6 +225,9 @@ impl OpenHarmonyAppInner {
             initial_want_uri: String::new(),
             continuation_restore: false,
             continuation_data: String::new(),
+            continuation_snapshot: String::new(),
+            #[cfg(feature = "api-15")]
+            observed_native_windows: HashMap::new(),
         }
     }
 
@@ -439,6 +447,43 @@ impl OpenHarmonyAppInner {
             self.window_rects.remove(&window_id);
             self.inner_rects.remove(&window_id);
             self.avoid_areas.retain(|(id, _), _| *id != window_id);
+            #[cfg(feature = "api-15")]
+            self.unregister_window_mouse_observer(window_id);
+        }
+    }
+
+    #[cfg(feature = "api-15")]
+    pub(crate) fn register_window_mouse_observer(
+        &mut self,
+        window_id: i64,
+        native_window_id: i32,
+        tracker: &Arc<crate::cursor::CursorTracker>,
+    ) -> bool {
+        if let Some(previous) = self.observed_native_windows.remove(&window_id) {
+            if previous != native_window_id {
+                crate::cursor::unregister_native_mouse_observer(previous);
+            }
+        }
+        if crate::cursor::register_native_mouse_observer(native_window_id, tracker) {
+            self.observed_native_windows
+                .insert(window_id, native_window_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(feature = "api-15")]
+    pub(crate) fn unregister_window_mouse_observer(&mut self, window_id: i64) {
+        if let Some(native_window_id) = self.observed_native_windows.remove(&window_id) {
+            crate::cursor::unregister_native_mouse_observer(native_window_id);
+        }
+    }
+
+    #[cfg(feature = "api-15")]
+    pub(crate) fn clear_all_window_mouse_observers(&mut self) {
+        for (_, native_window_id) in self.observed_native_windows.drain() {
+            crate::cursor::unregister_native_mouse_observer(native_window_id);
         }
     }
 
@@ -577,6 +622,21 @@ impl OpenHarmonyAppInner {
     pub(crate) fn take_continuation_data(&mut self) -> String {
         std::mem::take(&mut self.continuation_data)
     }
+
+    pub(crate) fn set_continue_snapshot(&mut self, snapshot: &str) {
+        self.continuation_snapshot = snapshot.to_string();
+    }
+
+    pub(crate) fn continue_snapshot(&self) -> String {
+        self.continuation_snapshot.clone()
+    }
+}
+
+#[cfg(feature = "api-15")]
+impl Drop for OpenHarmonyAppInner {
+    fn drop(&mut self) {
+        self.clear_all_window_mouse_observers();
+    }
 }
 
 type EventLoop = Arc<RefCell<Option<Box<dyn FnMut(Event)>>>>;
@@ -605,6 +665,9 @@ pub struct OpenHarmonyApp {
     pub(crate) sub_ime: Arc<RefCell<HashMap<i64, IME>>>,
     bridge_session: Arc<RwLock<Option<ActiveBridgeSession>>>,
     bridge_plugins: Arc<BridgePluginRegistry>,
+    pub(crate) cursor_tracker: Arc<crate::cursor::CursorTracker>,
+    #[cfg(feature = "window")]
+    pub(crate) window_creation: Arc<crate::window::WindowCreationRegistry>,
     pub(crate) attached_ime: Arc<Cell<Option<i64>>>,
 }
 
@@ -668,6 +731,9 @@ impl OpenHarmonyApp {
             sub_ime: Arc::new(RefCell::new(HashMap::new())),
             bridge_session: Arc::new(RwLock::new(None)),
             bridge_plugins: Arc::new(BridgePluginRegistry::default()),
+            cursor_tracker: Arc::new(crate::cursor::CursorTracker::new()),
+            #[cfg(feature = "window")]
+            window_creation: Arc::new(crate::window::WindowCreationRegistry::new()),
             #[allow(clippy::arc_with_non_send_sync)]
             attached_ime: Arc::new(Cell::new(None)),
         }
@@ -825,6 +891,23 @@ impl OpenHarmonyApp {
             .write()
             .ok()
             .map(|mut inner| inner.take_continuation_data())
+            .unwrap_or_default()
+    }
+
+    /// Pre-registers the source-side continuation snapshot (overwrite semantics).
+    /// Passing `""` clears the snapshot (`onContinue` then refuses with `MISMATCH`).
+    pub fn set_continue_snapshot(&self, snapshot: &str) {
+        if let Ok(mut inner) = self.inner.write() {
+            inner.set_continue_snapshot(snapshot);
+        }
+    }
+
+    /// Reads the source-side continuation snapshot without consuming it (peek-only).
+    pub fn continue_snapshot(&self) -> String {
+        self.inner
+            .read()
+            .ok()
+            .map(|inner| inner.continue_snapshot())
             .unwrap_or_default()
     }
 
@@ -1222,12 +1305,68 @@ impl OpenHarmonyApp {
         }
     }
 
+    pub(crate) fn observe_window_mouse(&self, window_id: i64, native_window_id: i32) -> bool {
+        #[cfg(feature = "api-15")]
+        {
+            if let Ok(mut inner) = self.inner.write() {
+                return inner.register_window_mouse_observer(
+                    window_id,
+                    native_window_id,
+                    &self.cursor_tracker,
+                );
+            }
+            false
+        }
+        #[cfg(not(feature = "api-15"))]
+        {
+            let _ = (window_id, native_window_id);
+            false
+        }
+    }
+
+    pub(crate) fn unobserve_window_mouse(&self, window_id: i64) {
+        #[cfg(feature = "api-15")]
+        if let Ok(mut inner) = self.inner.write() {
+            inner.unregister_window_mouse_observer(window_id);
+        }
+        #[cfg(not(feature = "api-15"))]
+        let _ = window_id;
+    }
+
+    pub(crate) fn clear_all_window_mouse_observers(&self) {
+        #[cfg(feature = "api-15")]
+        if let Ok(mut inner) = self.inner.write() {
+            inner.clear_all_window_mouse_observers();
+        }
+    }
+
+    pub(crate) fn record_cursor_vp(&self, x_vp: f64, y_vp: f64) {
+        self.cursor_tracker.record_vp(x_vp, y_vp);
+    }
+
+    fn dispatch_or_defer_event(&self, event: Event<'static>) {
+        if let Ok(mut handler) = self.event_loop.try_borrow_mut() {
+            if let Some(handler) = handler.as_mut() {
+                handler(event);
+            }
+        } else {
+            let app = self.clone();
+            self.queue_after_input(move || app.dispatch_or_defer_event(event));
+        }
+    }
+
+    pub(crate) fn dispatch_window_close_requested(&self, window_id: i64) {
+        self.dispatch_or_defer_event(Event::WindowCloseRequested { window_id });
+    }
+
+    pub(crate) fn dispatch_window_status_changed(&self, window_id: i64, status: i32) {
+        self.dispatch_or_defer_event(Event::WindowStatusChanged { window_id, status });
+    }
+
     #[doc(hidden)]
     pub fn dispatch_sub_window_closed(&self, window_id: i64) {
         self.clear_window_caches(window_id);
-        if let Some(ref mut handler) = *self.event_loop.borrow_mut() {
-            handler(Event::SubWindowClosed(window_id));
-        }
+        self.dispatch_or_defer_event(Event::SubWindowClosed(window_id));
     }
 
     /// Returns the generic ArkTS bridge for this native module.
@@ -1327,6 +1466,9 @@ impl OpenHarmonyApp {
         owner: &str,
         runtime: BridgeRuntime,
         main_thread_endpoint: MainThreadBridgeEndpoint,
+        #[cfg(feature = "window")] create_sub_window_tsfn: Option<
+            crate::window::CreateSubWindowTsfn,
+        >,
     ) -> Result<()> {
         if owner.is_empty() {
             return Err(Error::from_reason("Bridge session owner must not be empty"));
@@ -1339,6 +1481,11 @@ impl OpenHarmonyApp {
             return Err(Error::from_reason(
                 "This native module already belongs to an active NativeAbility bridge session",
             ));
+        }
+        #[cfg(feature = "window")]
+        {
+            self.window_creation.set_tsfn(create_sub_window_tsfn);
+            crate::window::set_active_window_creation(&self.window_creation);
         }
         *session = Some(ActiveBridgeSession {
             owner: owner.to_owned(),
@@ -1359,6 +1506,12 @@ impl OpenHarmonyApp {
             session.take()
         });
         if released.is_some() {
+            #[cfg(feature = "window")]
+            {
+                self.window_creation.set_tsfn(None);
+                crate::window::clear_active_window_creation(&self.window_creation);
+            }
+            self.clear_all_window_mouse_observers();
             if let Ok(mut inner) = self.inner.write() {
                 inner.set_init_context(AbilityInitContext::default());
             }
@@ -1513,22 +1666,58 @@ impl OpenHarmonyApp {
             .set_window_rects(window_id, outer, drawable);
     }
 
-    /// Last known cursor position in physical px (screen-global `vp` fed by the
-    /// ArkTS `onMouse` handlers multiplied by [`crate::virtual_pixel_ratio`]).
+    /// Last known cursor position in global physical `px`.
     ///
-    /// Returns [`CursorUntracked`] until at least one mouse feed has been
-    /// recorded, distinguishing "untracked" from a real `(0, 0)` screen-origin
-    /// coordinate. Uses [`crate::virtual_pixel_ratio`] (`densityPixels`) rather
-    /// than [`Self::scale`] (`scaledDensity`) so system accessibility font-size
-    /// scaling never shifts pointer coordinates.
-    pub fn cursor_position(&self) -> std::result::Result<(f64, f64), CursorUntracked> {
-        let ever_fed = EVER_FED.load(Ordering::Acquire);
-        cursor_position_with(
-            ever_fed,
-            f64::from_bits(CURSOR_POSITION_X.load(Ordering::Relaxed)),
-            f64::from_bits(CURSOR_POSITION_Y.load(Ordering::Relaxed)),
-            crate::virtual_pixel_ratio(),
-        )
+    /// - With `api-20`, queries `OH_Input_GetPointerLocation` synchronously on
+    ///   read and maps display-local `px` into virtual-desktop global `px` via
+    ///   the multi-display layout, caching the sample and falling back to the
+    ///   per-session cache when unfocused (`INPUT_APP_NOT_FOCUSED`) or
+    ///   unsupported (`801`).
+    /// - With `api-15`, the passive `OH_NativeWindowManager_RegisterMouseEventFilter`
+    ///   keeps the per-session cache updated in physical `px` without per-frame
+    ///   ArkTS → Rust N-API calls.
+    /// - On API 12 default builds, scales screen-global `vp` samples pushed
+    ///   through `ApplicationLifecycle` by [`crate::virtual_pixel_ratio`].
+    ///
+    /// Returns [`crate::CursorUntracked`] until at least one pointer sample has
+    /// been observed for this app session.
+    pub fn cursor_position(&self) -> std::result::Result<(f64, f64), crate::CursorUntracked> {
+        #[cfg(feature = "api-20")]
+        if let Ok(location) = crate::window::pointer_location() {
+            let (ox, oy) = u32::try_from(location.display_id)
+                .map(crate::display_layout::display_origin)
+                .unwrap_or((0, 0));
+            let gx = f64::from(ox) + location.x;
+            let gy = f64::from(oy) + location.y;
+            self.cursor_tracker.record_px(gx, gy);
+            return Ok((gx, gy));
+        }
+        self.cursor_tracker.read_px(crate::virtual_pixel_ratio())
+    }
+
+    /// Creates a new OS-level window (floating sub-window or independent
+    /// `NativeWindowAbility` window) through this session's window-creation TSFN.
+    #[cfg(feature = "window")]
+    pub fn create_os_window(&self, params: crate::window::WindowCreateParams) -> Result<i64> {
+        self.window_creation.create_os_window(params)
+    }
+
+    /// Whether the ArkTS creation chain for window `id` has settled on this app.
+    #[cfg(feature = "window")]
+    pub fn is_window_ready(&self, id: i64) -> bool {
+        self.window_creation.is_ready(id)
+    }
+
+    /// Attaches a waker to a pending window creation on this app.
+    #[cfg(feature = "window")]
+    pub fn set_float_window_waker(&self, id: i64, waker: OpenHarmonyWaker) {
+        self.window_creation.set_waker(id, waker);
+    }
+
+    /// Removes a pending window creation entry on this app.
+    #[cfg(feature = "window")]
+    pub fn unregister_pending_float(&self, id: i64) {
+        self.window_creation.unregister_pending(id);
     }
 
     /// Inner (content-area) rect for `window_id` in physical px, composed from
@@ -1732,166 +1921,8 @@ impl Default for OpenHarmonyApp {
 unsafe impl Send for OpenHarmonyApp {}
 unsafe impl Sync for OpenHarmonyApp {}
 
-#[napi]
 pub fn is_desktop_device() -> bool {
     crate::is_desktop_form()
-}
-
-// ─── Native-module globals (NAPI-entry-point state) ────────────────────────────
-// SINGLE-SESSION PER NATIVE MODULE (issue #87 major-9): every static in
-// this section is written by a `#[napi]` free function — an entry point with no
-// receiver, so the state must live at module scope. The NAPI writer receives no
-// app handle from ArkTS, which is why these CANNOT migrate into
-// `OpenHarmonyAppInner` like the want/continuation session state did without
-// extending the ABI. Each loaded native module owns its queue and app instance.
-// Multiple windows of that app share the queue and route by logical window ID;
-// independent sessions cannot share the same module concurrently. This is a
-// framework ownership constraint, not a one-UIAbility-per-process platform limit.
-// Do not add new statics here without an equivalent NAPI constraint.
-
-/// Global queue for pending window close requests from ArkTS.
-/// When ArkTS intercepts a close-window URL, it pushes the OHOS window ID here
-/// instead of directly destroying the window. The runtime event loop drains this
-/// queue and processes closes through the proper Rust lifecycle
-/// (close-requested → destroyed lifecycle, defined by the embedding runtime).
-static PENDING_WINDOW_CLOSES: Mutex<Vec<i32>> = Mutex::new(Vec::new());
-
-/// NAPI function called from ArkTS to request a window close.
-/// This queues the OHOS window ID for processing by the Rust event loop,
-/// ensuring proper lifecycle events (close-requested, destroyed) are emitted.
-///
-/// Timing: ArkTS calls this synchronously before `destroyWindow()` (async).
-/// The Rust event loop drains the queue at the start of the next iteration,
-/// processing window IDs before the async OHOS destruction completes.
-/// The Rust side only uses the ID to look up the matching window —
-/// it never accesses the OHOS window object directly, so destroyed windows are safe.
-#[napi]
-pub fn notify_window_close(window_id: i32) {
-    match PENDING_WINDOW_CLOSES.lock() {
-        Ok(mut queue) => queue.push(window_id),
-        Err(poisoned) => {
-            crate::warn!(
-                "[OHOS] PENDING_WINDOW_CLOSES mutex poisoned, recovering. window_id={}",
-                window_id
-            );
-            poisoned.into_inner().push(window_id);
-        }
-    }
-    // Wake the embedding runtime's event loop so it drains the queue promptly.
-    // Without this, a sub-window close produces no `MainEvent` to drive the next
-    // iteration, so the queued close (and the downstream `CloseRequested` →
-    // `Destroyed` events) would sit undrained indefinitely. The main-window
-    // path wakes via `tao::EventLoopProxy::send_event` → `waker.wake()`; this
-    // mirrors that for the NAPI-driven sub-window path. `OpenHarmonyWaker::new()`
-    // reads the global `WAKER` live at `wake()` time (see `waker.rs`), so it is
-    // safe even though `create_lifecycle_handle` may not have run yet — a no-op
-    // wake leaves the close queued for a later iteration.
-    OpenHarmonyWaker::new().wake();
-}
-
-/// Drain all pending window close requests.
-/// Called by the runtime event loop to process queued closes.
-///
-/// OHOS close-window events carry the real OS window ID via this queue,
-/// because the event system does not propagate window identity through the
-/// normal event channel. The runtime drains this queue each iteration and
-/// matches the IDs to its internal window registry.
-pub fn drain_pending_window_closes() -> Vec<i32> {
-    PENDING_WINDOW_CLOSES
-        .lock()
-        .map(|mut q| q.drain(..).collect())
-        .unwrap_or_default()
-}
-
-// ─── Cursor position tracking ─────────────────────────────────────────────
-// ArkTS `onMouse` handlers (MainPage and FloatPage) call `update_cursor_position`
-// via NAPI because the NDK `DispatchMouseEvent` path does not fire while the
-// cursor is over a WebView.
-
-/// Last known cursor X position in screen-global `vp` (`f64` stored as `u64` bits).
-pub(crate) static CURSOR_POSITION_X: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// Last known cursor Y position in screen-global `vp` (`f64` stored as `u64` bits).
-pub(crate) static CURSOR_POSITION_Y: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// Whether at least one mouse feed has been recorded.
-pub(crate) static EVER_FED: AtomicBool = AtomicBool::new(false);
-
-/// NAPI function called from ArkTS `onMouse` handlers (`Move`/`Press`) with
-/// screen-global `vp` coordinates (`displayX`/`globalDisplayX`).
-#[napi]
-pub fn update_cursor_position(x: f64, y: f64) {
-    CURSOR_POSITION_X.store(x.to_bits(), Ordering::Relaxed);
-    CURSOR_POSITION_Y.store(y.to_bits(), Ordering::Relaxed);
-    EVER_FED.store(true, Ordering::Release);
-}
-
-/// Typed "no mouse feed ever recorded" error for [`OpenHarmonyApp::cursor_position`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CursorUntracked;
-
-impl std::fmt::Display for CursorUntracked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cursor position is untracked (no mouse event observed)")
-    }
-}
-
-impl std::error::Error for CursorUntracked {}
-
-pub(crate) fn cursor_position_with(
-    ever_fed: bool,
-    x_vp: f64,
-    y_vp: f64,
-    vp_ratio: f32,
-) -> std::result::Result<(f64, f64), CursorUntracked> {
-    if !ever_fed {
-        return Err(CursorUntracked);
-    }
-    let ratio = vp_ratio as f64;
-    Ok((x_vp * ratio, y_vp * ratio))
-}
-
-/// Global queue for pending window status changes from ArkTS
-/// (`windowStatusChange` callbacks — maximize/minimize/fullscreen/floating).
-/// The runtime event loop drains this queue and feeds each (window_id, status)
-/// into tao's `apply_window_status` mirror bits.
-/// Ported from upstream PR#45 (fc8c3cf/a052d3f): status sync via NAPI direct call
-/// (not the old ArkHelper channel), so the port is verbatim.
-static PENDING_WINDOW_STATUS: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
-
-/// NAPI function called from ArkTS `windowStatusChange` callbacks to report a
-/// window status change. Queues (window_id, status) for the Rust event loop.
-///
-/// `status` is the raw OHOS `WindowStatusType` value (transparently forwarded):
-/// FULL_SCREEN=1, MAXIMIZE=2, MINIMIZE=3, FLOATING=4, SPLIT_SCREEN=5.
-/// Semantic decoding happens on the tao side (`apply_window_status`); this layer
-/// only transports the integer.
-#[napi]
-pub fn notify_window_status(window_id: i32, status: i32) {
-    match PENDING_WINDOW_STATUS.lock() {
-        Ok(mut queue) => queue.push((window_id, status)),
-        Err(poisoned) => {
-            crate::warn!(
-                "[OHOS] PENDING_WINDOW_STATUS mutex poisoned, recovering. window_id={} status={}",
-                window_id,
-                status
-            );
-            poisoned.into_inner().push((window_id, status));
-        }
-    }
-    OpenHarmonyWaker::new().wake();
-}
-
-/// Drain all pending window status changes.
-/// Called by tauri-runtime-wry event loop (alongside `drain_pending_window_closes`)
-/// to回灌 system window status into tao mirror bits.
-pub fn drain_pending_window_status() -> Vec<(i32, i32)> {
-    PENDING_WINDOW_STATUS
-        .lock()
-        .map(|mut q| q.drain(..).collect())
-        .unwrap_or_default()
 }
 
 #[derive(Clone)]
@@ -1916,50 +1947,7 @@ impl<'a> SaveLoader<'a> {
     }
 }
 
-// --- app-continuation source-side snapshot (onContinue save) ---
-
-/// Source-side continuation snapshot, pre-registered by the application via
-/// `setContinuationData` and read synchronously by the ArkTS `onContinue`
-/// lifecycle callback when the system initiates a migration.
-///
-/// Peek-only: a cancelled migration must leave it intact so a retry reads the
-/// same value. A fresh `set` overwrites.
-pub(crate) static CONTINUATION_SNAPSHOT: Mutex<String> = Mutex::new(String::new());
-
-/// Stores the source-side continuation snapshot (overwrite semantics).
-///
-/// `""` clears the snapshot (an empty snapshot makes `onContinue` refuse the
-/// migration with MISMATCH). The production caller is the `plugin-continuation`
-/// facade's `ContinuationClient::set_continuation_data`.
-pub fn store_continue_snapshot(snapshot: &str) {
-    if let Ok(mut snap) = CONTINUATION_SNAPSHOT.lock() {
-        *snap = snapshot.to_string();
-    } else {
-        crate::error!("continuation snapshot mutex poisoned in store");
-    }
-}
-
-/// Returns the source-side continuation snapshot without consuming it
-/// (peek-only). Read by the ArkTS `onContinue` callback via the
-/// `read_continue_snapshot` NAPI export below.
-pub fn peek_continue_snapshot() -> String {
-    CONTINUATION_SNAPSHOT
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default()
-}
-
-/// NAPI function called from the ArkTS `onContinue` lifecycle callback to
-/// synchronously read the source-side continuation snapshot (pre-registered
-/// via `setContinuationData`). `onContinue` is a synchronous callback, so the
-/// read must be a plain NAPI call — no Promise, no bridge round-trip. Empty
-/// string means "nothing registered" (the caller refuses with MISMATCH).
-#[napi]
-pub fn read_continue_snapshot() -> String {
-    peek_continue_snapshot()
-}
-
-/// Tests for the app-continuation global statics.
+/// Tests for the app-continuation session state.
 #[cfg(test)]
 mod continuation_tests {
     use super::*;
@@ -2042,50 +2030,30 @@ mod continuation_tests {
         assert_eq!(app_a.take_want_parameters(), "");
     }
 
-    // ─── CONTINUATION_SNAPSHOT stays process-level (NAPI reader) ───
-    // These tests share the one static, so serialize them explicitly.
-    static SERIALIZE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
-        SERIALIZE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     #[test]
-    fn test_continue_snapshot_peek_does_not_drain() {
-        let _guard = lock();
-        store_continue_snapshot(r#"{"route":"/editor","draft":42}"#);
-        // Repeated peeks (a cancelled migration retried) read the same value.
+    fn test_continue_snapshot_peek_overwrite_clear_and_isolation() {
+        let app_a = OpenHarmonyApp::new();
+        let app_b = OpenHarmonyApp::new();
+
+        app_a.set_continue_snapshot(r#"{"route":"/editor","draft":42}"#);
+        // Repeated peeks (a cancelled migration retried) read the same value,
+        // and sibling app instances remain empty.
         assert_eq!(
-            peek_continue_snapshot(),
+            app_a.continue_snapshot(),
             r#"{"route":"/editor","draft":42}"#
         );
         assert_eq!(
-            peek_continue_snapshot(),
+            app_a.continue_snapshot(),
             r#"{"route":"/editor","draft":42}"#
         );
-        // Clean up for other tests sharing the static.
-        store_continue_snapshot("");
-    }
+        assert_eq!(app_b.continue_snapshot(), "");
 
-    #[test]
-    fn test_continue_snapshot_overwrites() {
-        let _guard = lock();
-        store_continue_snapshot("first");
-        store_continue_snapshot("second");
-        assert_eq!(peek_continue_snapshot(), "second");
-        // Clean up for other tests sharing the static.
-        store_continue_snapshot("");
-    }
+        app_a.set_continue_snapshot("second");
+        assert_eq!(app_a.continue_snapshot(), "second");
 
-    #[test]
-    fn test_continue_snapshot_empty_clears() {
-        let _guard = lock();
-        store_continue_snapshot("value");
         // Empty string clears (onContinue refuses with MISMATCH on empty).
-        store_continue_snapshot("");
-        assert_eq!(peek_continue_snapshot(), "");
+        app_a.set_continue_snapshot("");
+        assert_eq!(app_a.continue_snapshot(), "");
     }
 }
 
@@ -2125,10 +2093,7 @@ mod want_parameters_tests {
 #[cfg(test)]
 mod tests {
     use super::{OpenHarmonyApp, OpenHarmonyAppInner};
-    use crate::{
-        cursor_position_with, update_cursor_position, AvoidArea, AvoidAreaType, CursorUntracked,
-        Rect, TouchInputDelivery, CURSOR_POSITION_X, CURSOR_POSITION_Y,
-    };
+    use crate::{AvoidArea, AvoidAreaType, CursorUntracked, Event, Rect, TouchInputDelivery};
 
     #[test]
     fn touch_input_delivery_is_frozen_during_render() {
@@ -2439,26 +2404,45 @@ mod tests {
     }
 
     #[test]
-    fn update_cursor_position_and_cursor_position_with_contract() {
-        use std::sync::atomic::Ordering;
-        update_cursor_position(10.5, 20.25);
+    fn cursor_tracking_and_window_lifecycle_events_are_per_app_instance() {
+        let app_a = OpenHarmonyApp::new();
+        let app_b = OpenHarmonyApp::new();
+        assert_eq!(app_a.cursor_position(), Err(CursorUntracked));
+        assert_eq!(app_b.cursor_position(), Err(CursorUntracked));
+
+        app_a.record_cursor_vp(10.5, 20.25);
+        assert_eq!(app_b.cursor_position(), Err(CursorUntracked));
+        assert_eq!(app_a.cursor_tracker.read_px(2.0), Ok((21.0, 40.5)));
+
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed_clone = observed.clone();
+        app_a.run_loop(move |event| match event {
+            Event::WindowCloseRequested { window_id } => {
+                observed_clone.lock().unwrap().push(("close", window_id, 0));
+            }
+            Event::WindowStatusChanged { window_id, status } => {
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push(("status", window_id, status));
+            }
+            Event::SubWindowClosed(window_id) => {
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push(("closed", window_id, 0));
+            }
+            _ => {}
+        });
+
+        app_a.dispatch_window_status_changed(2, 4);
+        app_a.dispatch_window_close_requested(2);
+        app_a.dispatch_sub_window_closed(2);
+
         assert_eq!(
-            f64::from_bits(CURSOR_POSITION_X.load(Ordering::Relaxed)),
-            10.5
+            *observed.lock().unwrap(),
+            vec![("status", 2, 4), ("close", 2, 0), ("closed", 2, 0)]
         );
-        assert_eq!(
-            f64::from_bits(CURSOR_POSITION_Y.load(Ordering::Relaxed)),
-            20.25
-        );
-        assert_eq!(
-            cursor_position_with(false, 0.0, 0.0, 2.0),
-            Err(CursorUntracked)
-        );
-        assert_eq!(
-            cursor_position_with(true, 100.5, 50.25, 2.0),
-            Ok((201.0, 100.5))
-        );
-        assert_eq!(cursor_position_with(true, 0.0, 0.0, 2.0), Ok((0.0, 0.0)));
     }
 
     #[test]

@@ -5,14 +5,7 @@ import common from "@ohos.app.ability.common";
 import { Want } from "@kit.AbilityKit";
 import { pasteboard } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import {
-  type Module,
-  WindowManager,
-  DOMAIN,
-  NATIVE_MODULE_STORAGE_KEY,
-  MAIN_WINDOW_ID,
-  menuKeyForWindow,
-} from "@ohos-rs/ability";
+import { WindowManager, DOMAIN, MAIN_WINDOW_ID, menuKeyForWindow } from "@ohos-rs/ability";
 import { getMenuDataCallback } from "./MenuBarComponent";
 
 // Legacy explicit fallback. Built-in menus register an executor per actual window.
@@ -242,11 +235,9 @@ export class PredefinedActionExecutor {
     if (isSubWindow) {
       // Sub-window: notify Rust + use WindowManager.closeWindow()
       try {
-        const nativeModule: Module | undefined = AppStorage.get<Module>(NATIVE_MODULE_STORAGE_KEY);
-        if (nativeModule && typeof nativeModule.notifyWindowClose === "function") {
-          nativeModule.notifyWindowClose(windowId);
-        }
-        await WindowManager.getInstance().closeWindow(windowId);
+        const wm = WindowManager.getInstance();
+        wm.notifyWindowCloseRequested(windowId);
+        await wm.closeWindow(windowId);
       } catch (e) {
         hilog.warn(DOMAIN, "Menu", "Close sub-window failed: %{public}s", String(e));
       }

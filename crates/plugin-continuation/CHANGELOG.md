@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Move source-side continuation snapshot registration from the process-global free
+  function `set_continuation_data` onto `ContinuationClient::set_continuation_data(&self, data)`
+  (paired with `ContinuationClient::continuation_snapshot(&self)`), storing the snapshot per
+  `OpenHarmonyApp` session (#144).
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-continuation-v1.0.0-beta.5...openharmony-ability-plugin-continuation-v1.0.0-beta.6) - 2026-12-08
 
 ### Other
