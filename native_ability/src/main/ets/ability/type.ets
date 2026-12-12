@@ -265,12 +265,19 @@ export interface Module {
   registerCustomProtocol?: () => void;
 }
 
+export type WindowSizeSpace = "outer" | "client";
+
 export interface SubWindowOptions {
   name: string;
   nativeModuleName?: string;
   windowId: number;
   width?: number;
   height?: number;
+  /**
+   * Coordinate space for `width` and `height`. Defaults to `"outer"` (WM frame);
+   * `"client"` compensates for active SSD/CSD window chrome before showing.
+   */
+  sizeSpace?: WindowSizeSpace;
   x?: number;
   y?: number;
   displayId?: number;

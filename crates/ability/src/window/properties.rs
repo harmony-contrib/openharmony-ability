@@ -52,8 +52,15 @@ impl std::fmt::Display for WindowPropertiesError {
 
 impl std::error::Error for WindowPropertiesError {}
 
-/// Reads the outer and drawable rects of `real_window_id` (`getWindowProperties().id`)
-/// in one atomic native call.
+/// Reads the raw OS WindowManager outer and drawable rects of `real_window_id`
+/// (`getWindowProperties().id`) in one atomic native call.
+///
+/// Note: this low-level NDK wrapper returns the raw OS `drawable_rect` (which only
+/// deducts system container-modal decorations). To also deduct active framework
+/// client-side decorations (CSD, such as `FloatPage`'s in-page title bar), use
+/// [`crate::WindowGeometryCache::get_effective_window_rects`] (returns
+/// [`crate::WindowClientRects`]) or `WindowClient::get_window_rects_sync` /
+/// `WindowClient::get_window_geometry_sync`.
 pub fn get_window_rects(
     real_window_id: i32,
 ) -> std::result::Result<WindowRects, WindowPropertiesError> {

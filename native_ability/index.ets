@@ -30,12 +30,15 @@ export type {
   BridgePluginHookContext,
   MainThreadSyncBridgePlugin,
   Module,
+  SubWindowOptions,
+  WindowSizeSpace,
 } from "./src/main/ets/ability/type";
 export { DefaultXComponent } from "./src/main/ets/components/DefaultXComponent";
 export { notifyPrimaryWebviewController } from "./src/main/ets/components/DefaultXComponent";
 export { setPrimaryWebviewControllerCallback } from "./src/main/ets/components/DefaultXComponent";
 export { invokeNativeBackPressInterceptor } from "./src/main/ets/runtime/BackPress";
-export { WindowManager } from "./src/main/ets/window/WindowManager";
+export { WindowManager, ZERO_EDGE_INSETS } from "./src/main/ets/window/WindowManager";
+export type { EdgeInsets, WindowGeometrySnapshot } from "./src/main/ets/window/WindowManager";
 
 // ─── Menubar extension seam (consumed by the menu plugin package) ────────────
 // The menu UI cluster (MenuBarComponent / menu.ets / menu_types /

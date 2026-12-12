@@ -1,4 +1,4 @@
-import { FrameCallback, window, UIContext } from "@kit.ArkUI";
+import { window, UIContext } from "@kit.ArkUI";
 import { FrameNode } from "@ohos.arkui.node";
 import { common } from "@kit.AbilityKit";
 import pointer from "@ohos.multimodalInput.pointer";
@@ -7,6 +7,7 @@ import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import display from "@ohos.display";
 import * as FloatPage from "../components/FloatPage";
 import { getMenuBarPort } from "../components/MenuBarSlot";
+import { WINDOW_TITLE_BAR_HEIGHT } from "../components/WindowTitleBar";
 import { DOMAIN } from "../helper/constants";
 import {
   clearClipboardEnabled,
@@ -20,34 +21,27 @@ import { unregisterKeySynthesisController, unregisterWebFocus } from "../helper/
 import { clearWindowNativeMouseTracked } from "../helper/cursor_feed";
 import web_webview from "@ohos.web.webview";
 import {
-  RectThrottle,
+  EdgeInsets,
+  WindowGeometrySnapshot,
   WindowRectEventWrap,
   WindowRectSnapshot,
-  WindowSizeEventWrap,
-} from "./RectThrottle";
+  ZERO_EDGE_INSETS,
+} from "./WindowEventTypes";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
 import { BridgeSurfaceRegion, SubWindowOptions } from "../ability/type";
 
 export { SubWindowOptions } from "../ability/type";
 
-// Event payload types moved to RectThrottle (issue #87 major-5); re-exported here so
-// existing importers (`import {...} from "../window/WindowManager"`) keep working.
-export { WindowRectEventWrap, WindowRectSnapshot, WindowSizeEventWrap } from "./RectThrottle";
-
-class PostLayoutFrameCallback extends FrameCallback {
-  private readonly callback: () => void;
-
-  constructor(callback: () => void) {
-    super();
-    this.callback = callback;
-  }
-
-  override onIdle(_timeLeftInNano: number): void {}
-
-  override onFrame(_frameTimeInNano: number): void {
-    this.callback();
-  }
-}
+// Event payload types live in WindowEventTypes; re-exported here so existing
+// importers (`import {...} from "../window/WindowManager"`) keep working.
+export {
+  EdgeInsets,
+  WindowGeometrySnapshot,
+  WindowRectEventWrap,
+  WindowRectSnapshot,
+  WindowSizeEventWrap,
+  ZERO_EDGE_INSETS,
+} from "./WindowEventTypes";
 
 export interface WindowFocusEventWrap {
   windowId: number;
@@ -71,7 +65,7 @@ interface WindowEntry {
   avoidAreaChangeHandler?: (options: window.AvoidAreaOptions) => void;
   focusChangeHandler?: (eventType: window.WindowEventType) => void;
   // Phase 3 (design.md D4): set to true just before destroyWindow()/closeWindow Float
-  // path calls win.destroyWindow(). throttledRectDispatch checks this to discard
+  // path calls win.destroyWindow(). Rect dispatch checks this to discard
   // in-flight events for a window being torn down (no consumers left).
   destroying: boolean;
 }
@@ -100,6 +94,57 @@ export interface WindowOperationOptions {
 export interface WindowRestoreOptions extends WindowOperationOptions {
   onlyIfMinimized?: boolean;
   focus?: boolean;
+}
+
+type WindowDecorationMode = "system" | "csd";
+
+/**
+ * Single source of truth for one window's frame chrome. For `csd` windows the
+ * `FloatPage` LocalStorage keys `decorations` / `fullscreen` are a write-only
+ * projection of `csdDecorated` / `csdFullscreen` (see `updateCsdChrome`); geometry
+ * never reads them back.
+ */
+interface ManagedWindowChrome {
+  mode: WindowDecorationMode;
+  /** Logical windowId in `WindowManager` when owned by core (`0` or `NEXT_WINDOW_ID`). */
+  windowId?: number;
+  /** Whether system container-modal decorations are enabled on SSD windows. */
+  systemDecorated?: boolean;
+  /** CSD windows: whether `FloatPage` should render its in-page title bar. */
+  csdDecorated?: boolean;
+  /** CSD windows: immersive fullscreen (title bar and edge resize handles hidden). */
+  csdFullscreen?: boolean;
+  /** Exact ArkUI layout-measured CSD insets reported by `FloatPage`, when mounted. */
+  measuredCsdInsets?: EdgeInsets;
+}
+
+interface CsdChromeUpdate {
+  decorated?: boolean;
+  fullscreen?: boolean;
+}
+
+const SYNTHETIC_RECT_REASON: window.RectChangeReason = window.RectChangeReason.UNDEFINED;
+
+function copyRect(rect: window.Rect): window.Rect {
+  return {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+function copyEdgeInsets(insets: EdgeInsets): EdgeInsets {
+  return {
+    top: insets.top,
+    right: insets.right,
+    bottom: insets.bottom,
+    left: insets.left,
+  };
+}
+
+function sameEdgeInsets(a: EdgeInsets, b: EdgeInsets): boolean {
+  return a.top === b.top && a.right === b.right && a.bottom === b.bottom && a.left === b.left;
 }
 
 interface FullscreenRestoreState {
@@ -193,9 +238,6 @@ export class WindowManager {
   // vibrancy state / deferred componentRoot callbacks). Extracted to its own class
   // (issue #87 major-5); facade methods below keep the WindowManager API unchanged.
   private attachments: WindowAttachmentRegistry = new WindowAttachmentRegistry();
-  // Per-window rect/size event throttle (leading+trailing 16ms). Extracted to its
-  // own class (issue #87 major-5); throttledRectDispatch below is a facade.
-  private rectThrottle: RectThrottle;
   // transparentFlags tracks each UIAbility window's transparent flag (keyed by windowId).
   // Set in registerUIAbilityStage, queried by DefaultXComponent.aboutToAppear to apply
   // setWindowBackgroundColor/setWindowContainerColor after the window is fully ready.
@@ -222,6 +264,7 @@ export class WindowManager {
   // removeWindow.
   private preMaximizeRects: WeakMap<window.Window, window.Rect> = new WeakMap();
   private fullscreenRestoreStates: WeakMap<window.Window, FullscreenRestoreState> = new WeakMap();
+  private windowChromeStates: WeakMap<window.Window, ManagedWindowChrome> = new WeakMap();
 
   // Track the last focused window via WINDOW_ACTIVE (kept for backward compat / debugging)
   private lastFocusedWindow: window.Window | null = null;
@@ -255,12 +298,6 @@ export class WindowManager {
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
-    // The throttle only needs the window-lifetime `destroying` flag — injected as a
-    // probe so RectThrottle stays decoupled from this class's window registry.
-    this.rectThrottle = new RectThrottle((wid: number): boolean => {
-      const entry = this.windows.get(wid);
-      return entry?.destroying === true;
-    });
   }
 
   static init(context: common.UIAbilityContext): void {
@@ -312,6 +349,11 @@ export class WindowManager {
     // Register focus tracking for this window
     try {
       const mainWindow = windowStage.getMainWindowSync();
+      this.windowChromeStates.set(mainWindow, {
+        mode: "system",
+        windowId: wid,
+        systemDecorated: true,
+      });
       if (trackWindow) {
         this.registerFocusTracking(mainWindow, wid);
         this.registerCloseListener(mainWindow, wid);
@@ -361,6 +403,7 @@ export class WindowManager {
       this.windowOpQueues.delete(win);
       this.preMaximizeRects.delete(win);
       this.fullscreenRestoreStates.delete(win);
+      this.windowChromeStates.delete(win);
       clearClipboardEnabled(wid, win);
       clearZoomHotkeysEnabled(wid, win);
     }
@@ -370,7 +413,6 @@ export class WindowManager {
     this.windowKinds.delete(wid);
     this.transparentFlags.delete(wid);
     this.attachments.clearWindow(wid);
-    this.rectThrottle.clearWindow(wid);
     if (this.lastFocusedWindowId === wid) {
       this.lastFocusedWindowId = -1;
       this.lastFocusedWindow = null;
@@ -1108,6 +1150,10 @@ export class WindowManager {
         if (on) {
           menuPort?.onMenuShown(windowId, false);
         }
+        // CSD windows hide the FloatPage title bar while immersive (SSD chrome is
+        // reflected by WMS drawableRect). Consumers re-sample synchronously from the
+        // resulting layout callbacks (FloatPage client area / DefaultXComponent area).
+        this.updateCsdChrome(win, { fullscreen: on });
       },
       win,
     );
@@ -1876,10 +1922,14 @@ export class WindowManager {
     const backgroundColor = opts.backgroundColor;
 
     // Use LocalStorage to pass windowId and decorations, ensuring isolation between windows
+    const isAbilityMainWin = this.isUIAbilityMainWindow(windowId);
     let storage = new LocalStorage();
     storage.setOrCreate("windowId", windowId);
     storage.setOrCreate("nativeModuleName", opts.nativeModuleName ?? "");
-    storage.setOrCreate("decorations", this.isUIAbilityMainWindow(windowId) ? false : decorations);
+    // `decorations` / `fullscreen` are a projection of ManagedWindowChrome (see
+    // updateCsdChrome); FloatPage renders from them, geometry never reads them back.
+    storage.setOrCreate("decorations", isAbilityMainWin ? false : decorations);
+    storage.setOrCreate("fullscreen", false);
     // D group decoration flags default (all available; setDecorationFlags updates them)
     storage.setOrCreate("closable", true);
     storage.setOrCreate("maximizable", true);
@@ -1896,6 +1946,12 @@ export class WindowManager {
     if (!this.windowKinds.has(windowId)) {
       this.windowKinds.set(windowId, WindowKind.Float);
     }
+    this.windowChromeStates.set(
+      win,
+      isAbilityMainWin
+        ? { mode: "system", windowId, systemDecorated: decorations }
+        : { mode: "csd", windowId, csdDecorated: decorations, csdFullscreen: false },
+    );
 
     // Phase 2 (design.md D3): register this sub-window's windowRectChange handler.
     // This is the only clean registration point for Float sub-windows — createSubWindow
@@ -1910,26 +1966,17 @@ export class WindowManager {
       options: window.RectChangeOptions,
     ): void => {
       try {
+        if (options.reason === window.RectChangeReason.RECOVER) {
+          // A system-driven recover leaves immersive fullscreen without going through
+          // setFullscreenAsync. Restoring the title bar relayouts FloatPage, whose
+          // layout callbacks re-sample every consumer of this window.
+          this.updateCsdChrome(win, { fullscreen: false });
+          getMenuBarPort(win)?.onMenubarVisibility(windowId, true);
+        }
         // Phase 3 (design.md D5): deep-copy rect fields — do not store system object ref.
-        // Phase 3 (design.md D3): route through per-window throttle (leading+trailing 16ms).
-        const wrapped: WindowRectEventWrap = {
-          windowId,
-          reason: options.reason,
-          rect: {
-            left: options.rect.left,
-            top: options.rect.top,
-            width: options.rect.width,
-            height: options.rect.height,
-          },
-          drawable: WindowManager.readDrawableRect(win),
-        };
-        this.throttledRectDispatch(
-          windowId,
-          wrapped,
-          (w: object) => {
-            this.rectChangeCallback?.(w as WindowRectEventWrap);
-          },
-          "rect",
+        // Delivered synchronously: one WMS event, one Rust update.
+        this.dispatchRegistryRect(
+          WindowManager.buildRectEventWrap(windowId, options.reason, options.rect, win),
         );
       } catch (e) {
         hilog.warn(
@@ -2004,24 +2051,11 @@ export class WindowManager {
       );
 
       // Seed outer + drawable rect caches right after content load.
+      if (isAbilityMainWin && !decorations) {
+        this.applySystemDecorations(win, windowId, false);
+      }
       try {
-        const snapshot = WindowManager.readWindowRectSnapshot(win);
-        if (snapshot) {
-          const wrapped: WindowRectEventWrap = {
-            windowId,
-            reason: window.RectChangeReason.UNDEFINED,
-            rect: snapshot.rect,
-            drawable: snapshot.drawable,
-          };
-          this.throttledRectDispatch(
-            windowId,
-            wrapped,
-            (w: object) => {
-              this.rectChangeCallback?.(w as WindowRectEventWrap);
-            },
-            "rect",
-          );
-        }
+        this.refreshWindowRect(windowId);
       } catch (e) {
         hilog.warn(
           DOMAIN,
@@ -2136,7 +2170,14 @@ export class WindowManager {
         : undefined;
       ensureCreationActive();
       if (canPlace) {
-        await win.resize(width, height);
+        let targetWidth = width;
+        let targetHeight = height;
+        if (opts.sizeSpace === "client") {
+          const chrome = this.resolveChromeInsetsForLimits(win, windowId);
+          targetWidth = width + chrome.left + chrome.right;
+          targetHeight = height + chrome.top + chrome.bottom;
+        }
+        await win.resize(targetWidth, targetHeight);
         ensureCreationActive();
       }
       const applyPosition = async (): Promise<void> => {
@@ -2260,35 +2301,7 @@ export class WindowManager {
         );
         return false;
       }
-      let decorApplied = false;
-      let titleButtonsApplied = false;
-      try {
-        win.setWindowDecorVisible(decorations);
-        decorApplied = true;
-      } catch (err) {
-        hilog.warn(
-          DOMAIN,
-          "WindowManager",
-          "setDecorations %{public}d setWindowDecorVisible failed: %{public}s",
-          windowId,
-          String(err),
-        );
-      }
-      if (deviceInfo.sdkApiVersion >= 14) {
-        try {
-          win.setWindowTitleButtonVisible(decorations, decorations, decorations);
-          titleButtonsApplied = true;
-        } catch (err) {
-          hilog.warn(
-            DOMAIN,
-            "WindowManager",
-            "setDecorations %{public}d setWindowTitleButtonVisible failed: %{public}s",
-            windowId,
-            String(err),
-          );
-        }
-      }
-      if (!decorApplied && !titleButtonsApplied) {
+      if (!this.applySystemDecorations(win, windowId, decorations)) {
         return false;
       }
       hilog.info(
@@ -2299,68 +2312,121 @@ export class WindowManager {
         String(decorations),
       );
       // Toggling system decorations changes `drawableRect` without changing `windowRect`,
-      // so WMS does not emit `windowRectChange`. Refresh immediately and on the next
-      // rendered ArkUI frame once container-modal layout settles.
-      this.pushSyntheticRectChange(windowId);
-      try {
-        win
-          .getUIContext()
-          .postFrameCallback(
-            new PostLayoutFrameCallback(() => this.pushSyntheticRectChange(windowId)),
-          );
-      } catch {
-        setTimeout(() => this.pushSyntheticRectChange(windowId), 0);
-      }
+      // so WMS does not emit `windowRectChange`. The container-modal relayout that
+      // follows re-samples consumers synchronously from their layout callbacks
+      // (DefaultXComponent area change, FloatPage client area for registry windows).
       return true;
     }
-    const entry = this.windows.get(windowId);
+    const wid = Number(windowId);
+    const entry = this.windows.get(wid);
     if (entry && entry.storage) {
-      entry.storage.setOrCreate("decorations", decorations);
+      // Float sub-window: FloatPage's in-page title bar (CSD). updateCsdChrome owns the
+      // state and projects it into the FloatPage LocalStorage.
+      this.updateCsdChrome(entry.window, { decorated: decorations });
       hilog.info(
         DOMAIN,
         "WindowManager",
         `Decorations set to %{public}s for sub-window %{public}d (LocalStorage)`,
         String(decorations),
-        windowId,
+        wid,
       );
       return true;
     }
     return false;
   }
 
-  private pushSyntheticRectChange(windowId: number): void {
-    const win = this.getWindow(windowId);
-    if (!win) {
+  private applySystemDecorations(
+    win: window.Window,
+    windowId: number,
+    decorations: boolean,
+  ): boolean {
+    let decorApplied = false;
+    let titleButtonsApplied = false;
+    try {
+      win.setWindowDecorVisible(decorations);
+      decorApplied = true;
+    } catch (err) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "setDecorations %{public}d setWindowDecorVisible failed: %{public}s",
+        windowId,
+        String(err),
+      );
+    }
+    if (deviceInfo.sdkApiVersion >= 14) {
+      try {
+        win.setWindowTitleButtonVisible(decorations, decorations, decorations);
+        titleButtonsApplied = true;
+      } catch (err) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "setDecorations %{public}d setWindowTitleButtonVisible failed: %{public}s",
+          windowId,
+          String(err),
+        );
+      }
+    }
+    if (!decorApplied && !titleButtonsApplied) {
+      return false;
+    }
+    this.setSystemWindowDecorated(win, decorations, Number(windowId));
+    return true;
+  }
+
+  /** Synthetic `windowRectChange` options for `win`'s current outer rect. */
+  static syntheticRectChangeOptions(win: window.Window): window.RectChangeOptions {
+    return {
+      rect: copyRect(win.getWindowProperties().windowRect),
+      reason: SYNTHETIC_RECT_REASON,
+    };
+  }
+
+  /**
+   * Re-samples a registry window (Float sub-window or NativeWindowAbility window) and
+   * delivers it synchronously under its logical windowId. Called from the layout
+   * callbacks that follow geometry changes WMS does not report (FloatPage client-area
+   * relayout after a decoration / fullscreen / CSD title-bar change) and from content
+   * load. The primary UIAbility main window is not a registry window and is never
+   * broadcast from here; its bound components re-sample from their own layout callbacks.
+   */
+  refreshWindowRect(windowId: number): void {
+    const wid = Number(windowId);
+    const entry = this.windows.get(wid);
+    if (entry === undefined) {
       return;
     }
     try {
-      const snapshot = WindowManager.readWindowRectSnapshot(win);
+      const snapshot = WindowManager.readWindowRectSnapshot(entry.window);
       if (!snapshot) {
         return;
       }
-      const wrapped: WindowRectEventWrap = {
-        windowId,
-        reason: window.RectChangeReason.UNDEFINED,
+      this.dispatchRegistryRect({
+        windowId: wid,
+        reason: SYNTHETIC_RECT_REASON,
         rect: snapshot.rect,
         drawable: snapshot.drawable,
-      };
-      this.throttledRectDispatch(
-        windowId,
-        wrapped,
-        (w: object) => {
-          this.rectChangeCallback?.(w as WindowRectEventWrap);
-        },
-        "rect",
-      );
+        csdInsets: snapshot.csdInsets,
+        realWindowId: snapshot.realWindowId,
+      });
     } catch (e) {
       hilog.warn(
         DOMAIN,
         "WindowManager",
-        "pushSyntheticRectChange %{public}d failed: %{public}s",
-        windowId,
+        "refreshWindowRect %{public}d failed: %{public}s",
+        wid,
         String(e),
       );
     }
+  }
+
+  /** Synchronous registry delivery; windows being torn down have no consumers left. */
+  private dispatchRegistryRect(wrapped: WindowRectEventWrap): void {
+    if (this.windows.get(Number(wrapped.windowId))?.destroying === true) {
+      return;
+    }
+    this.rectChangeCallback?.(wrapped);
   }
 
   setWindowBackgroundColor(windowId: number, color: number): void {
@@ -2451,21 +2517,6 @@ export class WindowManager {
     return this.attachments.registerSurfaceBlurCallback(windowId, cb);
   }
 
-  /**
-   * Phase 3 (design.md D2/D4/D6): per-window leading+trailing throttle for rect/size
-   * events. Implementation lives in RectThrottle (extracted, issue #87 major-5);
-   * this facade keeps the WindowManager call sites (NativeAbility, BridgeHost,
-   * createSubWindow) unchanged.
-   */
-  throttledRectDispatch(
-    windowId: number,
-    payload: object,
-    dispatchFn: (w: object) => void,
-    kind: string,
-  ): void {
-    this.rectThrottle.dispatch(windowId, payload, dispatchFn, kind);
-  }
-
   /** Phase 2 (design.md D3 注入小节): register the single rect-change fan-out callback.
    *  Called by NativeAbility.onWindowStageCreate; createSubWindow's per-window
    *  windowRectChange handler wraps { windowId, reason, rect } and invokes it, which
@@ -2523,53 +2574,374 @@ export class WindowManager {
   }
 
   notifyWindowStatusChange(windowId: number, status: number): void {
+    this.syncCsdFullscreenWithStatus(windowId, status);
     this.windowStatusChangeCallback?.(windowId, status);
   }
 
-  static readDrawableRect(win: window.Window): window.Rect | undefined {
-    try {
-      const drawable = win.getWindowProperties().drawableRect;
-      if (drawable.width > 0 && drawable.height > 0) {
-        const rect: window.Rect = {
-          left: drawable.left,
-          top: drawable.top,
-          width: drawable.width,
-          height: drawable.height,
-        };
-        return rect;
+  /**
+   * Leaves CSD immersive fullscreen when WMS reports the window floating again
+   * through a path that bypassed `setFullscreenAsync` (system recover, gesture,
+   * keyboard shortcut). Entry is never inferred from `FULL_SCREEN`: apps targeting
+   * API < 14 also receive `FULL_SCREEN` for plain maximized windows, which must
+   * keep their title bar.
+   */
+  private syncCsdFullscreenWithStatus(windowId: number, status: number): void {
+    if (status !== window.WindowStatusType.FLOATING) {
+      return;
+    }
+    const wid = Number(windowId);
+    const entry = this.windows.get(wid);
+    if (entry === undefined) {
+      return;
+    }
+    // Restoring the title bar relayouts FloatPage; its layout callbacks re-sample.
+    this.updateCsdChrome(entry.window, { fullscreen: false });
+  }
+
+  private static csdTitleBarVisible(state: ManagedWindowChrome): boolean {
+    return state.mode === "csd" && state.csdDecorated === true && state.csdFullscreen !== true;
+  }
+
+  /**
+   * Applies one CSD chrome transition to the single source of truth and projects
+   * it into the FloatPage LocalStorage (`decorations` / `fullscreen`). A hidden
+   * title bar drops its stale measurement so a remount (possibly on a display with
+   * a different density) is re-measured. Returns whether title-bar visibility —
+   * and therefore the client rect — changed. Callers do not push refreshes: the
+   * resulting relayout fires the layout callbacks that re-sample every consumer.
+   */
+  private updateCsdChrome(win: window.Window, update: CsdChromeUpdate): boolean {
+    const state = this.windowChromeStates.get(win);
+    if (state === undefined || state.mode !== "csd") {
+      return false;
+    }
+    const wasVisible = WindowManager.csdTitleBarVisible(state);
+    if (update.decorated !== undefined) {
+      state.csdDecorated = update.decorated;
+    }
+    if (update.fullscreen !== undefined) {
+      state.csdFullscreen = update.fullscreen;
+    }
+    const visible = WindowManager.csdTitleBarVisible(state);
+    if (!visible) {
+      state.measuredCsdInsets = undefined;
+    }
+    const entry = state.windowId !== undefined ? this.windows.get(state.windowId) : undefined;
+    if (entry?.storage !== undefined && entry.window === win) {
+      entry.storage.setOrCreate("decorations", state.csdDecorated === true);
+      entry.storage.setOrCreate("fullscreen", state.csdFullscreen === true);
+    }
+    return wasVisible !== visible;
+  }
+
+  setSystemWindowDecorated(win: window.Window, decorated: boolean, windowId?: number): void {
+    const existing = this.windowChromeStates.get(win);
+    if (existing && existing.mode === "system") {
+      existing.systemDecorated = decorated;
+      if (windowId !== undefined) {
+        existing.windowId = windowId;
       }
-    } catch (e) {
-      hilog.debug(
+      return;
+    }
+    this.windowChromeStates.set(win, {
+      mode: "system",
+      windowId,
+      systemDecorated: decorated,
+    });
+  }
+
+  clearWindowChromeState(win: window.Window): void {
+    this.windowChromeStates.delete(win);
+  }
+
+  private isSystemWindowDecorated(win: window.Window): boolean {
+    const state = this.windowChromeStates.get(win);
+    return state?.mode === "system" && state.systemDecorated === true;
+  }
+
+  private decoratedSystemChromeHeightPx(win: window.Window): number {
+    try {
+      const decorVp = win.getWindowDecorHeight();
+      if (!Number.isFinite(decorVp) || decorVp <= 0) {
+        return 0;
+      }
+      return Math.round(win.getUIContext().vp2px(decorVp));
+    } catch (error) {
+      hilog.warn(
         DOMAIN,
         "WindowManager",
-        "readDrawableRect: getWindowProperties unavailable: %{public}s",
+        "title-bar height fallback failed: %{public}s",
+        String(error),
+      );
+      return 0;
+    }
+  }
+
+  /**
+   * Reports ArkUI layout-measured client-side decoration insets (physical px)
+   * from `FloatPage`'s mounted title bar. When the effective CSD inset changes
+   * (first layout replacing the `vp2px` estimate, cross-DPI monitor move), the
+   * registry window is re-sampled synchronously so Rust `inner_rect_for` stays
+   * pixel-exact. (Component bindings in the same window re-sample from the same
+   * layout pass through DefaultXComponent's area callback.)
+   *
+   * Stateless change detection: the effective inset is resolved before and after
+   * applying the measurement. Every other input of `resolveCsdInsets` (decorations,
+   * fullscreen) relayouts FloatPage and re-samples from its layout callback, so
+   * consumers already hold the "before" value when this runs.
+   */
+  reportCsdInsets(windowId: number, insets: EdgeInsets): void {
+    const wid = Number(windowId);
+    const entry = this.windows.get(wid);
+    if (!entry) {
+      return;
+    }
+    const state = this.windowChromeStates.get(entry.window);
+    if (!state || !WindowManager.csdTitleBarVisible(state)) {
+      // Late layout callbacks of an unmounting title bar must not seed a stale value.
+      return;
+    }
+    const normalized: EdgeInsets = {
+      top: Math.max(0, Math.round(insets.top)),
+      right: Math.max(0, Math.round(insets.right)),
+      bottom: Math.max(0, Math.round(insets.bottom)),
+      left: Math.max(0, Math.round(insets.left)),
+    };
+    const before = this.resolveCsdInsets(entry.window, false);
+    state.measuredCsdInsets =
+      normalized.top === 0 &&
+      normalized.right === 0 &&
+      normalized.bottom === 0 &&
+      normalized.left === 0
+        ? undefined
+        : normalized;
+    const after = this.resolveCsdInsets(entry.window, false);
+    if (!sameEdgeInsets(before, after)) {
+      this.refreshWindowRect(wid);
+    }
+  }
+
+  /**
+   * Resolves the active client-side decoration (CSD) insets in integer physical px.
+   *
+   * Non-zero only for `FloatPage` windows whose in-page title bar is currently
+   * visible (`csdDecorated && !csdFullscreen` in `ManagedWindowChrome`). Prefers
+   * the exact ArkUI layout measurement reported by `WindowTitleBar`, falling back
+   * to `Math.round(uiContext.vp2px(WINDOW_TITLE_BAR_HEIGHT))` before the first
+   * rendered frame.
+   */
+  resolveCsdInsets(win: window.Window, requirePrecise: boolean = false): EdgeInsets {
+    const state = this.windowChromeStates.get(win);
+    if (!state || !WindowManager.csdTitleBarVisible(state)) {
+      return copyEdgeInsets(ZERO_EDGE_INSETS);
+    }
+    if (state.measuredCsdInsets && state.measuredCsdInsets.top > 0) {
+      return copyEdgeInsets(state.measuredCsdInsets);
+    }
+    try {
+      const topPx = Math.round(win.getUIContext().vp2px(WINDOW_TITLE_BAR_HEIGHT));
+      if (!Number.isFinite(topPx) || topPx <= 0) {
+        if (requirePrecise) {
+          throw new Error(
+            `no precise client-side decor available for window ${state.windowId} (vp2px=${topPx})`,
+          );
+        }
+        return copyEdgeInsets(ZERO_EDGE_INSETS);
+      }
+      return {
+        top: topPx,
+        right: 0,
+        bottom: 0,
+        left: 0,
+      };
+    } catch (e) {
+      if (requirePrecise) {
+        throw new Error(
+          `no precise client-side decor available for window ${state.windowId}: ${String(e)}`,
+        );
+      }
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "resolveCsdInsets %{public}d: UIContext unavailable (%{public}s)",
+        state.windowId,
         String(e),
       );
+      return copyEdgeInsets(ZERO_EDGE_INSETS);
     }
-    return undefined;
+  }
+
+  /**
+   * Computes a single atomic geometry snapshot for `win`, normalizing both
+   * system container-modal chrome (SSD) and in-page `FloatPage` chrome (CSD)
+   * into `clientRect` and `chromeInsets`.
+   */
+  resolveWindowGeometry(
+    win: window.Window,
+    requirePreciseChrome: boolean = false,
+  ): WindowGeometrySnapshot {
+    const props = win.getWindowProperties();
+    const outer = copyRect(props.windowRect);
+    const osDrawable = copyRect(props.drawableRect);
+    const realWindowId = typeof props.id === "number" && props.id > 0 ? props.id : 0;
+    let sysLeft = 0;
+    let sysTop = 0;
+    let sysRight = 0;
+    let sysBottom = 0;
+    if (osDrawable.width > 0 && osDrawable.height > 0) {
+      if (outer.width <= 0 || outer.height <= 0) {
+        throw new Error(
+          `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
+        );
+      }
+      const sysWidth = outer.width - osDrawable.width;
+      const sysHeight = outer.height - osDrawable.height;
+      if (sysWidth < 0 || sysHeight < 0) {
+        throw new Error(
+          `drawable rect (${osDrawable.width}x${osDrawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
+        );
+      }
+      sysLeft = Math.max(0, Math.min(osDrawable.left, sysWidth));
+      sysTop = Math.max(0, Math.min(osDrawable.top, sysHeight));
+      sysRight = sysWidth - sysLeft;
+      sysBottom = sysHeight - sysTop;
+    } else if (requirePreciseChrome && this.isSystemWindowDecorated(win)) {
+      const state = this.windowChromeStates.get(win);
+      const label =
+        state?.windowId !== undefined && this.isUIAbilityMainWindow(state.windowId)
+          ? ""
+          : ` for decorated window ${realWindowId}`;
+      throw new Error(
+        `no precise decor available${label} (outer=${outer.width}x${outer.height}, drawable=${osDrawable.width}x${osDrawable.height} — content not loaded / window state abnormal)`,
+      );
+    }
+    const csd = this.resolveCsdInsets(win, requirePreciseChrome);
+    const chromeInsets: EdgeInsets = {
+      top: sysTop + csd.top,
+      right: sysRight + csd.right,
+      bottom: sysBottom + csd.bottom,
+      left: sysLeft + csd.left,
+    };
+    const clientRect: window.Rect =
+      osDrawable.width > 0 && osDrawable.height > 0
+        ? {
+            left: osDrawable.left + csd.left,
+            top: osDrawable.top + csd.top,
+            width: Math.max(0, osDrawable.width - csd.left - csd.right),
+            height: Math.max(0, osDrawable.height - csd.top - csd.bottom),
+          }
+        : { left: 0, top: 0, width: 0, height: 0 };
+    return {
+      outerRect: outer,
+      osDrawableRect: osDrawable,
+      clientRect,
+      csdInsets: csd,
+      chromeInsets,
+      realWindowId,
+    };
+  }
+
+  /**
+   * Resolves total window chrome insets for inner window-limit calculations,
+   * degrading gracefully to `getWindowDecorHeight()` + `resolveCsdInsets()` when
+   * `drawableRect` is not yet populated.
+   */
+  resolveChromeInsetsForLimits(win: window.Window, windowId: number = -1): EdgeInsets {
+    try {
+      const geometry = this.resolveWindowGeometry(win, false);
+      if (geometry.osDrawableRect.width > 0 && geometry.osDrawableRect.height > 0) {
+        return geometry.chromeInsets;
+      }
+      const sysTop = this.isSystemWindowDecorated(win)
+        ? this.decoratedSystemChromeHeightPx(win)
+        : 0;
+      const csd = geometry.csdInsets;
+      return {
+        top: sysTop + csd.top,
+        right: csd.right,
+        bottom: csd.bottom,
+        left: csd.left,
+      };
+    } catch (error) {
+      const sysTop = this.isSystemWindowDecorated(win)
+        ? this.decoratedSystemChromeHeightPx(win)
+        : 0;
+      const csd = this.resolveCsdInsets(win, false);
+      const degraded: EdgeInsets = {
+        top: sysTop + csd.top,
+        right: csd.right,
+        bottom: csd.bottom,
+        left: csd.left,
+      };
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "set-limits %{public}d: chrome compensation degraded (%{public}s) — chrome=%{public}dx%{public}d",
+        windowId,
+        String(error),
+        degraded.left + degraded.right,
+        degraded.top + degraded.bottom,
+      );
+      return degraded;
+    }
+  }
+
+  static buildRectEventWrap(
+    windowId: number,
+    reason: window.RectChangeReason,
+    outerRect: window.Rect,
+    win: window.Window,
+  ): WindowRectEventWrap {
+    const wrapped: WindowRectEventWrap = {
+      windowId,
+      reason,
+      rect: copyRect(outerRect),
+    };
+    const snapshot = WindowManager.readWindowRectSnapshot(win);
+    if (snapshot) {
+      wrapped.drawable = snapshot.drawable;
+      wrapped.csdInsets = snapshot.csdInsets;
+      wrapped.realWindowId = snapshot.realWindowId;
+    }
+    return wrapped;
+  }
+
+  static readDrawableRect(win: window.Window): window.Rect | undefined {
+    const snapshot = WindowManager.readWindowRectSnapshot(win);
+    return snapshot?.drawable;
   }
 
   static readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
     try {
+      const manager = WindowManager.instance;
+      if (manager) {
+        const geometry = manager.resolveWindowGeometry(win, false);
+        if (
+          geometry.outerRect.width > 0 &&
+          geometry.outerRect.height > 0 &&
+          geometry.osDrawableRect.width > 0 &&
+          geometry.osDrawableRect.height > 0
+        ) {
+          // Pure read: no delivery bookkeeping lives here.
+          return {
+            rect: geometry.outerRect,
+            drawable: geometry.clientRect,
+            csdInsets: geometry.csdInsets,
+            realWindowId: geometry.realWindowId > 0 ? geometry.realWindowId : undefined,
+          };
+        }
+        return undefined;
+      }
       const props = win.getWindowProperties();
       const outer = props.windowRect;
       const drawable = props.drawableRect;
       if (outer.width > 0 && outer.height > 0 && drawable.width > 0 && drawable.height > 0) {
-        const snapshot: WindowRectSnapshot = {
-          rect: {
-            left: outer.left,
-            top: outer.top,
-            width: outer.width,
-            height: outer.height,
-          },
-          drawable: {
-            left: drawable.left,
-            top: drawable.top,
-            width: drawable.width,
-            height: drawable.height,
-          },
+        return {
+          rect: copyRect(outer),
+          drawable: copyRect(drawable),
+          csdInsets: copyEdgeInsets(ZERO_EDGE_INSETS),
+          realWindowId: typeof props.id === "number" && props.id > 0 ? props.id : undefined,
         };
-        return snapshot;
       }
     } catch (e) {
       hilog.debug(
@@ -2768,7 +3140,7 @@ export class WindowManager {
       this.lastUserInteractedWindowId = -1;
       hilog.info(DOMAIN, "WindowManager", "Cleared lastUserInteractedWindowId (removed window)");
     }
-    // Shared per-window state (kinds/attachments/op-queues/pre-maximize/throttle).
+    // Shared per-window state (kinds/attachments/op-queues/pre-maximize/chrome).
     this.clearWindowState(windowId);
     this.windows.delete(windowId);
     // Clear per-window accelerator flags (clipboard / zoom-hotkey intercepts).

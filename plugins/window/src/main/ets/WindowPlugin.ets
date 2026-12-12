@@ -715,25 +715,7 @@ export class WindowPlugin extends AsyncPluginBase {
   private readonly prompts: PromptDialogs = new PromptDialogs();
   private readonly promptChoices: PromptChoices = new PromptChoices();
   private readonly windows: Map<number, window.Window> = new Map();
-  private readonly decorationsByWindow: Map<number, boolean> = new Map();
   private removeCloseInterceptor?: () => void;
-
-  private isPluginWindowDecorated(windowId: number): boolean {
-    return this.decorationsByWindow.get(Number(windowId)) === true;
-  }
-
-  private decoratedChromeHeightPx(win: window.Window): number {
-    try {
-      const decorVp = win.getWindowDecorHeight();
-      if (!Number.isFinite(decorVp) || decorVp <= 0) {
-        return 0;
-      }
-      return Math.round(win.getUIContext().vp2px(decorVp));
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, "title-bar height fallback failed: %{public}s", String(error));
-      return 0;
-    }
-  }
 
   onComponentTouch(event: BridgeComponentTouchEvent, context: BridgePluginContext): void {
     if (
@@ -970,10 +952,11 @@ export class WindowPlugin extends AsyncPluginBase {
         }
         const replaced = this.windows.get(windowId);
         if (replaced !== undefined && replaced !== created) {
+          WindowManager.getInstance().clearWindowChromeState(replaced);
           await replaced.destroyWindow();
         }
         this.windows.set(windowId, created);
-        this.decorationsByWindow.set(windowId, request.decorations);
+        WindowManager.getInstance().setSystemWindowDecorated(created, request.decorations);
         try {
           created.on("windowEvent", (eventType: window.WindowEventType): void => {
             if (
@@ -981,7 +964,9 @@ export class WindowPlugin extends AsyncPluginBase {
               this.windows.get(windowId) === created
             ) {
               this.windows.delete(windowId);
-              this.decorationsByWindow.delete(windowId);
+              if (created !== undefined) {
+                WindowManager.getInstance().clearWindowChromeState(created);
+              }
             }
           });
         } catch (error) {
@@ -1013,7 +998,7 @@ export class WindowPlugin extends AsyncPluginBase {
         } catch (error) {
           throw new Error(`set-decorations failed: window ${request.windowId}: ${String(error)}`);
         }
-        this.decorationsByWindow.set(request.windowId, request.decorations);
+        WindowManager.getInstance().setSystemWindowDecorated(pluginWindow, request.decorations);
         if (deviceInfo.sdkApiVersion >= 14) {
           try {
             pluginWindow.setWindowTitleButtonVisible(
@@ -1274,33 +1259,25 @@ export class WindowPlugin extends AsyncPluginBase {
       const request = parseResizeRequest(payload, "resize-inner");
       const win = await this.requireWindow(request.windowId, context);
       try {
-        const props = win.getWindowProperties();
-        const outer = props.windowRect;
-        const drawable = props.drawableRect;
-        let chromeWidth = 0;
-        let chromeHeight = 0;
-        if (drawable.width > 0 && drawable.height > 0) {
-          if (outer.width <= 0 || outer.height <= 0) {
-            throw new Error(
-              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
-            );
-          }
-          chromeWidth = outer.width - drawable.width;
-          chromeHeight = outer.height - drawable.height;
-          if (chromeWidth < 0 || chromeHeight < 0) {
-            throw new Error(
-              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
-            );
-          }
-        } else if (WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
-          throw new Error(
-            `no precise decor available (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
-          );
-        } else if (this.isPluginWindowDecorated(request.windowId)) {
-          throw new Error(
-            `no precise decor available for decorated window ${request.windowId} (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
-          );
-        }
+        const geometry = WindowManager.getInstance().resolveWindowGeometry(win, true);
+        const chromeWidth = geometry.chromeInsets.left + geometry.chromeInsets.right;
+        const chromeHeight = geometry.chromeInsets.top + geometry.chromeInsets.bottom;
+        const csdWidth = geometry.csdInsets.left + geometry.csdInsets.right;
+        const csdHeight = geometry.csdInsets.top + geometry.csdInsets.bottom;
+        hilog.info(
+          DOMAIN,
+          TAG,
+          "resize-inner %{public}d: inner=%{public}dx%{public}d sys-chrome=%{public}dx%{public}d csd=%{public}dx%{public}d -> outer=%{public}dx%{public}d",
+          request.windowId,
+          request.width,
+          request.height,
+          chromeWidth - csdWidth,
+          chromeHeight - csdHeight,
+          csdWidth,
+          csdHeight,
+          request.width + chromeWidth,
+          request.height + chromeHeight,
+        );
         await win.resize(request.width + chromeWidth, request.height + chromeHeight);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
@@ -1312,10 +1289,10 @@ export class WindowPlugin extends AsyncPluginBase {
       const request = parseWindowIdRequest(payload);
       const win = await this.requireWindow(request.windowId, context);
       try {
-        const props = win.getWindowProperties();
+        const geometry = WindowManager.getInstance().resolveWindowGeometry(win, false);
         return {
           typeName: RECTS_RESPONSE_TYPE,
-          value: new WindowRectsResponse(props.windowRect, props.drawableRect),
+          value: new WindowRectsResponse(geometry.outerRect, geometry.clientRect),
         };
       } catch (error) {
         throw new Error(`get-window-rects failed: ${String(error)}`);
@@ -1370,50 +1347,15 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "set-limits") {
       const request = parseLimitsRequest(payload);
       const win = await this.requireWindow(request.windowId, context);
-      const decoratedWindow =
-        WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) ||
-        this.isPluginWindowDecorated(request.windowId);
-      let chromeWidth = 0;
-      let chromeHeight = 0;
-      try {
-        const props = win.getWindowProperties();
-        const outer = props.windowRect;
-        const drawable = props.drawableRect;
-        if (drawable.width > 0 && drawable.height > 0) {
-          if (outer.width <= 0 || outer.height <= 0) {
-            throw new Error(
-              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
-            );
-          }
-          chromeWidth = outer.width - drawable.width;
-          chromeHeight = outer.height - drawable.height;
-          if (chromeWidth < 0 || chromeHeight < 0) {
-            throw new Error(
-              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
-            );
-          }
-        } else if (decoratedWindow) {
-          chromeHeight = this.decoratedChromeHeightPx(win);
-        }
-      } catch (error) {
-        if (decoratedWindow) {
-          chromeHeight = this.decoratedChromeHeightPx(win);
-        }
-        hilog.warn(
-          DOMAIN,
-          TAG,
-          "set-limits %{public}d: chrome compensation degraded (%{public}s) — chrome=%{public}dx%{public}d",
-          request.windowId,
-          String(error),
-          chromeWidth,
-          chromeHeight,
-        );
-      }
+      const manager = WindowManager.getInstance();
+      const chrome = manager.resolveChromeInsetsForLimits(win, request.windowId);
+      const chromeWidth = chrome.left + chrome.right;
+      const chromeHeight = chrome.top + chrome.bottom;
       const minW = request.minWidth > 0 ? request.minWidth + chromeWidth : 0;
       const minH = request.minHeight > 0 ? request.minHeight + chromeHeight : 0;
       const maxW = request.maxWidth > 0 ? request.maxWidth + chromeWidth : 0;
       const maxH = request.maxHeight > 0 ? request.maxHeight + chromeHeight : 0;
-      WindowManager.getInstance().setWindowLimits(request.windowId, minW, minH, maxW, maxH);
+      manager.setWindowLimits(request.windowId, minW, minH, maxW, maxH);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
@@ -1884,13 +1826,12 @@ export class WindowPlugin extends AsyncPluginBase {
       this.assertCallActive(context);
       const existing = this.windows.get(request.windowId);
       if (manager.isUIAbilityMainWindow(request.windowId) || existing === undefined) {
-        this.decorationsByWindow.delete(request.windowId);
         await manager.destroyWindow(request.windowId);
       } else {
+        manager.clearWindowChromeState(existing);
         await existing.destroyWindow();
         if (this.windows.get(request.windowId) === existing) {
           this.windows.delete(request.windowId);
-          this.decorationsByWindow.delete(request.windowId);
         }
       }
       this.assertCallActive(context);
@@ -2021,9 +1962,11 @@ export class WindowPlugin extends AsyncPluginBase {
     this.promptChoices.dispose();
     const windows = Array.from(this.windows.values());
     this.windows.clear();
-    this.decorationsByWindow.clear();
     await Promise.all(
       windows.map(async (win: window.Window): Promise<void> => {
+        try {
+          WindowManager.getInstance().clearWindowChromeState(win);
+        } catch {}
         try {
           await win.destroyWindow();
         } catch {}

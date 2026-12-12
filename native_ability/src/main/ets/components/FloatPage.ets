@@ -24,7 +24,10 @@ struct FloatPage {
   // Receive windowId from WindowManager.createSubWindow
   @LocalStorageProp("windowId") windowId: number = 0;
   @LocalStorageProp("nativeModuleName") nativeModuleName: string = "";
+  // `decorations` / `fullscreen` are projected by WindowManager.updateCsdChrome (the single
+  // source of truth for CSD geometry); this page only renders from them.
   @LocalStorageProp("decorations") decorations: boolean = true;
+  @LocalStorageProp("fullscreen") isFullscreen: boolean = false;
   // D group: decoration button availability (all available by default). Written by WindowManager.setDecorationFlags.
   @LocalStorageProp("closable") closable: boolean = true;
   @LocalStorageProp("maximizable") maximizable: boolean = true;
@@ -51,6 +54,10 @@ struct FloatPage {
 
   // Prevent double NAPI notification when window is closed via multiple paths
   private closeNotified: boolean = false;
+
+  private shouldRenderTitleBar(): boolean {
+    return this.windowClass !== null && this.decorations && !this.isFullscreen;
+  }
 
   private onWindowStatusChange = (status: arkWindow.WindowStatusType): void => {
     // System/tao transitions drive the restore icon, including changes that did
@@ -327,7 +334,7 @@ struct FloatPage {
       Column() {
         // The floating window draws its own title controls. Keep them above the
         // menubar, matching the main window's system title bar and menubar order.
-        if (this.windowClass && this.decorations) {
+        if (this.shouldRenderTitleBar()) {
           WindowTitleBar({
             title: this.title,
             windowFocused: this.windowFocused,
@@ -340,6 +347,16 @@ struct FloatPage {
             onMaximize: () => this.toggleMaximize(),
             onClose: () => {
               this.closeWindow();
+            },
+            onMeasuredHeightPx: (heightPx: number): void => {
+              try {
+                WindowManager.getInstance().reportCsdInsets(this.windowId, {
+                  top: heightPx,
+                  right: 0,
+                  bottom: 0,
+                  left: 0,
+                });
+              } catch {}
             },
           });
         }
@@ -359,6 +376,14 @@ struct FloatPage {
         }
         .layoutWeight(1)
         .width("100%")
+        // The client area moved or resized: title bar shown/hidden (decorations, fullscreen,
+        // recover), measured CSD height, or container-modal chrome of a NativeWindowAbility
+        // window. Re-sample this registry window synchronously from the same layout pass.
+        .onAreaChange((): void => {
+          try {
+            WindowManager.getInstance().refreshWindowRect(this.windowId);
+          } catch {}
+        })
         NavigationBottomSlotHost({ windowId: this.windowId })
       }
       .width("100%")
@@ -366,7 +391,13 @@ struct FloatPage {
       .backgroundColor(Color.Transparent)
 
       // Desktop resize handles remain available without decorations in floating mode.
-      if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
+      if (
+        this.isDesktop &&
+        this.windowClass &&
+        this.resizable &&
+        !this.isMaximized &&
+        !this.isFullscreen
+      ) {
         // Right edge resize handle (offset below the title bar so it never overlaps close button)
         Column() {
           if (this.decorations) {

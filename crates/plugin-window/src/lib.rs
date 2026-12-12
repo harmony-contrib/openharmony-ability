@@ -524,8 +524,10 @@ pub struct RealWindowIdResponse {
 impl_bridge_napi_type!(RealWindowIdResponse, "ohos.window.RealWindowIdResponse");
 
 /// Atomic geometry snapshot for one window from `win.getWindowProperties()`:
-/// `window_rect` (WM outer rect) and `drawable_rect` (window-relative content area),
-/// both in physical px.
+/// `window_rect` (WM outer rect) and `drawable_rect` (window-relative normalized
+/// client rect: OS `drawableRect` minus framework client-side decorations such as
+/// the `FloatPage` title bar), both in physical px. The wire field keeps its
+/// historical `drawableRect` name; for windows without CSD it equals the OS value.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WindowRectsResponse {
@@ -642,6 +644,8 @@ fn validate_resize_args(window_id: i64, width: i64, height: i64) -> Result<()> {
 #[derive(Clone)]
 pub struct WindowClient {
     bridge: BridgeRuntime,
+    #[cfg_attr(not(feature = "api-15"), allow(dead_code))]
+    geometry: openharmony_ability::WindowGeometryCache,
 }
 
 #[cfg(feature = "api-15")]
@@ -653,6 +657,7 @@ impl WindowClient {
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
         Ok(Self {
             bridge: app.bridge()?,
+            geometry: app.window_geometry_cache(),
         })
     }
 
@@ -868,8 +873,13 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Queries the outer (WM) and drawable (content) rects for one window in a
-    /// single atomic `getWindowProperties()` snapshot (physical px).
+    /// Queries the outer (WM) rect and the normalized window-relative client rect for
+    /// one window from a single atomic `getWindowProperties()` snapshot (physical px).
+    ///
+    /// The second rect (`ohos.window.RectsResponse.drawableRect` on the wire) is the
+    /// client rect: OS `drawableRect` minus framework client-side decorations (the
+    /// `FloatPage` title bar), i.e. the same box as [`OpenHarmonyApp::inner_rect_for`]
+    /// and the space `resize-inner` / `set-limits` operate in.
     pub async fn get_window_rects(&self, window_id: i64) -> Result<(Rect, Rect)> {
         validate_window_id(window_id)?;
         let response = self
@@ -884,13 +894,32 @@ impl WindowClient {
     /// Synchronous API 15+ fast path for [`Self::get_window_rects`] via
     /// `OH_WindowManager_GetWindowProperties`. `real_window_id` is the native
     /// OHOS window id (`getWindowProperties().id`).
+    ///
+    /// Returns `(window_rect, client_rect)`. The native rects are atomic, but the
+    /// framework client-side decoration (CSD) insets deducted from them are the
+    /// last value ArkTS published for this window, so they are eventually
+    /// consistent (see [`openharmony_ability::WindowClientRects`]). Use
+    /// [`Self::get_window_geometry_sync`] to inspect the raw drawable rect and the
+    /// applied insets separately.
     #[cfg(feature = "api-15")]
     pub fn get_window_rects_sync(&self, real_window_id: i64) -> Result<(Rect, Rect)> {
+        let rects = self.get_window_geometry_sync(real_window_id)?;
+        Ok((rects.window_rect, rects.client_rect))
+    }
+
+    /// Synchronous API 15+ native geometry sample with its components exposed:
+    /// outer rect, raw OS drawable rect, cached CSD insets and the resulting
+    /// client rect. See [`openharmony_ability::WindowClientRects`].
+    #[cfg(feature = "api-15")]
+    pub fn get_window_geometry_sync(
+        &self,
+        real_window_id: i64,
+    ) -> Result<openharmony_ability::WindowClientRects> {
         let real_window_id = i32::try_from(real_window_id)
             .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
-        let rects = openharmony_ability::get_window_rects(real_window_id)
-            .map_err(|error| window_native_error("get-window-rects", error))?;
-        Ok((rects.window_rect, rects.drawable_rect))
+        self.geometry
+            .get_effective_window_rects(real_window_id)
+            .map_err(|error| window_native_error("get-window-rects", error))
     }
 
     pub async fn minimize_window(&self, window_id: i64) -> Result<()> {
@@ -1588,5 +1617,11 @@ mod tests {
         assert!(validate_resize_args(0, 800, -1).is_err());
         assert!(validate_resize_args(-1, 800, 600).is_err());
         assert!(validate_resize_args(0, MAX_SAFE_JAVASCRIPT_INTEGER + 1, 600).is_err());
+    }
+
+    #[test]
+    fn window_client_remains_worker_safe_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<super::WindowClient>();
     }
 }

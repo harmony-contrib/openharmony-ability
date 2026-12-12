@@ -241,10 +241,10 @@ export { LoginPlugin };
 | `ohos.window` / `get-avoid-area` | `ohos.window.AvoidAreaRequest { areaType }` → `ohos.window.AvoidAreaResponse { area }` | async / `ui-context`；查询当前 component 所在窗口 |
 | `ohos.window` / `create-os-window` | `ohos.window.CreateRequest { name, width, height, x, y, decorations, transparent, backgroundColor }` → `ohos.window.CreateResponse { windowId }` | async / `ui-context` |
 | `ohos.window` / `set-decorations`、`set-background-color`、`set-blur`、`focus`、`set-focusable`、`move-to`、`resize`、`minimize`、`maximize`、`restore`、`recover`、`show`、`destroy-window` | `ohos.window.*Request { windowId, ... }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context` |
-| `ohos.window` / `get-geometry-on-display` | `ohos.window.WindowIdRequest { windowId }` → `ohos.window.DisplayGeometry { displayId, bounds, contentBounds, componentBounds? }` | async / `ui-context`；显示器内物理像素，区分含装饰外框与可绘制内容；缩放窗口采用实际屏幕矩形，未创建的隐藏窗口明确报错 |
+| `ohos.window` / `get-geometry-on-display` | `ohos.window.WindowIdRequest { windowId }` → `ohos.window.DisplayGeometry { displayId, bounds, contentBounds, componentBounds? }` | async / `ui-context`；显示器内物理像素，区分含装饰外框、归一化客户区（同时扣除系统 SSD 与框架 `FloatPage` CSD 标题栏）与组件渲染视口；缩放窗口采用实际屏幕矩形，未创建的隐藏窗口明确报错 |
 | `ohos.window` / `set-bounds-on-display` | `ohos.window.DisplayBoundsRequest { windowId, displayId, x, y, width, height }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；API 15+ 浮动窗口，位置相对于指定显示器；验证显示器存在，隐藏独立窗口只修改创建参数；保留旧 move-to 语义 |
 | `ohos.window` / `is-maximized`、`is-minimized` | `ohos.window.WindowIdRequest { windowId }` → `ohos.window.StateResponse { value }` | async / `ui-context` |
-| `ohos.window` / `get-window-rects`、`resize-inner`、`set-resize-by-drag` | `ohos.window.WindowIdRequest` / `ResizeRequest` / `DraggableRequest` → `ohos.window.RectsResponse { windowRect, drawableRect }` / `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；基于单次 `getWindowProperties()` 快照原子读取外框与内容区、精确内容尺寸缩放、按窗口类型分发边缘拖拽缩放 |
+| `ohos.window` / `get-window-rects`、`resize-inner`、`set-resize-by-drag` | `ohos.window.WindowIdRequest` / `ResizeRequest` / `DraggableRequest` → `ohos.window.RectsResponse { windowRect, drawableRect }` / `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；基于单次 `getWindowProperties()` 快照与 `WindowManager` 归一化几何（统一扣除系统 SSD 与 `FloatPage` 实测 CSD 标题栏）原子读取外框与客户区、精确客户区尺寸缩放、按窗口类型分发边缘拖拽缩放 |
 | `ohos.webview` / `default-clear-resource-cache`、`default-clear-web-storage`、`default-clear-http-auth` | `ohos.webview.DefaultStoreRequest { incognito? }` → `Acknowledgement` | async / `ui-context`；不依赖控制器；分别删除应用共享资源缓存（RAM+磁盘，API 18+，不支持 incognito）、JavaScript 存储、HTTP 认证缓存（不支持 incognito）；调用完成仅表示 SDK 接受同步请求 |
 | `ohos.webview` / `create` | `ohos.webview.CreateRequest { id, parentHandle?, incognito?, nativeKeyboard?, ... }` → `ohos.webview.CreateResponse { id }` | async / `ui-context`；`nativeKeyboard: true` 跳过 MainPage 合成键 shim 与合成控制器注册；`WebviewClient::create_with_native_keyboard` 复用同一 `create` action |
 | `ohos.webview` / `set-pointer-events` | `ohos.webview.PointerEventsRequest { id, enabled }` → `ohos.webview.Acknowledgement` | async / `ui-context`; opt-in passive input, no create ABI change |
@@ -531,6 +531,14 @@ Stack() {
   组件实际所在窗口，不能用 Ability 的主窗口替代 sub window。
 - Window size/rect/avoid-area/keyboard listener 与组件 attach/detach 同寿命，回调必须校验当前
   组件状态；主窗口事件不得广播给 sub-window module，旧窗口的延迟回调也不得命中新 appearance。
+  - `NativeAbility` 的主窗口 listener 只转发给**尚未绑定组件**的 module（`forEachMainWindowLifecycle`）；
+    已绑定的 module 一律由自己 `BridgeHost` 在组件实际 Window 上的 listener 投递，避免跨窗口串扰与重复事件。
+  - 窗口事件全部**同步直达**：一次 WMS 回调对应一次 Rust 更新，不做节流、不缓存待发 payload、
+    不维护回调订阅表，也不推迟到下一帧补发。
+  - WMS 不上报的几何变化（装饰开关、`FloatPage` CSD 标题栏显隐与测量、全屏 chrome）由引起的
+    ArkUI 重新布局驱动：`DefaultXComponent.onAreaChange` 让所属 `BridgeHost` 立即重采样组件窗口；
+    `FloatPage` 客户区 `onAreaChange` 让 `WindowManager.refreshWindowRect` 立即重采样注册表窗口。
+    不得以逻辑 ID 0 向全部 module 广播。
 - `ohos.node` action 与 `WebviewCreateRequest` 不携带 `window_key`；要在另一个窗口操作，调用该窗口
   对应 native module 导出的 Rust API。
 - 一个 module/component 内的 `WebviewSurface.entries` 按 WebView ID 保存多个 controller；不同 ID
