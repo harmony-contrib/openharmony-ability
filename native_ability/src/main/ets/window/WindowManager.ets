@@ -1,4 +1,4 @@
-import { FrameCallback, window, UIContext } from "@kit.ArkUI";
+import { window, UIContext } from "@kit.ArkUI";
 import { FrameNode } from "@ohos.arkui.node";
 import { common } from "@kit.AbilityKit";
 import pointer from "@ohos.multimodalInput.pointer";
@@ -22,21 +22,18 @@ import { clearWindowNativeMouseTracked } from "../helper/cursor_feed";
 import web_webview from "@ohos.web.webview";
 import {
   EdgeInsets,
-  REGISTRY_THROTTLE_CHANNEL,
-  RectThrottle,
   WindowGeometrySnapshot,
   WindowRectEventWrap,
   WindowRectSnapshot,
-  WindowSizeEventWrap,
   ZERO_EDGE_INSETS,
-} from "./RectThrottle";
+} from "./WindowEventTypes";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
 import { BridgeSurfaceRegion, SubWindowOptions } from "../ability/type";
 
 export { SubWindowOptions } from "../ability/type";
 
-// Event payload types moved to RectThrottle (issue #87 major-5); re-exported here so
-// existing importers (`import {...} from "../window/WindowManager"`) keep working.
+// Event payload types live in WindowEventTypes; re-exported here so existing
+// importers (`import {...} from "../window/WindowManager"`) keep working.
 export {
   EdgeInsets,
   WindowGeometrySnapshot,
@@ -44,22 +41,7 @@ export {
   WindowRectSnapshot,
   WindowSizeEventWrap,
   ZERO_EDGE_INSETS,
-} from "./RectThrottle";
-
-class PostLayoutFrameCallback extends FrameCallback {
-  private readonly callback: () => void;
-
-  constructor(callback: () => void) {
-    super();
-    this.callback = callback;
-  }
-
-  override onIdle(_timeLeftInNano: number): void {}
-
-  override onFrame(_frameTimeInNano: number): void {
-    this.callback();
-  }
-}
+} from "./WindowEventTypes";
 
 export interface WindowFocusEventWrap {
   windowId: number;
@@ -83,7 +65,7 @@ interface WindowEntry {
   avoidAreaChangeHandler?: (options: window.AvoidAreaOptions) => void;
   focusChangeHandler?: (eventType: window.WindowEventType) => void;
   // Phase 3 (design.md D4): set to true just before destroyWindow()/closeWindow Float
-  // path calls win.destroyWindow(). throttledRectDispatch checks this to discard
+  // path calls win.destroyWindow(). Rect dispatch checks this to discard
   // in-flight events for a window being torn down (no consumers left).
   destroying: boolean;
 }
@@ -256,9 +238,6 @@ export class WindowManager {
   // vibrancy state / deferred componentRoot callbacks). Extracted to its own class
   // (issue #87 major-5); facade methods below keep the WindowManager API unchanged.
   private attachments: WindowAttachmentRegistry = new WindowAttachmentRegistry();
-  // Per-window rect/size event throttle (leading+trailing 16ms). Extracted to its
-  // own class (issue #87 major-5); throttledRectDispatch below is a facade.
-  private rectThrottle: RectThrottle;
   // transparentFlags tracks each UIAbility window's transparent flag (keyed by windowId).
   // Set in registerUIAbilityStage, queried by DefaultXComponent.aboutToAppear to apply
   // setWindowBackgroundColor/setWindowContainerColor after the window is fully ready.
@@ -286,13 +265,6 @@ export class WindowManager {
   private preMaximizeRects: WeakMap<window.Window, window.Rect> = new WeakMap();
   private fullscreenRestoreStates: WeakMap<window.Window, FullscreenRestoreState> = new WeakMap();
   private windowChromeStates: WeakMap<window.Window, ManagedWindowChrome> = new WeakMap();
-  // Per-native-window synthetic rect refresh observers. Every owner of a native
-  // `windowRectChange` subscription (NativeAbility main-window fan-out, BridgeHost
-  // component bindings) registers here, so geometry changes that WMS does not report
-  // (decoration toggles, CSD title-bar measurement, fullscreen chrome) reach exactly
-  // the consumers that observe that native window, under the logical windowId each
-  // of them uses.
-  private rectRefreshObservers: WeakMap<window.Window, Set<() => void>> = new WeakMap();
 
   // Track the last focused window via WINDOW_ACTIVE (kept for backward compat / debugging)
   private lastFocusedWindow: window.Window | null = null;
@@ -326,12 +298,6 @@ export class WindowManager {
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
-    // The throttle only needs the window-lifetime `destroying` flag — injected as a
-    // probe so RectThrottle stays decoupled from this class's window registry.
-    this.rectThrottle = new RectThrottle((wid: number): boolean => {
-      const entry = this.windows.get(wid);
-      return entry?.destroying === true;
-    });
   }
 
   static init(context: common.UIAbilityContext): void {
@@ -447,7 +413,6 @@ export class WindowManager {
     this.windowKinds.delete(wid);
     this.transparentFlags.delete(wid);
     this.attachments.clearWindow(wid);
-    this.rectThrottle.clearWindow(wid);
     if (this.lastFocusedWindowId === wid) {
       this.lastFocusedWindowId = -1;
       this.lastFocusedWindow = null;
@@ -1185,11 +1150,10 @@ export class WindowManager {
         if (on) {
           menuPort?.onMenuShown(windowId, false);
         }
-        // CSD windows hide the FloatPage title bar while immersive; SSD windows'
-        // container-modal chrome is reflected by WMS drawableRect. Either way the
-        // client rect changed, so refresh every observer of this native window.
+        // CSD windows hide the FloatPage title bar while immersive (SSD chrome is
+        // reflected by WMS drawableRect). Consumers re-sample synchronously from the
+        // resulting layout callbacks (FloatPage client area / DefaultXComponent area).
         this.updateCsdChrome(win, { fullscreen: on });
-        this.scheduleRectRefresh(windowId, win);
       },
       win,
     );
@@ -2004,29 +1968,15 @@ export class WindowManager {
       try {
         if (options.reason === window.RectChangeReason.RECOVER) {
           // A system-driven recover leaves immersive fullscreen without going through
-          // setFullscreenAsync. Restore the CSD title bar, then refresh every observer
-          // of this window: other native listeners (BridgeHost bindings) may already
-          // have sampled the pre-recover chrome for this same WMS event.
-          if (this.updateCsdChrome(win, { fullscreen: false })) {
-            this.scheduleRectRefresh(windowId, win);
-          }
+          // setFullscreenAsync. Restoring the title bar relayouts FloatPage, whose
+          // layout callbacks re-sample every consumer of this window.
+          this.updateCsdChrome(win, { fullscreen: false });
           getMenuBarPort(win)?.onMenubarVisibility(windowId, true);
         }
         // Phase 3 (design.md D5): deep-copy rect fields — do not store system object ref.
-        // Phase 3 (design.md D3): route through per-window throttle (leading+trailing 16ms).
-        const wrapped = WindowManager.buildRectEventWrap(
-          windowId,
-          options.reason,
-          options.rect,
-          win,
-        );
-        this.throttledRectDispatch(
-          windowId,
-          wrapped,
-          (w: object) => {
-            this.rectChangeCallback?.(w as WindowRectEventWrap);
-          },
-          "rect",
+        // Delivered synchronously: one WMS event, one Rust update.
+        this.dispatchRegistryRect(
+          WindowManager.buildRectEventWrap(windowId, options.reason, options.rect, win),
         );
       } catch (e) {
         hilog.warn(
@@ -2105,25 +2055,7 @@ export class WindowManager {
         this.applySystemDecorations(win, windowId, false);
       }
       try {
-        const snapshot = WindowManager.readWindowRectSnapshot(win);
-        if (snapshot) {
-          const wrapped: WindowRectEventWrap = {
-            windowId,
-            reason: window.RectChangeReason.UNDEFINED,
-            rect: snapshot.rect,
-            drawable: snapshot.drawable,
-            csdInsets: snapshot.csdInsets,
-            realWindowId: snapshot.realWindowId,
-          };
-          this.throttledRectDispatch(
-            windowId,
-            wrapped,
-            (w: object) => {
-              this.rectChangeCallback?.(w as WindowRectEventWrap);
-            },
-            "rect",
-          );
-        }
+        this.refreshWindowRect(windowId);
       } catch (e) {
         hilog.warn(
           DOMAIN,
@@ -2380,9 +2312,9 @@ export class WindowManager {
         String(decorations),
       );
       // Toggling system decorations changes `drawableRect` without changing `windowRect`,
-      // so WMS does not emit `windowRectChange`. Refresh immediately and on the next
-      // rendered ArkUI frame once container-modal layout settles.
-      this.scheduleRectRefresh(windowId, win);
+      // so WMS does not emit `windowRectChange`. The container-modal relayout that
+      // follows re-samples consumers synchronously from their layout callbacks
+      // (DefaultXComponent area change, FloatPage client area for registry windows).
       return true;
     }
     const wid = Number(windowId);
@@ -2398,7 +2330,6 @@ export class WindowManager {
         String(decorations),
         wid,
       );
-      this.scheduleRectRefresh(wid, entry.window);
       return true;
     }
     return false;
@@ -2444,45 +2375,6 @@ export class WindowManager {
     return true;
   }
 
-  private scheduleRectRefresh(windowId: number, win: window.Window): void {
-    const wid = Number(windowId);
-    this.pushSyntheticRectChange(wid, win);
-    try {
-      win
-        .getUIContext()
-        .postFrameCallback(
-          new PostLayoutFrameCallback(() => this.pushSyntheticRectChange(wid, win)),
-        );
-    } catch {
-      setTimeout(() => this.pushSyntheticRectChange(wid, win), 0);
-    }
-  }
-
-  /**
-   * Registers a synthetic rect refresh observer for one native window. The owner of
-   * a native `windowRectChange` subscription re-samples and delivers the window's
-   * geometry under its own logical windowId and throttle channel when invoked.
-   * Returns an idempotent disposer.
-   */
-  addRectRefreshObserver(win: window.Window, observer: () => void): () => void {
-    let observers = this.rectRefreshObservers.get(win);
-    if (observers === undefined) {
-      observers = new Set();
-      this.rectRefreshObservers.set(win, observers);
-    }
-    observers.add(observer);
-    return (): void => {
-      const current = this.rectRefreshObservers.get(win);
-      if (current === undefined) {
-        return;
-      }
-      current.delete(observer);
-      if (current.size === 0) {
-        this.rectRefreshObservers.delete(win);
-      }
-    };
-  }
-
   /** Synthetic `windowRectChange` options for `win`'s current outer rect. */
   static syntheticRectChangeOptions(win: window.Window): window.RectChangeOptions {
     return {
@@ -2491,65 +2383,50 @@ export class WindowManager {
     };
   }
 
-  private notifyRectRefreshObservers(win: window.Window): void {
-    const observers = this.rectRefreshObservers.get(win);
-    if (observers === undefined) {
-      return;
-    }
-    for (const observer of Array.from(observers)) {
-      try {
-        observer();
-      } catch (e) {
-        hilog.warn(DOMAIN, "WindowManager", "rect refresh observer failed: %{public}s", String(e));
-      }
-    }
-  }
-
   /**
-   * Re-samples `win` and delivers it to every consumer of that native window:
-   * registered refresh observers (NativeAbility main-window fan-out, BridgeHost
-   * component bindings) and, for registry windows (Float sub-windows and
-   * NativeWindowAbility windows), the per-window registry callback under the
-   * window's logical id. The primary UIAbility main window is not a registry window,
-   * so it is never broadcast as logical windowId 0 from here.
+   * Re-samples a registry window (Float sub-window or NativeWindowAbility window) and
+   * delivers it synchronously under its logical windowId. Called from the layout
+   * callbacks that follow geometry changes WMS does not report (FloatPage client-area
+   * relayout after a decoration / fullscreen / CSD title-bar change) and from content
+   * load. The primary UIAbility main window is not a registry window and is never
+   * broadcast from here; its bound components re-sample from their own layout callbacks.
    */
-  private pushSyntheticRectChange(windowId: number, win: window.Window): void {
-    this.notifyRectRefreshObservers(win);
+  refreshWindowRect(windowId: number): void {
     const wid = Number(windowId);
     const entry = this.windows.get(wid);
-    if (entry === undefined || entry.window !== win) {
+    if (entry === undefined) {
       return;
     }
     try {
-      const snapshot = WindowManager.readWindowRectSnapshot(win);
+      const snapshot = WindowManager.readWindowRectSnapshot(entry.window);
       if (!snapshot) {
         return;
       }
-      const wrapped: WindowRectEventWrap = {
+      this.dispatchRegistryRect({
         windowId: wid,
         reason: SYNTHETIC_RECT_REASON,
         rect: snapshot.rect,
         drawable: snapshot.drawable,
         csdInsets: snapshot.csdInsets,
         realWindowId: snapshot.realWindowId,
-      };
-      this.throttledRectDispatch(
-        wid,
-        wrapped,
-        (w: object) => {
-          this.rectChangeCallback?.(w as WindowRectEventWrap);
-        },
-        "rect",
-      );
+      });
     } catch (e) {
       hilog.warn(
         DOMAIN,
         "WindowManager",
-        "pushSyntheticRectChange %{public}d failed: %{public}s",
+        "refreshWindowRect %{public}d failed: %{public}s",
         wid,
         String(e),
       );
     }
+  }
+
+  /** Synchronous registry delivery; windows being torn down have no consumers left. */
+  private dispatchRegistryRect(wrapped: WindowRectEventWrap): void {
+    if (this.windows.get(Number(wrapped.windowId))?.destroying === true) {
+      return;
+    }
+    this.rectChangeCallback?.(wrapped);
   }
 
   setWindowBackgroundColor(windowId: number, color: number): void {
@@ -2640,32 +2517,6 @@ export class WindowManager {
     return this.attachments.registerSurfaceBlurCallback(windowId, cb);
   }
 
-  /**
-   * Phase 3 (design.md D2/D4/D6): per-window leading+trailing throttle for rect/size
-   * events. Implementation lives in RectThrottle (extracted, issue #87 major-5).
-   * `channel` names the delivery target: the per-window registry (default) uses the
-   * unique logical windowId, while NativeAbility main-window fan-outs and BridgeHost
-   * component bindings — which all address their window as logical id 0 — each pass
-   * their own channel so events of different native windows never coalesce.
-   */
-  throttledRectDispatch(
-    windowId: number,
-    payload: object,
-    dispatchFn: (w: object) => void,
-    kind: string,
-    channel: string = REGISTRY_THROTTLE_CHANNEL,
-  ): void {
-    this.rectThrottle.dispatch(windowId, payload, dispatchFn, kind, channel);
-  }
-
-  /**
-   * Drops pending throttled rect/size payloads of one delivery channel (a detached
-   * BridgeHost component binding or a torn-down NativeAbility main-window fan-out).
-   */
-  clearThrottleChannel(channel: string): void {
-    this.rectThrottle.clearChannel(channel);
-  }
-
   /** Phase 2 (design.md D3 注入小节): register the single rect-change fan-out callback.
    *  Called by NativeAbility.onWindowStageCreate; createSubWindow's per-window
    *  windowRectChange handler wraps { windowId, reason, rect } and invokes it, which
@@ -2743,9 +2594,8 @@ export class WindowManager {
     if (entry === undefined) {
       return;
     }
-    if (this.updateCsdChrome(entry.window, { fullscreen: false })) {
-      this.scheduleRectRefresh(wid, entry.window);
-    }
+    // Restoring the title bar relayouts FloatPage; its layout callbacks re-sample.
+    this.updateCsdChrome(entry.window, { fullscreen: false });
   }
 
   private static csdTitleBarVisible(state: ManagedWindowChrome): boolean {
@@ -2757,7 +2607,8 @@ export class WindowManager {
    * it into the FloatPage LocalStorage (`decorations` / `fullscreen`). A hidden
    * title bar drops its stale measurement so a remount (possibly on a display with
    * a different density) is re-measured. Returns whether title-bar visibility —
-   * and therefore the client rect — changed; callers own the rect refresh.
+   * and therefore the client rect — changed. Callers do not push refreshes: the
+   * resulting relayout fires the layout callbacks that re-sample every consumer.
    */
   private updateCsdChrome(win: window.Window, update: CsdChromeUpdate): boolean {
     const state = this.windowChromeStates.get(win);
@@ -2829,13 +2680,15 @@ export class WindowManager {
   /**
    * Reports ArkUI layout-measured client-side decoration insets (physical px)
    * from `FloatPage`'s mounted title bar. When the effective CSD inset changes
-   * (first layout replacing the `vp2px` estimate, cross-DPI monitor move), every
-   * observer of the window is refreshed so Rust `inner_rect_for` stays pixel-exact.
+   * (first layout replacing the `vp2px` estimate, cross-DPI monitor move), the
+   * registry window is re-sampled synchronously so Rust `inner_rect_for` stays
+   * pixel-exact. (Component bindings in the same window re-sample from the same
+   * layout pass through DefaultXComponent's area callback.)
    *
    * Stateless change detection: the effective inset is resolved before and after
    * applying the measurement. Every other input of `resolveCsdInsets` (decorations,
-   * fullscreen) already refreshes through `updateCsdChrome` callers, so consumers
-   * always hold the "before" value when this runs.
+   * fullscreen) relayouts FloatPage and re-samples from its layout callback, so
+   * consumers already hold the "before" value when this runs.
    */
   reportCsdInsets(windowId: number, insets: EdgeInsets): void {
     const wid = Number(windowId);
@@ -2864,7 +2717,7 @@ export class WindowManager {
         : normalized;
     const after = this.resolveCsdInsets(entry.window, false);
     if (!sameEdgeInsets(before, after)) {
-      this.pushSyntheticRectChange(wid, entry.window);
+      this.refreshWindowRect(wid);
     }
   }
 
@@ -3069,8 +2922,7 @@ export class WindowManager {
           geometry.osDrawableRect.width > 0 &&
           geometry.osDrawableRect.height > 0
         ) {
-          // Pure read: delivery bookkeeping never lives here, so seeds, queries and
-          // throttled (possibly coalesced) events cannot suppress later refreshes.
+          // Pure read: no delivery bookkeeping lives here.
           return {
             rect: geometry.outerRect,
             drawable: geometry.clientRect,
@@ -3288,7 +3140,7 @@ export class WindowManager {
       this.lastUserInteractedWindowId = -1;
       hilog.info(DOMAIN, "WindowManager", "Cleared lastUserInteractedWindowId (removed window)");
     }
-    // Shared per-window state (kinds/attachments/op-queues/pre-maximize/throttle).
+    // Shared per-window state (kinds/attachments/op-queues/pre-maximize/chrome).
     this.clearWindowState(windowId);
     this.windows.delete(windowId);
     // Clear per-window accelerator flags (clipboard / zoom-hotkey intercepts).

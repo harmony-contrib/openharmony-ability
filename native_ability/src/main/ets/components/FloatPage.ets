@@ -376,6 +376,14 @@ struct FloatPage {
         }
         .layoutWeight(1)
         .width("100%")
+        // The client area moved or resized: title bar shown/hidden (decorations, fullscreen,
+        // recover), measured CSD height, or container-modal chrome of a NativeWindowAbility
+        // window. Re-sample this registry window synchronously from the same layout pass.
+        .onAreaChange((): void => {
+          try {
+            WindowManager.getInstance().refreshWindowRect(this.windowId);
+          } catch {}
+        })
         NavigationBottomSlotHost({ windowId: this.windowId })
       }
       .width("100%")

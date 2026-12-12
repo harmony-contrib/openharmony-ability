@@ -444,6 +444,19 @@ export struct DefaultXComponent {
         this.surfaceHeight = h;
         this.syncNativeSurfaceResponseRegions();
       }
+      // The component moved or resized inside its window: the window's client rect may have
+      // changed without a WMS rect event (system decoration toggle, FloatPage CSD title bar,
+      // fullscreen chrome). Re-sample it synchronously from this layout pass.
+      const attachment = this.attachment;
+      if (attachment !== undefined) {
+        try {
+          BridgeHostRegistry.resampleComponentWindow(
+            attachment.sessionId,
+            attachment.moduleName,
+            attachment.renderOwner,
+          );
+        } catch {}
+      }
     })
     .onTouch((event: TouchEvent) => this.dispatchTouch(event));
   }

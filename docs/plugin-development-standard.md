@@ -533,12 +533,12 @@ Stack() {
   组件状态；主窗口事件不得广播给 sub-window module，旧窗口的延迟回调也不得命中新 appearance。
   - `NativeAbility` 的主窗口 listener 只转发给**尚未绑定组件**的 module（`forEachMainWindowLifecycle`）；
     已绑定的 module 一律由自己 `BridgeHost` 在组件实际 Window 上的 listener 投递，避免跨窗口串扰与重复事件。
-  - 每个投递方（`NativeAbility` 主窗口 fan-out、每个 `BridgeHost` 组件绑定、`WindowManager` 按逻辑 ID
-    的注册表）在 `throttledRectDispatch` 中使用独立 throttle channel；它们都把自己的窗口称作逻辑 ID 0，
-    共享槽位会让一个窗口的 trailing payload 经另一个窗口的 dispatch 函数投递。
-  - WMS 不上报的几何变化（装饰开关、`FloatPage` CSD 标题栏测量、全屏 chrome）通过
-    `WindowManager.addRectRefreshObserver(win, …)` 精确回放给观察该原生窗口的投递方，不得以逻辑 ID 0
-    向全部 module 广播。
+  - 窗口事件全部**同步直达**：一次 WMS 回调对应一次 Rust 更新，不做节流、不缓存待发 payload、
+    不维护回调订阅表，也不推迟到下一帧补发。
+  - WMS 不上报的几何变化（装饰开关、`FloatPage` CSD 标题栏显隐与测量、全屏 chrome）由引起的
+    ArkUI 重新布局驱动：`DefaultXComponent.onAreaChange` 让所属 `BridgeHost` 立即重采样组件窗口；
+    `FloatPage` 客户区 `onAreaChange` 让 `WindowManager.refreshWindowRect` 立即重采样注册表窗口。
+    不得以逻辑 ID 0 向全部 module 广播。
 - `ohos.node` action 与 `WebviewCreateRequest` 不携带 `window_key`；要在另一个窗口操作，调用该窗口
   对应 native module 导出的 Rust API。
 - 一个 module/component 内的 `WebviewSurface.entries` 按 WebView ID 保存多个 controller；不同 ID

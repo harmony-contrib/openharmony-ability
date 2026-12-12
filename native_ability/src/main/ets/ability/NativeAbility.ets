@@ -37,8 +37,6 @@ import { ProcessInitializer } from "./ProcessInitializer";
 
 export const STATE_KEY = "ohos.rs.ability.application.state";
 
-let nextMainWindowThrottleSeq: number = 1;
-
 interface LoadedNativeModule {
   moduleName: string;
   module: Module;
@@ -75,10 +73,6 @@ export class NativeAbility extends UIAbility {
   private windowStageGeneration: number = 0;
   private windowStageActive: boolean = false;
   private observedWindowStage?: window.WindowStage;
-  // Own throttle channel for this Ability's main-window fan-out: every NativeAbility
-  // instance (and every BridgeHost binding) addresses its window as logical id 0.
-  private readonly mainWindowThrottleChannel: string = `ability#${nextMainWindowThrottleSeq++}`;
-  private removeMainRectRefreshObserver?: () => void;
 
   // Kept as an arrow-function field so detachWindowListeners can pass the exact same
   // reference to windowStage.off("windowStageEvent", ...).
@@ -654,28 +648,18 @@ export class NativeAbility extends UIAbility {
         // with a bound DefaultXComponent get them from their BridgeHost binding on the
         // component's actual Window, never as a main-window broadcast.
         win.on("windowSizeChange", (size: window.Size) => {
-          // Phase 3 (design.md D2/D3): wrap with typed interface and route through this
-          // Ability's own main-window throttle channel (leading+trailing 16ms).
           const wrapped: WindowSizeEventWrap = {
             windowId: 0,
             width: size.width,
             height: size.height,
           };
-          WindowManager.getInstance().throttledRectDispatch(
-            0,
-            wrapped,
-            (w: object) => {
-              this.forEachMainWindowLifecycle((lifecycle) =>
-                lifecycle.windowStageEventCallback.onWindowSizeChange(w),
-              );
-            },
-            "size",
-            this.mainWindowThrottleChannel,
+          this.forEachMainWindowLifecycle((lifecycle) =>
+            lifecycle.windowStageEventCallback.onWindowSizeChange(wrapped),
           );
         });
         win.on("windowRectChange", (options: window.RectChangeOptions) => {
-          // Phase 3 (design.md D3): RECOVER→menubar logic stays synchronous (UI logic,
-          // not throttled — must respond immediately on fullscreen exit). Delivery
+          // RECOVER→menubar logic runs before the rect delivery (must respond immediately
+          // on fullscreen exit). Delivery
           // goes through the menu plugin's registered port (MenuBarSlot seam):
           // core must not reach into the menu package's callback registry.
           if (options.reason === window.RectChangeReason.RECOVER) {
@@ -683,15 +667,6 @@ export class NativeAbility extends UIAbility {
           }
           this.dispatchMainWindowRect(win, options);
         });
-        // Decoration / fullscreen chrome changes that WMS does not report re-sample the
-        // main window through the same filtered fan-out.
-        this.removeMainRectRefreshObserver?.();
-        this.removeMainRectRefreshObserver = WindowManager.getInstance().addRectRefreshObserver(
-          win,
-          (): void => {
-            this.dispatchMainWindowRect(win, WindowManager.syntheticRectChangeOptions(win));
-          },
-        );
         win.on("avoidAreaChange", (options: window.AvoidAreaOptions) => {
           const wrapped: WindowAvoidAreaEventWrap = {
             windowId: 0,
@@ -766,21 +741,13 @@ export class NativeAbility extends UIAbility {
 
   /**
    * Samples the main window's normalized geometry and delivers it as logical windowId 0
-   * through this Ability's own throttle channel to modules without a bound component.
+   * to modules without a bound component.
    */
   private dispatchMainWindowRect(win: window.Window, options: window.RectChangeOptions): void {
-    // Phase 3 (design.md D2/D5): deep-copy rect fields (not system object ref).
+    // Deep-copy rect fields (not system object ref) per design.md D5; delivered synchronously.
     const wrapped = WindowManager.buildRectEventWrap(0, options.reason, options.rect, win);
-    WindowManager.getInstance().throttledRectDispatch(
-      0,
-      wrapped,
-      (w: object) => {
-        this.forEachMainWindowLifecycle((lifecycle) =>
-          lifecycle.windowStageEventCallback.onWindowRectChange(w),
-        );
-      },
-      "rect",
-      this.mainWindowThrottleChannel,
+    this.forEachMainWindowLifecycle((lifecycle) =>
+      lifecycle.windowStageEventCallback.onWindowRectChange(wrapped),
     );
   }
 
@@ -1014,9 +981,6 @@ export class NativeAbility extends UIAbility {
 
   private detachWindowListeners(): void {
     const wm = WindowManager.getInstance();
-    this.removeMainRectRefreshObserver?.();
-    this.removeMainRectRefreshObserver = undefined;
-    wm.clearThrottleChannel(this.mainWindowThrottleChannel);
     wm.unregisterFocusChangeCallback();
     wm.unregisterAvoidAreaChangeCallback();
     wm.unregisterRectChangeCallback();
