@@ -524,10 +524,9 @@ pub struct RealWindowIdResponse {
 impl_bridge_napi_type!(RealWindowIdResponse, "ohos.window.RealWindowIdResponse");
 
 /// Atomic geometry snapshot for one window from `win.getWindowProperties()`:
-/// `window_rect` (WM outer rect) and `drawable_rect` (window-relative normalized
-/// client rect: OS `drawableRect` minus framework client-side decorations such as
-/// the `FloatPage` title bar), both in physical px. The wire field keeps its
-/// historical `drawableRect` name; for windows without CSD it equals the OS value.
+/// `window_rect` (WM outer rect) and `drawable_rect` (raw OS window-relative
+/// drawable rect, deducting system container-modal decorations only), both in
+/// physical px.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WindowRectsResponse {
@@ -536,6 +535,19 @@ pub struct WindowRectsResponse {
 }
 
 impl_bridge_napi_type!(WindowRectsResponse, "ohos.window.RectsResponse");
+
+/// On-demand client-area geometry snapshot for one window in physical px:
+/// `window_rect` (WM outer rect) and `client_rect` (window-relative client area
+/// deducting both OS system decorations and any currently visible framework
+/// `FloatPage` title bar, while keeping client-area shell slots inside).
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct WindowClientRectsResponse {
+    pub window_rect: RawRect,
+    pub client_rect: RawRect,
+}
+
+impl_bridge_napi_type!(WindowClientRectsResponse, "ohos.window.ClientRectsResponse");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -609,11 +621,30 @@ impl WindowDisplayBoundsRequest {
 }
 
 const MAX_SAFE_JAVASCRIPT_INTEGER: i64 = 9_007_199_254_740_991;
+const MAX_WINDOW_DIMENSION: i64 = i32::MAX as i64;
 
 fn validate_window_id(window_id: i64) -> Result<()> {
     if !(0..=MAX_SAFE_JAVASCRIPT_INTEGER).contains(&window_id) {
         return Err(Error::from_reason(
             "window id must be a non-negative JavaScript-safe integer",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_created_window_id(window_id: i64) -> Result<()> {
+    if !(1..=MAX_WINDOW_DIMENSION).contains(&window_id) {
+        return Err(Error::from_reason(
+            "create-os-window returned invalid native window id (must be a positive 32-bit signed integer)",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_real_window_id(window_id: i64) -> Result<()> {
+    if !(1..=MAX_WINDOW_DIMENSION).contains(&window_id) {
+        return Err(Error::from_reason(
+            "real window id must be a positive 32-bit signed integer",
         ));
     }
     Ok(())
@@ -635,17 +666,91 @@ fn validate_resize_args(window_id: i64, width: i64, height: i64) -> Result<()> {
             "window width and height must be positive",
         ));
     }
-    validate_platform_integer("width", width)?;
-    validate_platform_integer("height", height)?;
+    if width > MAX_WINDOW_DIMENSION || height > MAX_WINDOW_DIMENSION {
+        return Err(Error::from_reason(
+            "window width and height must not exceed i32::MAX",
+        ));
+    }
     Ok(())
+}
+
+fn validate_limits_args(
+    window_id: i64,
+    min_width: i64,
+    min_height: i64,
+    max_width: i64,
+    max_height: i64,
+) -> Result<()> {
+    validate_window_id(window_id)?;
+    for (name, value) in [
+        ("minWidth", min_width),
+        ("minHeight", min_height),
+        ("maxWidth", max_width),
+        ("maxHeight", max_height),
+    ] {
+        if value < 0 {
+            return Err(Error::from_reason(format!(
+                "window limit {name} must be non-negative"
+            )));
+        }
+        if value > MAX_WINDOW_DIMENSION {
+            return Err(Error::from_reason(format!(
+                "window limit {name} must not exceed i32::MAX"
+            )));
+        }
+    }
+    if min_width > 0 && max_width > 0 && min_width > max_width {
+        return Err(Error::from_reason(
+            "window minWidth must not exceed maxWidth",
+        ));
+    }
+    if min_height > 0 && max_height > 0 && min_height > max_height {
+        return Err(Error::from_reason(
+            "window minHeight must not exceed maxHeight",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_client_rects_response(response: WindowClientRectsResponse) -> Result<(Rect, Rect)> {
+    let outer = response.window_rect;
+    let client = response.client_rect;
+    if outer.width <= 0 || outer.height <= 0 {
+        return Err(Error::from_reason(
+            "window client rects returned non-positive window dimensions",
+        ));
+    }
+    if i64::from(outer.left) + i64::from(outer.width) > MAX_WINDOW_DIMENSION
+        || i64::from(outer.top) + i64::from(outer.height) > MAX_WINDOW_DIMENSION
+    {
+        return Err(Error::from_reason(
+            "window client rects returned overflowing window bounds",
+        ));
+    }
+    if client.width <= 0 || client.height <= 0 {
+        return Err(Error::from_reason(
+            "window client rects returned non-positive client dimensions",
+        ));
+    }
+    if client.left < 0 || client.top < 0 {
+        return Err(Error::from_reason(
+            "window client rects returned negative client origin",
+        ));
+    }
+    if i64::from(client.left) + i64::from(client.width) > i64::from(outer.width)
+        || i64::from(client.top) + i64::from(client.height) > i64::from(outer.height)
+    {
+        return Err(Error::from_reason(
+            "window client rect extends outside window rect",
+        ));
+    }
+    Ok((outer.into(), client.into()))
 }
 
 /// Worker-safe facade for component-window queries and OS sub-window management.
 #[derive(Clone)]
 pub struct WindowClient {
     bridge: BridgeRuntime,
-    #[cfg_attr(not(feature = "api-15"), allow(dead_code))]
-    geometry: openharmony_ability::WindowGeometryCache,
 }
 
 #[cfg(feature = "api-15")]
@@ -657,7 +762,6 @@ impl WindowClient {
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
         Ok(Self {
             bridge: app.bridge()?,
-            geometry: app.window_geometry_cache(),
         })
     }
 
@@ -706,7 +810,7 @@ impl WindowClient {
             .call::<WindowCreateRequest, WindowCreateResponse>("create-os-window", request)
             .await?
             .window_id;
-        validate_window_id(window_id)?;
+        validate_created_window_id(window_id)?;
         Ok(window_id)
     }
 
@@ -857,8 +961,10 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Resizes the window so its drawable (content) area becomes `width` x `height` px,
-    /// compensating for system decorations via one atomic `getWindowProperties()` snapshot.
+    /// Resizes the window so its exact client area (deducting both OS system
+    /// decorations and any currently visible `FloatPage` CSD title bar) becomes
+    /// `width` x `height` px, computed on demand in ArkTS from one
+    /// `getWindowProperties()` read. Paired with [`Self::get_client_rects`].
     pub async fn resize_inner_window(&self, window_id: i64, width: i64, height: i64) -> Result<()> {
         validate_resize_args(window_id, width, height)?;
         self.call::<WindowResizeRequest, WindowAcknowledgement>(
@@ -873,13 +979,31 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Queries the outer (WM) rect and the normalized window-relative client rect for
-    /// one window from a single atomic `getWindowProperties()` snapshot (physical px).
+    /// Queries the outer (WM) rect and the exact window-relative client rect for
+    /// one window in physical px.
     ///
-    /// The second rect (`ohos.window.RectsResponse.drawableRect` on the wire) is the
-    /// client rect: OS `drawableRect` minus framework client-side decorations (the
-    /// `FloatPage` title bar), i.e. the same box as [`OpenHarmonyApp::inner_rect_for`]
-    /// and the space `resize-inner` / `set-limits` operate in.
+    /// Computed on demand in ArkTS: deducts both OS system decorations (SSD) and
+    /// any currently visible `FloatPage` title bar (CSD), while keeping client-area
+    /// shell slots (menubar, navigation bars) inside `client_rect`. Paired with
+    /// [`Self::resize_inner_window`] and [`Self::set_client_limits`].
+    pub async fn get_client_rects(&self, window_id: i64) -> Result<(Rect, Rect)> {
+        validate_window_id(window_id)?;
+        let response = self
+            .call::<WindowIdRequest, WindowClientRectsResponse>(
+                "get-client-rects",
+                WindowIdRequest { window_id },
+            )
+            .await?;
+        validate_client_rects_response(response)
+    }
+
+    /// Queries the outer (WM) rect and the raw OS window-relative `drawableRect`
+    /// for one window from a single atomic `getWindowProperties()` snapshot
+    /// (physical px).
+    ///
+    /// Returns raw OS `drawableRect` (system container-modal decorations only;
+    /// does not deduct ArkTS `FloatPage` CSD title bars). Use
+    /// [`Self::get_client_rects`] when saving or restoring client-area dimensions.
     pub async fn get_window_rects(&self, window_id: i64) -> Result<(Rect, Rect)> {
         validate_window_id(window_id)?;
         let response = self
@@ -895,31 +1019,15 @@ impl WindowClient {
     /// `OH_WindowManager_GetWindowProperties`. `real_window_id` is the native
     /// OHOS window id (`getWindowProperties().id`).
     ///
-    /// Returns `(window_rect, client_rect)`. The native rects are atomic, but the
-    /// framework client-side decoration (CSD) insets deducted from them are the
-    /// last value ArkTS published for this window, so they are eventually
-    /// consistent (see [`openharmony_ability::WindowClientRects`]). Use
-    /// [`Self::get_window_geometry_sync`] to inspect the raw drawable rect and the
-    /// applied insets separately.
+    /// Returns raw OS `(window_rect, drawable_rect)` from one atomic native call
+    /// (does not deduct ArkTS `FloatPage` CSD title bars).
     #[cfg(feature = "api-15")]
     pub fn get_window_rects_sync(&self, real_window_id: i64) -> Result<(Rect, Rect)> {
-        let rects = self.get_window_geometry_sync(real_window_id)?;
-        Ok((rects.window_rect, rects.client_rect))
-    }
-
-    /// Synchronous API 15+ native geometry sample with its components exposed:
-    /// outer rect, raw OS drawable rect, cached CSD insets and the resulting
-    /// client rect. See [`openharmony_ability::WindowClientRects`].
-    #[cfg(feature = "api-15")]
-    pub fn get_window_geometry_sync(
-        &self,
-        real_window_id: i64,
-    ) -> Result<openharmony_ability::WindowClientRects> {
         let real_window_id = i32::try_from(real_window_id)
             .map_err(|_| Error::from_reason("real window id out of i32 range"))?;
-        self.geometry
-            .get_effective_window_rects(real_window_id)
-            .map_err(|error| window_native_error("get-window-rects", error))
+        let rects = openharmony_ability::get_window_rects(real_window_id)
+            .map_err(|error| window_native_error("get-window-rects", error))?;
+        Ok((rects.window_rect, rects.drawable_rect))
     }
 
     pub async fn minimize_window(&self, window_id: i64) -> Result<()> {
@@ -955,8 +1063,9 @@ impl WindowClient {
         self.window_state("is-minimized", window_id).await
     }
 
-    /// Keeps the window above all others. Requires API14+ and the
-    /// `ohos.permission.WINDOW_TOPMOST` permission (ArkTS side rejects otherwise).
+    /// Keeps the window above all others. On API 14+, requires the
+    /// `ohos.permission.WINDOW_TOPMOST` permission (platform errors propagate).
+    /// On API < 14, the ArkTS side logs a warning and returns as a no-op.
     pub async fn set_window_topmost(&self, window_id: i64, topmost: bool) -> Result<()> {
         validate_window_id(window_id)?;
         self.call::<WindowTopmostRequest, WindowAcknowledgement>(
@@ -982,8 +1091,11 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Sets min/max window size limits in physical pixels; 0 means no limit
-    /// (system default). Requires API11+.
+    /// Sets min/max outer-frame window size limits in physical pixels; 0 means no
+    /// limit (system default). Requires API11+.
+    ///
+    /// Use [`Self::set_client_limits`] when specifying client-area size limits
+    /// excluding OS system decorations and visible `FloatPage` CSD title bars.
     pub async fn set_window_limits(
         &self,
         window_id: i64,
@@ -992,22 +1104,38 @@ impl WindowClient {
         max_width: i64,
         max_height: i64,
     ) -> Result<()> {
-        validate_window_id(window_id)?;
-        for (name, value) in [
-            ("minWidth", min_width),
-            ("minHeight", min_height),
-            ("maxWidth", max_width),
-            ("maxHeight", max_height),
-        ] {
-            if value < 0 {
-                return Err(Error::from_reason(format!(
-                    "window limit {name} must be non-negative"
-                )));
-            }
-            validate_platform_integer(name, value)?;
-        }
+        validate_limits_args(window_id, min_width, min_height, max_width, max_height)?;
         self.call::<WindowLimitsRequest, WindowAcknowledgement>(
             "set-limits",
+            WindowLimitsRequest {
+                window_id,
+                min_width,
+                min_height,
+                max_width,
+                max_height,
+            },
+        )
+        .await?
+        .ensure()
+    }
+
+    /// Sets min/max client-area window size limits in physical pixels; 0 means no
+    /// limit (system default). ArkTS compensates on demand for both OS system
+    /// decorations (SSD) and any currently visible `FloatPage` CSD title bar, and
+    /// skips geometry reads when all four limits are 0. OS `setWindowLimits`
+    /// requires API 11+, while exact Float CSD `WindowTitleBar` measurement uses
+    /// ArkUI `FrameNode` inspection (API 12+).
+    pub async fn set_client_limits(
+        &self,
+        window_id: i64,
+        min_width: i64,
+        min_height: i64,
+        max_width: i64,
+        max_height: i64,
+    ) -> Result<()> {
+        validate_limits_args(window_id, min_width, min_height, max_width, max_height)?;
+        self.call::<WindowLimitsRequest, WindowAcknowledgement>(
+            "set-client-limits",
             WindowLimitsRequest {
                 window_id,
                 min_width,
@@ -1160,8 +1288,10 @@ impl WindowClient {
         .ensure()
     }
 
-    /// Resolves the tao placeholder window id (0 = main window) to the real
-    /// OHOS window id required by native `OH_WindowManager_*` C APIs.
+    /// Resolves a logical window id (`0` = the calling module's component window,
+    /// which is the Ability main window only when mounted there) to the real
+    /// OHOS window id (`getWindowProperties().id`) required by native
+    /// `OH_WindowManager_*` C APIs.
     pub async fn get_real_window_id(&self, window_id: i64) -> Result<i64> {
         validate_window_id(window_id)?;
         let real_id = self
@@ -1171,7 +1301,7 @@ impl WindowClient {
             )
             .await?
             .window_id;
-        validate_window_id(real_id)?;
+        validate_real_window_id(real_id)?;
         Ok(real_id)
     }
 
@@ -1559,6 +1689,13 @@ mod tests {
         assert!(validate_window_id(MAX_SAFE_JAVASCRIPT_INTEGER).is_ok());
         assert!(validate_window_id(-1).is_err());
         assert!(validate_window_id(MAX_SAFE_JAVASCRIPT_INTEGER + 1).is_err());
+        assert!(super::validate_created_window_id(1).is_ok());
+        assert!(super::validate_created_window_id(i64::from(i32::MAX)).is_ok());
+        assert!(super::validate_created_window_id(0).is_err());
+        assert!(super::validate_created_window_id(-1).is_err());
+        assert!(super::validate_created_window_id(i64::from(i32::MAX) + 1).is_err());
+        assert!(super::validate_created_window_id(MAX_SAFE_JAVASCRIPT_INTEGER).is_err());
+        assert!(super::validate_created_window_id(MAX_SAFE_JAVASCRIPT_INTEGER + 1).is_err());
         assert!(validate_platform_integer("x", -MAX_SAFE_JAVASCRIPT_INTEGER).is_ok());
         assert!(validate_platform_integer("x", MAX_SAFE_JAVASCRIPT_INTEGER + 1).is_err());
     }
@@ -1585,8 +1722,23 @@ mod tests {
 
     #[test]
     fn rects_response_and_resize_validation_contracts() {
-        use super::{validate_resize_args, WindowRectsResponse};
+        use super::{
+            validate_resize_args, RealWindowIdResponse, WindowIdRequest, WindowRectsResponse,
+            WindowResizeRequest,
+        };
 
+        assert_eq!(
+            <WindowIdRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.window.WindowIdRequest"
+        );
+        assert_eq!(
+            <WindowResizeRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.window.ResizeRequest"
+        );
+        assert_eq!(
+            <RealWindowIdResponse as BridgeNapiType>::TYPE_NAME,
+            "ohos.window.RealWindowIdResponse"
+        );
         assert_eq!(
             <WindowRectsResponse as BridgeNapiType>::TYPE_NAME,
             "ohos.window.RectsResponse"
@@ -1617,6 +1769,207 @@ mod tests {
         assert!(validate_resize_args(0, 800, -1).is_err());
         assert!(validate_resize_args(-1, 800, 600).is_err());
         assert!(validate_resize_args(0, MAX_SAFE_JAVASCRIPT_INTEGER + 1, 600).is_err());
+    }
+
+    #[test]
+    fn client_rects_and_limits_validation_contracts() {
+        use super::{
+            validate_client_rects_response, validate_limits_args, validate_resize_args,
+            WindowClientRectsResponse, WindowLimitsRequest, MAX_WINDOW_DIMENSION,
+        };
+
+        assert_eq!(
+            <WindowLimitsRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.window.LimitsRequest"
+        );
+        assert_eq!(
+            <WindowClientRectsResponse as BridgeNapiType>::TYPE_NAME,
+            "ohos.window.ClientRectsResponse"
+        );
+        let response = WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 100,
+                left: 200,
+                width: 600,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 74,
+                left: 0,
+                width: 600,
+                height: 450,
+            },
+        };
+        let (outer, client) =
+            validate_client_rects_response(response).expect("valid client rects should pass");
+        assert_eq!((outer.width, outer.height), (600, 524));
+        assert_eq!(
+            (client.top, client.left, client.width, client.height),
+            (74, 0, 600, 450)
+        );
+        assert_eq!(outer.height - client.height, 74);
+
+        // R9-18: Client extending past outer bounds must be rejected.
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 100,
+                left: 200,
+                width: 600,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 74,
+                left: 0,
+                width: 600,
+                height: 524,
+            },
+        })
+        .is_err());
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 600,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 0,
+                left: 10,
+                width: 591,
+                height: 450,
+            },
+        })
+        .is_err());
+        // R9-18: Negative local origins and non-positive dimensions must be rejected.
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 600,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: -1,
+                left: 0,
+                width: 600,
+                height: 450,
+            },
+        })
+        .is_err());
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 600,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 0,
+                left: -1,
+                width: 600,
+                height: 450,
+            },
+        })
+        .is_err());
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 0,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 600,
+                height: 450,
+            },
+        })
+        .is_err());
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 600,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 600,
+                height: 0,
+            },
+        })
+        .is_err());
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 600,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: -10,
+                height: 450,
+            },
+        })
+        .is_err());
+        // Overflowing outer edge in i32 space must be rejected.
+        assert!(validate_client_rects_response(WindowClientRectsResponse {
+            window_rect: RawRect {
+                top: 0,
+                left: i32::MAX,
+                width: 10,
+                height: 524,
+            },
+            client_rect: RawRect {
+                top: 0,
+                left: 0,
+                width: 10,
+                height: 450,
+            },
+        })
+        .is_err());
+
+        // R9-18: Resize and limit bounds up to i32::MAX, rejecting > i32::MAX and inverted nonzero limits.
+        assert!(validate_resize_args(0, MAX_WINDOW_DIMENSION, MAX_WINDOW_DIMENSION).is_ok());
+        assert!(validate_resize_args(0, MAX_WINDOW_DIMENSION + 1, 600).is_err());
+        assert!(validate_resize_args(0, 4_294_967_297, 600).is_err());
+        assert!(validate_resize_args(0, 600, 4_294_967_297).is_err());
+
+        assert!(validate_limits_args(0, 0, 0, 0, 0).is_ok());
+        assert!(validate_limits_args(2, 200, 100, 1200, 900).is_ok());
+        assert!(validate_limits_args(2, 200, 200, 0, 0).is_ok());
+        assert!(validate_limits_args(2, 0, 200, 400, 0).is_ok());
+        assert!(validate_limits_args(2, 200, 200, 200, 200).is_ok());
+        assert!(validate_limits_args(0, MAX_WINDOW_DIMENSION, 0, MAX_WINDOW_DIMENSION, 0).is_ok());
+        assert!(validate_limits_args(-1, 0, 0, 0, 0).is_err());
+        assert!(validate_limits_args(0, -1, 0, 0, 0).is_err());
+        assert!(validate_limits_args(0, 0, -1, 0, 0).is_err());
+        assert!(validate_limits_args(0, 0, 0, -1, 0).is_err());
+        assert!(validate_limits_args(0, 0, 0, 0, -1).is_err());
+        assert!(validate_limits_args(0, MAX_SAFE_JAVASCRIPT_INTEGER + 1, 0, 0, 0).is_err());
+        assert!(validate_limits_args(0, 4_294_967_297, 0, 0, 0).is_err());
+        assert!(validate_limits_args(0, 0, 0, MAX_WINDOW_DIMENSION + 1, 0).is_err());
+        assert!(validate_limits_args(0, 300, 0, 200, 0).is_err());
+        assert!(validate_limits_args(0, 0, 200, 0, 100).is_err());
+    }
+
+    #[test]
+    fn real_window_id_validation_requires_positive_i32() {
+        use super::{validate_real_window_id, MAX_WINDOW_DIMENSION};
+
+        assert!(validate_real_window_id(0).is_err());
+        assert!(validate_real_window_id(-1).is_err());
+        assert!(validate_real_window_id(i64::MIN).is_err());
+        assert!(validate_real_window_id(MAX_WINDOW_DIMENSION + 1).is_err());
+        assert!(validate_real_window_id(i64::from(i32::MAX) + 1).is_err());
+
+        assert!(validate_real_window_id(1).is_ok());
+        assert!(validate_real_window_id(101).is_ok());
+        assert!(validate_real_window_id(MAX_WINDOW_DIMENSION).is_ok());
     }
 
     #[test]

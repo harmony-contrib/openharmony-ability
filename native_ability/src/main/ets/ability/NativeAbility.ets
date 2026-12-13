@@ -5,7 +5,7 @@ import display from "@ohos.display";
 import { deviceInfo } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import * as Entry from "../components/MainPage";
-import { BridgeHostRegistry } from "../bridge/BridgeHost";
+import { BridgeHostRegistry, ComponentWindowChannel } from "../bridge/BridgeHost";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { AbilityStateCodec } from "../runtime/AbilityStateCodec";
 import { SerialTaskQueue } from "../runtime/SerialTaskQueue";
@@ -73,6 +73,14 @@ export class NativeAbility extends UIAbility {
   private windowStageGeneration: number = 0;
   private windowStageActive: boolean = false;
   private observedWindowStage?: window.WindowStage;
+  private registeredWindowStage?: window.WindowStage;
+  private observedMainWindow?: window.Window;
+  private mainSizeListener?: (size: window.Size) => void;
+  private mainRectListener?: (options: window.RectChangeOptions) => void;
+  private mainAvoidAreaListener?: (options: window.AvoidAreaOptions) => void;
+  private mainKeyboardListener?: (height: number) => void;
+  private mainStatusListener?: (statusType: window.WindowStatusType) => void;
+  private wmCallbackCleanups: (() => void)[] = [];
 
   // Kept as an arrow-function field so detachWindowListeners can pass the exact same
   // reference to windowStage.off("windowStageEvent", ...).
@@ -99,48 +107,43 @@ export class NativeAbility extends UIAbility {
     return moduleNames;
   }
 
+  private collectMainWindowRecipients(
+    mainWin: window.Window,
+    channel: ComponentWindowChannel,
+    includeChannelFallback: boolean = true,
+  ): NativeModuleRuntime[] {
+    const sessionId = this.bridgeSessionId;
+    if (!sessionId || !this.acceptingLifecycle) {
+      return [];
+    }
+    const recipients: NativeModuleRuntime[] = [];
+    for (const runtime of this.moduleRuntimes) {
+      const info = BridgeHostRegistry.getComponentWindowBindingInfo(sessionId, runtime.moduleName);
+      if (!info.bound) {
+        recipients.push(runtime);
+      } else if (includeChannelFallback && info.window === mainWin && !info.hasChannel(channel)) {
+        recipients.push(runtime);
+      }
+    }
+    return recipients;
+  }
+
+  private logLifecycleCallbackError(e: ESObject): void {
+    const error = e as Error;
+    hilog.error(
+      DOMAIN,
+      "NativeAbility",
+      "Lifecycle callback error: %{public}s",
+      `${String(e)}\n${error.stack ?? ""}`,
+    );
+  }
+
   protected forEachLifecycle(handler: (lifecycle: ApplicationLifecycle) => void): void {
     for (const runtime of this.moduleRuntimes) {
       try {
         handler(runtime.lifecycle);
       } catch (e) {
-        const error = e as Error;
-        hilog.error(
-          DOMAIN,
-          "NativeAbility",
-          "Lifecycle callback error: %{public}s",
-          `${String(e)}\n${error.stack ?? ""}`,
-        );
-      }
-    }
-  }
-
-  /**
-   * Fan-out for window-scoped events of this Ability's main window (size / rect /
-   * avoid-area / keyboard, addressed as logical windowId 0). Modules whose
-   * DefaultXComponent is bound receive those events from their BridgeHost binding on
-   * the component's actual Window instead: that window may be a sub-window, and for
-   * main-window components the binding already delivers the same events.
-   */
-  protected forEachMainWindowLifecycle(handler: (lifecycle: ApplicationLifecycle) => void): void {
-    const sessionId = this.bridgeSessionId;
-    for (const runtime of this.moduleRuntimes) {
-      if (
-        sessionId &&
-        BridgeHostRegistry.hasComponentWindowBinding(sessionId, runtime.moduleName)
-      ) {
-        continue;
-      }
-      try {
-        handler(runtime.lifecycle);
-      } catch (e) {
-        const error = e as Error;
-        hilog.error(
-          DOMAIN,
-          "NativeAbility",
-          "Main-window lifecycle callback error: %{public}s",
-          `${String(e)}\n${error.stack ?? ""}`,
-        );
+        this.logLifecycleCallbackError(e);
       }
     }
   }
@@ -208,7 +211,6 @@ export class NativeAbility extends UIAbility {
     // module loading itself is re-done transactionally below via NativeModuleLoader.
     await ProcessInitializer.initialize(context, this.moduleName, this.loadMode, want);
     this.assertInitializationActive(generation);
-    WindowManager.getInstance().setIndependentWindowAbility(this.independentWindowAbility);
 
     const previousSessionId = this.bridgeSessionId;
     if (previousSessionId) {
@@ -263,7 +265,12 @@ export class NativeAbility extends UIAbility {
           bridgeOwner,
           initContext,
         );
-        ProcessInitializer.rememberLifecycle(loaded.moduleName, lifecycle);
+        ProcessInitializer.rememberLifecycle(
+          loaded.moduleName,
+          lifecycle,
+          context,
+          this.independentWindowAbility,
+        );
         const runtime: NativeModuleRuntime = {
           moduleName: loaded.moduleName,
           module: loaded.module,
@@ -499,8 +506,8 @@ export class NativeAbility extends UIAbility {
         );
       }
     }
-    if (runtimes.length > 0) {
-      ProcessInitializer.forgetLifecycles(runtimes.map((runtime) => runtime.moduleName));
+    for (const runtime of runtimes) {
+      ProcessInitializer.forgetLifecycle(runtime.moduleName, runtime.lifecycle);
     }
   }
 
@@ -557,6 +564,9 @@ export class NativeAbility extends UIAbility {
       }
       await Promise.all(stageAssignments);
       this.assertWindowStageActive(generation);
+      this.detachWindowListeners();
+      this.registeredWindowStage = windowStage;
+      for (const r of this.moduleRuntimes) ProcessInitializer.bindStage(r.moduleName, windowStage);
       let mainNativeWindowId = 0;
       try {
         mainNativeWindowId = windowStage.getMainWindowSync().getWindowProperties().id;
@@ -582,58 +592,103 @@ export class NativeAbility extends UIAbility {
       // events into Rust) and before the page content loads at the bottom of this queue
       // operation, so the WindowManager registry and the menubar are ready when the first
       // component attaches.
-      WindowManager.getInstance().registerUIAbilityStage(0, windowStage, this.context, false);
+      const wm = WindowManager.getInstance();
+      wm.registerUIAbilityStage(0, windowStage, this.context, false);
       hilog.info(DOMAIN, "NativeAbility", "onWindowStageCreate: windowId=0 transparent=false");
 
-      // WindowManager doesn't hold a lifecycle reference, so it exposes a single
-      // rectChangeCallback that createSubWindow's per-window windowRectChange handler
-      // invokes. Here we wire it to fan out to every lifecycle (same forEachLifecycle
-      // pattern as the main-window registrations below). The wrapped options already
-      // carry the windowId.
-      WindowManager.getInstance().registerRectChangeCallback((wrapped: WindowRectEventWrap) => {
+      const onRect = (wrapped: WindowRectEventWrap): void => {
         this.forEachLifecycle((lifecycle) =>
           lifecycle.windowStageEventCallback.onWindowRectChange(wrapped),
         );
-      });
-      WindowManager.getInstance().registerFocusChangeCallback((wrapped: WindowFocusEventWrap) => {
-        this.forEachLifecycle((lifecycle) => {
+      };
+      wm.registerRectChangeCallback(onRect);
+      this.wmCallbackCleanups.push((): void => wm.unregisterRectChangeCallback(onRect));
+      const onFocus = (wrapped: WindowFocusEventWrap): void => {
+        const copy: WindowFocusEventWrap = { windowId: wrapped.windowId, focused: wrapped.focused };
+        const deliver = (lifecycle: ApplicationLifecycle): void => {
           if (typeof lifecycle.windowStageEventCallback.onWindowFocusChange === "function") {
-            lifecycle.windowStageEventCallback.onWindowFocusChange(wrapped);
+            lifecycle.windowStageEventCallback.onWindowFocusChange(copy);
           }
-        });
-      });
-      WindowManager.getInstance().registerAvoidAreaChangeCallback(
-        (wrapped: WindowAvoidAreaEventWrap) => {
-          this.forEachLifecycle((lifecycle) =>
-            lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped),
-          );
-        },
-      );
-      WindowManager.getInstance().registerWindowClosedCallback((closedWindowId: number) => {
+        };
+        if (wrapped.windowId === MAIN_WINDOW_ID) {
+          let own = this.observedMainWindow;
+          if (!own && this.registeredWindowStage) {
+            try {
+              own = this.registeredWindowStage.getMainWindowSync();
+            } catch {}
+          }
+          if (!own || (wrapped.sourceWindow && wrapped.sourceWindow !== own)) return;
+          for (const runtime of this.collectMainWindowRecipients(own, "focus")) {
+            try {
+              deliver(runtime.lifecycle);
+            } catch (e) {
+              this.logLifecycleCallbackError(e);
+            }
+          }
+          return;
+        }
+        this.forEachLifecycle(deliver);
+      };
+      wm.registerFocusChangeCallback(onFocus);
+      this.wmCallbackCleanups.push((): void => wm.unregisterFocusChangeCallback(onFocus));
+      const onAvoid = (wrapped: WindowAvoidAreaEventWrap): void => {
+        this.forEachLifecycle((lifecycle) =>
+          lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped),
+        );
+      };
+      wm.registerAvoidAreaChangeCallback(onAvoid);
+      this.wmCallbackCleanups.push((): void => wm.unregisterAvoidAreaChangeCallback(onAvoid));
+      const onClosed = (closedWindowId: number): void => {
         this.forEachLifecycle((lifecycle) => {
           if (typeof lifecycle.windowStageEventCallback.onSubWindowClosed === "function") {
             lifecycle.windowStageEventCallback.onSubWindowClosed(closedWindowId);
           }
         });
-      });
-      WindowManager.getInstance().registerWindowCloseRequestedCallback(
-        (closingWindowId: number) => {
-          this.forEachLifecycle((lifecycle) => {
-            if (typeof lifecycle.windowStageEventCallback.onWindowCloseRequested === "function") {
-              lifecycle.windowStageEventCallback.onWindowCloseRequested(closingWindowId);
-            }
-          });
-        },
+      };
+      wm.registerWindowClosedCallback(onClosed);
+      this.wmCallbackCleanups.push((): void => wm.unregisterWindowClosedCallback(onClosed));
+      const onCloseReq = (closingWindowId: number): void => {
+        this.forEachLifecycle((lifecycle) => {
+          if (typeof lifecycle.windowStageEventCallback.onWindowCloseRequested === "function") {
+            lifecycle.windowStageEventCallback.onWindowCloseRequested(closingWindowId);
+          }
+        });
+      };
+      wm.registerWindowCloseRequestedCallback(onCloseReq);
+      this.wmCallbackCleanups.push((): void =>
+        wm.unregisterWindowCloseRequestedCallback(onCloseReq),
       );
-      WindowManager.getInstance().registerWindowStatusChangeCallback(
-        (targetWindowId: number, statusType: number) => {
-          this.forEachLifecycle((lifecycle) => {
-            if (typeof lifecycle.windowStageEventCallback.onWindowStatusChange === "function") {
-              lifecycle.windowStageEventCallback.onWindowStatusChange(targetWindowId, statusType);
+      const onStatus = (targetWindowId: number, statusType: number): void => {
+        if (targetWindowId === MAIN_WINDOW_ID) {
+          const mainWin = this.observedMainWindow ?? wm.getWindow(MAIN_WINDOW_ID);
+          const recipients = mainWin
+            ? this.collectMainWindowRecipients(mainWin, "status")
+            : this.moduleRuntimes;
+          for (const runtime of recipients) {
+            try {
+              if (
+                typeof runtime.lifecycle.windowStageEventCallback.onWindowStatusChange ===
+                "function"
+              ) {
+                runtime.lifecycle.windowStageEventCallback.onWindowStatusChange(
+                  targetWindowId,
+                  statusType,
+                );
+              }
+            } catch (e) {
+              this.logLifecycleCallbackError(e);
             }
-          });
-        },
-      );
+          }
+          return;
+        }
+        this.forEachLifecycle((lifecycle) => {
+          if (typeof lifecycle.windowStageEventCallback.onWindowStatusChange === "function") {
+            lifecycle.windowStageEventCallback.onWindowStatusChange(targetWindowId, statusType);
+          }
+        });
+      };
+      wm.registerWindowStatusChangeCallback(onStatus);
+      this.wmCallbackCleanups.push((): void => wm.unregisterWindowStatusChangeCallback(onStatus));
 
       try {
         this.observedWindowStage = windowStage;
@@ -644,53 +699,214 @@ export class NativeAbility extends UIAbility {
 
       try {
         const win = await windowStage.getMainWindow();
-        // Window-scoped main-window events go through forEachMainWindowLifecycle: modules
-        // with a bound DefaultXComponent get them from their BridgeHost binding on the
-        // component's actual Window, never as a main-window broadcast.
-        win.on("windowSizeChange", (size: window.Size) => {
-          const wrapped: WindowSizeEventWrap = {
-            windowId: 0,
-            width: size.width,
-            height: size.height,
-          };
-          this.forEachMainWindowLifecycle((lifecycle) =>
-            lifecycle.windowStageEventCallback.onWindowSizeChange(wrapped),
-          );
-        });
-        win.on("windowRectChange", (options: window.RectChangeOptions) => {
-          // RECOVER→menubar logic runs before the rect delivery (must respond immediately
-          // on fullscreen exit). Delivery
-          // goes through the menu plugin's registered port (MenuBarSlot seam):
-          // core must not reach into the menu package's callback registry.
-          if (options.reason === window.RectChangeReason.RECOVER) {
-            getMenuBarPort(win)?.onMenubarVisibility(MAIN_WINDOW_ID, true);
+        this.assertWindowStageActive(generation);
+        this.observedMainWindow = win;
+        const stageGen = generation;
+
+        const sizeListener = (size: window.Size): void => {
+          if (this.windowStageGeneration !== stageGen || !this.acceptingLifecycle) {
+            return;
           }
-          this.dispatchMainWindowRect(win, options);
-        });
-        win.on("avoidAreaChange", (options: window.AvoidAreaOptions) => {
-          const wrapped: WindowAvoidAreaEventWrap = {
-            windowId: 0,
-            type: options.type,
-            area: options.area,
-          };
-          this.forEachMainWindowLifecycle((lifecycle) =>
-            lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped),
-          );
-        });
-        win.on("keyboardHeightChange", (height) => {
-          this.forEachMainWindowLifecycle((lifecycle) =>
-            lifecycle.keyboardEventCallback.onKeyboardHeightChange(height),
-          );
-        });
-        // Forward system window status transitions (maximize/minimize/fullscreen/floating)
-        // to Rust via WindowManager -> ApplicationLifecycle.windowStageEventCallback.onWindowStatusChange.
+          const recipients = this.collectMainWindowRecipients(win, "size");
+          if (recipients.length === 0) {
+            return;
+          }
+          for (const runtime of recipients) {
+            try {
+              const wrapped: WindowSizeEventWrap = {
+                windowId: 0,
+                width: size.width,
+                height: size.height,
+              };
+              runtime.lifecycle.windowStageEventCallback.onWindowSizeChange(wrapped);
+            } catch (e) {
+              this.logLifecycleCallbackError(e);
+            }
+          }
+        };
         try {
-          win.on("windowStatusChange", (statusType: window.WindowStatusType) => {
-            WindowManager.getInstance().notifyWindowStatusChange(MAIN_WINDOW_ID, statusType);
-          });
-          // Seed initial status so listeners observe pre-registration maximized/fullscreen states.
+          win.on("windowSizeChange", sizeListener);
+          this.mainSizeListener = sizeListener;
+        } catch (e) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "windowSizeChange registration failed: %{public}s",
+            String(e),
+          );
+        }
+
+        const rectListener = (options: window.RectChangeOptions): void => {
+          if (this.windowStageGeneration !== stageGen || !this.acceptingLifecycle) {
+            return;
+          }
+          const knownMainId = mainNativeWindowId > 0 ? mainNativeWindowId : undefined;
+          const recipients = this.collectMainWindowRecipients(win, "rect");
+          const notifyRecover = (id?: number): void => {
+            if (!wm.onSystemWindowRecover(win)) return;
+            try {
+              getMenuBarPort(win, id ?? knownMainId, false)?.onMenubarVisibility(
+                MAIN_WINDOW_ID,
+                true,
+              );
+            } catch {}
+          };
+          if (recipients.length === 0) {
+            if (options.reason === window.RectChangeReason.RECOVER) notifyRecover();
+            return;
+          }
+          const sample = WindowManager.readWindowRectSample(win);
+          if (options.reason === window.RectChangeReason.RECOVER) notifyRecover(sample.id);
+          const wrapped = WindowManager.buildRectEventWrapFromSnapshot(
+            0,
+            options.reason,
+            options.rect,
+            sample.snapshot,
+          );
+          for (const runtime of recipients) {
+            try {
+              const copy: WindowRectEventWrap = {
+                windowId: wrapped.windowId,
+                reason: wrapped.reason,
+                rect: {
+                  left: wrapped.rect.left,
+                  top: wrapped.rect.top,
+                  width: wrapped.rect.width,
+                  height: wrapped.rect.height,
+                },
+                drawable: wrapped.drawable
+                  ? {
+                      left: wrapped.drawable.left,
+                      top: wrapped.drawable.top,
+                      width: wrapped.drawable.width,
+                      height: wrapped.drawable.height,
+                    }
+                  : undefined,
+              };
+              runtime.lifecycle.windowStageEventCallback.onWindowRectChange(copy);
+            } catch (e) {
+              this.logLifecycleCallbackError(e);
+            }
+          }
+        };
+        try {
+          win.on("windowRectChange", rectListener);
+          this.mainRectListener = rectListener;
+          WindowManager.getInstance().setMainWindowRectSubscribed(win, true);
+        } catch (e) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "windowRectChange registration failed: %{public}s",
+            String(e),
+          );
+        }
+
+        const avoidAreaListener = (options: window.AvoidAreaOptions): void => {
+          if (this.windowStageGeneration !== stageGen || !this.acceptingLifecycle) {
+            return;
+          }
+          const recipients = this.collectMainWindowRecipients(win, "avoid-area");
+          if (recipients.length === 0) {
+            return;
+          }
+          for (const runtime of recipients) {
+            try {
+              const wrapped: WindowAvoidAreaEventWrap = {
+                windowId: 0,
+                type: options.type,
+                area: options.area,
+              };
+              runtime.lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped);
+            } catch (e) {
+              this.logLifecycleCallbackError(e);
+            }
+          }
+        };
+        try {
+          win.on("avoidAreaChange", avoidAreaListener);
+          this.mainAvoidAreaListener = avoidAreaListener;
+        } catch (e) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "avoidAreaChange registration failed: %{public}s",
+            String(e),
+          );
+        }
+
+        const keyboardListener = (height: number): void => {
+          if (this.windowStageGeneration !== stageGen || !this.acceptingLifecycle) {
+            return;
+          }
+          const recipients = this.collectMainWindowRecipients(win, "keyboard");
+          if (recipients.length === 0) {
+            return;
+          }
+          for (const runtime of recipients) {
+            try {
+              runtime.lifecycle.keyboardEventCallback.onKeyboardHeightChange(height);
+            } catch (e) {
+              this.logLifecycleCallbackError(e);
+            }
+          }
+        };
+        try {
+          win.on("keyboardHeightChange", keyboardListener);
+          this.mainKeyboardListener = keyboardListener;
+        } catch (e) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "keyboardHeightChange registration failed: %{public}s",
+            String(e),
+          );
+        }
+
+        // Forward system window status transitions (maximize/minimize/fullscreen/floating)
+        // only to unbound or fallback main-window modules via collectMainWindowRecipients.
+        try {
+          const statusListener = (statusType: window.WindowStatusType): void => {
+            if (this.windowStageGeneration !== stageGen || !this.acceptingLifecycle) {
+              return;
+            }
+            const recipients = this.collectMainWindowRecipients(win, "status");
+            for (const runtime of recipients) {
+              try {
+                if (
+                  typeof runtime.lifecycle.windowStageEventCallback.onWindowStatusChange ===
+                  "function"
+                ) {
+                  runtime.lifecycle.windowStageEventCallback.onWindowStatusChange(
+                    MAIN_WINDOW_ID,
+                    statusType,
+                  );
+                }
+              } catch (e) {
+                this.logLifecycleCallbackError(e);
+              }
+            }
+          };
+          win.on("windowStatusChange", statusListener);
+          this.mainStatusListener = statusListener;
+          // Seed initial status only for modules without an already-bound component.
           const initialStatus = win.getWindowStatus();
-          WindowManager.getInstance().notifyWindowStatusChange(MAIN_WINDOW_ID, initialStatus);
+          const initialRecipients = this.collectMainWindowRecipients(win, "status", false);
+          for (const runtime of initialRecipients) {
+            try {
+              if (
+                typeof runtime.lifecycle.windowStageEventCallback.onWindowStatusChange ===
+                "function"
+              ) {
+                runtime.lifecycle.windowStageEventCallback.onWindowStatusChange(
+                  MAIN_WINDOW_ID,
+                  initialStatus,
+                );
+              }
+            } catch (e) {
+              this.logLifecycleCallbackError(e);
+            }
+          }
         } catch (e) {
           hilog.warn(
             DOMAIN,
@@ -707,6 +923,7 @@ export class NativeAbility extends UIAbility {
           String(e),
         );
       }
+      this.assertWindowStageActive(generation);
 
       this.registerDisplayListeners();
 
@@ -723,32 +940,45 @@ export class NativeAbility extends UIAbility {
       await this.loadWindowStageContent(windowStage);
       this.assertWindowStageActive(generation);
 
-      // Seed outer + client rect caches right after content load (drawableRect
-      // only becomes readable after loadContent in Stage model).
+      // Seed outer + drawable rect snapshots after content load ONLY for modules
+      // that do not already have an active component rect subscription (otherwise
+      // BridgeHost already seeded the bound component's actual window once).
       try {
         const seedWindow = await windowStage.getMainWindow();
-        if (WindowManager.readWindowRectSnapshot(seedWindow) !== undefined) {
-          this.dispatchMainWindowRect(
-            seedWindow,
-            WindowManager.syntheticRectChangeOptions(seedWindow),
-          );
+        this.assertWindowStageActive(generation);
+        const recipients = this.collectMainWindowRecipients(seedWindow, "rect", false);
+        if (recipients.length > 0) {
+          const snapshot = WindowManager.readWindowRectSnapshot(seedWindow);
+          if (snapshot) {
+            for (const runtime of recipients) {
+              try {
+                const wrapped: WindowRectEventWrap = {
+                  windowId: 0,
+                  reason: window.RectChangeReason.UNDEFINED,
+                  rect: {
+                    left: snapshot.rect.left,
+                    top: snapshot.rect.top,
+                    width: snapshot.rect.width,
+                    height: snapshot.rect.height,
+                  },
+                  drawable: {
+                    left: snapshot.drawable.left,
+                    top: snapshot.drawable.top,
+                    width: snapshot.drawable.width,
+                    height: snapshot.drawable.height,
+                  },
+                };
+                runtime.lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
+              } catch (e) {
+                this.logLifecycleCallbackError(e);
+              }
+            }
+          }
         }
       } catch (e) {
         hilog.warn(DOMAIN, "NativeAbility", "rect cache seed failed: %{public}s", String(e));
       }
     });
-  }
-
-  /**
-   * Samples the main window's normalized geometry and delivers it as logical windowId 0
-   * to modules without a bound component.
-   */
-  private dispatchMainWindowRect(win: window.Window, options: window.RectChangeOptions): void {
-    // Deep-copy rect fields (not system object ref) per design.md D5; delivered synchronously.
-    const wrapped = WindowManager.buildRectEventWrap(0, options.reason, options.rect, win);
-    this.forEachMainWindowLifecycle((lifecycle) =>
-      lifecycle.windowStageEventCallback.onWindowRectChange(wrapped),
-    );
   }
 
   // App-continuation target-side restore entry. When the system launches the target
@@ -913,6 +1143,18 @@ export class NativeAbility extends UIAbility {
     }
   }
 
+  private unregisterOwnedWindowStage(): void {
+    const stage = this.registeredWindowStage;
+    this.registeredWindowStage = undefined;
+    if (!stage) return;
+    for (const r of this.moduleRuntimes) ProcessInitializer.unbindStage(r.moduleName, stage);
+    try {
+      WindowManager.getInstance().unregisterUIAbilityStage(0, stage);
+    } catch (e) {
+      hilog.error(DOMAIN, "NativeAbility", "stage cleanup failed: %{public}s", String(e));
+    }
+  }
+
   onWindowStageDestroy(): void {
     if (!this.acceptingLifecycle) {
       return;
@@ -920,16 +1162,7 @@ export class NativeAbility extends UIAbility {
     this.windowStageGeneration += 1;
     this.detachWindowListeners();
     this.unregisterDisplayListeners();
-    try {
-      WindowManager.getInstance().unregisterUIAbilityStage(0);
-    } catch (e) {
-      hilog.error(
-        DOMAIN,
-        "NativeAbility",
-        "onWindowStageDestroy cleanup failed: %{public}s",
-        String(e),
-      );
-    }
+    this.unregisterOwnedWindowStage();
     const sessionId = this.bridgeSessionId;
     if (sessionId) {
       for (const runtime of this.moduleRuntimes) {
@@ -961,6 +1194,7 @@ export class NativeAbility extends UIAbility {
     }
     this.windowStageActive = false;
     this.detachWindowListeners();
+    this.unregisterOwnedWindowStage();
     const sessionId = this.bridgeSessionId;
     if (sessionId) {
       const stageClears: Promise<void>[] = [];
@@ -981,12 +1215,9 @@ export class NativeAbility extends UIAbility {
 
   private detachWindowListeners(): void {
     const wm = WindowManager.getInstance();
-    wm.unregisterFocusChangeCallback();
-    wm.unregisterAvoidAreaChangeCallback();
-    wm.unregisterRectChangeCallback();
-    wm.unregisterWindowClosedCallback();
-    wm.unregisterWindowCloseRequestedCallback();
-    wm.unregisterWindowStatusChangeCallback();
+    for (const cleanup of this.wmCallbackCleanups.splice(0)) {
+      cleanup();
+    }
     clearWindowNativeMouseTracked(MAIN_WINDOW_ID);
     const windowStage = this.observedWindowStage;
     this.observedWindowStage = undefined;
@@ -994,6 +1225,41 @@ export class NativeAbility extends UIAbility {
       try {
         windowStage.off("windowStageEvent", this.onWindowStageEvent);
       } catch {}
+    }
+    const mainWin = this.observedMainWindow;
+    this.observedMainWindow = undefined;
+    if (mainWin !== undefined) {
+      if (this.mainSizeListener !== undefined) {
+        try {
+          mainWin.off("windowSizeChange", this.mainSizeListener);
+        } catch {}
+        this.mainSizeListener = undefined;
+      }
+      if (this.mainRectListener !== undefined) {
+        try {
+          mainWin.off("windowRectChange", this.mainRectListener);
+        } catch {}
+        this.mainRectListener = undefined;
+        wm.setMainWindowRectSubscribed(mainWin, false);
+      }
+      if (this.mainAvoidAreaListener !== undefined) {
+        try {
+          mainWin.off("avoidAreaChange", this.mainAvoidAreaListener);
+        } catch {}
+        this.mainAvoidAreaListener = undefined;
+      }
+      if (this.mainKeyboardListener !== undefined) {
+        try {
+          mainWin.off("keyboardHeightChange", this.mainKeyboardListener);
+        } catch {}
+        this.mainKeyboardListener = undefined;
+      }
+      if (this.mainStatusListener !== undefined) {
+        try {
+          mainWin.off("windowStatusChange", this.mainStatusListener);
+        } catch {}
+        this.mainStatusListener = undefined;
+      }
     }
   }
 
@@ -1043,7 +1309,10 @@ export class NativeAbility extends UIAbility {
       return false;
     }
     const wm = WindowManager.getInstance();
-    if (typeof wm.requestWindowClose === "function" && wm.requestWindowClose(MAIN_WINDOW_ID)) {
+    if (
+      typeof wm.requestWindowClose === "function" &&
+      wm.requestWindowClose(MAIN_WINDOW_ID, this.observedMainWindow)
+    ) {
       return true;
     }
     let prevent = false;
@@ -1077,7 +1346,7 @@ export class NativeAbility extends UIAbility {
     }
     // System shortcuts and dock close requests bypass windowWillClose. Defer
     // termination to the same native close handler so the app can prompt first.
-    return wm.requestWindowClose(MAIN_WINDOW_ID);
+    return wm.requestWindowClose(MAIN_WINDOW_ID, this.observedMainWindow);
   }
 
   onDestroy(): Promise<void> {
@@ -1086,6 +1355,7 @@ export class NativeAbility extends UIAbility {
     this.windowStageGeneration += 1;
     this.detachWindowListeners();
     this.unregisterDisplayListeners();
+    this.unregisterOwnedWindowStage();
     if (this.bridgeSessionId) {
       // Reject new calls and cancel an active plugin hook immediately; the queued teardown below
       // still preserves lifecycle ordering for state mutation and platform callbacks.

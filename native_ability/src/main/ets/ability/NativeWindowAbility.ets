@@ -7,6 +7,7 @@ import { DOMAIN } from "../helper/constants";
 
 export class NativeWindowAbility extends UIAbility {
   private windowId?: number;
+  private attachedStage?: window.WindowStage;
 
   onCreate(want: Want): void {
     const windowId = want.parameters?.[INDEPENDENT_WINDOW_ID_PARAMETER];
@@ -54,6 +55,7 @@ export class NativeWindowAbility extends UIAbility {
     if (this.windowId === undefined) {
       return;
     }
+    this.attachedStage = stage;
     WindowManager.getInstance()
       .attachAbilityWindow(this.windowId, stage, this.context)
       .catch(async (error: Error): Promise<void> => {
@@ -80,23 +82,47 @@ export class NativeWindowAbility extends UIAbility {
   }
 
   onPrepareToTerminate(): boolean {
-    return (
-      this.windowId !== undefined && WindowManager.getInstance().requestWindowClose(this.windowId)
-    );
+    if (this.windowId === undefined) {
+      return false;
+    }
+    const manager = WindowManager.getInstance();
+    if (
+      this.attachedStage !== undefined &&
+      !manager.isStageCurrent(this.windowId, this.attachedStage)
+    ) {
+      return false;
+    }
+    return manager.requestWindowClose(this.windowId);
+  }
+
+  private tryGetStageMainWindow(stage?: window.WindowStage): window.Window | undefined {
+    if (stage === undefined) {
+      return undefined;
+    }
+    try {
+      return stage.getMainWindowSync();
+    } catch {
+      return undefined;
+    }
   }
 
   onWindowStageDestroy(): void {
     const windowId = this.windowId;
+    const stage = this.attachedStage;
     if (windowId === undefined) {
       return;
     }
     this.windowId = undefined;
+    this.attachedStage = undefined;
     const manager = WindowManager.getInstance();
-    if (manager.isUIAbilityMainWindow(windowId)) {
+    if (
+      manager.isUIAbilityMainWindow(windowId) &&
+      (stage === undefined || manager.isStageCurrent(windowId, stage))
+    ) {
       manager.notifyWindowCloseRequested(windowId);
-      manager.removeWindow(windowId);
+      manager.removeWindow(windowId, this.tryGetStageMainWindow(stage), stage);
     }
-    manager.unregisterUIAbilityStage(windowId);
+    manager.unregisterUIAbilityStage(windowId, stage);
   }
 
   onDestroy(): void {

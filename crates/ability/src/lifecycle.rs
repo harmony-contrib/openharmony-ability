@@ -8,8 +8,8 @@ use napi_ohos::{
 
 use crate::{
     AvoidArea, AvoidAreaInfo, AvoidAreaType, BridgePluginDeclaration, ContentRect, DisplayPosition,
-    EdgeInsets, Event, OpenHarmonyApp, PluginLifecycleEvent, Rect, SaveLoader, SaveSaver, Size,
-    StageEventType, WAKER,
+    Event, OpenHarmonyApp, PluginLifecycleEvent, Rect, SaveLoader, SaveSaver, Size, StageEventType,
+    WAKER,
 };
 
 #[napi(object)]
@@ -85,19 +85,6 @@ fn parse_rect(rect: Object<'_>) -> Result<Rect> {
         left,
         width,
         height,
-    })
-}
-
-fn parse_edge_insets(insets: Object<'_>) -> Result<EdgeInsets> {
-    let top = insets.get_named_property::<i32>("top")?;
-    let right = insets.get_named_property::<i32>("right")?;
-    let bottom = insets.get_named_property::<i32>("bottom")?;
-    let left = insets.get_named_property::<i32>("left")?;
-    Ok(EdgeInsets {
-        top,
-        right,
-        bottom,
-        left,
     })
 }
 
@@ -250,21 +237,7 @@ pub fn create_lifecycle_handle<'a>(
                 .get_named_property::<Object>("drawable")
                 .ok()
                 .and_then(|drawable| parse_rect(drawable).ok());
-            let csd_insets = options
-                .get_named_property::<Object>("csdInsets")
-                .ok()
-                .and_then(|insets| parse_edge_insets(insets).ok());
-            let real_window_id = options
-                .get_named_property::<i32>("realWindowId")
-                .ok()
-                .filter(|&id| id > 0);
-            window_rect_app.set_window_rects_with_csd(
-                window_id,
-                rect,
-                drawable,
-                csd_insets,
-                real_window_id,
-            );
+            window_rect_app.set_window_rects(window_id, rect, drawable);
 
             if let Some(ref mut h) = *window_rect_app.event_loop.borrow_mut() {
                 h(Event::ContentRectChange(ContentRect {
@@ -341,11 +314,6 @@ pub fn create_lifecycle_handle<'a>(
             let native_mouse_tracked = if registered && native_window_id > 0 {
                 float_registered_app.observe_window_mouse(window_id, native_window_id)
             } else {
-                if !registered && window_id > 0 {
-                    float_registered_app
-                        .window_geometry
-                        .remove_window(window_id);
-                }
                 false
             };
             Ok(native_mouse_tracked)

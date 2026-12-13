@@ -19,10 +19,17 @@ class PromptSession {
   private resolve?: (index: number) => void;
   private reject?: (error: Error) => void;
   private unsubscribe?: () => void;
+  private unsubscribeTargetClose?: () => void;
+  private readonly subscribeTargetClose?: (cancel: () => void) => () => void;
 
-  constructor(request: WindowPromptRequest, context: BridgeCallContext) {
+  constructor(
+    request: WindowPromptRequest,
+    context: BridgeCallContext,
+    subscribeTargetClose?: (cancel: () => void) => () => void,
+  ) {
     this.request = request;
     this.context = context;
+    this.subscribeTargetClose = subscribeTargetClose;
   }
 
   async run(uiContext: UIContext): Promise<number> {
@@ -33,6 +40,7 @@ class PromptSession {
     try {
       // onCancel may run synchronously for an already retired bridge call.
       this.unsubscribe = this.context?.onCancel((): void => this.cancel());
+      this.unsubscribeTargetClose = this.subscribeTargetClose?.((): void => this.cancel());
       if (!this.active()) {
         this.cancel();
       } else if (this.request.buttons.length <= 3) {
@@ -81,6 +89,8 @@ class PromptSession {
     } finally {
       this.unsubscribe?.();
       this.unsubscribe = undefined;
+      this.unsubscribeTargetClose?.();
+      this.unsubscribeTargetClose = undefined;
       this.context = undefined;
       this.resolve = undefined;
       this.reject = undefined;
@@ -148,6 +158,7 @@ export class PromptDialogs {
     targetWindow: window.Window,
     request: WindowPromptRequest,
     context: BridgeCallContext,
+    subscribeTargetClose?: (cancel: () => void) => () => void,
   ): Promise<number> {
     if (
       typeof request.message !== "string" ||
@@ -171,7 +182,7 @@ export class PromptDialogs {
     ) {
       throw new Error("Invalid native prompt request");
     }
-    const session = new PromptSession(request, context);
+    const session = new PromptSession(request, context, subscribeTargetClose);
     this.sessions.add(session);
     try {
       return await session.run(targetWindow.getUIContext());

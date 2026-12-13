@@ -2,7 +2,6 @@ import window from "@ohos.window";
 import display from "@ohos.display";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { FrameNode } from "@ohos.arkui.node";
-import { WindowManager } from "@ohos-rs/ability";
 
 interface GlobalRectWindowApi {
   getGlobalRect?: () => window.Rect;
@@ -45,12 +44,7 @@ export class WindowDisplayGeometry {
       }
     }
     this.bounds = new DisplayRect(rect.left, rect.top, rect.width, rect.height);
-    let drawable = props.drawableRect;
-    try {
-      drawable = WindowManager.getInstance().resolveWindowGeometry(win, false).clientRect;
-    } catch {
-      // Fall back to raw OS drawableRect when WindowManager is not initialized.
-    }
+    const drawable = props.drawableRect;
     const sx = props.windowRect.width > 0 ? rect.width / props.windowRect.width : 1;
     const sy = props.windowRect.height > 0 ? rect.height / props.windowRect.height : 1;
     this.contentBounds = new DisplayRect(

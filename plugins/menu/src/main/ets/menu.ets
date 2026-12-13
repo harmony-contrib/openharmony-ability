@@ -147,7 +147,8 @@ export class PredefinedActionExecutor {
     const wm = WindowManager.getInstance();
 
     if (targetWindowId === MAIN_WINDOW_ID) {
-      return { win: this.win, windowId: MAIN_WINDOW_ID };
+      const managedId = this.win ? wm.findManagedWindowId(this.win) : undefined;
+      return { win: this.win, windowId: managedId ?? MAIN_WINDOW_ID };
     }
     // Strategy 1: Use targetWindowId if provided (Window Menu Bar path)
     if (targetWindowId !== undefined && targetWindowId > 0) {
@@ -231,15 +232,28 @@ export class PredefinedActionExecutor {
     }
 
     const isSubWindow = windowId > 0;
+    const wm = WindowManager.getInstance();
 
     if (isSubWindow) {
-      // Sub-window: notify Rust + use WindowManager.closeWindow()
+      // Sub-window: honor closable flag and close-request veto before notifying/destroying.
+      if (!wm.getDecorationFlag(windowId, "closable") || wm.requestWindowClose(windowId, win)) {
+        return;
+      }
       try {
-        const wm = WindowManager.getInstance();
         wm.notifyWindowCloseRequested(windowId);
         await wm.closeWindow(windowId);
       } catch (e) {
         hilog.warn(DOMAIN, "Menu", "Close sub-window failed: %{public}s", String(e));
+      }
+    } else if (!wm.isUIAbilityWindow(win)) {
+      // Component sub-window using local windowId 0 that is not the Ability main window.
+      if (wm.requestWindowClose(0, win)) {
+        return;
+      }
+      try {
+        await win.destroyWindow();
+      } catch (e) {
+        hilog.warn(DOMAIN, "Menu", "Close component window failed: %{public}s", String(e));
       }
     } else {
       // Main window: hideAbility (cannot destroyWindow as WindowStage becomes invalid)
@@ -379,7 +393,7 @@ export class PredefinedActionExecutor {
           await targetController?.runJavaScript('document.execCommand("redo")');
           break;
         case "minimize":
-          await this.minimizeWindow(targetWindowId);
+          await this.minimizeWindow(resolvedWindowId);
           break;
         case "hide":
           // Hide this menu's owning Ability.
@@ -387,7 +401,7 @@ export class PredefinedActionExecutor {
           break;
         case "close":
           // Close the target window — equivalent to macOS Cmd+W (window-level)
-          await this.closeWindow(targetWindowId);
+          await this.closeWindow(resolvedWindowId);
           break;
         case "maximize":
           if (!win) throw new Error("Maximize target window is unavailable");

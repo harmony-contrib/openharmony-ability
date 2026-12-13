@@ -183,6 +183,7 @@ export class PromptChoices {
     target: window.Window,
     request: WindowPromptChoiceRequest,
     context: BridgeCallContext,
+    subscribeTargetClose?: (cancel: () => void) => () => void,
   ): Promise<WindowPromptChoiceResponse> {
     if (
       typeof request.message !== "string" ||
@@ -210,16 +211,19 @@ export class PromptChoices {
     const ui: UIContext = target.getUIContext();
     const prompt = ui.getPromptAction();
     let opened = false;
-    let closing = false;
     let completed = false;
     let cancelled = false;
     let selected: number | undefined;
+    let closeTask: Promise<void> | undefined;
     let resolveResult: ((result: WindowPromptChoiceResponse) => void) | undefined;
     let rejectResult: ((error: Error) => void) | undefined;
     const result = new Promise<WindowPromptChoiceResponse>((resolve, reject) => {
       resolveResult = resolve;
       rejectResult = reject;
     });
+    // Observe immediately so early cancel() before `await result` never causes an
+    // unhandled Promise rejection.
+    result.catch((): void => {});
     const finish = (): void => {
       if (completed) {
         return;
@@ -232,13 +236,14 @@ export class PromptChoices {
       }
     };
     const close = (): void => {
-      if (!opened || closing || completed) {
+      if (!opened || closeTask !== undefined) {
         return;
       }
-      closing = true;
-      prompt
+      closeTask = prompt
         .closeCustomDialog(content)
-        .then(finish)
+        .then((): void => {
+          finish();
+        })
         .catch((): void => {
           cancelled = true;
           finish();
@@ -254,12 +259,17 @@ export class PromptChoices {
     const content = new ComponentContent(ui, wrapBuilder(choiceDialog), model);
     const cancel = (): void => {
       cancelled = true;
-      close();
+      if (opened) {
+        close();
+      } else {
+        finish();
+      }
     };
     this.sessions.add(cancel);
     const unsubscribe = context.onCancel(cancel);
+    const unsubscribeTargetClose = subscribeTargetClose?.(cancel);
     try {
-      if (!context.isActive()) {
+      if (!context.isActive() || cancelled) {
         cancelled = true;
         throw new Error("Prompt choice cancelled before opening");
       }
@@ -282,14 +292,21 @@ export class PromptChoices {
         onDidDisappear: finish,
       });
       opened = true;
-      if (cancelled || selected !== undefined) {
+      if (cancelled || selected !== undefined || !context.isActive()) {
         close();
       }
       return await result;
     } finally {
+      if (opened && closeTask === undefined && !completed) {
+        close();
+      }
       completed = true;
       unsubscribe();
+      unsubscribeTargetClose?.();
       this.sessions.delete(cancel);
+      if (closeTask !== undefined) {
+        await closeTask;
+      }
       content.dispose();
     }
   }

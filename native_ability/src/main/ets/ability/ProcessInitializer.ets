@@ -1,5 +1,6 @@
 import { Configuration, ConfigurationConstant, Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
+import window from "@ohos.window";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
   Module,
@@ -21,6 +22,9 @@ export class ProcessInitializer {
   private static nativeModules: Module[] = [];
   private static loadedModuleNames: string[] = [];
   private static lifecycleByModule: Map<string, ApplicationLifecycle> = new Map();
+  private static stageByModule: Map<string, window.WindowStage> = new Map();
+  private static contextByModule: Map<string, common.UIAbilityContext> = new Map();
+  private static independentAbilityByModule: Map<string, string> = new Map();
 
   static isInitialized(): boolean {
     return ProcessInitializer.initialized;
@@ -34,18 +38,43 @@ export class ProcessInitializer {
     return ProcessInitializer.loadedModuleNames;
   }
 
-  static rememberLifecycle(moduleName: string, lifecycle: ApplicationLifecycle): void {
+  static rememberLifecycle(
+    moduleName: string,
+    lifecycle: ApplicationLifecycle,
+    context?: common.UIAbilityContext,
+    independentWindowAbility?: string,
+  ): void {
     ProcessInitializer.lifecycleByModule.set(moduleName, lifecycle);
+    if (context) ProcessInitializer.contextByModule.set(moduleName, context);
+    else ProcessInitializer.contextByModule.delete(moduleName);
+    const trimmed = independentWindowAbility?.trim();
+    if (trimmed) ProcessInitializer.independentAbilityByModule.set(moduleName, trimmed);
+    else ProcessInitializer.independentAbilityByModule.delete(moduleName);
+  }
+
+  static bindStage(moduleName: string, stage: window.WindowStage): void {
+    ProcessInitializer.stageByModule.set(moduleName, stage);
+  }
+
+  static unbindStage(moduleName: string, expected?: window.WindowStage): void {
+    if (expected && ProcessInitializer.stageByModule.get(moduleName) !== expected) return;
+    ProcessInitializer.stageByModule.delete(moduleName);
   }
 
   static getLifecycles(): Map<string, ApplicationLifecycle> {
     return ProcessInitializer.lifecycleByModule;
   }
 
+  static forgetLifecycle(moduleName: string, expected?: ApplicationLifecycle): void {
+    if (expected && ProcessInitializer.lifecycleByModule.get(moduleName) !== expected) return;
+    ProcessInitializer.lifecycleByModule.delete(moduleName);
+    ProcessInitializer.contextByModule.delete(moduleName);
+    ProcessInitializer.stageByModule.delete(moduleName);
+    ProcessInitializer.independentAbilityByModule.delete(moduleName);
+  }
+
   static forgetLifecycles(moduleNames: string[]): void {
-    for (const name of moduleNames) {
-      ProcessInitializer.lifecycleByModule.delete(name);
-    }
+    for (const name of moduleNames) ProcessInitializer.forgetLifecycle(name);
   }
 
   static normalizeConfiguration(
@@ -93,55 +122,69 @@ export class ProcessInitializer {
 
   private static settleWindowCreation(
     moduleName: string,
+    pinnedLifecycle: ApplicationLifecycle | undefined,
     windowId: number,
     registered: boolean,
     nativeWindowId: number,
   ): void {
-    const target = ProcessInitializer.lifecycleByModule.get(moduleName);
-    const lifecycles: ApplicationLifecycle[] = target
-      ? [target]
-      : Array.from(ProcessInitializer.lifecycleByModule.values());
-    let allNativeMouseTracked = registered && lifecycles.length > 0;
-    for (const lifecycle of lifecycles) {
-      const callback = lifecycle.windowStageEventCallback.onFloatWindowRegistered;
-      if (typeof callback === "function") {
-        try {
-          const tracked = callback(windowId, registered, nativeWindowId);
-          if (tracked !== true) {
-            allNativeMouseTracked = false;
-          }
-        } catch (e) {
-          allNativeMouseTracked = false;
-          const error = e as Error;
-          hilog.error(
-            DOMAIN,
-            "ProcessInitializer",
-            "onFloatWindowRegistered callback error: %{public}s",
-            `${String(e)}\n${error.stack ?? ""}`,
-          );
-        }
-      } else {
-        allNativeMouseTracked = false;
+    const target =
+      pinnedLifecycle !== undefined &&
+      ProcessInitializer.lifecycleByModule.get(moduleName) === pinnedLifecycle
+        ? pinnedLifecycle
+        : undefined;
+    if (target === undefined) {
+      setWindowNativeMouseTracked(windowId, false);
+      return;
+    }
+    let nativeMouseTracked = false;
+    const callback = target.windowStageEventCallback.onFloatWindowRegistered;
+    if (typeof callback === "function") {
+      try {
+        const tracked = callback(windowId, registered, nativeWindowId);
+        nativeMouseTracked = registered && tracked === true;
+      } catch (e) {
+        const error = e as Error;
+        hilog.error(
+          DOMAIN,
+          "ProcessInitializer",
+          "onFloatWindowRegistered callback error: %{public}s",
+          `${String(e)}\n${error.stack ?? ""}`,
+        );
       }
     }
-    setWindowNativeMouseTracked(windowId, allNativeMouseTracked);
+    setWindowNativeMouseTracked(windowId, nativeMouseTracked);
   }
 
   static createSubWindowForModule(moduleName: string, config: SubWindowOptions): Promise<number> {
     const wm = WindowManager.getInstance();
     const windowId: number = config.windowId;
+    const pinnedLifecycle = ProcessInitializer.lifecycleByModule.get(moduleName);
+    const ownerStage = ProcessInitializer.stageByModule.get(moduleName);
+    const ownerContext = ProcessInitializer.contextByModule.get(moduleName);
+    const independentWindowAbility = ProcessInitializer.independentAbilityByModule.get(moduleName);
     return wm
-      .createSubWindow(config)
+      .createSubWindow(config, {
+        ownerStage,
+        ownerContext,
+        hasModuleOwner: true,
+        independentWindowAbility,
+      })
       .then((id: number): number => {
         let nativeWindowId = 0;
         try {
           nativeWindowId = wm.getWindow(id)?.getWindowProperties().id ?? 0;
         } catch {}
-        ProcessInitializer.settleWindowCreation(moduleName, windowId, true, nativeWindowId);
+        ProcessInitializer.settleWindowCreation(
+          moduleName,
+          pinnedLifecycle,
+          windowId,
+          true,
+          nativeWindowId,
+        );
         return id;
       })
       .catch((err: Error): never => {
-        ProcessInitializer.settleWindowCreation(moduleName, windowId, false, 0);
+        ProcessInitializer.settleWindowCreation(moduleName, pinnedLifecycle, windowId, false, 0);
         throw err instanceof Error ? err : new Error(String(err));
       });
   }
@@ -153,7 +196,8 @@ export class ProcessInitializer {
     _want: Want,
   ): Promise<void> {
     if (ProcessInitializer.initialized) {
-      hilog.info(DOMAIN, "ProcessInitializer", "Already initialized, skipping");
+      WindowManager.init(context);
+      hilog.info(DOMAIN, "ProcessInitializer", "Already initialized, refreshing context");
       return;
     }
 

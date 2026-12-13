@@ -6,7 +6,10 @@ export const WINDOW_TITLE_BAR_HEIGHT: number = 37;
 const CONTROL_SIZE: number = 28;
 const CONTROL_ICON_SIZE: number = 20;
 const CONTROL_SPACING: number = 12;
-let nextTitleBarNodeSeq: number = 1;
+
+export function windowTitleBarNodeId(windowId: number): string {
+  return `__ohos_ability_title_bar_${windowId}__`;
+}
 
 @Component
 struct WindowControlButton {
@@ -92,6 +95,7 @@ struct WindowControlButton {
 }
 @Component
 export struct WindowTitleBar {
+  @Prop windowId: number = 0;
   @Prop title: string = "";
   @Prop windowFocused: boolean = true;
   @Prop maximized: boolean = false;
@@ -102,8 +106,6 @@ export struct WindowTitleBar {
   onMinimize: () => void = () => {};
   onMaximize: () => void = () => {};
   onClose: () => void = () => {};
-  onMeasuredHeightPx?: (heightPx: number) => void;
-  private readonly nodeId: string = `__ohos_ability_title_bar_${nextTitleBarNodeSeq++}__`;
 
   build() {
     Row() {
@@ -170,28 +172,7 @@ export struct WindowTitleBar {
         : $r("sys.color.container_modal_unfocus_background"),
     )
     .border({ width: { bottom: "1px" }, color: $r("sys.color.comp_divider") })
-    .id(this.nodeId)
-    .onAreaChange((_oldArea: Area, newArea: Area): void => {
-      if (!this.onMeasuredHeightPx) {
-        return;
-      }
-      let heightPx = 0;
-      try {
-        const ui = this.getUIContext();
-        const measured = ui.getFrameNodeById(this.nodeId)?.getMeasuredSize();
-        if (measured !== undefined && Number.isFinite(measured.height) && measured.height > 0) {
-          heightPx = Math.round(measured.height);
-        } else {
-          const heightVp = Number(newArea.height);
-          if (Number.isFinite(heightVp) && heightVp > 0) {
-            heightPx = Math.round(ui.vp2px(heightVp));
-          }
-        }
-      } catch {}
-      if (heightPx > 0) {
-        this.onMeasuredHeightPx(heightPx);
-      }
-    })
+    .id(windowTitleBarNodeId(this.windowId))
     .focusable(false);
   }
 }

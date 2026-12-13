@@ -67,6 +67,7 @@ let menuBarSlotBuilder: MenuBarSlotBuilder | null = null;
 let menuBarPort: MenuBarPort | null = null;
 
 interface WindowMenuBar {
+  win: window.Window;
   builder: MenuBarSlotBuilder;
   port: MenuBarPort;
   windowId: number;
@@ -86,7 +87,7 @@ export function registerWindowMenuBar(
   windowId: number = 0,
 ): () => boolean {
   const key = menuKeyForWindow(win);
-  const registration: WindowMenuBar = { builder, port, windowId };
+  const registration: WindowMenuBar = { win, builder, port, windowId };
   windowMenuBars.set(key, registration);
   notifyMenuSlotChanged();
   return (): boolean => {
@@ -118,8 +119,27 @@ function notifyMenuSlotChanged(): void {
   );
 }
 
-export function getMenuBarSlotBuilder(win?: window.Window): MenuBarSlotBuilder | null {
-  if (win) return windowMenuBars.get(menuKeyForWindow(win))?.builder ?? menuBarSlotBuilder;
+function findWindowMenuBar(
+  win: window.Window,
+  knownNativeId?: number,
+  allowPropertyRead: boolean = true,
+): WindowMenuBar | undefined {
+  for (const registration of windowMenuBars.values()) {
+    if (registration.win === win) return registration;
+  }
+  if (knownNativeId !== undefined) return windowMenuBars.get(`native:${knownNativeId}`);
+  if (!allowPropertyRead) return undefined;
+  return windowMenuBars.get(menuKeyForWindow(win));
+}
+
+export function getMenuBarSlotBuilder(
+  win?: window.Window,
+  knownNativeId?: number,
+): MenuBarSlotBuilder | null {
+  if (win) {
+    if (windowMenuBars.size === 0) return menuBarSlotBuilder;
+    return findWindowMenuBar(win, knownNativeId)?.builder ?? menuBarSlotBuilder;
+  }
   if (menuBarSlotBuilder) return menuBarSlotBuilder;
   for (const registration of windowMenuBars.values()) return registration.builder;
   return null;
@@ -129,9 +149,14 @@ export function setMenuBarPort(port: MenuBarPort | null): void {
   menuBarPort = port;
 }
 
-export function getMenuBarPort(win?: window.Window): MenuBarPort | null {
+export function getMenuBarPort(
+  win?: window.Window,
+  knownNativeId?: number,
+  allowPropertyRead: boolean = true,
+): MenuBarPort | null {
   if (!win) return menuBarPort ?? (windowMenuBars.size > 0 ? legacyMenuPort : null);
-  return windowMenuBars.get(menuKeyForWindow(win))?.port ?? menuBarPort;
+  if (windowMenuBars.size === 0) return menuBarPort;
+  return findWindowMenuBar(win, knownNativeId, allowPropertyRead)?.port ?? menuBarPort;
 }
 
 // Existing window integrations call getMenuBarPort() and supply the logical ID
@@ -179,6 +204,7 @@ export struct MenuBarSlotHost {
 
   aboutToAppear(): void {
     this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+    this.menuKey = this.hostWindow ? menuKeyForWindow(this.hostWindow) : "";
     this.onSlotRegistered();
   }
 
@@ -186,8 +212,10 @@ export struct MenuBarSlotHost {
   onSlotRegistered(): void {
     const win = this.hostWindow;
     if (!win) return;
-    this.menuKey = menuKeyForWindow(win);
-    this.slot = getMenuBarSlotBuilder(win);
+    this.slot =
+      findWindowMenuBar(win, undefined, false)?.builder ??
+      (this.menuKey ? windowMenuBars.get(this.menuKey)?.builder : undefined) ??
+      menuBarSlotBuilder;
   }
 
   aboutToDisappear(): void {

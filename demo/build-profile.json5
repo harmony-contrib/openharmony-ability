@@ -119,5 +119,9 @@
       "name": "plugin_updater",
       "srcPath": "../plugins/updater",
     },
+    {
+      "name": "plugin_navigation",
+      "srcPath": "../plugins/navigation",
+    },
   ],
 }

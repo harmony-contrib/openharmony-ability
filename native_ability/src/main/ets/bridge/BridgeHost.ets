@@ -1,12 +1,16 @@
 import common from "@ohos.app.ability.common";
+import { deviceInfo } from "@kit.BasicServicesKit";
 import { FrameNode } from "@ohos.arkui.node";
 import { UIContext } from "@ohos.arkui.UIContext";
 import window from "@ohos.window";
 import {
   WindowManager,
   WindowSizeEventWrap,
+  WindowRectEventWrap,
+  WindowFocusEventWrap,
   WindowAvoidAreaEventWrap,
 } from "../window/WindowManager";
+import { getMenuBarPort } from "../components/MenuBarSlot";
 import {
   ApplicationLifecycle,
   BridgeCallContext,
@@ -82,12 +86,36 @@ interface HostComponentState {
   windowBinding?: ComponentWindowBinding;
 }
 
+export type ComponentWindowChannel =
+  | "size"
+  | "rect"
+  | "avoid-area"
+  | "keyboard"
+  | "focus"
+  | "status";
+
+export interface ComponentWindowBindingInfo {
+  bound: boolean;
+  window?: window.Window;
+  hasChannel: (channel: ComponentWindowChannel) => boolean;
+}
+
 interface ComponentWindowBinding {
   componentWindow: window.Window;
   onSizeChange: (size: window.Size) => void;
   onRectChange: (options: window.RectChangeOptions) => void;
   onAvoidAreaChange: (options: window.AvoidAreaOptions) => void;
   onKeyboardHeightChange: (height: number) => void;
+  onWindowEvent: (eventType: window.WindowEventType) => void;
+  onStatusChange: (status: window.WindowStatusType) => void;
+  onWillClose?: () => Promise<boolean>;
+  subscribedSize: boolean;
+  subscribedRect: boolean;
+  subscribedAvoidArea: boolean;
+  subscribedKeyboard: boolean;
+  subscribedWindowEvent: boolean;
+  subscribedStatus: boolean;
+  subscribedWillClose: boolean;
 }
 
 const NODE_SURFACE_PLUGIN_ID = "ohos.node";
@@ -287,6 +315,7 @@ class BridgeHost {
   // One native module owns one DefaultXComponent/root tree. Multiple components in an Ability
   // use distinct native modules and therefore distinct BridgeHost instances.
   private component?: HostComponentState;
+  private invalidatedComponent?: HostComponentState;
   private pendingComponent?: PendingComponentAttachment;
 
   constructor(
@@ -432,8 +461,18 @@ class BridgeHost {
           `DefaultXComponent cannot attach without an active WindowStage for '${this.moduleName}'`,
         );
       }
+      if (this.invalidatedComponent !== undefined) {
+        const stale = this.invalidatedComponent;
+        this.invalidatedComponent = undefined;
+        this.disposeComponentState(stale);
+      }
       this.attachComponentWindow(pending.state);
       this.component = pending.state;
+      this.seedInitialWindowRect(pending.state);
+      this.seedInitialWindowStatus(pending.state);
+      if (this.component !== pending.state || this.closing || this.disposed) {
+        return;
+      }
       this.uiContextReady = true;
       this.notifyContextChanged();
       // Rust readiness must be visible before an ArkTS plugin's onInstall can synchronously emit
@@ -464,7 +503,9 @@ class BridgeHost {
       await this.enqueueLifecycle("cancel component attachment", async () => {});
       return;
     }
-    const state = this.component;
+    const state =
+      this.component ??
+      (this.invalidatedComponent?.owner === componentOwner ? this.invalidatedComponent : undefined);
     if (state === undefined) {
       const windowStageClearPromise = this.windowStageClearPromise;
       if (windowStageClearPromise !== undefined) {
@@ -475,7 +516,13 @@ class BridgeHost {
     if (state.owner !== componentOwner) {
       return;
     }
-    this.component = undefined;
+    if (this.component === state) {
+      this.component = undefined;
+    }
+    if (this.invalidatedComponent === state) {
+      this.invalidatedComponent = undefined;
+    }
+    this.detachComponentWindow(state);
     // Make new calls fail immediately. The queued lifecycle hook still owns the old state and
     // releases it before a later attachment can become ready.
     this.uiContextReady = false;
@@ -608,9 +655,29 @@ class BridgeHost {
       return;
     }
     const componentWindow = this.requireComponentWindow(state);
-    const isLive = (): boolean => this.component === state && !this.closing && !this.disposed;
-    // Every event is delivered synchronously, as logical windowId 0, to this module only.
-    const onSizeChange = (size: window.Size): void => {
+    const binding: ComponentWindowBinding = {
+      componentWindow,
+      onSizeChange: (_size: window.Size): void => {},
+      onRectChange: (_options: window.RectChangeOptions): void => {},
+      onAvoidAreaChange: (_options: window.AvoidAreaOptions): void => {},
+      onKeyboardHeightChange: (_height: number): void => {},
+      onWindowEvent: (_eventType: window.WindowEventType): void => {},
+      onStatusChange: (_status: window.WindowStatusType): void => {},
+      subscribedSize: false,
+      subscribedRect: false,
+      subscribedAvoidArea: false,
+      subscribedKeyboard: false,
+      subscribedWindowEvent: false,
+      subscribedStatus: false,
+      subscribedWillClose: false,
+    };
+    const isLive = (): boolean =>
+      this.component === state &&
+      state.windowBinding === binding &&
+      !this.closing &&
+      !this.disposed;
+
+    binding.onSizeChange = (size: window.Size): void => {
       if (!isLive()) {
         return;
       }
@@ -623,22 +690,39 @@ class BridgeHost {
         this.applicationLifecycle?.windowStageEventCallback.onWindowSizeChange(wrapped);
       } catch {}
     };
-    const onRectChange = (options: window.RectChangeOptions): void => {
+    binding.onRectChange = (options: window.RectChangeOptions): void => {
       if (!isLive()) {
         return;
       }
       try {
-        // Deep-copy rect fields (not system object ref) per design.md D5.
-        const wrapped = WindowManager.buildRectEventWrap(
+        const sample = WindowManager.readWindowRectSample(componentWindow);
+        if (options.reason === window.RectChangeReason.RECOVER) {
+          let recovered = true;
+          let hasOwner = false;
+          try {
+            const wm = WindowManager.getInstance();
+            recovered = wm.onSystemWindowRecover(componentWindow);
+            hasOwner = wm.hasManagedRectRecoverOwner(componentWindow);
+          } catch {}
+          if (recovered && !hasOwner) {
+            try {
+              getMenuBarPort(componentWindow, sample.id, false)?.onMenubarVisibility(0, true);
+            } catch {}
+          }
+        }
+        const wrapped = WindowManager.buildRectEventWrapFromSnapshot(
           0,
           options.reason,
           options.rect,
-          componentWindow,
+          sample.snapshot,
         );
+        if (!isLive()) {
+          return;
+        }
         this.applicationLifecycle?.windowStageEventCallback.onWindowRectChange(wrapped);
       } catch {}
     };
-    const onAvoidAreaChange = (options: window.AvoidAreaOptions): void => {
+    binding.onAvoidAreaChange = (options: window.AvoidAreaOptions): void => {
       if (!isLive()) {
         return;
       }
@@ -651,7 +735,7 @@ class BridgeHost {
         this.applicationLifecycle?.windowStageEventCallback.onAvoidAreaChange(wrapped);
       } catch {}
     };
-    const onKeyboardHeightChange = (height: number): void => {
+    binding.onKeyboardHeightChange = (height: number): void => {
       if (!isLive()) {
         return;
       }
@@ -659,56 +743,148 @@ class BridgeHost {
         this.applicationLifecycle?.keyboardEventCallback.onKeyboardHeightChange(height);
       } catch {}
     };
-    state.windowBinding = {
-      componentWindow,
-      onSizeChange,
-      onRectChange,
-      onAvoidAreaChange,
-      onKeyboardHeightChange,
+    binding.onWindowEvent = (eventType: window.WindowEventType): void => {
+      if (!isLive()) {
+        return;
+      }
+      if (eventType === window.WindowEventType.WINDOW_DESTROYED) {
+        void this.detachComponent(state.owner);
+        return;
+      }
+      if (
+        eventType === window.WindowEventType.WINDOW_ACTIVE ||
+        eventType === window.WindowEventType.WINDOW_INACTIVE
+      ) {
+        try {
+          const cb = this.applicationLifecycle?.windowStageEventCallback.onWindowFocusChange;
+          if (typeof cb === "function") {
+            const wrapped: WindowFocusEventWrap = {
+              windowId: 0,
+              focused: eventType === window.WindowEventType.WINDOW_ACTIVE,
+            };
+            cb(wrapped);
+          }
+        } catch {}
+      }
     };
+    binding.onStatusChange = (status: window.WindowStatusType): void => {
+      if (!isLive()) {
+        return;
+      }
+      try {
+        const cb = this.applicationLifecycle?.windowStageEventCallback.onWindowStatusChange;
+        if (typeof cb === "function") {
+          cb(0, status);
+        }
+      } catch {}
+    };
+    state.windowBinding = binding;
     try {
-      componentWindow.on("windowSizeChange", onSizeChange);
+      componentWindow.on("windowSizeChange", binding.onSizeChange);
+      binding.subscribedSize = true;
     } catch {}
     try {
-      componentWindow.on("windowRectChange", onRectChange);
+      componentWindow.on("windowRectChange", binding.onRectChange);
+      binding.subscribedRect = true;
     } catch {}
     try {
-      componentWindow.on("avoidAreaChange", onAvoidAreaChange);
+      componentWindow.on("avoidAreaChange", binding.onAvoidAreaChange);
+      binding.subscribedAvoidArea = true;
     } catch {}
     try {
-      componentWindow.on("keyboardHeightChange", onKeyboardHeightChange);
+      componentWindow.on("keyboardHeightChange", binding.onKeyboardHeightChange);
+      binding.subscribedKeyboard = true;
     } catch {}
-
-    // Seed outer + client rect caches once the component's UIContext is attached.
-    this.resampleBoundWindow(state);
-  }
-
-  /**
-   * Re-samples the component window's geometry and delivers it synchronously through the
-   * binding's rect path. DefaultXComponent calls this from its own area callback, so client
-   * rect changes WMS does not report (system decoration toggles, FloatPage CSD title bar,
-   * fullscreen chrome) reach this module from the very layout pass that applied them.
-   */
-  resampleComponentWindow(componentOwner: string): void {
-    const state = this.component;
-    if (state === undefined || state.owner !== componentOwner) {
-      return;
+    try {
+      componentWindow.on("windowEvent", binding.onWindowEvent);
+      binding.subscribedWindowEvent = true;
+    } catch {}
+    try {
+      componentWindow.on("windowStatusChange", binding.onStatusChange);
+      binding.subscribedStatus = true;
+    } catch {}
+    let isUnmanagedComponentSubWindow = false;
+    try {
+      const wm = WindowManager.getInstance();
+      isUnmanagedComponentSubWindow =
+        componentWindow !== wm.getWindow(0) &&
+        wm.findManagedWindowId(componentWindow) === undefined;
+    } catch {}
+    if (deviceInfo.sdkApiVersion >= 15 && isUnmanagedComponentSubWindow) {
+      binding.onWillClose = async (): Promise<boolean> => {
+        if (!isLive()) {
+          return false;
+        }
+        try {
+          return WindowManager.getInstance().requestWindowClose(0, componentWindow);
+        } catch {
+          return false;
+        }
+      };
+      try {
+        componentWindow.on("windowWillClose", binding.onWillClose);
+        binding.subscribedWillClose = true;
+      } catch {}
     }
-    this.resampleBoundWindow(state);
   }
 
-  private resampleBoundWindow(state: HostComponentState): void {
+  private seedInitialWindowRect(state: HostComponentState): void {
     const binding = state.windowBinding;
-    if (binding === undefined) {
+    if (
+      binding === undefined ||
+      this.applicationLifecycle === undefined ||
+      this.component !== state ||
+      this.closing ||
+      this.disposed
+    ) {
       return;
     }
     try {
-      binding.onRectChange(WindowManager.syntheticRectChangeOptions(binding.componentWindow));
+      const snapshot = WindowManager.readWindowRectSnapshot(binding.componentWindow);
+      if (
+        snapshot !== undefined &&
+        this.component === state &&
+        state.windowBinding === binding &&
+        !this.closing &&
+        !this.disposed
+      ) {
+        const wrapped: WindowRectEventWrap = {
+          windowId: 0,
+          reason: window.RectChangeReason.UNDEFINED,
+          rect: snapshot.rect,
+          drawable: snapshot.drawable,
+        };
+        this.applicationLifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
+      }
     } catch {}
   }
 
-  hasComponentWindowBinding(): boolean {
-    return this.component?.windowBinding !== undefined && !this.closing && !this.disposed;
+  private seedInitialWindowStatus(state: HostComponentState): void {
+    const binding = state.windowBinding;
+    if (
+      binding === undefined ||
+      this.applicationLifecycle === undefined ||
+      this.component !== state ||
+      this.closing ||
+      this.disposed
+    ) {
+      return;
+    }
+    const cb = this.applicationLifecycle.windowStageEventCallback.onWindowStatusChange;
+    if (typeof cb !== "function") {
+      return;
+    }
+    try {
+      const status = binding.componentWindow.getWindowStatus();
+      if (
+        this.component === state &&
+        state.windowBinding === binding &&
+        !this.closing &&
+        !this.disposed
+      ) {
+        cb(0, status);
+      }
+    } catch {}
   }
 
   private detachComponentWindow(state: HostComponentState): void {
@@ -717,18 +893,74 @@ class BridgeHost {
     if (binding === undefined) {
       return;
     }
-    try {
-      binding.componentWindow.off("windowSizeChange", binding.onSizeChange);
-    } catch {}
-    try {
-      binding.componentWindow.off("windowRectChange", binding.onRectChange);
-    } catch {}
-    try {
-      binding.componentWindow.off("avoidAreaChange", binding.onAvoidAreaChange);
-    } catch {}
-    try {
-      binding.componentWindow.off("keyboardHeightChange", binding.onKeyboardHeightChange);
-    } catch {}
+    if (binding.subscribedSize) {
+      try {
+        binding.componentWindow.off("windowSizeChange", binding.onSizeChange);
+      } catch {}
+    }
+    if (binding.subscribedRect) {
+      try {
+        binding.componentWindow.off("windowRectChange", binding.onRectChange);
+      } catch {}
+    }
+    if (binding.subscribedAvoidArea) {
+      try {
+        binding.componentWindow.off("avoidAreaChange", binding.onAvoidAreaChange);
+      } catch {}
+    }
+    if (binding.subscribedKeyboard) {
+      try {
+        binding.componentWindow.off("keyboardHeightChange", binding.onKeyboardHeightChange);
+      } catch {}
+    }
+    if (binding.subscribedWindowEvent) {
+      try {
+        binding.componentWindow.off("windowEvent", binding.onWindowEvent);
+      } catch {}
+    }
+    if (binding.subscribedStatus) {
+      try {
+        binding.componentWindow.off("windowStatusChange", binding.onStatusChange);
+      } catch {}
+    }
+    if (binding.subscribedWillClose && binding.onWillClose !== undefined) {
+      try {
+        binding.componentWindow.off("windowWillClose", binding.onWillClose);
+      } catch {}
+    }
+  }
+
+  getComponentWindowBindingInfo(): ComponentWindowBindingInfo {
+    const state = this.component;
+    const binding = state?.windowBinding;
+    if (state === undefined || binding === undefined || this.closing || this.disposed) {
+      return {
+        bound: false,
+        hasChannel: (_channel: ComponentWindowChannel): boolean => false,
+      };
+    }
+    return {
+      bound: true,
+      window: binding.componentWindow,
+      hasChannel: (channel: ComponentWindowChannel): boolean => {
+        if (channel === "size") {
+          return binding.subscribedSize;
+        }
+        if (channel === "rect") {
+          return binding.subscribedRect;
+        }
+        if (channel === "avoid-area") {
+          return binding.subscribedAvoidArea;
+        }
+        if (channel === "focus") {
+          return binding.subscribedWindowEvent;
+        }
+        if (channel === "status") {
+          return binding.subscribedStatus;
+        }
+        return binding.subscribedKeyboard;
+      },
+    };
   }
 
   private requireComponent(): HostComponentState {
@@ -960,12 +1192,11 @@ class BridgeHost {
     // Claim the component before scheduling cleanup. Otherwise an aboutToDisappear callback in
     // the same event-loop turn can take the state while this operation is waiting on the queue,
     // making window-stage-destroy overtake ui-context-destroy.
-    const state = this.component;
+    const state = this.component ?? this.invalidatedComponent;
     this.component = undefined;
-    if (this.uiContextReady) {
-      this.uiContextReady = false;
-      this.cancelCallsWithMissingContext();
-      this.notifyContextChanged();
+    this.invalidatedComponent = undefined;
+    if (state !== undefined) {
+      this.detachComponentWindow(state);
     }
     const clearPromise = this.enqueueLifecycle("window-stage-destroy", async (): Promise<void> => {
       this.windowStageReady = false;
@@ -1005,6 +1236,13 @@ class BridgeHost {
       pending.cancelled = true;
       this.pendingComponent = undefined;
     }
+    if (this.component !== undefined) {
+      const state = this.component;
+      this.component = undefined;
+      this.detachComponentWindow(state);
+      this.invalidatedComponent = state;
+    }
+    this.uiContextReady = false;
     this.cancelCallsWithMissingContext();
     this.notifyContextChanged();
   }
@@ -1364,11 +1602,12 @@ class BridgeHost {
       this.pendingComponent = undefined;
       // Release keyed mounts first, then handle-owned nodes. The root FrameNode itself is owned
       // and disposed by this module's DefaultXComponent.
-      const state = this.component;
+      const state = this.component ?? this.invalidatedComponent;
       if (state !== undefined) {
         this.disposeComponentState(state);
       }
       this.component = undefined;
+      this.invalidatedComponent = undefined;
       this.abilityReady = false;
       this.uiContextReady = false;
       this.windowStage = undefined;
@@ -2308,32 +2547,6 @@ export class BridgeHostRegistry {
     BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.invalidateWindowStage();
   }
 
-  /**
-   * Whether the module's DefaultXComponent currently owns window-scoped event delivery
-   * (size / rect / avoid-area / keyboard of the component's actual Window). NativeAbility
-   * must not additionally fan its main-window events out to such a module as logical
-   * windowId 0: the component may live in a different window, and even in the main
-   * window the binding already delivers the same events.
-   */
-  /** Layout-driven re-sample of one module's component window (see BridgeHost). */
-  static resampleComponentWindow(
-    sessionId: string,
-    moduleName: string,
-    componentOwner: string,
-  ): void {
-    BridgeHostRegistry.sessions
-      .get(sessionId)
-      ?.get(moduleName)
-      ?.resampleComponentWindow(componentOwner);
-  }
-
-  static hasComponentWindowBinding(sessionId: string, moduleName: string): boolean {
-    return (
-      BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.hasComponentWindowBinding() ===
-      true
-    );
-  }
-
   /** Binds the module to its one DefaultXComponent/root tree. */
   static async attachComponent(
     sessionId: string,
@@ -2361,6 +2574,20 @@ export class BridgeHostRegistry {
   ): Promise<void> {
     const host = BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName);
     await host?.detachComponent(componentOwner);
+  }
+
+  static getComponentWindowBindingInfo(
+    sessionId: string,
+    moduleName: string,
+  ): ComponentWindowBindingInfo {
+    const host = BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName);
+    if (host === undefined) {
+      return {
+        bound: false,
+        hasChannel: (_channel: ComponentWindowChannel): boolean => false,
+      };
+    }
+    return host.getComponentWindowBindingInfo();
   }
 
   static async emitLifecycle(

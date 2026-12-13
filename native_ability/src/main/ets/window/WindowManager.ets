@@ -1,13 +1,13 @@
 import { window, UIContext } from "@kit.ArkUI";
 import { FrameNode } from "@ohos.arkui.node";
-import { common } from "@kit.AbilityKit";
+import { bundleManager, common } from "@kit.AbilityKit";
 import pointer from "@ohos.multimodalInput.pointer";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import display from "@ohos.display";
 import * as FloatPage from "../components/FloatPage";
+import { windowTitleBarNodeId } from "../components/WindowTitleBar";
 import { getMenuBarPort } from "../components/MenuBarSlot";
-import { WINDOW_TITLE_BAR_HEIGHT } from "../components/WindowTitleBar";
 import { DOMAIN } from "../helper/constants";
 import {
   clearClipboardEnabled,
@@ -20,32 +20,17 @@ import {
 import { unregisterKeySynthesisController, unregisterWebFocus } from "../helper/key_synthesis";
 import { clearWindowNativeMouseTracked } from "../helper/cursor_feed";
 import web_webview from "@ohos.web.webview";
-import {
-  EdgeInsets,
-  WindowGeometrySnapshot,
-  WindowRectEventWrap,
-  WindowRectSnapshot,
-  ZERO_EDGE_INSETS,
-} from "./WindowEventTypes";
+import { WindowRectEventWrap, WindowRectSnapshot, WindowSizeEventWrap } from "./WindowEventTypes";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
 import { BridgeSurfaceRegion, SubWindowOptions } from "../ability/type";
 
 export { SubWindowOptions } from "../ability/type";
-
-// Event payload types live in WindowEventTypes; re-exported here so existing
-// importers (`import {...} from "../window/WindowManager"`) keep working.
-export {
-  EdgeInsets,
-  WindowGeometrySnapshot,
-  WindowRectEventWrap,
-  WindowRectSnapshot,
-  WindowSizeEventWrap,
-  ZERO_EDGE_INSETS,
-} from "./WindowEventTypes";
+export { WindowRectEventWrap, WindowRectSnapshot, WindowSizeEventWrap } from "./WindowEventTypes";
 
 export interface WindowFocusEventWrap {
   windowId: number;
   focused: boolean;
+  sourceWindow?: window.Window;
 }
 
 export interface WindowAvoidAreaEventWrap {
@@ -64,15 +49,27 @@ interface WindowEntry {
   rectChangeHandler?: (options: window.RectChangeOptions) => void;
   avoidAreaChangeHandler?: (options: window.AvoidAreaOptions) => void;
   focusChangeHandler?: (eventType: window.WindowEventType) => void;
-  // Phase 3 (design.md D4): set to true just before destroyWindow()/closeWindow Float
-  // path calls win.destroyWindow(). Rect dispatch checks this to discard
-  // in-flight events for a window being torn down (no consumers left).
+  // Set to true while destroyWindow() is in flight so callbacks and queries for a
+  // closing window fail/ignore promptly instead of mutating tearing-down state.
   destroying: boolean;
+  destroyPromise?: Promise<void>;
+}
+
+export interface WindowRectSample {
+  id?: number;
+  snapshot?: WindowRectSnapshot;
 }
 
 export const INDEPENDENT_WINDOW_ID_PARAMETER = "openharmony.ability.windowId";
 
-interface DeferredAbilityWindow {
+export interface WindowOwner {
+  ownerStage?: window.WindowStage;
+  ownerContext?: common.UIAbilityContext;
+  hasModuleOwner?: boolean;
+  independentWindowAbility?: string;
+}
+
+interface DeferredAbilityWindow extends WindowOwner {
   options: SubWindowOptions;
   start: () => void;
   cancel: () => void;
@@ -96,60 +93,13 @@ export interface WindowRestoreOptions extends WindowOperationOptions {
   focus?: boolean;
 }
 
-type WindowDecorationMode = "system" | "csd";
-
-/**
- * Single source of truth for one window's frame chrome. For `csd` windows the
- * `FloatPage` LocalStorage keys `decorations` / `fullscreen` are a write-only
- * projection of `csdDecorated` / `csdFullscreen` (see `updateCsdChrome`); geometry
- * never reads them back.
- */
-interface ManagedWindowChrome {
-  mode: WindowDecorationMode;
-  /** Logical windowId in `WindowManager` when owned by core (`0` or `NEXT_WINDOW_ID`). */
-  windowId?: number;
-  /** Whether system container-modal decorations are enabled on SSD windows. */
-  systemDecorated?: boolean;
-  /** CSD windows: whether `FloatPage` should render its in-page title bar. */
-  csdDecorated?: boolean;
-  /** CSD windows: immersive fullscreen (title bar and edge resize handles hidden). */
-  csdFullscreen?: boolean;
-  /** Exact ArkUI layout-measured CSD insets reported by `FloatPage`, when mounted. */
-  measuredCsdInsets?: EdgeInsets;
-}
-
-interface CsdChromeUpdate {
-  decorated?: boolean;
-  fullscreen?: boolean;
-}
-
-const SYNTHETIC_RECT_REASON: window.RectChangeReason = window.RectChangeReason.UNDEFINED;
-
-function copyRect(rect: window.Rect): window.Rect {
-  return {
-    left: rect.left,
-    top: rect.top,
-    width: rect.width,
-    height: rect.height,
-  };
-}
-
-function copyEdgeInsets(insets: EdgeInsets): EdgeInsets {
-  return {
-    top: insets.top,
-    right: insets.right,
-    bottom: insets.bottom,
-    left: insets.left,
-  };
-}
-
-function sameEdgeInsets(a: EdgeInsets, b: EdgeInsets): boolean {
-  return a.top === b.top && a.right === b.right && a.bottom === b.bottom && a.left === b.left;
-}
-
 interface FullscreenRestoreState {
   rect: window.Rect;
   maximized: boolean;
+}
+
+interface FreeWindowModeApi {
+  isInFreeWindowMode?: () => boolean;
 }
 
 export interface WindowPosition {
@@ -163,9 +113,18 @@ export enum WindowKind {
   Float, // Float sub-window created by windowStage.createSubWindow
 }
 
+interface CloseListenerEntry {
+  win: window.Window;
+  listener: () => Promise<boolean>;
+}
+
+type CloseRequestInterceptor = (windowId: number, targetWindow?: window.Window) => boolean;
+
 export class WindowManager {
   private static instance: WindowManager | null = null;
   private context: common.UIAbilityContext;
+  private activeAbilityStages: Set<window.WindowStage> = new Set();
+  private stageContexts: WeakMap<window.WindowStage, common.UIAbilityContext> = new WeakMap();
   private uiAbilityStages: Map<number, window.WindowStage> = new Map();
   // Per-instance UIAbilityContext (keyed by windowId). Needed to terminate a
   // specific secondary instance via context.terminateSelf() — the process-level
@@ -177,37 +136,65 @@ export class WindowManager {
   private independentWindowAbility?: string;
   private pendingAbilityWindows: Map<number, PendingAbilityWindow> = new Map();
   private deferredAbilityWindows: Map<number, DeferredAbilityWindow> = new Map();
-  private closeInterceptors: Set<(windowId: number) => boolean> = new Set();
-  private closeListeners: Map<number, () => Promise<boolean>> = new Map();
+  private closeInterceptors: Set<CloseRequestInterceptor> = new Set();
+  private closeListeners: Map<number, CloseListenerEntry> = new Map();
+  private stageCloseListeners: Map<window.Window, () => Promise<boolean>> = new Map();
+  private stageWindowFocusListeners: Map<window.Window, (event: window.WindowEventType) => void> =
+    new Map();
+  private mainWindowRectSubscribed: WeakSet<window.Window> = new WeakSet();
+  private windowCloseSubscribers: Set<(windowId: number) => void> = new Set();
 
   pendingWindowModuleName(windowId: number): string | undefined {
     return this.pendingAbilityWindows.get(windowId)?.options.nativeModuleName;
   }
 
-  registerCloseRequestInterceptor(handler: (windowId: number) => boolean): () => void {
+  registerCloseRequestInterceptor(
+    handler: (windowId: number, targetWindow?: window.Window) => boolean,
+  ): () => void {
     this.closeInterceptors.add(handler);
     return (): void => {
       this.closeInterceptors.delete(handler);
     };
   }
 
-  requestWindowClose(windowId: number): boolean {
+  requestWindowClose(windowId: number, targetWindow?: window.Window): boolean {
+    const win = targetWindow ?? this.getWindow(windowId);
     for (const handler of this.closeInterceptors.values()) {
-      if (handler(windowId)) {
+      if (handler(windowId, win)) {
         return true;
       }
     }
     return false;
   }
 
-  private registerCloseListener(win: window.Window, windowId: number): void {
-    if (deviceInfo.sdkApiVersion < 15 || this.closeListeners.has(windowId)) {
+  private registerCloseListener(
+    win: window.Window,
+    windowId: number,
+    registeredEntry?: WindowEntry,
+    expectedStage?: window.WindowStage,
+  ): void {
+    if (deviceInfo.sdkApiVersion < 15) return;
+    if (expectedStage ? this.stageCloseListeners.has(win) : this.closeListeners.has(windowId)) {
       return;
     }
-    const listener = async (): Promise<boolean> => this.requestWindowClose(windowId);
+    const listener = async (): Promise<boolean> => {
+      if (registeredEntry !== undefined) {
+        const current = this.windows.get(windowId);
+        if (current !== registeredEntry || current.window !== win || current.destroying) {
+          return false;
+        }
+      } else if (expectedStage !== undefined && !this.activeAbilityStages.has(expectedStage)) {
+        return false;
+      }
+      return this.requestWindowClose(windowId, win);
+    };
     try {
       win.on("windowWillClose", listener);
-      this.closeListeners.set(windowId, listener);
+      if (expectedStage !== undefined) {
+        this.stageCloseListeners.set(win, listener);
+      } else {
+        this.closeListeners.set(windowId, { win, listener });
+      }
     } catch (error) {
       hilog.warn(
         DOMAIN,
@@ -219,10 +206,10 @@ export class WindowManager {
   }
 
   private removeCloseListener(windowId: number): void {
-    const listener = this.closeListeners.get(windowId);
-    if (listener) {
+    const saved = this.closeListeners.get(windowId);
+    if (saved) {
       try {
-        this.getWindow(windowId)?.off("windowWillClose", listener);
+        saved.win.off("windowWillClose", saved.listener);
       } catch (error) {
         hilog.warn(
           DOMAIN,
@@ -264,7 +251,10 @@ export class WindowManager {
   // removeWindow.
   private preMaximizeRects: WeakMap<window.Window, window.Rect> = new WeakMap();
   private fullscreenRestoreStates: WeakMap<window.Window, FullscreenRestoreState> = new WeakMap();
-  private windowChromeStates: WeakMap<window.Window, ManagedWindowChrome> = new WeakMap();
+  private legacyTargetApiBelow14?: boolean;
+  private windowSurfaceBlurRadii: WeakMap<window.Window, number> = new WeakMap();
+  private windowSurfaceBlurCallbacks: WeakMap<window.Window, Set<(radius: number) => void>> =
+    new WeakMap();
 
   // Track the last focused window via WINDOW_ACTIVE (kept for backward compat / debugging)
   private lastFocusedWindow: window.Window | null = null;
@@ -283,18 +273,12 @@ export class WindowManager {
   private pendingAction: (() => void) | null = null;
   private cleanupTimer: number | null = null;
 
-  // Phase 2 (design.md D3 注入小节): single rect-change callback that createSubWindow's
-  // per-window windowRectChange handler invokes. WindowManager doesn't hold a lifecycle
-  // reference, so NativeAbility.onWindowStageCreate registers a callback here that fans
-  // out to every lifecycle.windowStageEventCallback.onWindowRectChange(wrapped). The
-  // wrapped options carry the windowId (main window = 0, sub-window = the createSubWindow
-  // windowId parameter).
-  private rectChangeCallback?: (options: WindowRectEventWrap) => void;
-  private focusChangeCallback?: (options: WindowFocusEventWrap) => void;
-  private avoidAreaChangeCallback?: (options: WindowAvoidAreaEventWrap) => void;
-  private windowClosedCallback?: (windowId: number) => void;
-  private windowCloseRequestedCallback?: (windowId: number) => void;
-  private windowStatusChangeCallback?: (windowId: number, status: number) => void;
+  private rectChangeCallbacks: Set<(options: WindowRectEventWrap) => void> = new Set();
+  private focusChangeCallbacks: Set<(options: WindowFocusEventWrap) => void> = new Set();
+  private avoidAreaChangeCallbacks: Set<(options: WindowAvoidAreaEventWrap) => void> = new Set();
+  private windowClosedCallbacks: Set<(windowId: number) => void> = new Set();
+  private windowCloseRequestedCallbacks: Set<(windowId: number) => void> = new Set();
+  private windowStatusChangeCallbacks: Set<(windowId: number, status: number) => void> = new Set();
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -304,6 +288,8 @@ export class WindowManager {
     if (!WindowManager.instance) {
       hilog.info(DOMAIN, "WindowManager", "WindowManager initialized");
       WindowManager.instance = new WindowManager(context);
+    } else if (!WindowManager.instance.uiAbilityStages.has(0)) {
+      WindowManager.instance.context = context;
     }
   }
 
@@ -334,8 +320,11 @@ export class WindowManager {
     trackWindow: boolean = true,
   ): void {
     const wid = Number(windowId);
+    this.activeAbilityStages.add(windowStage);
+    this.stageContexts.set(windowStage, context);
     this.uiAbilityStages.set(wid, windowStage);
     this.uiAbilityContexts.set(wid, context);
+    if (wid === 0) this.context = context;
     this.windowKinds.set(wid, WindowKind.UIAbility);
     this.transparentFlags.set(wid, transparent);
     hilog.info(
@@ -349,14 +338,10 @@ export class WindowManager {
     // Register focus tracking for this window
     try {
       const mainWindow = windowStage.getMainWindowSync();
-      this.windowChromeStates.set(mainWindow, {
-        mode: "system",
-        windowId: wid,
-        systemDecorated: true,
-      });
       if (trackWindow) {
-        this.registerFocusTracking(mainWindow, wid);
-        this.registerCloseListener(mainWindow, wid);
+        this.detachStageWindowListeners(windowStage);
+        this.registerFocusTracking(mainWindow, wid, undefined, windowStage);
+        this.registerCloseListener(mainWindow, wid, undefined, windowStage);
       }
     } catch (e) {
       hilog.warn(
@@ -374,11 +359,77 @@ export class WindowManager {
     // window is fully ready, so setWindowContainerColor succeeds there.
   }
 
-  unregisterUIAbilityStage(windowId: number): void {
+  private detachStageWindowListeners(stage: window.WindowStage): void {
+    try {
+      const win = stage.getMainWindowSync();
+      const focus = this.stageWindowFocusListeners.get(win);
+      if (focus !== undefined) {
+        this.stageWindowFocusListeners.delete(win);
+        try {
+          win.off("windowEvent", focus);
+        } catch {}
+      }
+      const close = this.stageCloseListeners.get(win);
+      if (close !== undefined) {
+        this.stageCloseListeners.delete(win);
+        try {
+          win.off("windowWillClose", close);
+        } catch {}
+      }
+      if (this.lastFocusedWindow === win) {
+        this.lastFocusedWindow = null;
+        this.lastFocusedWindowId = -1;
+      }
+    } catch {}
+  }
+
+  isStageCurrent(windowId: number, expectedStage?: window.WindowStage): boolean {
     const wid = Number(windowId);
+    const stage = this.uiAbilityStages.get(wid);
+    if (stage === undefined) {
+      return false;
+    }
+    return expectedStage === undefined || stage === expectedStage;
+  }
+
+  unregisterUIAbilityStage(windowId: number, expectedStage?: window.WindowStage): void {
+    const wid = Number(windowId);
+    const currentStage = this.uiAbilityStages.get(wid);
+    const cancelDeferredForStage = (stage: window.WindowStage): void => {
+      for (const pair of Array.from(this.deferredAbilityWindows.entries())) {
+        if (pair[1].ownerStage === stage) this.cancelDeferredWindowCreation(pair[0]);
+      }
+    };
+    if (expectedStage !== undefined && currentStage !== expectedStage) {
+      cancelDeferredForStage(expectedStage);
+      if (this.activeAbilityStages.delete(expectedStage)) {
+        this.detachStageWindowListeners(expectedStage);
+      }
+      return;
+    }
+    const targetStage = expectedStage ?? currentStage;
+    if (targetStage !== undefined) {
+      cancelDeferredForStage(targetStage);
+      this.activeAbilityStages.delete(targetStage);
+      this.detachStageWindowListeners(targetStage);
+    }
     if (wid === 0) {
-      for (const deferredId of Array.from(this.deferredAbilityWindows.keys())) {
-        this.cancelDeferredWindowCreation(deferredId);
+      const boundStages = Array.from(this.uiAbilityStages.values());
+      for (const candidate of this.activeAbilityStages) {
+        if (!boundStages.includes(candidate)) {
+          this.uiAbilityStages.set(0, candidate);
+          const ctx = this.stageContexts.get(candidate);
+          if (ctx !== undefined) {
+            this.uiAbilityContexts.set(0, ctx);
+            this.context = ctx;
+          }
+          return;
+        }
+      }
+      for (const pair of Array.from(this.deferredAbilityWindows.entries())) {
+        if (pair[1].ownerStage === undefined) {
+          this.cancelDeferredWindowCreation(pair[0]);
+        }
       }
     }
     this.removeCloseListener(wid);
@@ -398,12 +449,14 @@ export class WindowManager {
   // never drift apart again (they had diverged: one cleared transparentFlags/
   // windowKinds, the other preMaximizeRects).
   private clearWindowState(wid: number): void {
+    const hadKind = this.windowKinds.has(wid);
     const win = this.getWindow(wid);
     if (win) {
       this.windowOpQueues.delete(win);
       this.preMaximizeRects.delete(win);
       this.fullscreenRestoreStates.delete(win);
-      this.windowChromeStates.delete(win);
+      this.windowSurfaceBlurRadii.delete(win);
+      this.windowSurfaceBlurCallbacks.delete(win);
       clearClipboardEnabled(wid, win);
       clearZoomHotkeysEnabled(wid, win);
     }
@@ -420,12 +473,206 @@ export class WindowManager {
     if (this.lastUserInteractedWindowId === wid) {
       this.lastUserInteractedWindowId = -1;
     }
-    if (wid > 0) {
-      this.windowClosedCallback?.(wid);
+    if (wid > 0 && hadKind) {
+      this.emitCallback(this.windowClosedCallbacks, wid);
+      for (const subscriber of Array.from(this.windowCloseSubscribers)) {
+        try {
+          subscriber(wid);
+        } catch {}
+      }
     }
     clearWindowNativeMouseTracked(wid);
     unregisterKeySynthesisController(wid);
     unregisterWebFocus(wid);
+  }
+
+  onWindowClosed(listener: (windowId: number) => void): () => void {
+    this.windowCloseSubscribers.add(listener);
+    return (): void => {
+      this.windowCloseSubscribers.delete(listener);
+    };
+  }
+
+  setMainWindowRectSubscribed(win: window.Window, subscribed: boolean): void {
+    if (subscribed) {
+      this.mainWindowRectSubscribed.add(win);
+    } else {
+      this.mainWindowRectSubscribed.delete(win);
+    }
+  }
+
+  hasManagedRectRecoverOwner(win: window.Window): boolean {
+    if (this.mainWindowRectSubscribed.has(win)) {
+      return true;
+    }
+    for (const entry of this.windows.values()) {
+      if (entry.window === win && !entry.destroying && entry.rectChangeHandler !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isCurrentWindow(windowId: number, win: window.Window | null | undefined): boolean {
+    const entry = win ? this.windows.get(Number(windowId)) : undefined;
+    return entry !== undefined && entry.window === win && !entry.destroying;
+  }
+
+  isWindowDestroying(windowId: number): boolean {
+    return this.windows.get(Number(windowId))?.destroying === true;
+  }
+
+  isWindowObjDestroying(win: window.Window, hintWindowId?: number): boolean {
+    if (hintWindowId !== undefined && hintWindowId > 0) {
+      const entry = this.windows.get(Number(hintWindowId));
+      if (entry !== undefined && entry.window === win) {
+        return entry.destroying === true;
+      }
+    }
+    for (const entry of this.windows.values()) {
+      if (entry.window === win) {
+        return entry.destroying === true;
+      }
+    }
+    return false;
+  }
+
+  findManagedWindowId(win: window.Window): number | undefined {
+    for (const pair of this.windows.entries()) {
+      if (pair[1].window === win) {
+        return pair[0];
+      }
+    }
+    for (const pair of this.uiAbilityStages.entries()) {
+      try {
+        if (pair[1].getMainWindowSync() === win) {
+          return pair[0];
+        }
+      } catch {}
+    }
+    return undefined;
+  }
+
+  private resolveManagedWindowId(win: window.Window, hintWindowId: number): number | undefined {
+    return hintWindowId > 0 && this.windows.get(hintWindowId)?.window === win
+      ? hintWindowId
+      : this.findManagedWindowId(win);
+  }
+
+  isUIAbilityWindow(win: window.Window, hintWindowId?: number): boolean {
+    if (hintWindowId !== undefined && hintWindowId > 0) {
+      const wid = Number(hintWindowId);
+      if (this.isUIAbilityMainWindow(wid)) {
+        const stageWin = this.getWindow(wid);
+        if (stageWin === undefined || stageWin === win) {
+          return true;
+        }
+      }
+    }
+    for (const stage of this.activeAbilityStages) {
+      try {
+        if (stage.getMainWindowSync() === win) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
+  resolveClientTitleBarHeightPx(win: window.Window, hintWindowId?: number): number {
+    if (this.isWindowObjDestroying(win, hintWindowId)) {
+      throw new Error(`Window '${hintWindowId ?? 0}' is closing`);
+    }
+    if (this.isUIAbilityWindow(win, hintWindowId)) {
+      return 0;
+    }
+    let managedId: number | undefined;
+    let entry: WindowEntry | undefined;
+    if (hintWindowId !== undefined && hintWindowId > 0) {
+      const wid = Number(hintWindowId);
+      const candidate = this.windows.get(wid);
+      if (candidate === undefined) {
+        return 0;
+      }
+      if (candidate.window !== win) {
+        throw new Error(`Window '${wid}' handle no longer matches its registered Float window`);
+      }
+      if (candidate.destroying) {
+        throw new Error(`Window '${wid}' is closing`);
+      }
+      managedId = wid;
+      entry = candidate;
+    } else {
+      for (const pair of this.windows.entries()) {
+        if (pair[1].window === win) {
+          if (pair[1].destroying) {
+            throw new Error(`Window '${pair[0]}' is closing`);
+          }
+          managedId = pair[0];
+          entry = pair[1];
+          break;
+        }
+      }
+      if (managedId === undefined || entry === undefined) {
+        return 0;
+      }
+    }
+    if (this.isUIAbilityMainWindow(managedId)) {
+      return 0;
+    }
+    const decorations = entry.storage?.get<boolean>("decorations") ?? true;
+    const fullscreen = entry.storage?.get<boolean>("fullscreen") ?? false;
+    const expectedVisible = decorations && !fullscreen;
+    const node = win.getUIContext().getFrameNodeById(windowTitleBarNodeId(managedId));
+    if (!expectedVisible) {
+      if (node !== null && node !== undefined && node.getUniqueId() > 0) {
+        const rawHeight = node.getMeasuredSize().height;
+        if (Number.isFinite(rawHeight) && Math.round(rawHeight) > 0) {
+          throw new Error(
+            `Float window ${managedId} title bar layout has not settled after hiding chrome`,
+          );
+        }
+      }
+      return 0;
+    }
+    if (node === null || node === undefined || node.getUniqueId() <= 0) {
+      throw new Error(`Float window ${managedId} title bar FrameNode is not mounted or laid out`);
+    }
+    const rawHeight = node.getMeasuredSize().height;
+    const barPx = Math.round(rawHeight);
+    if (!Number.isFinite(rawHeight) || barPx <= 0) {
+      throw new Error(
+        `Float window ${managedId} title bar height is not measured yet (${rawHeight})`,
+      );
+    }
+    return barPx;
+  }
+
+  onSystemWindowRecover(win: window.Window): boolean {
+    if (this.fullscreenRestoreStates.has(win)) {
+      try {
+        if (win.getWindowStatus() === window.WindowStatusType.FULL_SCREEN) {
+          return false;
+        }
+      } catch {}
+    }
+    this.fullscreenRestoreStates.delete(win);
+    let maximized = false;
+    try {
+      maximized = this.isWindowMaximized(win);
+    } catch {}
+    if (!maximized) {
+      this.preMaximizeRects.delete(win);
+    }
+    for (const entry of this.windows.values()) {
+      if (entry.window === win && !entry.destroying) {
+        if (entry.storage?.get<boolean>("fullscreen") === true) {
+          entry.storage.setOrCreate("fullscreen", false);
+        }
+        break;
+      }
+    }
+    return true;
   }
 
   // Whether the given window is a UIAbility main window.
@@ -616,16 +863,41 @@ export class WindowManager {
 
   // Register WINDOW_ACTIVE listener for focus tracking
   // Also listens for RESUMED/WINDOW_ACTIVE to consume pending actions
-  private registerFocusTracking(win: window.Window, windowId: number): void {
+  private registerFocusTracking(
+    win: window.Window,
+    windowId: number,
+    registeredEntry?: WindowEntry,
+    expectedStage?: window.WindowStage,
+  ): void {
     const handler = (eventType: window.WindowEventType): void => {
+      if (registeredEntry !== undefined) {
+        const current = this.windows.get(windowId);
+        if (current !== registeredEntry || current.window !== win || current.destroying) {
+          return;
+        }
+        if (eventType === window.WindowEventType.WINDOW_DESTROYED) {
+          this.removeWindow(windowId, win);
+          return;
+        }
+      } else if (expectedStage !== undefined && !this.activeAbilityStages.has(expectedStage)) {
+        return;
+      }
       // Track last focused window
       if (eventType === window.WindowEventType.WINDOW_ACTIVE) {
         this.lastFocusedWindow = win;
         this.lastFocusedWindowId = windowId;
         hilog.info(DOMAIN, "WindowManager", "Last focused window updated: id=%{public}d", windowId);
-        this.focusChangeCallback?.({ windowId, focused: true });
+        this.emitCallback<WindowFocusEventWrap>(this.focusChangeCallbacks, {
+          windowId,
+          focused: true,
+          sourceWindow: win,
+        });
       } else if (eventType === window.WindowEventType.WINDOW_INACTIVE) {
-        this.focusChangeCallback?.({ windowId, focused: false });
+        this.emitCallback<WindowFocusEventWrap>(this.focusChangeCallbacks, {
+          windowId,
+          focused: false,
+          sourceWindow: win,
+        });
       }
       if (
         eventType === window.WindowEventType.WINDOW_INACTIVE ||
@@ -653,9 +925,10 @@ export class WindowManager {
       }
     };
     win.on("windowEvent", handler);
-    const entry = this.windows.get(windowId);
-    if (entry) {
-      entry.focusChangeHandler = handler;
+    if (registeredEntry !== undefined) {
+      registeredEntry.focusChangeHandler = handler;
+    } else if (expectedStage !== undefined) {
+      this.stageWindowFocusListeners.set(win, handler);
     }
   }
 
@@ -870,22 +1143,38 @@ export class WindowManager {
     }
   }
 
-  async restorePreMaximizeRect(windowId: number, win: window.Window): Promise<void> {
-    const wid = Number(windowId);
+  takePreMaximizeRect(win: window.Window): window.Rect | undefined {
     const saved = this.preMaximizeRects.get(win);
+    if (saved !== undefined) {
+      this.preMaximizeRects.delete(win);
+    }
+    return saved;
+  }
+
+  restorePreMaximizeRectIfAbsent(win: window.Window, rect: window.Rect | undefined): void {
+    if (rect !== undefined && !this.preMaximizeRects.has(win)) {
+      this.preMaximizeRects.set(win, rect);
+    }
+  }
+
+  async restorePreMaximizeRect(
+    windowId: number,
+    win: window.Window,
+    saved: window.Rect | undefined = this.takePreMaximizeRect(win),
+  ): Promise<void> {
+    const wid = Number(windowId);
     if (!saved) {
       return;
     }
-    this.preMaximizeRects.delete(win);
     try {
-      await win.moveTo(saved.left, saved.top);
+      await win.moveWindowTo(saved.left, saved.top);
     } catch (err) {
       // Position restore is best-effort: the caller's recover() already succeeded —
-      // a moveTo failure must not surface as a recover failure.
+      // a moveWindowTo failure must not surface as a recover failure.
       hilog.warn(
         DOMAIN,
         "WindowManager",
-        "restorePreMaximizeRect %{public}d moveTo failed: %{public}s",
+        "restorePreMaximizeRect %{public}d moveWindowTo failed: %{public}s",
         wid,
         String(err),
       );
@@ -919,6 +1208,18 @@ export class WindowManager {
   }
 
   async setWindowTopmost(windowId: number, topmost: boolean): Promise<void> {
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`setWindowTopmost: window ${windowId} not found`);
+    }
+    await this.setWindowTopmostForWindow(win, windowId, topmost);
+  }
+
+  async setWindowTopmostForWindow(
+    win: window.Window,
+    hintWindowId: number,
+    topmost: boolean,
+  ): Promise<void> {
     if (deviceInfo.sdkApiVersion < 14) {
       hilog.warn(
         DOMAIN,
@@ -928,16 +1229,12 @@ export class WindowManager {
       );
       return;
     }
-    const win = this.getWindow(windowId);
-    if (!win) {
-      throw new Error(`setWindowTopmost: window ${windowId} not found`);
-    }
     await win.setWindowTopmost(topmost);
     hilog.info(
       DOMAIN,
       "WindowManager",
       "setWindowTopmost %{public}d topmost=%{public}s OK",
-      windowId,
+      hintWindowId,
       String(topmost),
     );
   }
@@ -947,57 +1244,54 @@ export class WindowManager {
     if (!win) {
       throw new Error(`setWindowTitle: window ${windowId} not found`);
     }
-    const entry = this.windows.get(windowId);
-    if (entry?.storage) {
-      entry.storage.setOrCreate("title", title);
+    await this.setWindowTitleForWindow(win, windowId, title);
+  }
+
+  async setWindowTitleForWindow(
+    win: window.Window,
+    hintWindowId: number,
+    title: string,
+  ): Promise<void> {
+    const managedId = this.resolveManagedWindowId(win, hintWindowId);
+    if (managedId !== undefined && !this.isUIAbilityWindow(win, managedId)) {
+      const entry = this.windows.get(managedId);
+      if (entry && entry.window === win && entry.storage) {
+        entry.storage.setOrCreate("title", title);
+        return;
+      }
     }
     await win.setWindowTitle(title);
     hilog.info(
       DOMAIN,
       "WindowManager",
       'setWindowTitle %{public}d title="%{public}s" OK',
-      windowId,
+      hintWindowId,
       title,
     );
   }
 
+  async setWindowLimitsForWindow(
+    win: window.Window,
+    minWidth: number,
+    minHeight: number,
+    maxWidth: number,
+    maxHeight: number,
+  ): Promise<void> {
+    const limits: window.WindowLimits = {
+      minWidth: Math.max(minWidth, 1),
+      minHeight: Math.max(minHeight, 1),
+      maxWidth: maxWidth === 0 ? 0x7fffffff : maxWidth,
+      maxHeight: maxHeight === 0 ? 0x7fffffff : maxHeight,
+    };
+    await win.setWindowLimits(limits);
+  }
+
   setWindowLimits(windowId: number, minW: number, minH: number, maxW: number, maxH: number): void {
-    // win.setWindowLimits() is API11+. Params are px (0 = no limit / system default).
-    // WindowLimits fields: minWidth/minHeight/maxWidth/maxHeight (NOT minWindowWidth etc.)
-    // ⚠️ Triggers OnSizeChange — caller must not invoke frequently on main window (appfreeze risk).
-    //
-    // Min slots 0→1 translation: the system treats minWidth/minHeight = 0 as "keep
-    // the current limits", NOT as "lift them" (verified on HAD-W32 PC / API 23:
-    // setWindowLimits({minWidth: 0, ...}) returns the previous min unchanged, so
-    // tao's set_min_inner_size(None) — which dispatches 0 — could never lift a
-    // previously-set minimum). 1px is clamped by the system to its product-level
-    // absolute minimum (608×136 outer on the reference PC), which IS the semantic
-    // "no app-level minimum" under the intersection-of-limits model. Max slots keep
-    // 0 — the system maps maxWidth/maxHeight = 0 to its own default ceiling
-    // (7296×7296 on the reference PC), so no translation is needed there.
     this.withWindow(windowId, "setWindowLimits", (win: window.Window) => {
-      const limits: window.WindowLimits = {
-        minWidth: Math.max(minW, 1),
-        minHeight: Math.max(minH, 1),
-        maxWidth: maxW,
-        maxHeight: maxH,
-      };
       this.fireAndForget(
-        win.setWindowLimits(limits),
+        this.setWindowLimitsForWindow(win, minW, minH, maxW, maxH),
         "setWindowLimits",
         windowId,
-        (actual: window.WindowLimits) => {
-          hilog.info(
-            DOMAIN,
-            "WindowManager",
-            "setWindowLimits %{public}d OK: min=%{public}dx%{public}d max=%{public}dx%{public}d",
-            windowId,
-            actual.minWidth,
-            actual.minHeight,
-            actual.maxWidth,
-            actual.maxHeight,
-          );
-        },
       );
     });
   }
@@ -1010,6 +1304,21 @@ export class WindowManager {
         options.beforeRun?.();
         if (!win) {
           throw new Error(`restoreWindow: window ${windowId} not found`);
+        }
+        const managedId = this.resolveManagedWindowId(win, windowId);
+        if (!this.isUIAbilityWindow(win, managedId)) {
+          if (
+            options.onlyIfMinimized &&
+            win.getWindowStatus() !== window.WindowStatusType.MINIMIZE
+          ) {
+            if (options.focus) {
+              await win.showWindow();
+            }
+            return;
+          }
+          await win.showWindow();
+          hilog.info(DOMAIN, "WindowManager", "restoreWindow (child) %{public}d OK", windowId);
+          return;
         }
         // Inspect the state after earlier maximize/recover/minimize operations settle.
         if (options.onlyIfMinimized && win.getWindowStatus() !== window.WindowStatusType.MINIMIZE) {
@@ -1031,35 +1340,35 @@ export class WindowManager {
   recoverWindow(windowId: number): void {
     this.withWindow(windowId, "recoverWindow", (win: window.Window) => {
       // Serialize: recover can race with a pending maximize or fullscreen-enter.
-      this.serializeOp(windowId, () =>
-        // FOLLOW_APP_IMMERSIVE_SETTING preserves the existing fullscreen layout,
-        // so no setWindowLayoutFullScreen(true) needed after recover.
-        win.recover().then(async () => {
-          // recover() positions the restored floating window via WMS
-          // GetFullScreenToFloatingRect — pointer-anchored, designed for drag-off-
-          // titlebar unmaximize — NOT the pre-maximize rect (device-verified: a
-          // window created at [0,0] came back at [1913,0], i.e. under the cursor /
-          // top-right where the ❐ button was clicked). moveTo() the rect snapshotted
-          // in maximizeWindow() to restore the original position. Size is NOT
-          // re-applied: GetFullScreenToFloatingRect preserves the floating w/h.
-          if (this.preMaximizeRects.has(win)) {
-            await this.restorePreMaximizeRect(windowId, win);
-            hilog.info(
-              DOMAIN,
-              "WindowManager",
-              "recoverWindow %{public}d OK (restored pre-maximize rect)",
-              windowId,
-            );
-          } else {
-            hilog.info(
-              DOMAIN,
-              "WindowManager",
-              "recoverWindow %{public}d OK (no pre-maximize rect; WMS default position)",
-              windowId,
-            );
-          }
-        }),
-      );
+      this.serializeOp(windowId, async (): Promise<void> => {
+        // Capture pre-maximize rect before recover() so a synchronous RECOVER
+        // callback fired inside WMS cannot clear this operation's snapshot.
+        const saved = this.takePreMaximizeRect(win);
+        try {
+          // FOLLOW_APP_IMMERSIVE_SETTING preserves the existing fullscreen layout,
+          // so no setWindowLayoutFullScreen(true) needed after recover.
+          await win.recover();
+        } catch (err) {
+          this.restorePreMaximizeRectIfAbsent(win, saved);
+          throw err as Error;
+        }
+        if (saved !== undefined) {
+          await this.restorePreMaximizeRect(windowId, win, saved);
+          hilog.info(
+            DOMAIN,
+            "WindowManager",
+            "recoverWindow %{public}d OK (restored pre-maximize rect)",
+            windowId,
+          );
+        } else {
+          hilog.info(
+            DOMAIN,
+            "WindowManager",
+            "recoverWindow %{public}d OK (no pre-maximize rect; WMS default position)",
+            windowId,
+          );
+        }
+      });
     });
   }
 
@@ -1096,42 +1405,70 @@ export class WindowManager {
   ): Promise<void> {
     await this.waitForWindowCreation(windowId);
     const win = options.window ?? this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`setFullscreen: window ${windowId} not found`);
+    }
+    return this.setFullscreenForWindow(win, windowId, on, options);
+  }
+
+  async setFullscreenForWindow(
+    win: window.Window,
+    hintWindowId: number,
+    on: boolean,
+    options: WindowOperationOptions = {},
+  ): Promise<void> {
+    const managedId = this.resolveManagedWindowId(win, hintWindowId);
+    const targetId = managedId ?? hintWindowId;
+    const isAbility = this.isUIAbilityWindow(win, managedId);
+    const floatEntry =
+      managedId !== undefined && !isAbility ? this.windows.get(managedId) : undefined;
     return this.serializeOp(
-      windowId,
+      targetId,
       async (): Promise<void> => {
         options.beforeRun?.();
-        if (!win) {
-          throw new Error(`setFullscreen: window ${windowId} not found`);
-        }
-        const isDesktop = display.getDefaultDisplaySync().width > 800;
-        if (isDesktop) {
+        let sampledId: number | undefined;
+        if (this.isFreeformDesktopWindow(win)) {
           if (on) {
-            const previous = this.fullscreenRestoreStates.get(win) ?? {
-              rect: win.getWindowProperties().windowRect,
-              maximized: win.getWindowStatus() === window.WindowStatusType.MAXIMIZE,
-            };
+            let previous = this.fullscreenRestoreStates.get(win);
+            if (previous === undefined) {
+              const props = win.getWindowProperties();
+              sampledId = typeof props?.id === "number" ? props.id : undefined;
+              previous = { rect: props.windowRect, maximized: this.isWindowMaximized(win) };
+            }
             await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);
             this.fullscreenRestoreStates.set(win, previous);
-            await win.setTitleAndDockHoverShown(false, false);
+            if (isAbility) {
+              options.beforeRun?.();
+              await win.setTitleAndDockHoverShown(false, false);
+            }
           } else {
             const previous = this.fullscreenRestoreStates.get(win);
+            const savedPreMax = previous?.maximized ? this.preMaximizeRects.get(win) : undefined;
             await win.recover();
+            this.fullscreenRestoreStates.delete(win);
+            options.beforeRun?.();
             if (previous?.maximized) {
               await win.maximize(window.MaximizePresentation.EXIT_IMMERSIVE);
+              this.restorePreMaximizeRectIfAbsent(win, savedPreMax);
             } else if (previous && previous.rect.width > 0 && previous.rect.height > 0) {
               // WMS recover() places the floating window near the pointer. Fullscreen
               // exit must instead restore the bounds from before entering fullscreen.
               await win.resize(previous.rect.width, previous.rect.height);
+              options.beforeRun?.();
               await win.moveWindowTo(previous.rect.left, previous.rect.top);
             }
-            await win.setTitleAndDockHoverShown(true, true);
-            this.fullscreenRestoreStates.delete(win);
+            if (isAbility) {
+              options.beforeRun?.();
+              await win.setTitleAndDockHoverShown(true, true);
+            }
           }
         } else {
           try {
             await win.setWindowLayoutFullScreen(on);
+            options.beforeRun?.();
             await win.setWindowSystemBarEnable(on ? [] : ["status", "navigation"]);
           } catch (error) {
+            options.beforeRun?.();
             hilog.warn(
               DOMAIN,
               "WindowManager",
@@ -1145,15 +1482,13 @@ export class WindowManager {
             }
           }
         }
-        const menuPort = getMenuBarPort(win);
-        menuPort?.onMenubarVisibility(windowId, !on);
-        if (on) {
-          menuPort?.onMenuShown(windowId, false);
-        }
-        // CSD windows hide the FloatPage title bar while immersive (SSD chrome is
-        // reflected by WMS drawableRect). Consumers re-sample synchronously from the
-        // resulting layout callbacks (FloatPage client area / DefaultXComponent area).
-        this.updateCsdChrome(win, { fullscreen: on });
+        options.beforeRun?.();
+        if (floatEntry?.window === win) floatEntry.storage?.setOrCreate("fullscreen", on);
+        try {
+          const menuPort = getMenuBarPort(win, sampledId, false);
+          menuPort?.onMenubarVisibility(targetId, !on);
+          if (on) menuPort?.onMenuShown(targetId, false);
+        } catch {}
       },
       win,
     );
@@ -1175,19 +1510,39 @@ export class WindowManager {
   }
 
   setDecorationFlags(windowId: number, flags: number): void {
-    if (this.isUIAbilityMainWindow(windowId)) {
+    const win = this.getWindow(windowId);
+    if (!win) {
+      throw new Error(`setDecorationFlags: window ${windowId} not found`);
+    }
+    this.setDecorationFlagsForWindow(win, windowId, flags);
+  }
+
+  setDecorationFlagsForWindow(win: window.Window, hintWindowId: number, flags: number): void {
+    const managedId = this.resolveManagedWindowId(win, hintWindowId);
+    if (this.isUIAbilityWindow(win, managedId)) {
       throw new Error(
-        `Decoration button flags are not supported on the OpenHarmony main window (id=${windowId})`,
+        `Decoration button flags are not supported on the OpenHarmony main window (id=${managedId ?? hintWindowId})`,
       );
     }
-    const entry = this.windows.get(windowId);
-    if (!entry || !entry.storage) {
-      throw new Error(`setDecorationFlags: window ${windowId} not found`);
+    const entry = managedId !== undefined ? this.windows.get(managedId) : undefined;
+    if (!entry || entry.window !== win || !entry.storage) {
+      throw new Error(`setDecorationFlags: window ${hintWindowId} not found`);
     }
     entry.storage.setOrCreate("closable", (flags & 1) !== 0);
     entry.storage.setOrCreate("maximizable", (flags & 2) !== 0);
     entry.storage.setOrCreate("minimizable", (flags & 4) !== 0);
     entry.storage.setOrCreate("resizable", (flags & 8) !== 0);
+  }
+
+  syncFloatResizableFlag(win: window.Window, hintWindowId: number, resizable: boolean): void {
+    const managedId = this.resolveManagedWindowId(win, hintWindowId);
+    if (managedId === undefined || this.isUIAbilityWindow(win, managedId)) {
+      return;
+    }
+    const entry = this.windows.get(managedId);
+    if (entry !== undefined && entry.window === win && !entry.destroying && entry.storage) {
+      entry.storage.setOrCreate("resizable", resizable);
+    }
   }
 
   async setPointerVisible(visible: boolean): Promise<void> {
@@ -1234,12 +1589,59 @@ export class WindowManager {
     }
   }
 
+  private isLegacyTargetApiBelow14(): boolean {
+    if (this.legacyTargetApiBelow14 !== undefined) return this.legacyTargetApiBelow14;
+    this.legacyTargetApiBelow14 = false;
+    try {
+      const flag = bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT;
+      const raw = bundleManager.getBundleInfoForSelfSync(flag).targetVersion;
+      const api = raw >= 1000 ? raw % 1000 : raw;
+      this.legacyTargetApiBelow14 = api > 0 && api < 14;
+    } catch {}
+    return this.legacyTargetApiBelow14;
+  }
+
+  private isFreeformDesktopWindow(win: window.Window, status?: window.WindowStatusType): boolean {
+    if (this.fullscreenRestoreStates.has(win)) {
+      return true;
+    }
+    const freeApi = win as ESObject as FreeWindowModeApi;
+    let threwFreeApi = false;
+    if (deviceInfo.sdkApiVersion >= 22 && typeof freeApi.isInFreeWindowMode === "function") {
+      try {
+        return freeApi.isInFreeWindowMode();
+      } catch {
+        threwFreeApi = true;
+      }
+    }
+    const s = status ?? win.getWindowStatus();
+    return (
+      s === window.WindowStatusType.MAXIMIZE ||
+      (!threwFreeApi &&
+        s === window.WindowStatusType.FLOATING &&
+        deviceInfo.deviceType === "tablet") ||
+      (AppStorage.get<boolean>("__openharmony_ability_is_desktop__") ??
+        deviceInfo.deviceType === "2in1")
+    );
+  }
+
+  isWindowMaximized(win: window.Window): boolean {
+    const status = win.getWindowStatus();
+    return (
+      status === window.WindowStatusType.MAXIMIZE ||
+      (status === window.WindowStatusType.FULL_SCREEN &&
+        !this.fullscreenRestoreStates.has(win) &&
+        this.isFreeformDesktopWindow(win, status) &&
+        this.isLegacyTargetApiBelow14())
+    );
+  }
+
   isMaximized(windowId: number): boolean {
     const win = this.getWindow(windowId);
     if (!win) {
       return false;
     }
-    return win.getWindowStatus() === window.WindowStatusType.MAXIMIZE;
+    return this.isWindowMaximized(win);
   }
 
   isMinimized(windowId: number): boolean {
@@ -1258,14 +1660,16 @@ export class WindowManager {
       throw new Error(`Window ${windowId} is not closable`);
     }
     if (this.isUIAbilityMainWindow(windowId)) {
-      const context = this.uiAbilityContexts.get(Number(windowId));
+      const wid = Number(windowId);
+      const context = this.uiAbilityContexts.get(wid);
       if (!context) {
         throw new Error(`No Ability context for window ${windowId}`);
       }
+      const stage = this.uiAbilityStages.get(wid);
       await context.terminateSelf();
-      if (this.uiAbilityContexts.get(windowId) === context) {
-        this.removeWindow(windowId);
-        this.unregisterUIAbilityStage(windowId);
+      if (this.uiAbilityContexts.get(wid) === context) {
+        this.removeWindow(wid, undefined, stage);
+        this.unregisterUIAbilityStage(wid, stage);
       }
       return;
     }
@@ -1293,19 +1697,23 @@ export class WindowManager {
 
   private async destroyFloatingWindow(windowId: number): Promise<void> {
     const entry = this.windows.get(windowId);
-    if (!entry) {
-      return;
-    }
+    if (!entry) return;
+    if (entry.destroyPromise !== undefined) return entry.destroyPromise;
     entry.destroying = true;
+    const promise = (async (): Promise<void> => {
+      try {
+        await entry.window.destroyWindow();
+        if (this.windows.get(windowId) === entry) this.removeWindow(windowId, entry.window);
+      } catch (error) {
+        entry.destroying = false;
+        throw error as Error;
+      }
+    })();
+    entry.destroyPromise = promise;
     try {
-      await entry.window.destroyWindow();
-    } catch (error) {
-      entry.destroying = false;
-      throw error as Error;
-    }
-    // Native teardown can unregister the window before its Promise settles.
-    if (this.windows.get(windowId) === entry) {
-      this.removeWindow(windowId);
+      await promise;
+    } finally {
+      if (entry.destroyPromise === promise) entry.destroyPromise = undefined;
     }
   }
 
@@ -1541,11 +1949,11 @@ export class WindowManager {
     }
   }
 
-  async createSubWindow(opts: SubWindowOptions): Promise<number> {
+  async createSubWindow(opts: SubWindowOptions, owner?: WindowOwner): Promise<number> {
     if (this.creatingWindows.has(opts.windowId)) {
       throw new Error(`Window ${opts.windowId} is already being created`);
     }
-    const creation = this.createSubWindowImpl(opts);
+    const creation = this.createSubWindowImpl(opts, owner);
     this.creatingWindows.set(opts.windowId, creation);
     try {
       return await creation;
@@ -1596,13 +2004,19 @@ export class WindowManager {
     }
   }
 
-  private async createAbilityWindow(opts: SubWindowOptions, abilityName: string): Promise<number> {
+  private async createAbilityWindow(
+    opts: SubWindowOptions,
+    abilityName: string,
+    owner?: WindowOwner,
+  ): Promise<number> {
     if (opts.show === false) {
       // startAbility foregrounds a main window even if its content never calls
       // showWindow. Keep hidden workspaces logical until the caller shows them.
       const requested = await new Promise<boolean>((resolve) => {
         this.deferredAbilityWindows.set(opts.windowId, {
           options: opts,
+          ownerStage: owner?.ownerStage ?? this.uiAbilityStages.get(0),
+          ownerContext: owner?.ownerContext,
           start: (): void => resolve(true),
           cancel: (): void => resolve(false),
         });
@@ -1643,13 +2057,14 @@ export class WindowManager {
           : 0;
       const parameters: Record<string, Object> = {};
       parameters[INDEPENDENT_WINDOW_ID_PARAMETER] = opts.windowId;
+      const launchContext = owner?.ownerContext ?? this.uiAbilityContexts.get(0) ?? this.context;
       await Promise.all([
         ready,
-        this.context
+        launchContext
           .startAbility(
             {
-              bundleName: this.context.abilityInfo.bundleName,
-              moduleName: this.context.abilityInfo.moduleName,
+              bundleName: launchContext.abilityInfo.bundleName,
+              moduleName: launchContext.abilityInfo.moduleName,
               abilityName,
               parameters,
             },
@@ -1786,7 +2201,7 @@ export class WindowManager {
     }
   }
 
-  private async createSubWindowImpl(opts: SubWindowOptions): Promise<number> {
+  private async createSubWindowImpl(opts: SubWindowOptions, owner?: WindowOwner): Promise<number> {
     const name = opts.name;
     const windowId = opts.windowId;
 
@@ -1818,20 +2233,26 @@ export class WindowManager {
     }
 
     // Check if windowStage has been set
-    const mainStage = this.uiAbilityStages.get(0);
+    if (owner?.hasModuleOwner === true && owner.ownerStage === undefined) {
+      hilog.error(DOMAIN, "WindowManager", "WindowStage not ready for module");
+      throw new Error("WindowStage not ready for module");
+    }
+    const mainStage = owner?.ownerStage ?? this.uiAbilityStages.get(0);
     if (!mainStage) {
       hilog.error(DOMAIN, "WindowManager", "WindowStage not set. Call setWindowStage() first.");
       throw new Error("WindowStage not set");
     }
 
+    const independentAbility =
+      owner?.independentWindowAbility?.trim() || this.independentWindowAbility;
     if (
       opts.independent &&
       opts.modal !== true &&
       opts.nativeModuleName &&
-      this.independentWindowAbility &&
+      independentAbility &&
       (deviceInfo.deviceType === "2in1" || deviceInfo.deviceType === "tablet")
     ) {
-      return this.createAbilityWindow(opts, this.independentWindowAbility);
+      return this.createAbilityWindow(opts, independentAbility, owner);
     }
 
     hilog.info(
@@ -1922,13 +2343,10 @@ export class WindowManager {
     const backgroundColor = opts.backgroundColor;
 
     // Use LocalStorage to pass windowId and decorations, ensuring isolation between windows
-    const isAbilityMainWin = this.isUIAbilityMainWindow(windowId);
     let storage = new LocalStorage();
     storage.setOrCreate("windowId", windowId);
     storage.setOrCreate("nativeModuleName", opts.nativeModuleName ?? "");
-    // `decorations` / `fullscreen` are a projection of ManagedWindowChrome (see
-    // updateCsdChrome); FloatPage renders from them, geometry never reads them back.
-    storage.setOrCreate("decorations", isAbilityMainWin ? false : decorations);
+    storage.setOrCreate("decorations", this.isUIAbilityMainWindow(windowId) ? false : decorations);
     storage.setOrCreate("fullscreen", false);
     // D group decoration flags default (all available; setDecorationFlags updates them)
     storage.setOrCreate("closable", true);
@@ -1937,47 +2355,49 @@ export class WindowManager {
     storage.setOrCreate("resizable", true);
     // Title (set by setWindowTitle → updates this via setWindowTitle impl)
     storage.setOrCreate("title", "");
-    this.windows.set(windowId, {
+    const registeredEntry: WindowEntry = {
       window: win,
       storage,
       focusOnShow: opts.modal === true ? undefined : (opts.focus ?? true),
       destroying: false,
-    });
+    };
+    this.windows.set(windowId, registeredEntry);
     if (!this.windowKinds.has(windowId)) {
       this.windowKinds.set(windowId, WindowKind.Float);
     }
-    this.windowChromeStates.set(
-      win,
-      isAbilityMainWin
-        ? { mode: "system", windowId, systemDecorated: decorations }
-        : { mode: "csd", windowId, csdDecorated: decorations, csdFullscreen: false },
-    );
 
-    // Phase 2 (design.md D3): register this sub-window's windowRectChange handler.
-    // This is the only clean registration point for Float sub-windows — createSubWindow
-    // holds both `win` and `windowId`. The handler wraps { windowId, reason, rect } and
-    // invokes the single rectChangeCallback (registered by NativeAbility.onWindowStageCreate
-    // to fan out to lifecycles), so the Rust window_rect_change closure routes the rect
-    // into the per-window HashMap at key windowId (design.md D2/D4). Registered BEFORE
-    // loadContentByName so early rect changes (resize to target size) are captured.
-    // The handler reference is stored in the WindowEntry so destroyWindow/removeWindow
-    // can win.off("windowRectChange", handler) to avoid leaking the listener.
+    const isEntryLive = (): boolean => {
+      const current = this.windows.get(windowId);
+      return current === registeredEntry && current.window === win && !current.destroying;
+    };
+
     let rectChangeHandler: ((options: window.RectChangeOptions) => void) | undefined = (
       options: window.RectChangeOptions,
     ): void => {
+      if (!isEntryLive()) {
+        return;
+      }
       try {
-        if (options.reason === window.RectChangeReason.RECOVER) {
-          // A system-driven recover leaves immersive fullscreen without going through
-          // setFullscreenAsync. Restoring the title bar relayouts FloatPage, whose
-          // layout callbacks re-sample every consumer of this window.
-          this.updateCsdChrome(win, { fullscreen: false });
-          getMenuBarPort(win)?.onMenubarVisibility(windowId, true);
+        const hasListeners = this.rectChangeCallbacks.size > 0;
+        const sample = hasListeners ? WindowManager.readWindowRectSample(win) : undefined;
+        if (options.reason === window.RectChangeReason.RECOVER && this.onSystemWindowRecover(win)) {
+          try {
+            getMenuBarPort(win, sample?.id, false)?.onMenubarVisibility(windowId, true);
+          } catch {}
         }
-        // Phase 3 (design.md D5): deep-copy rect fields — do not store system object ref.
-        // Delivered synchronously: one WMS event, one Rust update.
-        this.dispatchRegistryRect(
-          WindowManager.buildRectEventWrap(windowId, options.reason, options.rect, win),
+        if (!hasListeners) {
+          return;
+        }
+        const wrapped = WindowManager.buildRectEventWrapFromSnapshot(
+          windowId,
+          options.reason,
+          options.rect,
+          sample?.snapshot,
         );
+        if (!isEntryLive()) {
+          return;
+        }
+        this.emitCallback(this.rectChangeCallbacks, wrapped);
       } catch (e) {
         hilog.warn(
           DOMAIN,
@@ -2001,14 +2421,14 @@ export class WindowManager {
       rectChangeHandler = undefined;
     }
     if (rectChangeHandler) {
-      let entry = this.windows.get(windowId);
-      if (entry) {
-        entry.rectChangeHandler = rectChangeHandler;
-      }
+      registeredEntry.rectChangeHandler = rectChangeHandler;
     }
 
     const avoidAreaChangeHandler = (options: window.AvoidAreaOptions): void => {
-      this.avoidAreaChangeCallback?.({
+      if (!isEntryLive()) {
+        return;
+      }
+      this.emitCallback<WindowAvoidAreaEventWrap>(this.avoidAreaChangeCallbacks, {
         windowId,
         type: options.type,
         area: options.area,
@@ -2016,10 +2436,7 @@ export class WindowManager {
     };
     try {
       win.on("avoidAreaChange", avoidAreaChangeHandler);
-      const entry = this.windows.get(windowId);
-      if (entry) {
-        entry.avoidAreaChangeHandler = avoidAreaChangeHandler;
-      }
+      registeredEntry.avoidAreaChangeHandler = avoidAreaChangeHandler;
     } catch (error) {
       hilog.warn(
         DOMAIN,
@@ -2031,8 +2448,8 @@ export class WindowManager {
     }
 
     // Register focus tracking for sub-window
-    this.registerFocusTracking(win, windowId);
-    this.registerCloseListener(win, windowId);
+    this.registerFocusTracking(win, windowId, registeredEntry);
+    this.registerCloseListener(win, windowId, registeredEntry);
 
     try {
       hilog.info(
@@ -2043,6 +2460,9 @@ export class WindowManager {
       );
       await win.loadContentByName(FloatPage.RouteName, storage);
       ensureCreationActive();
+      if (this.isUIAbilityMainWindow(windowId) && opts.decorations !== undefined) {
+        this.applySystemWindowDecorations(win, opts.decorations, true);
+      }
       hilog.info(
         DOMAIN,
         "WindowManager",
@@ -2050,12 +2470,20 @@ export class WindowManager {
         windowId,
       );
 
-      // Seed outer + drawable rect caches right after content load.
-      if (isAbilityMainWin && !decorations) {
-        this.applySystemDecorations(win, windowId, false);
-      }
+      // Seed outer + drawable rect caches right after content load (synchronous).
       try {
-        this.refreshWindowRect(windowId);
+        if (isEntryLive() && this.rectChangeCallbacks.size > 0) {
+          const snapshot = WindowManager.readWindowRectSnapshot(win);
+          if (snapshot && isEntryLive()) {
+            const wrapped: WindowRectEventWrap = {
+              windowId,
+              reason: window.RectChangeReason.UNDEFINED,
+              rect: snapshot.rect,
+              drawable: snapshot.drawable,
+            };
+            this.emitCallback(this.rectChangeCallbacks, wrapped);
+          }
+        }
       } catch (e) {
         hilog.warn(
           DOMAIN,
@@ -2170,14 +2598,7 @@ export class WindowManager {
         : undefined;
       ensureCreationActive();
       if (canPlace) {
-        let targetWidth = width;
-        let targetHeight = height;
-        if (opts.sizeSpace === "client") {
-          const chrome = this.resolveChromeInsetsForLimits(win, windowId);
-          targetWidth = width + chrome.left + chrome.right;
-          targetHeight = height + chrome.top + chrome.bottom;
-        }
-        await win.resize(targetWidth, targetHeight);
+        await win.resize(width, height);
         ensureCreationActive();
       }
       const applyPosition = async (): Promise<void> => {
@@ -2271,6 +2692,37 @@ export class WindowManager {
     return ids;
   }
 
+  applySystemWindowDecorations(
+    win: window.Window,
+    decorations: boolean,
+    allowUnsupported: boolean = false,
+  ): void {
+    // System-decorated window (UIAbility main window, independent NativeWindowAbility,
+    // unmanaged component window, or plugin raw window): setWindowDecorVisible failure
+    // MUST propagate (unless 801 is explicitly allowed) and must NOT be masked by
+    // setWindowTitleButtonVisible succeeding.
+    try {
+      win.setWindowDecorVisible(decorations);
+    } catch (err) {
+      if (!allowUnsupported || (err as BusinessError).code !== 801) {
+        throw err as Error;
+      }
+      return;
+    }
+    if (deviceInfo.sdkApiVersion >= 14) {
+      try {
+        win.setWindowTitleButtonVisible(decorations, decorations, decorations);
+      } catch (err) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "applySystemWindowDecorations setWindowTitleButtonVisible failed: %{public}s",
+          String(err),
+        );
+      }
+    }
+  }
+
   // setDecorations: controls visibility of window decorations (title bar).
   // Main UIAbility window: win.setWindowDecorVisible(decorations) — PC/2in1 window decoration API (since API 20).
   //   Reference implementation: demo3signature/entry/src/main/ets/pages/Index.ets toggleWindowDecor.
@@ -2278,155 +2730,50 @@ export class WindowManager {
   //   which was wrong — status bar != title bar.
   //   May be unsupported on phones (throws 801); the catch fallback does not affect other logic.
   // Float sub-window: LocalStorage setOrCreate('decorations') — FloatPage @LocalStorageProp reactively re-renders.
-  setDecorations(windowId: number, decorations: boolean): boolean {
-    hilog.info(
-      DOMAIN,
-      "WindowManager",
-      "setDecorations %{public}d decorations=%{public}s ENTER",
-      windowId,
-      String(decorations),
-    );
-    // UIAbility main windows (primary id 0 and NativeWindowAbility windows) control
-    // system title-bar decorations directly. Check this BEFORE `this.windows` so an
-    // independent NativeWindowAbility (which also registers a `windows` entry) is
-    // routed to the system decoration API rather than LocalStorage.
-    if (this.isUIAbilityMainWindow(windowId)) {
-      const win = this.getWindow(windowId);
-      if (!win) {
-        hilog.warn(
+  setDecorationsForWindow(win: window.Window, hintWindowId: number, decorations: boolean): void {
+    const managedId = this.resolveManagedWindowId(win, hintWindowId);
+    if (managedId !== undefined && !this.isUIAbilityWindow(win, managedId)) {
+      const entry = this.windows.get(managedId);
+      if (entry && entry.window === win) {
+        if (entry.destroying) {
+          throw new Error(`Window '${managedId}' is closing`);
+        }
+        if (!entry.storage) {
+          throw new Error(`setDecorations: Float window ${managedId} storage unavailable`);
+        }
+        entry.storage.setOrCreate("decorations", decorations);
+        hilog.info(
           DOMAIN,
           "WindowManager",
-          "setDecorations: main window %{public}d not found",
-          windowId,
+          `Decorations set to %{public}s for sub-window %{public}d (LocalStorage)`,
+          String(decorations),
+          managedId,
         );
-        return false;
+        return;
       }
-      if (!this.applySystemDecorations(win, windowId, decorations)) {
-        return false;
-      }
-      hilog.info(
-        DOMAIN,
-        "WindowManager",
-        "setDecorations %{public}d setWindowDecorVisible(%{public}s) OK",
-        windowId,
-        String(decorations),
-      );
-      // Toggling system decorations changes `drawableRect` without changing `windowRect`,
-      // so WMS does not emit `windowRectChange`. The container-modal relayout that
-      // follows re-samples consumers synchronously from their layout callbacks
-      // (DefaultXComponent area change, FloatPage client area for registry windows).
-      return true;
     }
-    const wid = Number(windowId);
-    const entry = this.windows.get(wid);
-    if (entry && entry.storage) {
-      // Float sub-window: FloatPage's in-page title bar (CSD). updateCsdChrome owns the
-      // state and projects it into the FloatPage LocalStorage.
-      this.updateCsdChrome(entry.window, { decorated: decorations });
-      hilog.info(
-        DOMAIN,
-        "WindowManager",
-        `Decorations set to %{public}s for sub-window %{public}d (LocalStorage)`,
-        String(decorations),
-        wid,
-      );
-      return true;
-    }
-    return false;
+    this.applySystemWindowDecorations(win, decorations, false);
   }
 
-  private applySystemDecorations(
-    win: window.Window,
-    windowId: number,
-    decorations: boolean,
-  ): boolean {
-    let decorApplied = false;
-    let titleButtonsApplied = false;
+  setDecorations(windowId: number, decorations: boolean): boolean {
+    const win = this.getWindow(windowId);
+    if (!win) {
+      hilog.warn(DOMAIN, "WindowManager", "setDecorations: window %{public}d not found", windowId);
+      return false;
+    }
     try {
-      win.setWindowDecorVisible(decorations);
-      decorApplied = true;
+      this.setDecorationsForWindow(win, windowId, decorations);
+      return true;
     } catch (err) {
       hilog.warn(
         DOMAIN,
         "WindowManager",
-        "setDecorations %{public}d setWindowDecorVisible failed: %{public}s",
+        "setDecorations %{public}d failed: %{public}s",
         windowId,
         String(err),
       );
-    }
-    if (deviceInfo.sdkApiVersion >= 14) {
-      try {
-        win.setWindowTitleButtonVisible(decorations, decorations, decorations);
-        titleButtonsApplied = true;
-      } catch (err) {
-        hilog.warn(
-          DOMAIN,
-          "WindowManager",
-          "setDecorations %{public}d setWindowTitleButtonVisible failed: %{public}s",
-          windowId,
-          String(err),
-        );
-      }
-    }
-    if (!decorApplied && !titleButtonsApplied) {
       return false;
     }
-    this.setSystemWindowDecorated(win, decorations, Number(windowId));
-    return true;
-  }
-
-  /** Synthetic `windowRectChange` options for `win`'s current outer rect. */
-  static syntheticRectChangeOptions(win: window.Window): window.RectChangeOptions {
-    return {
-      rect: copyRect(win.getWindowProperties().windowRect),
-      reason: SYNTHETIC_RECT_REASON,
-    };
-  }
-
-  /**
-   * Re-samples a registry window (Float sub-window or NativeWindowAbility window) and
-   * delivers it synchronously under its logical windowId. Called from the layout
-   * callbacks that follow geometry changes WMS does not report (FloatPage client-area
-   * relayout after a decoration / fullscreen / CSD title-bar change) and from content
-   * load. The primary UIAbility main window is not a registry window and is never
-   * broadcast from here; its bound components re-sample from their own layout callbacks.
-   */
-  refreshWindowRect(windowId: number): void {
-    const wid = Number(windowId);
-    const entry = this.windows.get(wid);
-    if (entry === undefined) {
-      return;
-    }
-    try {
-      const snapshot = WindowManager.readWindowRectSnapshot(entry.window);
-      if (!snapshot) {
-        return;
-      }
-      this.dispatchRegistryRect({
-        windowId: wid,
-        reason: SYNTHETIC_RECT_REASON,
-        rect: snapshot.rect,
-        drawable: snapshot.drawable,
-        csdInsets: snapshot.csdInsets,
-        realWindowId: snapshot.realWindowId,
-      });
-    } catch (e) {
-      hilog.warn(
-        DOMAIN,
-        "WindowManager",
-        "refreshWindowRect %{public}d failed: %{public}s",
-        wid,
-        String(e),
-      );
-    }
-  }
-
-  /** Synchronous registry delivery; windows being torn down have no consumers left. */
-  private dispatchRegistryRect(wrapped: WindowRectEventWrap): void {
-    if (this.windows.get(Number(wrapped.windowId))?.destroying === true) {
-      return;
-    }
-    this.rectChangeCallback?.(wrapped);
   }
 
   setWindowBackgroundColor(windowId: number, color: number): void {
@@ -2483,6 +2830,66 @@ export class WindowManager {
     }
   }
 
+  private fireWindowSurfaceBlurCallbacks(win: window.Window, radius: number): void {
+    const callbacks = this.windowSurfaceBlurCallbacks.get(win);
+    if (callbacks === undefined) {
+      return;
+    }
+    for (const cb of Array.from(callbacks)) {
+      try {
+        cb(radius);
+      } catch {}
+    }
+  }
+
+  getPendingSurfaceBlur(windowId: number, hostWindow?: window.Window): number {
+    if (hostWindow !== undefined) {
+      const cached = this.windowSurfaceBlurRadii.get(hostWindow);
+      if (cached !== undefined) {
+        return cached;
+      }
+      return this.getWindow(windowId) === hostWindow ? this.getPendingBlur(windowId) : 0;
+    }
+    return this.getPendingBlur(windowId);
+  }
+
+  registerWindowSurfaceBlurCallback(
+    windowId: number,
+    hostWindow: window.Window | undefined,
+    cb: (radius: number) => void,
+  ): () => void {
+    if (hostWindow === undefined) {
+      return this.registerSurfaceBlurCallback(windowId, cb);
+    }
+    let callbacks = this.windowSurfaceBlurCallbacks.get(hostWindow);
+    if (callbacks === undefined) {
+      callbacks = new Set();
+      this.windowSurfaceBlurCallbacks.set(hostWindow, callbacks);
+    }
+    callbacks.add(cb);
+    return (): void => {
+      const current = this.windowSurfaceBlurCallbacks.get(hostWindow);
+      if (current === undefined) {
+        return;
+      }
+      current.delete(cb);
+      if (current.size === 0) {
+        this.windowSurfaceBlurCallbacks.delete(hostWindow);
+      }
+    };
+  }
+
+  applyWindowBlurForWindow(win: window.Window, hintWindowId: number, radius: number): void {
+    const id = Number(hintWindowId);
+    this.windowSurfaceBlurRadii.set(win, radius);
+    this.fireWindowSurfaceBlurCallbacks(win, radius);
+    if (id >= 0 && this.getWindow(id) === win) {
+      this.attachments.setBlurRadius(id, radius);
+      this.attachments.fireBlurRefresh(id, radius);
+      this.attachments.fireSurfaceBlurRefresh(id, radius);
+    }
+  }
+
   // Persist the per-window blur radius for WebView and the native XComponent.
   // Each surface consumes the pending radius on attach and receives live updates.
   applyWindowBlur(windowId: number, radius: number): void {
@@ -2498,6 +2905,11 @@ export class WindowManager {
       radius,
       this.attachments.blurRefreshCallbackCount,
     );
+    const win = this.getWindow(id);
+    if (win !== undefined) {
+      this.windowSurfaceBlurRadii.set(win, radius);
+      this.fireWindowSurfaceBlurCallbacks(win, radius);
+    }
     this.attachments.setBlurRadius(id, radius);
     this.attachments.fireBlurRefresh(id, radius);
     this.attachments.fireSurfaceBlurRefresh(id, radius);
@@ -2517,373 +2929,171 @@ export class WindowManager {
     return this.attachments.registerSurfaceBlurCallback(windowId, cb);
   }
 
-  /** Phase 2 (design.md D3 注入小节): register the single rect-change fan-out callback.
-   *  Called by NativeAbility.onWindowStageCreate; createSubWindow's per-window
-   *  windowRectChange handler wraps { windowId, reason, rect } and invokes it, which
-   *  forwards to every lifecycle.windowStageEventCallback.onWindowRectChange. */
+  private removeCallback<T>(set: Set<T>, cb?: T): void {
+    if (cb !== undefined) set.delete(cb);
+    else set.clear();
+  }
+
+  private emitCallback<T>(set: Set<(value: T) => void>, value: T): void {
+    for (const cb of Array.from(set)) {
+      try {
+        cb(value);
+      } catch {}
+    }
+  }
+
   registerRectChangeCallback(cb: (options: WindowRectEventWrap) => void): void {
-    this.rectChangeCallback = cb;
+    this.rectChangeCallbacks.add(cb);
   }
 
   registerFocusChangeCallback(cb: (options: WindowFocusEventWrap) => void): void {
-    this.focusChangeCallback = cb;
+    this.focusChangeCallbacks.add(cb);
   }
 
-  unregisterFocusChangeCallback(): void {
-    this.focusChangeCallback = undefined;
+  unregisterFocusChangeCallback(cb?: (options: WindowFocusEventWrap) => void): void {
+    this.removeCallback(this.focusChangeCallbacks, cb);
   }
 
   registerAvoidAreaChangeCallback(cb: (options: WindowAvoidAreaEventWrap) => void): void {
-    this.avoidAreaChangeCallback = cb;
+    this.avoidAreaChangeCallbacks.add(cb);
   }
 
-  unregisterAvoidAreaChangeCallback(): void {
-    this.avoidAreaChangeCallback = undefined;
+  unregisterAvoidAreaChangeCallback(cb?: (options: WindowAvoidAreaEventWrap) => void): void {
+    this.removeCallback(this.avoidAreaChangeCallbacks, cb);
   }
 
-  unregisterRectChangeCallback(): void {
-    this.rectChangeCallback = undefined;
+  unregisterRectChangeCallback(cb?: (options: WindowRectEventWrap) => void): void {
+    this.removeCallback(this.rectChangeCallbacks, cb);
   }
 
   registerWindowClosedCallback(cb: (windowId: number) => void): void {
-    this.windowClosedCallback = cb;
+    this.windowClosedCallbacks.add(cb);
   }
 
-  unregisterWindowClosedCallback(): void {
-    this.windowClosedCallback = undefined;
+  unregisterWindowClosedCallback(cb?: (windowId: number) => void): void {
+    this.removeCallback(this.windowClosedCallbacks, cb);
   }
 
   registerWindowCloseRequestedCallback(cb: (windowId: number) => void): void {
-    this.windowCloseRequestedCallback = cb;
+    this.windowCloseRequestedCallbacks.add(cb);
   }
 
-  unregisterWindowCloseRequestedCallback(): void {
-    this.windowCloseRequestedCallback = undefined;
+  unregisterWindowCloseRequestedCallback(cb?: (windowId: number) => void): void {
+    this.removeCallback(this.windowCloseRequestedCallbacks, cb);
   }
 
   notifyWindowCloseRequested(windowId: number): void {
-    this.windowCloseRequestedCallback?.(windowId);
+    this.emitCallback(this.windowCloseRequestedCallbacks, windowId);
   }
 
   registerWindowStatusChangeCallback(cb: (windowId: number, status: number) => void): void {
-    this.windowStatusChangeCallback = cb;
+    this.windowStatusChangeCallbacks.add(cb);
   }
 
-  unregisterWindowStatusChangeCallback(): void {
-    this.windowStatusChangeCallback = undefined;
+  unregisterWindowStatusChangeCallback(cb?: (windowId: number, status: number) => void): void {
+    this.removeCallback(this.windowStatusChangeCallbacks, cb);
   }
 
   notifyWindowStatusChange(windowId: number, status: number): void {
-    this.syncCsdFullscreenWithStatus(windowId, status);
-    this.windowStatusChangeCallback?.(windowId, status);
-  }
-
-  /**
-   * Leaves CSD immersive fullscreen when WMS reports the window floating again
-   * through a path that bypassed `setFullscreenAsync` (system recover, gesture,
-   * keyboard shortcut). Entry is never inferred from `FULL_SCREEN`: apps targeting
-   * API < 14 also receive `FULL_SCREEN` for plain maximized windows, which must
-   * keep their title bar.
-   */
-  private syncCsdFullscreenWithStatus(windowId: number, status: number): void {
-    if (status !== window.WindowStatusType.FLOATING) {
-      return;
-    }
-    const wid = Number(windowId);
-    const entry = this.windows.get(wid);
-    if (entry === undefined) {
-      return;
-    }
-    // Restoring the title bar relayouts FloatPage; its layout callbacks re-sample.
-    this.updateCsdChrome(entry.window, { fullscreen: false });
-  }
-
-  private static csdTitleBarVisible(state: ManagedWindowChrome): boolean {
-    return state.mode === "csd" && state.csdDecorated === true && state.csdFullscreen !== true;
-  }
-
-  /**
-   * Applies one CSD chrome transition to the single source of truth and projects
-   * it into the FloatPage LocalStorage (`decorations` / `fullscreen`). A hidden
-   * title bar drops its stale measurement so a remount (possibly on a display with
-   * a different density) is re-measured. Returns whether title-bar visibility —
-   * and therefore the client rect — changed. Callers do not push refreshes: the
-   * resulting relayout fires the layout callbacks that re-sample every consumer.
-   */
-  private updateCsdChrome(win: window.Window, update: CsdChromeUpdate): boolean {
-    const state = this.windowChromeStates.get(win);
-    if (state === undefined || state.mode !== "csd") {
-      return false;
-    }
-    const wasVisible = WindowManager.csdTitleBarVisible(state);
-    if (update.decorated !== undefined) {
-      state.csdDecorated = update.decorated;
-    }
-    if (update.fullscreen !== undefined) {
-      state.csdFullscreen = update.fullscreen;
-    }
-    const visible = WindowManager.csdTitleBarVisible(state);
-    if (!visible) {
-      state.measuredCsdInsets = undefined;
-    }
-    const entry = state.windowId !== undefined ? this.windows.get(state.windowId) : undefined;
-    if (entry?.storage !== undefined && entry.window === win) {
-      entry.storage.setOrCreate("decorations", state.csdDecorated === true);
-      entry.storage.setOrCreate("fullscreen", state.csdFullscreen === true);
-    }
-    return wasVisible !== visible;
-  }
-
-  setSystemWindowDecorated(win: window.Window, decorated: boolean, windowId?: number): void {
-    const existing = this.windowChromeStates.get(win);
-    if (existing && existing.mode === "system") {
-      existing.systemDecorated = decorated;
-      if (windowId !== undefined) {
-        existing.windowId = windowId;
-      }
-      return;
-    }
-    this.windowChromeStates.set(win, {
-      mode: "system",
-      windowId,
-      systemDecorated: decorated,
-    });
-  }
-
-  clearWindowChromeState(win: window.Window): void {
-    this.windowChromeStates.delete(win);
-  }
-
-  private isSystemWindowDecorated(win: window.Window): boolean {
-    const state = this.windowChromeStates.get(win);
-    return state?.mode === "system" && state.systemDecorated === true;
-  }
-
-  private decoratedSystemChromeHeightPx(win: window.Window): number {
-    try {
-      const decorVp = win.getWindowDecorHeight();
-      if (!Number.isFinite(decorVp) || decorVp <= 0) {
-        return 0;
-      }
-      return Math.round(win.getUIContext().vp2px(decorVp));
-    } catch (error) {
-      hilog.warn(
-        DOMAIN,
-        "WindowManager",
-        "title-bar height fallback failed: %{public}s",
-        String(error),
-      );
-      return 0;
+    for (const cb of Array.from(this.windowStatusChangeCallbacks)) {
+      try {
+        cb(windowId, status);
+      } catch {}
     }
   }
 
-  /**
-   * Reports ArkUI layout-measured client-side decoration insets (physical px)
-   * from `FloatPage`'s mounted title bar. When the effective CSD inset changes
-   * (first layout replacing the `vp2px` estimate, cross-DPI monitor move), the
-   * registry window is re-sampled synchronously so Rust `inner_rect_for` stays
-   * pixel-exact. (Component bindings in the same window re-sample from the same
-   * layout pass through DefaultXComponent's area callback.)
-   *
-   * Stateless change detection: the effective inset is resolved before and after
-   * applying the measurement. Every other input of `resolveCsdInsets` (decorations,
-   * fullscreen) relayouts FloatPage and re-samples from its layout callback, so
-   * consumers already hold the "before" value when this runs.
-   */
-  reportCsdInsets(windowId: number, insets: EdgeInsets): void {
-    const wid = Number(windowId);
-    const entry = this.windows.get(wid);
-    if (!entry) {
-      return;
+  private static copyValidRect(
+    rect: window.Rect | undefined,
+    requirePositiveSize: boolean,
+  ): window.Rect | undefined {
+    if (rect === undefined || rect === null) {
+      return undefined;
     }
-    const state = this.windowChromeStates.get(entry.window);
-    if (!state || !WindowManager.csdTitleBarVisible(state)) {
-      // Late layout callbacks of an unmounting title bar must not seed a stale value.
-      return;
+    const left = rect.left;
+    const top = rect.top;
+    const width = rect.width;
+    const height = rect.height;
+    if (
+      !Number.isFinite(left) ||
+      !Number.isFinite(top) ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height)
+    ) {
+      return undefined;
     }
-    const normalized: EdgeInsets = {
-      top: Math.max(0, Math.round(insets.top)),
-      right: Math.max(0, Math.round(insets.right)),
-      bottom: Math.max(0, Math.round(insets.bottom)),
-      left: Math.max(0, Math.round(insets.left)),
+    if (requirePositiveSize ? width <= 0 || height <= 0 : width < 0 || height < 0) {
+      return undefined;
+    }
+    return {
+      left: Math.round(left),
+      top: Math.round(top),
+      width: Math.round(width),
+      height: Math.round(height),
     };
-    const before = this.resolveCsdInsets(entry.window, false);
-    state.measuredCsdInsets =
-      normalized.top === 0 &&
-      normalized.right === 0 &&
-      normalized.bottom === 0 &&
-      normalized.left === 0
-        ? undefined
-        : normalized;
-    const after = this.resolveCsdInsets(entry.window, false);
-    if (!sameEdgeInsets(before, after)) {
-      this.refreshWindowRect(wid);
-    }
   }
 
-  /**
-   * Resolves the active client-side decoration (CSD) insets in integer physical px.
-   *
-   * Non-zero only for `FloatPage` windows whose in-page title bar is currently
-   * visible (`csdDecorated && !csdFullscreen` in `ManagedWindowChrome`). Prefers
-   * the exact ArkUI layout measurement reported by `WindowTitleBar`, falling back
-   * to `Math.round(uiContext.vp2px(WINDOW_TITLE_BAR_HEIGHT))` before the first
-   * rendered frame.
-   */
-  resolveCsdInsets(win: window.Window, requirePrecise: boolean = false): EdgeInsets {
-    const state = this.windowChromeStates.get(win);
-    if (!state || !WindowManager.csdTitleBarVisible(state)) {
-      return copyEdgeInsets(ZERO_EDGE_INSETS);
-    }
-    if (state.measuredCsdInsets && state.measuredCsdInsets.top > 0) {
-      return copyEdgeInsets(state.measuredCsdInsets);
-    }
+  private static isDrawableContainedInOuter(outer: window.Rect, drawable: window.Rect): boolean {
+    return (
+      drawable.left >= 0 &&
+      drawable.top >= 0 &&
+      drawable.width > 0 &&
+      drawable.height > 0 &&
+      drawable.left + drawable.width <= outer.width &&
+      drawable.top + drawable.height <= outer.height
+    );
+  }
+
+  private static sameRect(a: window.Rect, b: window.Rect): boolean {
+    return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+  }
+
+  static readWindowRectSample(win: window.Window): WindowRectSample {
     try {
-      const topPx = Math.round(win.getUIContext().vp2px(WINDOW_TITLE_BAR_HEIGHT));
-      if (!Number.isFinite(topPx) || topPx <= 0) {
-        if (requirePrecise) {
-          throw new Error(
-            `no precise client-side decor available for window ${state.windowId} (vp2px=${topPx})`,
-          );
-        }
-        return copyEdgeInsets(ZERO_EDGE_INSETS);
+      const props = win.getWindowProperties();
+      const id = typeof props?.id === "number" ? props.id : undefined;
+      const outer = WindowManager.copyValidRect(props?.windowRect, true);
+      const drawable = WindowManager.copyValidRect(props?.drawableRect, true);
+      if (outer && drawable && WindowManager.isDrawableContainedInOuter(outer, drawable)) {
+        return { id, snapshot: { id, rect: outer, drawable } };
       }
-      return {
-        top: topPx,
-        right: 0,
-        bottom: 0,
-        left: 0,
-      };
+      return { id };
     } catch (e) {
-      if (requirePrecise) {
-        throw new Error(
-          `no precise client-side decor available for window ${state.windowId}: ${String(e)}`,
-        );
-      }
-      hilog.warn(
+      hilog.debug(
         DOMAIN,
         "WindowManager",
-        "resolveCsdInsets %{public}d: UIContext unavailable (%{public}s)",
-        state.windowId,
+        "readWindowRectSnapshot: getWindowProperties unavailable: %{public}s",
         String(e),
       );
-      return copyEdgeInsets(ZERO_EDGE_INSETS);
+      return {};
     }
   }
 
-  /**
-   * Computes a single atomic geometry snapshot for `win`, normalizing both
-   * system container-modal chrome (SSD) and in-page `FloatPage` chrome (CSD)
-   * into `clientRect` and `chromeInsets`.
-   */
-  resolveWindowGeometry(
-    win: window.Window,
-    requirePreciseChrome: boolean = false,
-  ): WindowGeometrySnapshot {
-    const props = win.getWindowProperties();
-    const outer = copyRect(props.windowRect);
-    const osDrawable = copyRect(props.drawableRect);
-    const realWindowId = typeof props.id === "number" && props.id > 0 ? props.id : 0;
-    let sysLeft = 0;
-    let sysTop = 0;
-    let sysRight = 0;
-    let sysBottom = 0;
-    if (osDrawable.width > 0 && osDrawable.height > 0) {
-      if (outer.width <= 0 || outer.height <= 0) {
-        throw new Error(
-          `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
-        );
-      }
-      const sysWidth = outer.width - osDrawable.width;
-      const sysHeight = outer.height - osDrawable.height;
-      if (sysWidth < 0 || sysHeight < 0) {
-        throw new Error(
-          `drawable rect (${osDrawable.width}x${osDrawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
-        );
-      }
-      sysLeft = Math.max(0, Math.min(osDrawable.left, sysWidth));
-      sysTop = Math.max(0, Math.min(osDrawable.top, sysHeight));
-      sysRight = sysWidth - sysLeft;
-      sysBottom = sysHeight - sysTop;
-    } else if (requirePreciseChrome && this.isSystemWindowDecorated(win)) {
-      const state = this.windowChromeStates.get(win);
-      const label =
-        state?.windowId !== undefined && this.isUIAbilityMainWindow(state.windowId)
-          ? ""
-          : ` for decorated window ${realWindowId}`;
-      throw new Error(
-        `no precise decor available${label} (outer=${outer.width}x${outer.height}, drawable=${osDrawable.width}x${osDrawable.height} — content not loaded / window state abnormal)`,
-      );
-    }
-    const csd = this.resolveCsdInsets(win, requirePreciseChrome);
-    const chromeInsets: EdgeInsets = {
-      top: sysTop + csd.top,
-      right: sysRight + csd.right,
-      bottom: sysBottom + csd.bottom,
-      left: sysLeft + csd.left,
+  static readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
+    return WindowManager.readWindowRectSample(win).snapshot;
+  }
+
+  static buildRectEventWrapFromSnapshot(
+    windowId: number,
+    reason: window.RectChangeReason,
+    outerRect: window.Rect,
+    snapshot?: WindowRectSnapshot,
+  ): WindowRectEventWrap {
+    const rect: window.Rect = WindowManager.copyValidRect(outerRect, false) ?? {
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
     };
-    const clientRect: window.Rect =
-      osDrawable.width > 0 && osDrawable.height > 0
-        ? {
-            left: osDrawable.left + csd.left,
-            top: osDrawable.top + csd.top,
-            width: Math.max(0, osDrawable.width - csd.left - csd.right),
-            height: Math.max(0, osDrawable.height - csd.top - csd.bottom),
-          }
-        : { left: 0, top: 0, width: 0, height: 0 };
+    const drawable =
+      snapshot !== undefined && WindowManager.sameRect(snapshot.rect, rect)
+        ? snapshot.drawable
+        : undefined;
     return {
-      outerRect: outer,
-      osDrawableRect: osDrawable,
-      clientRect,
-      csdInsets: csd,
-      chromeInsets,
-      realWindowId,
+      windowId,
+      reason,
+      rect,
+      drawable,
     };
-  }
-
-  /**
-   * Resolves total window chrome insets for inner window-limit calculations,
-   * degrading gracefully to `getWindowDecorHeight()` + `resolveCsdInsets()` when
-   * `drawableRect` is not yet populated.
-   */
-  resolveChromeInsetsForLimits(win: window.Window, windowId: number = -1): EdgeInsets {
-    try {
-      const geometry = this.resolveWindowGeometry(win, false);
-      if (geometry.osDrawableRect.width > 0 && geometry.osDrawableRect.height > 0) {
-        return geometry.chromeInsets;
-      }
-      const sysTop = this.isSystemWindowDecorated(win)
-        ? this.decoratedSystemChromeHeightPx(win)
-        : 0;
-      const csd = geometry.csdInsets;
-      return {
-        top: sysTop + csd.top,
-        right: csd.right,
-        bottom: csd.bottom,
-        left: csd.left,
-      };
-    } catch (error) {
-      const sysTop = this.isSystemWindowDecorated(win)
-        ? this.decoratedSystemChromeHeightPx(win)
-        : 0;
-      const csd = this.resolveCsdInsets(win, false);
-      const degraded: EdgeInsets = {
-        top: sysTop + csd.top,
-        right: csd.right,
-        bottom: csd.bottom,
-        left: csd.left,
-      };
-      hilog.warn(
-        DOMAIN,
-        "WindowManager",
-        "set-limits %{public}d: chrome compensation degraded (%{public}s) — chrome=%{public}dx%{public}d",
-        windowId,
-        String(error),
-        degraded.left + degraded.right,
-        degraded.top + degraded.bottom,
-      );
-      return degraded;
-    }
   }
 
   static buildRectEventWrap(
@@ -2892,66 +3102,12 @@ export class WindowManager {
     outerRect: window.Rect,
     win: window.Window,
   ): WindowRectEventWrap {
-    const wrapped: WindowRectEventWrap = {
+    return WindowManager.buildRectEventWrapFromSnapshot(
       windowId,
       reason,
-      rect: copyRect(outerRect),
-    };
-    const snapshot = WindowManager.readWindowRectSnapshot(win);
-    if (snapshot) {
-      wrapped.drawable = snapshot.drawable;
-      wrapped.csdInsets = snapshot.csdInsets;
-      wrapped.realWindowId = snapshot.realWindowId;
-    }
-    return wrapped;
-  }
-
-  static readDrawableRect(win: window.Window): window.Rect | undefined {
-    const snapshot = WindowManager.readWindowRectSnapshot(win);
-    return snapshot?.drawable;
-  }
-
-  static readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
-    try {
-      const manager = WindowManager.instance;
-      if (manager) {
-        const geometry = manager.resolveWindowGeometry(win, false);
-        if (
-          geometry.outerRect.width > 0 &&
-          geometry.outerRect.height > 0 &&
-          geometry.osDrawableRect.width > 0 &&
-          geometry.osDrawableRect.height > 0
-        ) {
-          // Pure read: no delivery bookkeeping lives here.
-          return {
-            rect: geometry.outerRect,
-            drawable: geometry.clientRect,
-            csdInsets: geometry.csdInsets,
-            realWindowId: geometry.realWindowId > 0 ? geometry.realWindowId : undefined,
-          };
-        }
-        return undefined;
-      }
-      const props = win.getWindowProperties();
-      const outer = props.windowRect;
-      const drawable = props.drawableRect;
-      if (outer.width > 0 && outer.height > 0 && drawable.width > 0 && drawable.height > 0) {
-        return {
-          rect: copyRect(outer),
-          drawable: copyRect(drawable),
-          csdInsets: copyEdgeInsets(ZERO_EDGE_INSETS),
-          realWindowId: typeof props.id === "number" && props.id > 0 ? props.id : undefined,
-        };
-      }
-    } catch (e) {
-      hilog.debug(
-        DOMAIN,
-        "WindowManager",
-        "readWindowRectSnapshot: getWindowProperties unavailable: %{public}s",
-        String(e),
-      );
-    }
-    return undefined;
+      outerRect,
+      WindowManager.readWindowRectSnapshot(win),
+    );
   }
 
   /** Get the current blur radius for a window (set by applyWindowBlur). Used by WebviewPlugin
@@ -3089,13 +3245,34 @@ export class WindowManager {
   // The shared cleanup list lives in clearWindowState (also used by
   // unregisterUIAbilityStage); this method additionally detaches the
   // window-registry-specific pieces (rect listener, entry, accelerator flags).
-  removeWindow(windowId: number): void {
-    this.removeCloseListener(windowId);
-    hilog.info(DOMAIN, "WindowManager", `Removing window %{public}d from all maps`, windowId);
-    // Phase 2 (design.md D3): detach this window's windowRectChange listener before
-    // dropping the Window reference so the native side stops delivering rect changes
-    // for a window that no longer exists (prevents post-destroy callbacks / leaks).
-    const entry = this.windows.get(windowId);
+  removeWindow(
+    windowId: number,
+    expectedWindow?: window.Window,
+    expectedStage?: window.WindowStage,
+  ): void {
+    const wid = Number(windowId);
+    const entry = this.windows.get(wid);
+    if (expectedWindow !== undefined && entry !== undefined && entry.window !== expectedWindow) {
+      return;
+    }
+    if (
+      expectedStage !== undefined &&
+      this.uiAbilityStages.has(wid) &&
+      this.uiAbilityStages.get(wid) !== expectedStage
+    ) {
+      return;
+    }
+    if (
+      (expectedWindow !== undefined || expectedStage !== undefined) &&
+      entry === undefined &&
+      !this.uiAbilityStages.has(wid)
+    ) {
+      return;
+    }
+    this.removeCloseListener(wid);
+    hilog.info(DOMAIN, "WindowManager", `Removing window %{public}d from all maps`, wid);
+    // Detach this window's listeners before dropping the Window reference so the native
+    // side stops delivering callbacks for a window that no longer exists.
     if (entry?.focusChangeHandler) {
       try {
         entry.window.off("windowEvent", entry.focusChangeHandler);
@@ -3104,7 +3281,7 @@ export class WindowManager {
           DOMAIN,
           "WindowManager",
           "off windowEvent failed for %{public}d: %{public}s",
-          windowId,
+          wid,
           String(error),
         );
       }
@@ -3117,7 +3294,7 @@ export class WindowManager {
           DOMAIN,
           "WindowManager",
           `off windowRectChange failed for %{public}d: %{public}s`,
-          windowId,
+          wid,
           String(e),
         );
       }
@@ -3130,25 +3307,20 @@ export class WindowManager {
           DOMAIN,
           "WindowManager",
           "off avoidAreaChange failed for %{public}d: %{public}s",
-          windowId,
+          wid,
           String(error),
         );
       }
     }
     // Clear user interaction tracking if this window was the last interacted one
-    if (this.lastUserInteractedWindowId === windowId) {
+    if (this.lastUserInteractedWindowId === wid) {
       this.lastUserInteractedWindowId = -1;
       hilog.info(DOMAIN, "WindowManager", "Cleared lastUserInteractedWindowId (removed window)");
     }
-    // Shared per-window state (kinds/attachments/op-queues/pre-maximize/chrome).
-    this.clearWindowState(windowId);
-    this.windows.delete(windowId);
-    // Clear per-window accelerator flags (clipboard / zoom-hotkey intercepts).
-    // These are keyed by windowId and set in WebviewPlugin.create; without
-    // clearing here they leak past window destruction. removeWindow is the
-    // window-lifetime sink — not removeWebview (per-webview), which would
-    // prematurely clear flags still in use by sibling webviews in the same window.
-    clearClipboardEnabled(windowId);
-    clearZoomHotkeysEnabled(windowId);
+    // Shared per-window state (kinds/attachments/op-queues/pre-maximize).
+    this.clearWindowState(wid);
+    this.windows.delete(wid);
+    clearClipboardEnabled(wid);
+    clearZoomHotkeysEnabled(wid);
   }
 }

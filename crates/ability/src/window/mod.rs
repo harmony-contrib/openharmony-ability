@@ -19,26 +19,6 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 /// Global window ID generator to ensure unique IDs across Rust and ArkTS.
 static NEXT_WINDOW_ID: AtomicI64 = AtomicI64::new(1);
 
-/// Coordinate space for initial `width` and `height` when creating a window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WindowSizeSpace {
-    /// `width` and `height` specify the outer window-manager frame size (default).
-    #[default]
-    Outer,
-    /// `width` and `height` specify the client (inner) area excluding window decorations
-    /// (both system SSD chrome and framework CSD chrome such as `FloatPage`'s title bar).
-    Client,
-}
-
-impl WindowSizeSpace {
-    const fn as_arkts_str(self) -> &'static str {
-        match self {
-            WindowSizeSpace::Outer => "outer",
-            WindowSizeSpace::Client => "client",
-        }
-    }
-}
-
 /// Parameters for creating a new OS-level window on OpenHarmony.
 ///
 /// `windowId` is auto-generated internally by [`create_os_window`] via
@@ -104,7 +84,6 @@ pub(crate) type CreateSubWindowParams = (
     i64,
     i32,
     i32,
-    WindowSizeSpace,
     i32,
     i32,
     Option<i64>,
@@ -149,14 +128,6 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn create_os_window(&self, params: WindowCreateParams) -> napi_ohos::Result<i64> {
-        self.create_os_window_with_size_space(params, WindowSizeSpace::Outer)
-    }
-
-    pub(crate) fn create_os_window_with_size_space(
-        &self,
-        params: WindowCreateParams,
-        size_space: WindowSizeSpace,
-    ) -> napi_ohos::Result<i64> {
         let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst);
         crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
 
@@ -180,7 +151,6 @@ impl WindowCreationRegistry {
                 id,
                 params.width,
                 params.height,
-                size_space,
                 params.x,
                 params.y,
                 params.display_id,
@@ -329,7 +299,6 @@ fn build_create_sub_window_args(
         window_id,
         width,
         height,
-        size_space,
         x,
         y,
         display_id,
@@ -351,7 +320,6 @@ fn build_create_sub_window_args(
     config.set("windowId", arkts_window_id)?;
     config.set("width", width)?;
     config.set("height", height)?;
-    config.set("sizeSpace", size_space.as_arkts_str())?;
     config.set("x", x)?;
     config.set("y", y)?;
     if let Some(display_id) = display_id {
@@ -407,15 +375,6 @@ fn active_window_creation() -> Arc<WindowCreationRegistry> {
 /// the ArkTS UI thread via the session's `BridgeBindings.createSubWindow` TSFN.
 pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
     active_window_creation().create_os_window(params)
-}
-
-/// Creates a new OS-level window on OpenHarmony, interpreting `params.width`
-/// and `params.height` in `size_space` (`Outer` frame vs `Client` inner area).
-pub fn create_os_window_with_size_space(
-    params: WindowCreateParams,
-    size_space: WindowSizeSpace,
-) -> napi_ohos::Result<i64> {
-    active_window_creation().create_os_window_with_size_space(params, size_space)
 }
 
 /// Opens the pending readiness entry for an OS window id pre-allocated by
