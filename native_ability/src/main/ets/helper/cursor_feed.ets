@@ -5,33 +5,119 @@ import { DOMAIN } from "./constants";
 
 const CURSOR_FEED_TAG = "cursor_feed";
 
-/**
- * Logical window IDs whose cursor coordinates are observed directly in Rust via
- * `OH_NativeWindowManager_RegisterMouseEventFilter` (`api-15`+). Windows in
- * this set skip `.onMouse` N-API forwarding altogether.
- */
-const nativeMouseTrackedWindows: Set<number> = new Set();
+export interface MainWindowStageTarget {
+  moduleName: string;
+  onWindowStageCreate: (nativeWindowId: number) => boolean | void;
+}
 
-export function setWindowNativeMouseTracked(windowId: number, tracked: boolean): void {
+/**
+ * `(sessionId, moduleName, windowId)` tuples whose cursor coordinates are observed directly in
+ * Rust via `OH_NativeWindowManager_RegisterMouseEventFilter` (`api-15`+). Scoped per session and
+ * module so one Ability or creating module never suppresses another module's ArkTS fallback.
+ */
+const nativeMouseTrackedWindows: Set<string> = new Set();
+
+function trackedWindowKey(sessionId: string, moduleName: string, windowId: number): string {
+  return `${sessionId}:${moduleName}:${windowId}`;
+}
+
+export function setWindowNativeMouseTracked(
+  sessionId: string,
+  moduleName: string,
+  windowId: number,
+  tracked: boolean,
+): void {
+  if (!sessionId || !moduleName) {
+    return;
+  }
+  const key = trackedWindowKey(sessionId, moduleName, windowId);
   if (tracked) {
-    nativeMouseTrackedWindows.add(windowId);
+    nativeMouseTrackedWindows.add(key);
   } else {
-    nativeMouseTrackedWindows.delete(windowId);
+    nativeMouseTrackedWindows.delete(key);
   }
 }
 
-export function clearWindowNativeMouseTracked(windowId: number): void {
-  nativeMouseTrackedWindows.delete(windowId);
+export function isModuleWindowNativeMouseTracked(
+  sessionId: string,
+  moduleName: string,
+  windowId: number,
+): boolean {
+  if (!sessionId || !moduleName) {
+    return false;
+  }
+  return nativeMouseTrackedWindows.has(trackedWindowKey(sessionId, moduleName, windowId));
+}
+
+export function clearWindowNativeMouseTracked(sessionId: string, windowId: number): void {
+  if (!sessionId) {
+    return;
+  }
+  const prefix = `${sessionId}:`;
+  const suffix = `:${windowId}`;
+  for (const key of Array.from(nativeMouseTrackedWindows)) {
+    if (key.startsWith(prefix) && key.endsWith(suffix)) {
+      nativeMouseTrackedWindows.delete(key);
+    }
+  }
+}
+
+export function clearSessionNativeMouseTracked(sessionId: string): void {
+  if (!sessionId) {
+    return;
+  }
+  const prefix = `${sessionId}:`;
+  for (const key of Array.from(nativeMouseTrackedWindows)) {
+    if (key.startsWith(prefix)) {
+      nativeMouseTrackedWindows.delete(key);
+    }
+  }
+}
+
+/**
+ * Notifies each module of main-window `WindowStage` creation while ensuring at most one module
+ * claims OpenHarmony's single per-window native mouse filter slot
+ * (`OH_NativeWindowManager_RegisterMouseEventFilter`). Only the first module returning `true`
+ * for `mainNativeWindowId > 0` becomes natively tracked; subsequent modules receive `0` so
+ * `feedCursorFromMouse` keeps delivering ArkTS cursor updates to them.
+ */
+export function notifyMainWindowStageCreated(
+  sessionId: string,
+  windowId: number,
+  mainNativeWindowId: number,
+  modules: MainWindowStageTarget[],
+  onError?: (error: Error) => void,
+): void {
+  let mouseClaimed = false;
+  for (const entry of modules) {
+    let tracked = false;
+    try {
+      const candidateWindowId = mouseClaimed ? 0 : mainNativeWindowId;
+      const result = entry.onWindowStageCreate(candidateWindowId);
+      tracked = candidateWindowId > 0 && result === true;
+      if (tracked) {
+        mouseClaimed = true;
+      }
+    } catch (e) {
+      onError?.(e as Error);
+    }
+    setWindowNativeMouseTracked(sessionId, entry.moduleName, windowId, tracked);
+  }
 }
 
 /**
  * Feeds the active bridge session's cursor snapshot from an ArkUI `MouseEvent`
  * (`Move`/`Press`) using screen-global `vp` coordinates (`globalDisplayX`/`Y`
- * on API 20+, `displayX`/`Y` on lower API levels). Skipped when native `api-15`
- * window mouse observation is active for `windowId`.
+ * on API 20+, `displayX`/`Y` on lower API levels). Modules whose `(sessionId, moduleName, windowId)`
+ * already receives native `api-15` window mouse observation are skipped individually.
  */
 export function feedCursorFromMouse(sessionId: string, windowId: number, event: MouseEvent): void {
-  if (!sessionId || nativeMouseTrackedWindows.has(windowId)) {
+  if (
+    !sessionId ||
+    BridgeHostRegistry.areAllSessionModulesTracked(sessionId, (mod: string): boolean =>
+      isModuleWindowNativeMouseTracked(sessionId, mod, windowId),
+    )
+  ) {
     return;
   }
   try {
@@ -50,7 +136,9 @@ export function feedCursorFromMouse(sessionId: string, windowId: number, event: 
     if (!Number.isFinite(gx) || !Number.isFinite(gy)) {
       return;
     }
-    BridgeHostRegistry.dispatchCursorPosition(sessionId, gx, gy);
+    BridgeHostRegistry.dispatchCursorPosition(sessionId, gx, gy, (mod: string): boolean =>
+      isModuleWindowNativeMouseTracked(sessionId, mod, windowId),
+    );
     hilog.debug(
       DOMAIN,
       CURSOR_FEED_TAG,

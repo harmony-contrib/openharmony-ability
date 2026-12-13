@@ -5,10 +5,10 @@ import {
   expectBridgeRequestType,
   SyncPluginBase,
 } from "@ohos-rs/ability";
-import { liveWebviewController } from "./WebviewPlugin";
+import { liveWebviewController } from "./WebviewEngine";
 
-const GET_URL_REQUEST_TYPE = "ohos.webview_sync.UrlGetRequest";
-const GET_URL_RESPONSE_TYPE = "ohos.webview_sync.UrlGetResponse";
+const GET_URL_REQUEST_TYPE = "ohos.webview-sync.UrlGetRequest";
+const GET_URL_RESPONSE_TYPE = "ohos.webview-sync.UrlGetResponse";
 
 interface GetUrlRequest {
   id: string;
@@ -25,23 +25,15 @@ class GetUrlResponse {
 /**
  * Synchronous WebView bridge plugin for ArkTS.
  *
- * `WebviewController.getUrl()` is a synchronous ArkTS API, but the async
- * `ohos.webview` plugin cannot serve it to a main-thread caller (the TSFN
- * round-trip needs that same main thread to pump, i.e. deadlock), so
- * synchronous reads live in this dedicated `MainThreadSync` plugin: the call
- * always executes on the UI thread, exactly where the controller API requires
- * it. The plugin is the general sync surface for the WebView domain; `get-url`
- * is currently its only action and future synchronous reads belong here rather
- * than in new plugins. The controller is resolved from the per-session
- * live-controller index maintained by `WebviewPlugin.ets` (register on attach,
- * unregister on remove and on `onClosing` of the owning surface).
+ * Scoped to `ui-context` so live controller lookup resolves against this host module's own
+ * component root (`context.getRootFrameNode()`), preventing ID collisions across modules.
  *
- * Plugin ID: `ohos.webview-sync` (matches the Rust `WebviewSyncBridgePlugin`)
- * Required contexts: none
+ * Plugin ID: `ohos.webview-sync` (matches Rust `WebviewSyncBridgePlugin`)
+ * Required contexts: `["ui-context"]`
  */
 export class WebviewSyncPlugin extends SyncPluginBase {
   readonly id = "ohos.webview-sync";
-  readonly requires: BridgeContextRequirement[] = [];
+  readonly requires: BridgeContextRequirement[] = ["ui-context"];
 
   invokeSync(
     action: string,
@@ -62,7 +54,7 @@ export class WebviewSyncPlugin extends SyncPluginBase {
       if (typeof request.id !== "string" || request.id.trim().length === 0) {
         throw new Error("get-url.id must be a non-empty string");
       }
-      const controller = liveWebviewController(context.sessionId, request.id);
+      const controller = liveWebviewController(context.getRootFrameNode(), request.id);
       if (controller === undefined) {
         throw new Error(`Unknown WebView controller '${request.id}'`);
       }

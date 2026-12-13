@@ -43,6 +43,7 @@ impl WindowClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openharmony_ability::BridgeNapiType;
     #[test]
     fn window_icon_contract_and_bounds() {
         assert_eq!(

@@ -214,33 +214,36 @@ export { LoginPlugin };
 | `ohos.accessibility` / `announce-live` | `LiveAnnouncement { text, assertive }` → `EventAcknowledgement` | async / ability; API 18 |
 | `ohos.accessibility` / `observe-reduce-motion`, `stop-observing-reduce-motion` | `MotionRequest { id }` → `EventAcknowledgement` | async / ability; observation requires API 23 |
 | `ohos.accessibility` / `reduce-motion-changed` | `MotionState { id, enabled }` → `EventAcknowledgement` | scoped main-thread; initial and changed values share one callback |
-| `ohos.accessibility` / `subscriptions-ready` | `ohos.accessibility.SubscriptionsRequest {}` → `ohos.accessibility.Subscriptions { screenReader, motionIds }` | scoped main-thread; ArkTS installation/configuration hooks reconcile the Rust owner's current routes, without threads, blocking futures, or queued replay |
-| `ohos.permission` / `request` | `ohos.permission.PermissionRequest { permissions }` → `ohos.permission.PermissionResponse { codes }` | async / `ability` |
-| `ohos.url` / `check-scheme` | `ohos.url.SchemeRequest { scheme }` → `ohos.url.SchemeResponse { declared }` | async / `ability`；校验当前 Ability 安装清单中的 `viewData` scheme，无法运行时修改清单 |
-| `ohos.audio` / `update` | `ohos.audio.UpdateRequest` → `ohos.audio.UpdateResponse { accepted }` | async / `ability`；ArkTS 持有 `fs.dup` 独立文件句柄直至播放器释放 |
-| `ohos.clipboard` / 原生 facade | 保留 `ClipboardRecord`、`ClipboardMimeContent`、`ClipboardReadMimeResponse`、`ClipboardReadContentResponse` 具名值类型 | async / `ability` 注册身份保留；数据直接经原生 `OH_Pasteboard` 与 UDMF 读写 |
+| `ohos.accessibility` / `subscriptions-ready` | `ohos.accessibility.SubscriptionsRequest {}` → `ohos.accessibility.Subscriptions { screenReader, motionIds }` | scoped main-thread; ArkTS `onInstall` hook reconciles the Rust owner's current routes without threads, blocking futures, or queued replay |
+| `ohos.account` / `login`、`silent-login`、`logout` | `ohos.account.LoginRequest {}` / `SilentLoginRequest {}` / `LogoutRequest {}` → `ohos.account.CredentialResponse { openId, unionId, authorizationCode, idToken? }` / `ohos.account.LogoutResponse { accepted }` | async / `ability`；`login` 使用 `BridgeCallOptions::for_user_interaction()`；`logout` 撤销当前 Ability 授权 |
+| `ohos.permission` / `request` | `ohos.permission.PermissionRequest { permissions }` → `ohos.permission.PermissionResponse { codes }` | async / `ability`；优先取当前组件窗口 hostContext，失败回退 `abilityContext`；IPC 异常向调用方传播 |
+| `ohos.url` / `open-url`、`check-scheme` | `ohos.url.OpenRequest { url }` / `ohos.url.SchemeRequest { scheme }` → `ohos.url.OpenResponse { accepted }` / `ohos.url.SchemeResponse { declared }` | async / `ability`；校验当前 Ability 安装清单中的 `viewData` scheme（`open-file` / `reveal-in-dir` 属于 `ohos.files`） |
+| `ohos.files` / `file-dialog`、`trash-item`、`get-file-icon`、`open-file`、`reveal-in-dir` | `ohos.files.DialogOptions` / `TrashItemRequest` / `FileIconRequest` / `OpenFileRequest { uri }` / `RevealInDirRequest { path }` → `DialogResponse` / `TrashItemResponse` / `FileIconBytesResponse { png: Uint8Array }` / `ohos.files.Acknowledgement { accepted }` | async / `ability`；`get-file-icon` 返回原始 `Uint8Array` PNG（零 Base64，64 条 LRU 缓存）；`reveal-in-dir` 仅限 PC/2in1 设备 |
+| `ohos.audio` / `update` | `ohos.audio.UpdateRequest` → `ohos.audio.UpdateResponse { accepted }` | async / `ability`；ArkTS 持有 `fs.dup` 独立文件句柄直至播放器释放；`play` 与 `volume` 状态独立收敛 |
+| `ohos.autostart` / `get-status`、`open-settings` | `ohos.autostart.GetStatusRequest {}` / `OpenSettingsRequest {}` → `ohos.autostart.StatusResponse { enabled }` / `ohos.autostart.OpenSettingsResponse { accepted }` | async / `ability`；API 21+ PC/2in1，非 `801` 错误向调用方传播 |
+| `ohos.clipboard` / 原生 facade | 纯原生 `OH_Pasteboard` + UDMF（`ClipboardClient::revision` / `read_mime_snapshot` / `read_content`） | async / `ability` 注册身份保留；无桥接 wire 编解码 |
+| `ohos.deep-link` / `get-initial-uri`、`get-latest-uri` | `ohos.deep-link.EmptyRequest {}` → `ohos.deep-link.GetUriResponse { uri? }` | async / `ability`；读取当前 session `BridgeHost` 捕获的初始/最新 `want.uri`（零 `AppStorage`） |
+| `ohos.fault-injection` / `set-rule`、`clear`、`disable` | `ohos.fault-injection.SetRuleRequest` / `NoopRequest {}` → `ohos.fault-injection.Ack { accepted }` | async / 无 context；每插件实例独立规则表，`"set-rule"` 自动启用、跳过自拦截、`onDispose` 清理定时器和规则 |
+| `ohos.updater` / `check`、`download-and-install` | `ohos.updater.CheckRequest {}` / `DownloadRequest {}` → `ohos.updater.UpdateStatusResponse { available, version?, versionCode? }` / `ohos.updater.DownloadResponse { accepted }` | async / `ability`；`download-and-install` 使用 `BridgeCallOptions::for_user_interaction()` |
 | `ohos.window` / `show-prompt` | `ohos.window.PromptRequest { windowId, message, detail?, buttons, cancelIndex?, cancelOnTouchOutside }` → `ohos.window.PromptResponse { index }` | async / `ui-context`；目标窗口 UIContext 的系统 AlertDialog（最多 3 个按钮）或 ActionSheet；系统决定样式与位置，退出动画结束后返回原始按钮索引；取消调用立即使回调失效，系统弹窗无主动关闭接口，可能保留至用户关闭或窗口销毁 |
 | `ohos.window` / `get-window-stack` | `ohos.window.StackRequest { displayId, windowIds }` → `ohos.window.StackResponse { windowIds }` | async / `ui-context`；从 SDK 可见窗口顺序中筛选请求的本应用窗口，顶部在前 |
 | `ohos.window` / `set-custom-cursor` | `ohos.window.CustomCursorRequest { windowId, rgba, width, height, hotspotX, hotspotY }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；RGBA8888，尺寸 1–256 px，热点必须位于图像内；PixelMap 在成功、失败和取消后释放 |
 | `ohos.window` / `set-window-icon` | `ohos.window.WindowIconRequest { windowId, rgba, size }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；API 22+ PC/2in1 主窗口，正方形 RGBA8888，最大 1024 px；size=0 且 rgba 为空时恢复应用资源图标 |
-| `ohos.notification` / `show` | `ohos.notification.ShowRequest { tag, title, body, actions, silent?, group?, senderName?, image?, avatar?, slot? }` → `ohos.notification.Acknowledgement { accepted }` | async / `ability`；统一通知契约：最多 3 个 action；响应 URI scheme 由 ArkTS 工厂的 `NotificationPlugin({ scheme })` 配置；可选图片（等比限边 512px，PictureContent）、头像（smallIcon，最大 16 MiB）、分组、发件人显示名、API 23+ 静默标记、`slot: "default" \| "social"`（社交通信槽位） |
+| `ohos.notification` / `show` | `ohos.notification.PublishRequest { tag, title, body, actions, silent?, group?, senderName?, image?: Uint8Array, avatar?: Uint8Array, slot? }` → `ohos.notification.Acknowledgement { accepted }` | async / `ability`；统一通知契约：最多 3 个 action；响应 URI scheme 由 ArkTS 工厂可选参数 `NotificationPlugin({ scheme })` 配置（默认 `"ohos-notification"`）；可选图片/头像为原始 `Uint8Array`（零 Base64；图片等比限边 512px，头像最大 16 MiB）、分组、发件人显示名、API 23+ 静默标记、`slot: "default" \| "social"`（社交通信槽位） |
 | `ohos.notification` / `set-badge` | `ohos.notification.SetBadgeRequest { count }` → `Acknowledgement` | async / `ability`；0 清除角标，最大 2147483647，不将任意文字当成计数 |
 | `ohos.system-state` / `request-suspend-delay`、`cancel-suspend-delay` | `SuspendDelayRequest { reason }` / `CancelSuspendDelayRequest { id }` → `SuspendDelayResponse { id }` / `CancelSuspendDelayResponse { accepted }` | async / `ability`；短时任务超时回调自动调用 `cancelSuspendDelay` 并触发 `suspend-delay-expired` |
 | `ohos.system-state` / `resolve-proxy` | `ohos.system-state.ResolveProxyRequest { url }` → `ResolveProxyResponse { directives }` | async / `ability`；HTTP(S)，查询系统已配置 PAC；空结果报错，不降级为 DIRECT；API 20，手机／平板 API 23+ |
 | `ohos.system-state` / `preferred-languages` | `ohos.system-state.PreferredLanguagesRequest {}` → `PreferredLanguagesResponse { languages }` | async / `ability`；返回系统首选语言列表，保留顺序 |
-| `ohos.system-state` | `ohos.system-state.*` 具名类型 | async / `ability`；ID 与 typeName 前缀统一；Rust facade 和 ArkTS HAR 必须配套更新，旧 `ohos.system_state.*` 类型名不再使用 |
-| `ohos.menu` / 入站 `menu-open` | `ohos.menu.MenuOpenEvent { windowId }` → `std.bool` | 菜单打开通道传递完整事件和来源窗口 ID（主窗为 `main`），消费者可按窗口处理 |
-| `ohos.menu` / `set-menubar-items` | `ohos.menu.SetMenubarItemsRequest { items: MenuItemData[], windowId }` → `ohos.menu.Acknowledgement` | async / `ui-context`；保留 `set-menubar`，结构化菜单沿用相同渲染、快捷键提示与窗口路由 |
-| `ohos.menu` / `popup-items` | `ohos.menu.PopupItemsRequest { items: MenuItemData[], x?, y?, windowId }` → `ohos.menu.Acknowledgement` | async / `ui-context`；保留 `popup`，坐标默认为 0 且必须有限 |
+| `ohos.system-state` / `set-now-playing` 与事件流 | `ohos.system-state.NowPlayingRequest { ..., artwork?: Uint8Array }` → `Acknowledgement`；事件经 `SystemStateClient::set_event_sender` / `set_media_command_sender` 按实例路由 | async / `ability`；ID 与 typeName 前缀统一为 `ohos.system-state.*`；事件 sender 挂在 `SystemStateBridgePlugin` 实例并在 `AbilityDestroyed` 清空 |
+| `ohos.menu` / 入站 `menu-event`、`menu-open` | `ohos.menu.MenuClickEvent { menuId, windowId }` / `ohos.menu.MenuOpenEvent { windowId }` → `std.bool` | 实例级 `MenuClient::set_click_sender` / `set_open_sender` 传递完整事件和来源窗口 ID（主窗为 `main`），`AbilityDestroyed` 时清空 |
+| `ohos.menu` / `set-menubar-items` | `ohos.menu.SetMenubarBytesRequest { items: MenuItemData[], windowId }` → `ohos.menu.Acknowledgement` | async / `ui-context`；纯具名 N-API 结构化菜单（图标为原始 `Uint8Array`，零 Base64/JSON） |
+| `ohos.menu` / `popup-items` | `ohos.menu.PopupBytesRequest { items: MenuItemData[], x?, y?, windowId }` → `ohos.menu.Acknowledgement` | async / `ui-context`；纯具名 N-API 结构化弹出菜单（图标为原始 `Uint8Array`），坐标默认为 0 且必须有限 |
 | `ohos.navigation` / `set-tabs`、`select-tab`、`set-tab-badge`、`set-tab-title`、`close-tabs`、`set-bar-items`、`set-stack`、`push-window`、`pop-window` | `ohos.navigation.*Request` → `ohos.navigation.Acknowledgement { accepted }` | async / `ui-context`；通过 core `NavigationSlot` 挂载移动端顶部导航栏与底部标签栏，支持避让区自适应与返回栈优先弹出压栈窗口 |
-| `ohos.navigation` / 入站 `tab-selected`、`window-popped`、`stack-popped`、`bar-item-clicked` | `ohos.navigation.TabSelectedEvent` / `WindowPoppedEvent` / `StackPoppedEvent` / `BarItemClickedEvent` → `ohos.navigation.EventAcknowledgement { accepted }` | scoped main-thread；同步解码并写入进程级 `navigation_event_receiver()` 通道 |
-| `ohos.statusbar` / `add-items` | `ohos.statusbar.AddItemsRequest { whiteIcon?, blackIcon?, iconSize, abilityName, title, height, moduleName?, loadingStatus?, menuGroups?, hoverTips? }` → `ohos.statusbar.Acknowledgement` | async / `ability`；结构化菜单组；兼容保留 `add` / `AddRequest` 的 `menuJson` 字段 |
-| `ohos.statusbar` / `update-menu-items` | `ohos.statusbar.UpdateMenuItemsRequest { menuGroups }` → `ohos.statusbar.Acknowledgement` | async / `ability`；空数组清空菜单；兼容保留 `update-menu` / `UpdateMenuRequest` 的 `menuJson` 字段 |
-| `ohos.statusbar` / `remove` | `ohos.statusbar.RemoveRequest {}` → `ohos.statusbar.Acknowledgement` | async / `ability`；调用平台前校验请求类型 |
+| `ohos.navigation` / 入站 `tab-selected`、`window-popped`、`stack-popped`、`bar-item-clicked` | `ohos.navigation.TabSelectedEvent` / `WindowPoppedEvent` / `StackPoppedEvent` / `BarItemClickedEvent` → `ohos.navigation.EventAcknowledgement { accepted }` | scoped main-thread；同步解码并写入当前 `NavigationBridgePlugin` 实例的事件通道（`NavigationClient::set_event_sender` / `subscribe_events`，`AbilityDestroyed` 时清空） |
+| `ohos.statusbar` / `add-items`、`update-icon`、`update-menu-items`、`remove` | `ohos.statusbar.AddMenuItemsRequest { whiteIcon?: Uint8Array, blackIcon?: Uint8Array, iconSize, abilityName, title, height, moduleName?, loadingStatus?, menuGroups?, hoverTips? }` / `UpdateIconBytesRequest { whiteIcon?: Uint8Array, blackIcon?: Uint8Array, iconSize }` / `UpdateMenuGroupsRequest { menuGroups }` / `RemoveRequest {}` → `ohos.statusbar.Acknowledgement` | async / `ability`；纯具名 N-API 结构化菜单组（图标 RGBA 为 `Uint8Array`），复用 `plugin-menu` 的 `AboutMetadataData`；入站点击通过实例级 `StatusBarClient::set_event_sender` / `subscribe_events` 投递 |
 | `ohos.window` / `set-status-bar` | `ohos.window.StatusBarRequest { windowId, enabled, lightContent, background?, animated }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；API 12，windowId=0 路由实际组件窗口；仅修改状态栏，保留导航栏状态；遵循平台主窗口全屏/最大化生效规则 |
 | `ohos.window` / `get-avoid-area` | `ohos.window.AvoidAreaRequest { areaType }` → `ohos.window.AvoidAreaResponse { area }` | async / `ui-context`；查询当前 component 所在窗口 |
-| `ohos.window` / `create-os-window` | `ohos.window.CreateRequest { name, width, height, x, y, decorations, transparent, backgroundColor }` → `ohos.window.CreateResponse { windowId }` | async / `ui-context` |
-| `ohos.window` / `set-decorations`、`set-background-color`、`set-blur`、`focus`、`set-focusable`、`move-to`、`resize`、`minimize`、`maximize`、`restore`、`recover`、`show`、`destroy-window` | `ohos.window.*Request { windowId, ... }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context` |
+| `ohos.window` / `set-decorations`、`set-background-color`、`set-blur`、`focus`、`set-focusable`、`move-to`、`resize`、`minimize`、`maximize`、`restore`、`recover`、`show`、`destroy-window` | `ohos.window.*Request { windowId, ... }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；单一窗口 ID 空间：`windowId=0` 为当前组件窗口，`windowId>0` 为 `WindowManager` 托管窗口（窗口创建统一走 `openharmony_ability::window::create_os_window`） |
 | `ohos.window` / `get-geometry-on-display` | `ohos.window.WindowIdRequest { windowId }` → `ohos.window.DisplayGeometry { displayId, bounds, contentBounds, componentBounds? }` | async / `ui-context`；显示器内物理像素，区分含装饰外框与原始 OS 可绘制内容（`drawableRect`）；缩放窗口采用实际屏幕矩形，未创建的隐藏窗口明确报错 |
 | `ohos.window` / `set-bounds-on-display` | `ohos.window.DisplayBoundsRequest { windowId, displayId, x, y, width, height }` → `ohos.window.Acknowledgement { accepted }` | async / `ui-context`；API 15+ 浮动窗口，位置相对于指定显示器；验证显示器存在，隐藏独立窗口只修改创建参数；保留旧 move-to 语义 |
 | `ohos.window` / `is-maximized`、`is-minimized` | `ohos.window.WindowIdRequest { windowId }` → `ohos.window.StateResponse { value }` | async / `ui-context` |
@@ -253,7 +256,7 @@ export { LoginPlugin };
 | `ohos.webview` / `default-cookies` | `ohos.webview.DefaultStoreRequest {}` → `CookiesResponse` | async / `ui-context`；结构化 Cookie 列表使用 ArkTS API 23+ `fetchAllCookies`；不要求存在 WebView 控制器；不提供命名隔离数据仓库 |
 | `ohos.webview` / `ensure-web-engine` | `ohos.webview.DefaultStoreRequest { incognito? }` → `Acknowledgement` | async / `ui-context`；Rust 默认存储 Cookie 操作前触发宿主 `before-engine-init` 流程，避免原生调用提前初始化引擎、封死自定义协议注册 |
 | Rust `WebviewHandle` / `WebviewDefaultStoreClient` Cookie 方法（无桥接 action） | 原生 `ohos_web_binding::CookieManager`（API 12 基线：`fetch_cookie_sync` / `config_cookie_sync` / `clear_all_cookies_sync`） | 调度到 UI 线程执行；`incognito` 与 native tag 一起记录在 controller 登记表中（controller attach 时）；ArkTS 仅保留 `cookies-details`（API 23+）与 `get-url` |
-| `ohos.webview-sync` / `get-url` | `ohos.webview_sync.UrlGetRequest { id }` → `ohos.webview_sync.UrlGetResponse { url }` | sync-main-thread / 无 context；`WebviewController.getUrl()` 同步读取；控制器由 `ohos.webview` 插件按 session 维护的存活索引按 WebView ID 解析 |
+| `ohos.webview-sync` / `get-url` | `ohos.webview-sync.UrlGetRequest { id }` → `ohos.webview-sync.UrlGetResponse { url }` | sync-main-thread / `ui-context`；`WebviewController.getUrl()` 同步读取；控制器由 `ohos.webview` 按宿主 `rootFrameNode` 隔离索引按 WebView ID 解析 |
 | `ohos.node`（内置） / `create-container` | `ohos.node.CreateContainerRequest` → `ohos.node.HandleResponse { handle }` | async / `ui-context` |
 | `ohos.node`（内置） / `append-child` | `ohos.node.AppendChildRequest { parentHandle, childHandle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
 | `ohos.node`（内置） / `mount-into-root` | `ohos.node.MountIntoRootRequest { handle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
@@ -267,7 +270,7 @@ export { LoginPlugin };
 | ohos.webview / native-event | NativeEvent { id, targetId, phase, url, title, loading, canGoBack, canGoForward, message?, code? } → EventAcknowledgement | scoped main-thread; target-indexed callback under Ability dispatch guard; notification failure only logged |
 | ohos.webview / native-controller-attached, native-controller-removed | NativeControllerEvent { id, targetId, nativeTag } → EventAcknowledgement | Ability target dispatch guard; attach before navigation; remove before synchronous target retirement |
 | ohos.webview / native-node-ready, native-node-retiring | existing ohos.node native receipt types → NodeAcknowledgement | UI-thread callback; decoding is pure, ready explicitly attaches before acknowledgement; retiring requires no context and uses closing hook permit |
-| `ohos.resource` / `resource-manager-ready`（入站） | `ohos.resource.ResourceManagerRef`（ArkTS 直接传 `resourceManager` 对象）→ `ohos.resource.ResourceManagerReadyResponse { accepted }` | 入站事件 / `ability` |
+| `ohos.resource` / `resource-manager-ready`（入站） | `ohos.resource.ResourceManagerRef`（ArkTS 直接传 `resourceManager` 对象）→ `ohos.resource.ResourceManagerReadyResponse { accepted }` | 入站事件 / `ability`；Rust 侧以 `Arc<Mutex<NativeResourceManager>>` 串行同步访问（`with` / `lock` / `read_raw_file_into`），并在 `module.init` 预置初始句柄使 `Event::Create` 即可读取 |
 
 `clipboard` 仅保留成对 HAR 的注册身份，数据读写直接由 Rust 调用原生 `OH_Pasteboard` 与 UDMF 完成；文本 metadata 由 `ClipboardClient::with_metadata_mime_type` 配置。
 
@@ -316,7 +319,7 @@ session 销毁仍取消调用。普通平台操作保留默认期限。文件选
 
 | 模式 | Rust 标记与入口 | ArkTS 实现 | 适用场景 | 禁止事项 |
 | --- | --- | --- | --- | --- |
-| 异步 | `type Mode = AsyncBridge`；`BridgeClient::call_async` / `BridgeRuntime::call_async` | `AsyncBridgePlugin.invokeAsync` | 登录、权限、网络、WebView 控制器、等待生命周期或节点 | 保存 `Env`、`napi_value`、ArkTS object、`UIContext` 或 `FrameNode` 到 worker |
+| 异步 | `type Mode = AsyncBridge`；`BridgeRuntime::call_async` | `AsyncBridgePlugin.invokeAsync` | 登录、权限、网络、WebView 控制器、等待生命周期或节点 | 保存 `Env`、`napi_value`、ArkTS object、`UIContext` 或 `FrameNode` 到 worker |
 | 主线程同步 | `type Mode = MainThreadSyncBridge`；主线程在导出的 N-API callback 持有 `Env` 时经 `with_main_thread_bridge(...).call_sync`；Rust worker 经 `BridgeRuntime::call_sync_from_worker`（TSFN，执行仍在主线程） | `MainThreadSyncBridgePlugin.invokeSync` | 需要立即返回的平台决定，例如退出、同步窗口查询、同步拦截决策 | `await`、返回 Promise、阻塞等待、投递后再取结果；worker 不能直接用 `call_sync`（无 `Env`），必须走 `call_sync_from_worker` TSFN 通道，且该通道不能从 N-API 主线程调用（会死锁） |
 
 异步 facade 可被 Rust worker 调用，但它传入和拿回的必须都是 `Send + 'static` 的 Rust 所有权数据：
@@ -603,9 +606,7 @@ WebView 的 callback builder 必须在 `WebviewClient::create` 前按 facade-loc
 | `onScaleChange` | `ScaleChangeEvent { id, nativeTag, oldScale, newScale }` → `EventAcknowledgement` | 通知型（无 getter，唯一可观察实际缩放值的方式）；未声明 `scale_change` 回调时不转发，ArkTS 分发失败只记录 |
 | `onFullScreenEnter` / `onFullScreenExit` | `FullScreenChangeEvent { id, nativeTag, entering }` → `EventAcknowledgement` | 通知型；`entering=true` 进入元素全屏（含系统返回手势退出），运行时据此联动窗口全屏；未声明 `full_screen_change` 回调时不转发 |
 
-当前没有宿主主动退出元素全屏的通道：`onFullScreenEnter` 携带的 `FullScreenExitHandler` 只用于
-诊断日志，不保存；退出只能由页面自身或系统返回手势触发（`onFullScreenExit` 照常上报
-`entering=false`）。
+`onFullScreenEnter` 携带的 `FullScreenExitHandler` 保存在对应 WebView entry 上，在 entry 卸载或 session 清理时自动调用 `exitFullScreen()` 释放全屏状态；正常退出仍由页面自身或系统返回手势触发（`onFullScreenExit` 照常上报 `entering=false`）。
 
 `transparent` 是 create 时的行为：当 `.transparent(true)` 且未显式指定 background color 时，ArkTS
 必须在创建根节点时使用透明色 `#00000000`；显式 background color 优先。不能把这一语义退化为
@@ -651,7 +652,7 @@ WebView 的 callback builder 必须在 `WebviewClient::create` 前按 facade-loc
 | `requestPermission` | `plugin-permission` / `ohos.permission` | async + `ability`；结果顺序与失败码保持不变 |
 | `exit` | `plugin-app-control` / `ohos.app-control` | sync + 当前主线程 `Env` |
 | `getWindowAvoidArea` | `plugin-window` / `ohos.window` | async + `ui-context`；查询当前 component 所在窗口并返回完整避让区 |
-| `create_os_window`、多窗口操作及显式销毁 | `plugin-window` / `ohos.window` | async + `ui-context`；窗口句柄属于插件实例，按平台 window id 区分；`onDispose` 兜底销毁未释放窗口 |
+| 多窗口控制与显式销毁 | `plugin-window` / `ohos.window` | async + `ui-context`；单一窗口 ID 模型：`0` 路由当前组件窗口，`>0` 路由 `WindowManager` 托管窗口（窗口创建统一经 `openharmony_ability::window::create_os_window`） |
 | `createWebview`、嵌入式 WebView、custom protocol、导航/下载/标题回调 | `plugin-webview` / `ohos.webview` | 出站 async + `ui-context`；入站为 scoped 主线程具名 N-API；scheme 在 engine 初始化前声明 |
 | `Loadable` | `runtime/NativeModuleLoader` | framework 内部 runtime，不是能力 bridge |
 | `openURL` | `plugin-url` / `ohos.url` | async + `ability`；`context.openLink` |

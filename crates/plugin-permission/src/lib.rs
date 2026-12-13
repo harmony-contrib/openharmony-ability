@@ -8,7 +8,7 @@ use napi_derive_ohos::napi;
 use napi_ohos::{Error, Result};
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
-    OpenHarmonyApp,
+    BridgeRuntime, OpenHarmonyApp,
 };
 
 pub struct PermissionBridgePlugin;
@@ -101,8 +101,59 @@ fn validate_request(permissions: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Worker-safe client for requesting HarmonyOS runtime permissions.
+#[derive(Clone)]
+pub struct PermissionClient {
+    bridge: BridgeRuntime,
+}
+
+impl PermissionClient {
+    pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
+        Ok(Self {
+            bridge: app.bridge()?,
+        })
+    }
+
+    pub fn from_bridge(bridge: BridgeRuntime) -> Self {
+        Self { bridge }
+    }
+
+    pub async fn request_permission<P>(&self, permission: P) -> Result<Vec<PermissionRequestCode>>
+    where
+        P: Into<PermissionRequest>,
+    {
+        let permissions = permission.into().permissions();
+        validate_request(&permissions)?;
+        let response = self
+            .bridge
+            .call_async::<PermissionBridgePlugin, PermissionRequestPayload, PermissionResponsePayload>(
+                "request",
+                PermissionRequestPayload {
+                    permissions: permissions.clone(),
+                },
+                BridgeCallOptions::for_user_interaction(),
+            )
+            .await?;
+        let codes = response.codes;
+        if codes.len() != permissions.len() {
+            return Err(Error::from_reason(format!(
+                "Permission plugin returned {} results for {} requested permissions",
+                codes.len(),
+                permissions.len()
+            )));
+        }
+        Ok(permissions
+            .into_iter()
+            .zip(codes)
+            .map(|(permission, code)| PermissionRequestCode { permission, code })
+            .collect())
+    }
+}
+
 /// Extension trait supplied by the capability package, never by `openharmony-ability` core.
 pub trait PermissionExt {
+    fn permission(&self) -> Result<PermissionClient>;
+
     fn request_permission<P>(
         &self,
         permission: P,
@@ -112,6 +163,10 @@ pub trait PermissionExt {
 }
 
 impl PermissionExt for OpenHarmonyApp {
+    fn permission(&self) -> Result<PermissionClient> {
+        PermissionClient::new(self)
+    }
+
     fn request_permission<P>(
         &self,
         permission: P,
@@ -119,48 +174,32 @@ impl PermissionExt for OpenHarmonyApp {
     where
         P: Into<PermissionRequest>,
     {
-        let permissions = permission.into().permissions();
-        let payload = validate_request(&permissions).map(|()| PermissionRequestPayload {
-            permissions: permissions.clone(),
-        });
-        let bridge = self.bridge();
+        let client = self.permission();
+        let request = permission.into();
 
-        Box::pin(async move {
-            let response = bridge?
-                .call_async::<
-                    PermissionBridgePlugin,
-                    PermissionRequestPayload,
-                    PermissionResponsePayload,
-                >(
-                    "request",
-                    payload?,
-                    BridgeCallOptions::for_user_interaction(),
-                )
-                .await?;
-            let codes = response.codes;
-            if codes.len() != permissions.len() {
-                return Err(Error::from_reason(format!(
-                    "Permission plugin returned {} results for {} requested permissions",
-                    codes.len(),
-                    permissions.len()
-                )));
-            }
-
-            Ok(permissions
-                .into_iter()
-                .zip(codes)
-                .map(|(permission, code)| PermissionRequestCode { permission, code })
-                .collect())
-        })
+        Box::pin(async move { client?.request_permission(request).await })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_request, PermissionRequest, PermissionRequestPayload, PermissionResponsePayload,
+        validate_request, PermissionBridgePlugin, PermissionClient, PermissionRequest,
+        PermissionRequestPayload, PermissionResponsePayload,
     };
-    use openharmony_ability::BridgeNapiType;
+    use openharmony_ability::{BridgeContextRequirement, BridgeNapiType, BridgePlugin};
+
+    fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
+
+    #[test]
+    fn permission_client_is_worker_safe() {
+        assert_send_sync_clone::<PermissionClient>();
+        assert_eq!(PermissionBridgePlugin::ID, "ohos.permission");
+        assert_eq!(
+            PermissionBridgePlugin::REQUIRED_CONTEXTS,
+            &[BridgeContextRequirement::Ability]
+        );
+    }
 
     #[test]
     fn permission_request_preserves_order_and_rejects_invalid_names() {

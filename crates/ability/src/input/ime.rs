@@ -125,18 +125,15 @@ impl OpenHarmonyApp {
             crate::warn!("Cannot inspect native editor for window {window_id}: {error}");
             return false;
         }
-        self.ime_sources
-            .borrow()
-            .get(&window_id)
-            .is_some_and(|source| {
-                source.ready
-                    && self.render_window_id(&source.owner) == Some(window_id)
-                    && if window_id == 0 {
-                        self.ime.borrow().is_some()
-                    } else {
-                        self.sub_ime.borrow().contains_key(&window_id)
-                    }
+        self.ime_state
+            .with(|state| {
+                state.sources.get(&window_id).is_some_and(|source| {
+                    source.ready
+                        && self.render_window_id(&source.owner) == Some(window_id)
+                        && state.editors.contains_key(&window_id)
+                })
             })
+            .unwrap_or(false)
     }
 
     pub(crate) fn initialize_render_input(
@@ -166,23 +163,31 @@ impl OpenHarmonyApp {
             ready: true,
         };
         let ime = source.create_ime();
-        if window_id == 0 {
-            *self.ime.borrow_mut() = Some(ime);
-        } else {
-            self.sub_ime.borrow_mut().insert(window_id, ime);
-        }
-        self.ime_sources.borrow_mut().insert(window_id, source);
-        self.notify_text_input_ready(window_id, true);
+        self.ime_state
+            .with_mut(|state| {
+                state.editors.insert(window_id, ime);
+                state.sources.insert(window_id, source);
+            })
+            .map_err(|error| Error::from_reason(error.to_string()))?;
+        self.emit_event(Event::TextInputReadyChanged {
+            window_id,
+            ready: true,
+        });
         Ok(())
     }
 
     pub(crate) fn input_callback(&self, owner: &str) -> Option<InputCallback> {
         let window_id = self.render_window_id(owner)?;
-        self.ime_sources
-            .borrow()
-            .get(&window_id)
-            .filter(|source| source.ready && source.owner == owner)
-            .map(|source| source.input.clone())
+        self.ime_state
+            .with(|state| {
+                state
+                    .sources
+                    .get(&window_id)
+                    .filter(|source| source.ready && source.owner == owner)
+                    .map(|source| source.input.clone())
+            })
+            .ok()
+            .flatten()
     }
 
     pub(crate) fn retire_render_input(&self, owner: &str, window_id: i64) {
@@ -190,26 +195,34 @@ impl OpenHarmonyApp {
             crate::warn!("{error}");
         }
         let was_ready = self
-            .ime_sources
-            .borrow_mut()
-            .get_mut(&window_id)
-            .map(|source| std::mem::replace(&mut source.ready, false))
+            .ime_state
+            .with_mut(|state| {
+                state
+                    .sources
+                    .get_mut(&window_id)
+                    .map(|source| std::mem::replace(&mut source.ready, false))
+                    .unwrap_or(false)
+            })
             .unwrap_or(false);
         if let Err(error) = self.try_detach_ime_for(window_id) {
             crate::warn!("Cannot detach retiring editor for window {window_id}: {error}");
             if was_ready {
-                self.notify_text_input_ready(window_id, false);
+                self.emit_event(Event::TextInputReadyChanged {
+                    window_id,
+                    ready: false,
+                });
             }
             return;
         }
-        self.ime_sources.borrow_mut().remove(&window_id);
-        if window_id == 0 {
-            self.ime.borrow_mut().take();
-        } else {
-            self.sub_ime.borrow_mut().remove(&window_id);
-        }
+        let _ = self.ime_state.with_mut(|state| {
+            state.sources.remove(&window_id);
+            state.editors.remove(&window_id);
+        });
         if was_ready {
-            self.notify_text_input_ready(window_id, false);
+            self.emit_event(Event::TextInputReadyChanged {
+                window_id,
+                ready: false,
+            });
         }
     }
 
@@ -218,10 +231,9 @@ impl OpenHarmonyApp {
     pub fn reset_ime_for(&self, window_id: i64) -> Result<()> {
         self.ensure_input_main_thread()?;
         let source = self
-            .ime_sources
-            .borrow()
-            .get(&window_id)
-            .cloned()
+            .ime_state
+            .with(|state| state.sources.get(&window_id).cloned())
+            .map_err(|error| Error::from_reason(error.to_string()))?
             .ok_or_else(|| {
                 Error::from_reason(format!("Native IME is not ready for window {window_id}"))
             })?;
@@ -229,21 +241,10 @@ impl OpenHarmonyApp {
         self.initialize_render_input(&source.owner, source.platform_window_id)
     }
 
-    fn notify_text_input_ready(&self, window_id: i64, ready: bool) {
-        if let Ok(mut handler) = self.event_loop.try_borrow_mut() {
-            if let Some(handler) = handler.as_mut() {
-                handler(Event::TextInputReadyChanged { window_id, ready });
-            }
-        } else {
-            let app = self.clone();
-            self.queue_after_input(move || app.notify_text_input_ready(window_id, ready));
-        }
-    }
-
     pub(crate) fn drain_input(&self) {
         // Native focus and drag callbacks can reenter while the application handler runs.
         // Leave the queue intact until the scheduled main-thread turn can own the handler.
-        if self.event_loop.try_borrow_mut().is_err() {
+        if self.is_dispatching_event() {
             return;
         }
         crate::waker::clear_scheduled(&self.waker, &self.input_queue);
@@ -259,9 +260,7 @@ impl OpenHarmonyApp {
             match delivery {
                 Delivery::Wake => {
                     self.drain_after_input();
-                    if let Some(handler) = self.event_loop.borrow_mut().as_mut() {
-                        handler(Event::UserEvent);
-                    }
+                    self.emit_event(Event::UserEvent);
                 }
                 Delivery::Input {
                     owner,
@@ -274,15 +273,13 @@ impl OpenHarmonyApp {
                     }
                     #[cfg(not(feature = "keyboard"))]
                     let _ = (&mut value, ime_consumed);
-                    if let Some(handler) = self.event_loop.borrow_mut().as_mut() {
-                        match self.render_window_id(&owner) {
-                            Some(0) => handler(Event::Input(value)),
-                            Some(window_id) => handler(Event::SubWindowInput {
-                                window_id,
-                                event: value,
-                            }),
-                            None => {}
-                        }
+                    match self.render_window_id(&owner) {
+                        Some(0) => self.emit_event(Event::Input(value)),
+                        Some(window_id) => self.emit_event(Event::SubWindowInput {
+                            window_id,
+                            event: value,
+                        }),
+                        None => {}
                     }
                 }
             }

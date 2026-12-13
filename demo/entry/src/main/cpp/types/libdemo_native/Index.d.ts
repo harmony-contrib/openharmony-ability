@@ -423,6 +423,7 @@ export interface AbilityInitContext {
   prefPath?: string;
   preferredLocales?: string;
   moduleName?: string;
+  hapModuleName?: string;
 }
 
 export interface ApplicationLifecycle {
@@ -486,8 +487,7 @@ export interface WindowStageEventCallback {
   onWindowStageDestroy: () => void;
   onAbilityCreate: (arg: string) => void;
   onAbilityDestroy: () => void;
-  onAbilitySaveState: () => void;
-  onAbilityRestoreState: () => void;
+  onAbilitySaveState: () => string;
   onWindowStageEvent: (arg: number) => void;
   onWindowSizeChange: (arg: object) => void;
   onWindowRectChange: (arg: object) => void;

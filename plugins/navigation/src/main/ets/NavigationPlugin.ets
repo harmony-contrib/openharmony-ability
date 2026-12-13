@@ -23,14 +23,12 @@ import {
   NavigationTopBarComponent,
 } from "./NavigationBarComponent";
 import {
-  getNavigationStore,
   NavigationBarItemPayload,
   NavigationEventSink,
   NavigationStackScreenPayload,
   NavigationTabItemPayload,
+  NavigationWindowPort,
   NavigationWindowStore,
-  registerNavigationStore,
-  unregisterNavigationStore,
 } from "./NavigationState";
 
 const PLUGIN_ID = "ohos.navigation";
@@ -172,10 +170,6 @@ interface WindowNavigationBinding {
 export function handleNavigationBackPress(uiContext: UIContext, windowId: number = 0): boolean {
   try {
     const win = window.findWindow(uiContext.getWindowName());
-    const store = getNavigationStore(navKeyForWindow(win));
-    if (store !== undefined) {
-      return store.handleBackAction();
-    }
     const port = getNavigationPort(win);
     return port?.onBackPress?.(windowId) === true;
   } catch {
@@ -247,7 +241,6 @@ export class NavigationPlugin extends AsyncPluginBase {
 
   private releaseBinding(binding: WindowNavigationBinding): void {
     binding.releaseSlot();
-    unregisterNavigationStore(binding.key, binding.store);
     binding.store.dispose();
     if (this.bindings.get(binding.key) === binding) {
       this.bindings.delete(binding.key);
@@ -292,11 +285,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     }
 
     const store = new NavigationWindowStore(windowId, this.makeEventSink());
-    registerNavigationStore(key, store);
-
-    const port: NavigationPort = {
-      onBackPress: (_windowId: number): boolean => store.handleBackAction(),
-    };
+    const port = new NavigationWindowPort(store);
     const releaseSlot = registerWindowNavigation(
       targetWindow,
       wrapBuilder(navigationTopBarBuilder),
@@ -360,7 +349,12 @@ export class NavigationPlugin extends AsyncPluginBase {
         throw new Error("ohos.navigation.set-tabs requires a non-empty tabs array");
       }
       const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
-      await binding.store.setTabs(payload.tabs, payload.selected ?? 0);
+      await binding.store.setTabs(payload.tabs, payload.selected ?? 0, (): boolean =>
+        context.isActive(),
+      );
+      if (!context.isActive()) {
+        throw new Error("Navigation bridge session is no longer active");
+      }
       return this.ack(true);
     }
 
@@ -423,7 +417,11 @@ export class NavigationPlugin extends AsyncPluginBase {
       await binding.store.setBarItems(
         payload.windowId,
         Array.isArray(payload.items) ? payload.items : [],
+        (): boolean => context.isActive(),
       );
+      if (!context.isActive()) {
+        throw new Error("Navigation bridge session is no longer active");
+      }
       return this.ack(true);
     }
 

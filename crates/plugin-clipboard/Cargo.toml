@@ -13,7 +13,6 @@ api-18 = ["api-14", "ohos-pasteboard-binding/api-18"]
 [dependencies]
 openharmony-ability = { workspace = true }
 napi-ohos = { workspace = true }
-napi-derive-ohos = { workspace = true }
 ohos-pasteboard-binding = { workspace = true, features = ["api-13"] }
 ohos-udmf-binding = { workspace = true, features = ["api-13"] }
 png = { workspace = true }

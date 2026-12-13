@@ -34,14 +34,14 @@ struct ContentOwner {
 
 impl ContentRoot {
     #[cfg(not(target_env = "ohos"))]
-    pub fn new(_env: Env) -> Result<Self> {
+    pub fn new(_env: &Env) -> Result<Self> {
         Err(napi_ohos::Error::from_reason(
             "ContentRoot requires an OpenHarmony N-API environment",
         ))
     }
 
     #[cfg(target_env = "ohos")]
-    pub fn new(env: Env) -> Result<Self> {
+    pub fn new(env: &Env) -> Result<Self> {
         let module = env.load("@ohos.arkui.node")?;
         let constructor: Function<'_, (), Object<'_>> = module.get("NodeContent")?;
         let value = constructor.new_instance(())?;
@@ -57,7 +57,7 @@ impl ContentRoot {
                 root: RootNode::new(handle),
                 events: NodeContent::from_handle(handle),
                 value: Some(value),
-                env,
+                env: *env,
             }),
         })
     }

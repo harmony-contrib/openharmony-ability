@@ -46,8 +46,8 @@ Merge the factory into the existing Ability and retain native-module/page config
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `add / remove` | `add / remove` | Add or remove the status-bar item. API 14+ only: the awaited `AsyncCallback` overload never settles below API 14, so the plugin rejects these actions immediately instead of hanging. |
-| `update_icon / update_menu / update_tips` | `update-icon / update-menu / update-tips` | Update icons, menus or tooltips. |
+| `add / remove` | `add-items / remove` | Add or remove the status-bar item with structured menu groups. API 14+ only: the awaited `AsyncCallback` overload never settles below API 14, so the plugin rejects these actions immediately instead of hanging. |
+| `update_icon / update_menu / update_tips` | `update-icon / update-menu-items / update-tips` | Update icons, structured menu groups or tooltips. |
 | `execute_predefined` | `execute-predefined` | Execute predefined tray-menu actions. |
 
 Call through the Rust facade. The host dispatches named N-API requests/responses; platform objects remain in ArkTS.
@@ -56,7 +56,7 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 
 - Call `add(StatusBarAddRequest)` before updates. Icons are square RGBA pixel buffers, with optional white and black variants.
 - The target device must provide `DeskTopExtensionKit.statusBarManager`. This is primarily a desktop/2-in-1 capability and is not guaranteed on every device.
-- Inject consumer-owned crossbeam channels with `register_icon_click_sender` and `register_menu_click_sender`. The first registration wins; keep the receiver alive.
+- Subscribe to icon and menu click events via `StatusBarClient::set_event_sender` or `StatusBarClient::subscribe_events` (receiving `StatusBarEvent`). Senders are instance-scoped to `StatusBarBridgePlugin` and cleared on `AbilityDestroyed`.
 - Both Rust and ArkTS depend on the menu package for shared behavior. Register the menu plugin separately if the application also uses window menus.
 - Platform item creation/removal and resources stay in ArkTS; do not retain platform status-bar objects in Rust.
 
@@ -66,4 +66,4 @@ See the [plugin source](src/main/ets/StatusbarPlugin.ets) and the [plugin develo
 
 Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
-On API 26+, `add` and `add-items` query `isStatusBarCapabilitySupported` before allocating icons or registering handlers. An unsupported device state or a failed query rejects the call. A session destroyed while the query is pending does not add an icon. Systems without the query retain the existing add path. The public add/request contracts are unchanged.
+On API 26+, `add-items` queries `isStatusBarCapabilitySupported` before allocating icons or registering handlers. An unsupported device state or a failed query rejects the call. A session destroyed while the query is pending does not add an icon. Systems without the query retain the existing add path.

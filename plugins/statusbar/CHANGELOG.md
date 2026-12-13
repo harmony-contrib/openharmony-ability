@@ -7,13 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Fail fast below API 14 in `add` / `add-items` / `remove`: the awaited
+- **Breaking**: removed legacy JSON actions (`add`, `update-menu`) and `JSON.parse(menuJson)`; only
+  typed `add-items` (`ohos.statusbar.AddItemsRequest`) and `update-menu-items`
+  (`ohos.statusbar.UpdateMenuItemsRequest`) are supported.
+- Fail fast below API 14 in `add-items` / `remove`: the awaited
   `AsyncCallback` overload never settles on older systems and would hang the
   bridge call.
-
-
-
-
 
 ## [1.0.0-beta.8] - 2026-12-02
 

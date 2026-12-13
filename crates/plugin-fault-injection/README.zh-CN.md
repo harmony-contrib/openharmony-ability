@@ -46,7 +46,7 @@ export default class EntryAbility extends NativeAbility {
 }
 ```
 
-HAR 依赖和平台实现见 [ArkTS README](../../plugins/faultinjection/README.zh-CN.md)。
+HAR 依赖和平台实现见 [ArkTS README](../../plugins/fault-injection/README.zh-CN.md)。
 
 ## Rust 使用方式
 
@@ -78,16 +78,16 @@ async fn fail_once(app: &OpenHarmonyApp, plugin_id: &str, action: &str) -> Resul
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `set_fault_rule` | `enable + set-rule` | 启用注册表并安装一条规则。 |
-| `clear_fault_rules` | `clear` | 清空规则，保持注册表启用。 |
+| `set_fault_rule` | `set-rule` | 校验并安装一条规则，同时自动启用当前 session 注册表。 |
+| `clear_fault_rules` | `clear` | 清空当前 session 的所有规则。 |
+| `disable` | `disable` | 关闭故障注入并清空当前 session 的所有规则。 |
 
 ## 行为与生命周期
 
-- 按 `plugin_id` 和可选 `action` 匹配；`hits` 为正数时按次数消耗，省略时持续生效。被测试的目标插件也需要正常注册。
-- 注册表默认关闭；`set_fault_rule` 会先启用。`clear_fault_rules` 只清规则，不等同于 `disable`。
-- `error`、`exception` 适用于同步/异步调用；`delay`、`timeout` 仅作用于异步分发。同步路径会消耗这两类规则但继续调用。
-- ArkTS 在 `onInstall` 中使用通用 `registerDispatchHook` 接入；core 不依赖此测试插件。规则注册表是模块级状态，可跨 Ability session 保留。
-- ArkTS 还提供 `disable` action；Rust 高层 facade 当前仅暴露设置规则和清空规则。
+- 按 `plugin_id` 和可选 `action` 匹配（不允许拦截 `ohos.fault-injection` 自身）；`hits` 为正数时按次数消耗，省略或 `-1` 持续生效。
+- 每个 `FaultInjectionPlugin` 实例持有独立的 session 级规则表：默认关闭，`"set-rule"` 自动启用，`onDispose` 时清理全部规则与挂起延迟定时器。
+- `error`、`exception` 适用于同步/异步调用；`delay`、`timeout` 仅作用于异步分发，同步调用会跳过这两类规则且不消耗其计数。
+- ArkTS 在 `onInstall` 中使用通用 `registerDispatchHook` 接入；core 不依赖此测试插件。
 
 client 绑定创建时的 bridge session；session 关闭后重新从当前 app 获取。完整契约见 [Rust 源码](src/lib.rs) 及 [插件开发规范](../../docs/plugin-development-standard.md)。
 

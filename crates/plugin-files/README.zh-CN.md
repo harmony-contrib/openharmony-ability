@@ -14,8 +14,8 @@ ArkTS HAR `@ohos-rs/ability-plugin-files` 成对使用，是异步插件，可�
 | 插件 ID | `ohos.files` |
 | 执行模式 | 异步：`AsyncBridge` / `invokeAsync` |
 | 前置 context | `ability` |
-| action | `file-dialog` |
-| request → response | `ohos.files.DialogOptions` → `ohos.files.DialogResponse { files }` |
+| actions | `file-dialog`、`trash-item`、`get-file-icon`、`open-file`、`reveal-in-dir` |
+| request → response | `DialogOptions` → `DialogResponse`；`TrashItemRequest` → `TrashItemResponse`；`FileIconRequest` → `FileIconResponse { png: Uint8Array }`；`OpenFileRequest` / `RevealInDirRequest` → `ohos.files.Acknowledgement { accepted }` |
 
 ## 接入
 

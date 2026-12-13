@@ -12,61 +12,6 @@ export const RouteName = "NativeAbility";
 
 let nextRenderOwnerId: number = 1;
 
-/**
- * Hook invoked once the primary webview controller has attached. WebviewPlugin.
- * handleControllerAttached calls `notifyPrimaryWebviewController` after the controller is
- * attached and verified, injecting it into PredefinedActionExecutor so that Tray
- * right-click predefined actions (Copy/Cut/Paste/SelectAll/Undo/Redo) can reach the
- * live webview controller instead of no-op'ing. The callback itself is registered by
- * MenuPlugin via `setPrimaryWebviewControllerCallback`, scoped to its window.
- */
-let primaryWebviewControllerCallback: ((controller: ESObject) => void) | null = null;
-const windowControllerCallbacks: Map<number, (controller: ESObject) => void> = new Map();
-
-export function setPrimaryWebviewControllerCallback(
-  cb: (controller: ESObject) => void,
-  win?: window.Window,
-): () => void {
-  if (win) {
-    const id = win.getWindowProperties().id;
-    windowControllerCallbacks.set(id, cb);
-    return (): void => {
-      if (windowControllerCallbacks.get(id) === cb) windowControllerCallbacks.delete(id);
-    };
-  }
-  primaryWebviewControllerCallback = cb;
-  return (): void => {
-    if (primaryWebviewControllerCallback === cb) primaryWebviewControllerCallback = null;
-  };
-}
-export function clearPrimaryWebviewControllerCallback(): void {
-  primaryWebviewControllerCallback = null;
-}
-
-/**
- * Invoker for `primaryWebviewControllerCallback`. Called by WebviewPlugin.
- * handleControllerAttached to forward the freshly-attached webview controller to
- * the menu window's PredefinedActionExecutor. Kept as a same-module wrapper rather than
- * exporting the `let` directly: cross-module live-binding of a `let` is unreliable,
- * whereas an exported function closes over the module-local binding stably.
- */
-export function notifyPrimaryWebviewController(controller: ESObject, win?: window.Window): void {
-  if (win) {
-    const id = win.getWindowProperties().id;
-    const callback = windowControllerCallbacks.get(id);
-    windowControllerCallbacks.delete(id);
-    callback?.(controller);
-  }
-  if (primaryWebviewControllerCallback) {
-    primaryWebviewControllerCallback(controller);
-    // one-shot: clear after injecting so only the first-attached webview (=main)
-    // controller is captured. Without this, every sub-window attach overwrites
-    // executor.controller, so Tray Copy/Cut run getSelection() on the wrong window.
-    // Mirrors origin/ohdev ArkHelper.ets:411 (lost during bridge refactor).
-    clearPrimaryWebviewControllerCallback();
-  }
-}
-
 interface ComponentAttachment {
   sessionId: string;
   moduleName: string;
@@ -91,6 +36,8 @@ export struct DefaultXComponent {
   @Prop moduleName: string = "";
   // Sub-window mode: windowId is non-zero
   @Prop windowId: number = 0;
+  // Optional explicit bridge session forwarded from the owning Ability's LocalStorage
+  @Prop sessionIdProp: string = "";
 
   private rootSlot = new NodeContent();
   private nodeController = new BridgeRootNodeController();
@@ -129,10 +76,13 @@ export struct DefaultXComponent {
     // Create root FrameNodes for webviews to mount into, register with WindowManager.
     // No bridge host / NativeModule needed — the webview plugin handles rendering.
     if (!moduleName && this.windowId > 0) {
-      const root = this.nodeController.makeNode(this.getUIContext());
-      const underlayRoot = this.underlayNodeController.makeNode(this.getUIContext());
-      WindowManager.getInstance().registerUnderlayComponentRoot(this.windowId, underlayRoot);
-      WindowManager.getInstance().registerComponentRoot(this.windowId, root);
+      const uiContext = this.getUIContext();
+      const root = this.nodeController.makeNode(uiContext);
+      const underlayRoot = this.underlayNodeController.makeNode(uiContext);
+      const wm = WindowManager.getInstance();
+      wm.registerUIContext(this.windowId, uiContext);
+      wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
+      wm.registerComponentRoot(this.windowId, root);
       hilog.info(
         0xa01999,
         "DefaultXComponent",
@@ -154,7 +104,8 @@ export struct DefaultXComponent {
       if (!nativeModule.renderWindow) {
         throw new Error(`Native module '${moduleName}' does not support sub-window rendering`);
       }
-      const renderOwner = `${this.bridgeSessionId}:${moduleName}:${nextRenderOwnerId++}`;
+      const sessionId = this.resolveBridgeSessionId(moduleName);
+      const renderOwner = `${sessionId}:${moduleName}:${nextRenderOwnerId++}`;
       const componentWindow = window.findWindow(this.getUIContext().getWindowName());
       let nativeWindowId: number | undefined;
       try {
@@ -168,31 +119,45 @@ export struct DefaultXComponent {
         nativeModule.disposeRender(renderOwner);
         return;
       }
-      const root = this.nodeController.makeNode(this.getUIContext());
-      const underlayRoot = this.underlayNodeController.makeNode(this.getUIContext());
-      const wm = WindowManager.getInstance();
-      wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
-      wm.registerComponentRoot(this.windowId, root);
-      this.releaseSurfaceHitExclusions?.();
-      this.releaseSurfaceHitExclusions = wm.registerSurfaceHitExclusionCallback(
-        this.windowId,
-        (regions: BridgeSurfaceRegion[]): void => {
-          if (generation === this.appearanceGeneration) {
-            this.surfaceHitExclusions = regions.slice();
-            this.syncNativeSurfaceResponseRegions();
-          }
-        },
-      );
-      this.attachment = {
-        sessionId: this.bridgeSessionId,
+      const attachment: ComponentAttachment = {
+        sessionId,
         moduleName,
         renderOwner,
         nativeModule,
         nativeSubWindow: true,
         componentWindow,
       };
-      this.syncNativeSurfaceResponseRegions();
-      this.attachSurfaceBlur(generation);
+      this.attachment = attachment;
+      try {
+        const uiContext = this.getUIContext();
+        const root = this.nodeController.makeNode(uiContext);
+        const underlayRoot = this.underlayNodeController.makeNode(uiContext);
+        const wm = WindowManager.getInstance();
+        wm.registerUIContext(this.windowId, uiContext);
+        wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
+        wm.registerComponentRoot(this.windowId, root);
+        this.releaseSurfaceHitExclusions?.();
+        this.releaseSurfaceHitExclusions = wm.registerSurfaceHitExclusionCallback(
+          this.windowId,
+          (regions: BridgeSurfaceRegion[]): void => {
+            if (generation === this.appearanceGeneration) {
+              this.surfaceHitExclusions = regions.slice();
+              this.syncNativeSurfaceResponseRegions();
+            }
+          },
+        );
+        this.syncNativeSurfaceResponseRegions();
+        this.attachSurfaceBlur(generation);
+      } catch (error) {
+        if (generation !== this.appearanceGeneration) {
+          await this.releasePromise;
+          return;
+        }
+        const release = this.releaseAttachment(attachment);
+        this.releasePromise = release;
+        await release;
+        throw new Error(String(error));
+      }
       return;
     }
 
@@ -220,7 +185,7 @@ export struct DefaultXComponent {
     );
     WindowManager.getInstance().applyTransparentBackground(this.windowId);
 
-    const sessionId = this.bridgeSessionId;
+    const sessionId = this.resolveBridgeSessionId(moduleName);
     if (!sessionId) {
       throw new Error(
         "DefaultXComponent cannot render before NativeAbility finishes creating its bridge session",
@@ -347,6 +312,14 @@ export struct DefaultXComponent {
         this.nodeController.disposeRoot();
         this.underlayNodeController.disposeRoot();
       });
+  }
+
+  private resolveBridgeSessionId(moduleName: string): string {
+    return (
+      this.sessionIdProp ||
+      BridgeHostRegistry.findActiveSessionIdForModule(moduleName) ||
+      this.bridgeSessionId
+    );
   }
 
   private resolveComponentWindow(): window.Window | undefined {

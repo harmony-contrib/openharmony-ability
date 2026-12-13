@@ -79,12 +79,11 @@ Platform size/type restrictions can still cause explicit native errors.
 
 ## Authorization and revision (breaking)
 
-`read_authorized_records` always returns `ClipboardError::AuthorizationRequired`.
 There is no implicit platform permission prompt. Obtain temporary native paste access
 or arrange `ohos.permission.READ_PASTEBOARD` with the application's permission flow
 and signing-profile ACL, then call `read_records`.
 
-`ClipboardBridgePlugin::revision() -> Result<u32>` is a native **pull** query.
+`ClipboardClient::revision(&self) -> Result<u32>` is a native **pull** query.
 Enable crate feature `api-18` and require runtime API 18. Zero returns
 `ClipboardError::RevisionUnavailable`, not a valid revision; the native API uses zero
 for an unknown/failed query. Service/system restart may decrease/reset the count;

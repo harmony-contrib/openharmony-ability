@@ -1,54 +1,132 @@
 import { DefaultXComponent } from "./DefaultXComponent";
 import { WINDOW_TITLE_BAR_HEIGHT, WindowTitleBar } from "./WindowTitleBar";
-import { getMenuBarPort, MenuBarSlotHost } from "./MenuBarSlot";
+import { MenuBarSlotHost } from "./MenuBarSlot";
 import {
   getNavigationPort,
   NavigationBottomSlotHost,
   NavigationTopSlotHost,
 } from "./NavigationSlot";
-import { invokeNativeBackPressInterceptor } from "../runtime/BackPress";
 import { pointer } from "@kit.InputKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { window as arkWindow, CursorController } from "@kit.ArkUI";
 import { WindowManager } from "../window/WindowManager";
+import { dispatchWindowKeyPreIme } from "../window/WindowKeyInterceptorRegistry";
+import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
+import { BridgeHostRegistry } from "../bridge/BridgeHost";
 import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { DOMAIN } from "../helper/constants";
 
 export const RouteName = "FloatWindow";
 
+type ResizeAxis = "right" | "bottom" | "corner";
+
+@Component
+struct WindowResizeHandle {
+  @Prop axis: ResizeAxis = "right";
+  @Prop topInset: number = 0;
+  cursorController: CursorController | null = null;
+  onResizeStart: () => void = (): void => {};
+  onResizeDelta: (axis: ResizeAxis, offsetX: number, offsetY: number) => void = (): void => {};
+
+  private pointerStyle(): pointer.PointerStyle {
+    if (this.axis === "right") return pointer.PointerStyle.WEST_EAST;
+    if (this.axis === "bottom") return pointer.PointerStyle.NORTH_SOUTH;
+    return pointer.PointerStyle.NORTH_WEST_SOUTH_EAST;
+  }
+
+  private panDirection(): PanDirection {
+    if (this.axis === "right") return PanDirection.Horizontal;
+    if (this.axis === "bottom") return PanDirection.Vertical;
+    return PanDirection.All;
+  }
+
+  private handleHover(isHover: boolean): void {
+    if (isHover) {
+      this.cursorController?.setCursor(this.pointerStyle());
+    } else {
+      this.cursorController?.restoreDefault();
+    }
+  }
+
+  build() {
+    if (this.axis === "right") {
+      Column() {
+        if (this.topInset > 0) {
+          Blank().height(this.topInset);
+        }
+        Row()
+          .width(6)
+          .layoutWeight(1)
+          .backgroundColor(Color.Transparent)
+          .onHover((isHover: boolean) => this.handleHover(isHover))
+          .gesture(
+            PanGesture({ direction: this.panDirection() })
+              .onActionStart(() => this.onResizeStart())
+              .onActionUpdate((event: GestureEvent) =>
+                this.onResizeDelta("right", event.offsetX, event.offsetY),
+              ),
+          )
+      }
+      .width(6)
+      .height("100%")
+      .position({ right: 0 })
+      .hitTestBehavior(HitTestMode.Transparent);
+    } else if (this.axis === "bottom") {
+      Row()
+        .width("100%")
+        .height(6)
+        .position({ bottom: 0 })
+        .backgroundColor(Color.Transparent)
+        .onHover((isHover: boolean) => this.handleHover(isHover))
+        .gesture(
+          PanGesture({ direction: this.panDirection() })
+            .onActionStart(() => this.onResizeStart())
+            .onActionUpdate((event: GestureEvent) =>
+              this.onResizeDelta("bottom", event.offsetX, event.offsetY),
+            ),
+        );
+    } else {
+      Row()
+        .width(12)
+        .height(12)
+        .position({ right: 0, bottom: 0 })
+        .backgroundColor(Color.Transparent)
+        .onHover((isHover: boolean) => this.handleHover(isHover))
+        .gesture(
+          PanGesture({ direction: this.panDirection() })
+            .onActionStart(() => this.onResizeStart())
+            .onActionUpdate((event: GestureEvent) =>
+              this.onResizeDelta("corner", event.offsetX, event.offsetY),
+            ),
+        );
+    }
+  }
+}
+
 @Entry({ routeName: RouteName, storage: LocalStorage.getShared() })
 @Component
 struct FloatPage {
-  // Receive windowId from WindowManager.createSubWindow
   @LocalStorageProp("windowId") windowId: number = 0;
   @LocalStorageProp("nativeModuleName") nativeModuleName: string = "";
   @LocalStorageProp("decorations") decorations: boolean = true;
   @LocalStorageProp("fullscreen") fullscreen: boolean = false;
-  // D group: decoration button availability (all available by default). Written by WindowManager.setDecorationFlags.
   @LocalStorageProp("closable") closable: boolean = true;
   @LocalStorageProp("maximizable") maximizable: boolean = true;
   @LocalStorageProp("minimizable") minimizable: boolean = true;
   @LocalStorageProp("resizable") resizable: boolean = true;
-  // Window title (set by setWindowTitle → LocalStorage 'title')
   @LocalStorageProp("title") title: string = "";
   @StorageProp("__openharmony_ability_is_desktop__") isDesktop: boolean = false;
-  @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
-  // Maximize toggle state (local UI state, not persisted)
+  @LocalStorageProp("bridgeSessionId") bridgeSessionId: string = "";
   @State isMaximized: boolean = false;
   @State private windowFocused: boolean = true;
 
-  // Window control
   private windowClass: arkWindow.Window | null = null;
   private cursorController: CursorController | null = null;
-
-  // Resize tracking
   private startWidth: number = 0;
   private startHeight: number = 0;
   private currentWidth: number = 800;
   private currentHeight: number = 600;
-
-  // Prevent double NAPI notification when window is closed via multiple paths
   private closeNotified: boolean = false;
 
   private isCurrentWindow(): boolean {
@@ -66,10 +144,6 @@ struct FloatPage {
     if (!this.isCurrentWindow()) {
       return;
     }
-    // System/tao transitions drive the restore icon, including changes that did
-    // not originate from the title-bar button.
-    // Apps targeting API < 14 receive FULL_SCREEN for maximized windows. Both
-    // states need the recover action and must disable floating drag/resize.
     this.isMaximized =
       status === arkWindow.WindowStatusType.MAXIMIZE ||
       status === arkWindow.WindowStatusType.FULL_SCREEN;
@@ -112,7 +186,7 @@ struct FloatPage {
       }
     } catch {}
     if (this.nativeModuleName.length > 0) {
-      return invokeNativeBackPressInterceptor(this.nativeModuleName);
+      return NativeModuleLoader.invokeBackPressInterceptor(this.nativeModuleName);
     }
     return false;
   }
@@ -121,15 +195,11 @@ struct FloatPage {
     const win = this.windowClass;
     this.detachWindowListeners();
     this.windowClass = null;
-    // When the OHOS system close button destroys the sub-window,
-    // neither the FloatPage × onClick nor the webview onCloseWindow fires.
-    // aboutToDisappear is our last chance to notify Rust.
     if (this.closeNotified || win === null || this.windowId <= 0) {
       return;
     }
     const wm = WindowManager.getInstance();
     if (!wm.isCurrentWindow(this.windowId, win)) {
-      // Window already removed or replaced by a successor reusing windowId — skip
       return;
     }
     hilog.info(
@@ -187,6 +257,40 @@ struct FloatPage {
     }
   }
 
+  private applyResizeDelta(axis: ResizeAxis, offsetX: number, offsetY: number): void {
+    if (!this.windowClass) return;
+    try {
+      const ui = this.getUIContext();
+      if (axis === "right" || axis === "corner") {
+        this.currentWidth = Math.round(Math.max(200, this.startWidth + ui.vp2px(offsetX)));
+      }
+      if (axis === "bottom" || axis === "corner") {
+        this.currentHeight = Math.round(Math.max(150, this.startHeight + ui.vp2px(offsetY)));
+      }
+      this.windowClass.resize(this.currentWidth, this.currentHeight).catch((e: ESObject) => {
+        hilog.error(
+          DOMAIN,
+          "FloatPage",
+          "Resize(%{public}s) failed: w=%{public}d, h=%{public}d, err=%{public}s",
+          axis,
+          this.currentWidth,
+          this.currentHeight,
+          String(e),
+        );
+      });
+    } catch (e) {
+      hilog.error(
+        DOMAIN,
+        "FloatPage",
+        "Resize(%{public}s) failed: w=%{public}d, h=%{public}d, err=%{public}s",
+        axis,
+        this.currentWidth,
+        this.currentHeight,
+        String(e),
+      );
+    }
+  }
+
   aboutToAppear(): void {
     hilog.info(DOMAIN, "FloatPage", "=== FloatPage aboutToAppear START ===");
     hilog.info(DOMAIN, "FloatPage", "Received windowId: %{public}d", this.windowId);
@@ -211,20 +315,9 @@ struct FloatPage {
             const rect = this.windowClass.getWindowProperties().windowRect;
             if (rect.width > 0) this.currentWidth = rect.width;
             if (rect.height > 0) this.currentHeight = rect.height;
-            hilog.info(
-              DOMAIN,
-              "FloatPage",
-              "Got windowClass: left=%{public}d, top=%{public}d, w=%{public}d, h=%{public}d",
-              rect.left,
-              rect.top,
-              this.currentWidth,
-              this.currentHeight,
-            );
           } catch (e) {
             hilog.error(DOMAIN, "FloatPage", "Failed to get window rect: %{public}s", String(e));
           }
-          // Forward Float/NativeWindowAbility system window status transitions
-          // through WindowManager -> ApplicationLifecycle.windowStageEventCallback.onWindowStatusChange.
           try {
             this.windowClass.on("windowStatusChange", this.onWindowStatusChange);
             this.onWindowStatusChange(this.windowClass.getWindowStatus());
@@ -284,8 +377,6 @@ struct FloatPage {
     }
     try {
       if (this.isMaximized) {
-        // recover(), rather than the main-window-only restore(), returns a
-        // maximized Float window to its saved floating bounds.
         WindowManager.getInstance().recoverWindow(this.windowId);
       } else {
         WindowManager.getInstance()
@@ -294,7 +385,6 @@ struct FloatPage {
             hilog.warn(DOMAIN, "FloatPage", "maximize failed: %{public}s", String(error));
           });
       }
-      // The system status callback updates the icon after the operation succeeds.
     } catch (error) {
       hilog.warn(DOMAIN, "FloatPage", "maximize/restore failed: %{public}s", String(error));
     }
@@ -306,8 +396,6 @@ struct FloatPage {
       return;
     }
     const wm = WindowManager.getInstance();
-    // Check closable flag BEFORE anything else (must precede notifyWindowCloseRequested
-    // so blocked closes never trigger the Rust close event chain).
     if (!wm.getDecorationFlag(this.windowId, "closable")) {
       hilog.warn(
         DOMAIN,
@@ -322,11 +410,8 @@ struct FloatPage {
     }
     this.closeNotified = true;
     try {
-      // Notify Rust event loop before destroying the OHOS window so
-      // WindowCloseRequested → SubWindowClosed cleanup runs deterministically.
       wm.notifyWindowCloseRequested(this.windowId);
       await wm.closeWindow(this.windowId);
-      hilog.info(DOMAIN, "FloatPage", "Window %{public}d destroyed and cleaned up", this.windowId);
     } catch (e) {
       if (this.isCurrentWindow()) {
         this.closeNotified = false;
@@ -344,8 +429,6 @@ struct FloatPage {
   build() {
     Stack() {
       Column() {
-        // The floating window draws its own title controls. Keep them above the
-        // menubar, matching the main window's system title bar and menubar order.
         if (this.windowClass && this.decorations && !this.fullscreen) {
           WindowTitleBar({
             windowId: this.windowId,
@@ -363,17 +446,16 @@ struct FloatPage {
             },
           });
         }
-
-        // Native windows need their own menu host and accelerator registry even
-        // when the shared library was built for the mobile device class. The
-        // menu host stays empty if the application has not supplied any menus.
-        // Preserve the existing decoration gate for webview-only float windows.
         if (this.nativeModuleName.length > 0 || (this.isDesktop && this.decorations)) {
           MenuBarSlotHost({ windowId: this.windowId });
         }
         NavigationTopSlotHost({ windowId: this.windowId })
         Stack() {
-          DefaultXComponent({ moduleName: this.nativeModuleName, windowId: this.windowId })
+          DefaultXComponent({
+            moduleName: this.nativeModuleName,
+            windowId: this.windowId,
+            sessionIdProp: this.bridgeSessionId,
+          })
             .width("100%")
             .height("100%")
         }
@@ -385,189 +467,47 @@ struct FloatPage {
       .height("100%")
       .backgroundColor(Color.Transparent)
 
-      // Desktop resize handles remain available without decorations in floating mode.
       if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
-        // Right edge resize handle (offset below the title bar so it never overlaps close button)
-        Column() {
-          if (this.decorations && !this.fullscreen) {
-            Blank().height(WINDOW_TITLE_BAR_HEIGHT);
-          }
-          Row()
-            .width(6)
-            .layoutWeight(1)
-            .backgroundColor(Color.Transparent)
-            .onHover((isHover: boolean) => {
-              if (isHover) {
-                this.cursorController?.setCursor(pointer.PointerStyle.WEST_EAST);
-              } else {
-                this.cursorController?.restoreDefault();
-              }
-            })
-            .gesture(
-              PanGesture({ direction: PanDirection.Horizontal })
-                .onActionStart(() => {
-                  this.sampleWindowSize();
-                })
-                .onActionUpdate((event: GestureEvent) => {
-                  if (!this.windowClass) return;
-                  try {
-                    const deltaX = this.getUIContext().vp2px(event.offsetX);
-                    this.currentWidth = Math.round(Math.max(200, this.startWidth + deltaX));
-                    this.windowClass
-                      .resize(this.currentWidth, this.currentHeight)
-                      .catch((e: ESObject) => {
-                        hilog.error(
-                          DOMAIN,
-                          "FloatPage",
-                          "Right resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
-                          this.currentWidth,
-                          this.currentHeight,
-                          String(e),
-                        );
-                      });
-                  } catch (e) {
-                    hilog.error(
-                      DOMAIN,
-                      "FloatPage",
-                      "Right resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
-                      this.currentWidth,
-                      this.currentHeight,
-                      String(e),
-                    );
-                  }
-                }),
-            )
-        }
-        .width(6)
-        .height("100%")
-        .position({ right: 0 })
-        .hitTestBehavior(HitTestMode.Transparent);
-
-        // Bottom edge resize handle
-        Row()
-          .width("100%")
-          .height(6)
-          .position({ bottom: 0 })
-          .backgroundColor(Color.Transparent)
-          .onHover((isHover: boolean) => {
-            if (isHover) {
-              this.cursorController?.setCursor(pointer.PointerStyle.NORTH_SOUTH);
-            } else {
-              this.cursorController?.restoreDefault();
-            }
-          })
-          .gesture(
-            PanGesture({ direction: PanDirection.Vertical })
-              .onActionStart(() => {
-                this.sampleWindowSize();
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (!this.windowClass) return;
-                try {
-                  const deltaY = this.getUIContext().vp2px(event.offsetY);
-                  this.currentHeight = Math.round(Math.max(150, this.startHeight + deltaY));
-                  this.windowClass
-                    .resize(this.currentWidth, this.currentHeight)
-                    .catch((e: ESObject) => {
-                      hilog.error(
-                        DOMAIN,
-                        "FloatPage",
-                        "Bottom resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
-                        this.currentWidth,
-                        this.currentHeight,
-                        String(e),
-                      );
-                    });
-                } catch (e) {
-                  hilog.error(
-                    DOMAIN,
-                    "FloatPage",
-                    "Bottom resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
-                    this.currentWidth,
-                    this.currentHeight,
-                    String(e),
-                  );
-                }
-              }),
-          );
-
-        // Bottom-right corner resize handle
-        Row()
-          .width(12)
-          .height(12)
-          .position({ right: 0, bottom: 0 })
-          .backgroundColor(Color.Transparent)
-          .onHover((isHover: boolean) => {
-            if (isHover) {
-              this.cursorController?.setCursor(pointer.PointerStyle.NORTH_WEST_SOUTH_EAST);
-            } else {
-              this.cursorController?.restoreDefault();
-            }
-          })
-          .gesture(
-            PanGesture({ direction: PanDirection.All })
-              .onActionStart(() => {
-                this.sampleWindowSize();
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (!this.windowClass) return;
-                try {
-                  const ui = this.getUIContext();
-                  const deltaX = ui.vp2px(event.offsetX);
-                  const deltaY = ui.vp2px(event.offsetY);
-                  this.currentWidth = Math.round(Math.max(200, this.startWidth + deltaX));
-                  this.currentHeight = Math.round(Math.max(150, this.startHeight + deltaY));
-                  this.windowClass
-                    .resize(this.currentWidth, this.currentHeight)
-                    .catch((e: ESObject) => {
-                      hilog.error(
-                        DOMAIN,
-                        "FloatPage",
-                        "Corner resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
-                        this.currentWidth,
-                        this.currentHeight,
-                        String(e),
-                      );
-                    });
-                } catch (e) {
-                  hilog.error(
-                    DOMAIN,
-                    "FloatPage",
-                    "Corner resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
-                    this.currentWidth,
-                    this.currentHeight,
-                    String(e),
-                  );
-                }
-              }),
-          );
+        WindowResizeHandle({
+          axis: "right",
+          topInset: this.decorations && !this.fullscreen ? WINDOW_TITLE_BAR_HEIGHT : 0,
+          cursorController: this.cursorController,
+          onResizeStart: () => this.sampleWindowSize(),
+          onResizeDelta: (axis: ResizeAxis, ox: number, oy: number) =>
+            this.applyResizeDelta(axis, ox, oy),
+        });
+        WindowResizeHandle({
+          axis: "bottom",
+          cursorController: this.cursorController,
+          onResizeStart: () => this.sampleWindowSize(),
+          onResizeDelta: (axis: ResizeAxis, ox: number, oy: number) =>
+            this.applyResizeDelta(axis, ox, oy),
+        });
+        WindowResizeHandle({
+          axis: "corner",
+          cursorController: this.cursorController,
+          onResizeStart: () => this.sampleWindowSize(),
+          onResizeDelta: (axis: ResizeAxis, ox: number, oy: number) =>
+            this.applyResizeDelta(axis, ox, oy),
+        });
       }
     }
     .width("100%")
     .height("100%")
     .backgroundColor(Color.Transparent)
-    .onKeyPreIme((event: KeyEvent) => {
+    .onKeyPreIme((event: KeyEvent): boolean => {
       if (!this.isCurrentWindow()) {
         return false;
       }
-      // Menu key handling — clipboard / zoom shortcut blocking per window
-      // flags, accelerator dispatch, ESC fullscreen recover — lives in the
-      // menu plugin's MenuBarPort implementation (MenuBarSlot.ets seam).
-      const menuPort = getMenuBarPort(this.windowClass!);
-      if (menuPort !== null && menuPort.onKeyPreIme(event, this.windowId)) {
-        return true;
-      }
-      return false;
+      return dispatchWindowKeyPreIme(this.windowClass, event, this.windowId);
     })
-    // Track user touch for tray menu window targeting (D8: migrated from DefaultXComponent).
-    // ArkUI onTouch bubbles from child to parent, covering MenuBarComponent + webview + drag bars.
-    // Note: Web component may internally consume some touch events (scroll/zoom).
-    // If webview touch tracking is unreliable, add onTouch to DefaultXComponent as fallback.
-    // onTouch does not compete with Gesture (PanGesture for drag/resize), confirmed by ArkUI docs.
     .onTouch((event: TouchEvent) => {
       if (event.type === TouchType.Down && this.isCurrentWindow()) {
         try {
-          WindowManager.getInstance().setUserInteractedWindow(this.windowId);
+          WindowManager.getInstance().setUserInteractedWindow(
+            this.windowId,
+            this.windowClass ?? undefined,
+          );
         } catch (e) {
           hilog.warn(
             DOMAIN,
@@ -583,7 +523,10 @@ struct FloatPage {
         (event.action === MouseAction.Move || event.action === MouseAction.Press) &&
         this.isCurrentWindow()
       ) {
-        feedCursorFromMouse(this.bridgeSessionId, this.windowId, event);
+        const sessionId =
+          this.bridgeSessionId ||
+          BridgeHostRegistry.findActiveSessionIdForModule(this.nativeModuleName);
+        feedCursorFromMouse(sessionId, this.windowId, event);
       }
     });
   }

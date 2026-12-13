@@ -15,14 +15,17 @@ use ohos_arkui_binding::{
     api::node_custom_event::IntOffset, common::node::ArkUINode, types::advanced::LengthMetricUnit,
 };
 use ohos_arkui_binding::{ArkUIHandle, RootNode, XComponent};
-use ohos_xcomponent_binding::{KeyEventData, TouchPointTool, XComponentOffset, XComponentSize};
+use ohos_xcomponent_binding::{
+    EventSource, KeyEventData, TouchEventData, TouchPointTool, XComponentOffset, XComponentSize,
+};
 
 #[cfg(feature = "keyboard")]
 use crate::KeyboardEventData;
 use crate::{
-    set_main_thread_env, ArkUiInputEvent, AxisEventData, Event, GestureEvent, GesturePhase,
-    InputEvent, KeyboardInputDelivery, OpenHarmonyApp, PanGestureEvent, PointerInputData, Rect,
-    Size, SwipeGestureEvent, TapGestureEvent, XComponentInputEvent,
+    app::{emit_queued_event, QueuedEvent},
+    ArkUiInputEvent, AxisEventData, Event, GestureEvent, GesturePhase, InputEvent,
+    KeyboardInputDelivery, OpenHarmonyApp, PanGestureEvent, PointerInputData, Rect, Size,
+    SwipeGestureEvent, TapGestureEvent, XComponentInputEvent,
 };
 
 const PAN_GESTURE_DISTANCE: f64 = 8.0;
@@ -125,17 +128,14 @@ fn negotiate_drag(app: &OpenHarmonyApp, owner: &str, event: crate::DragInputData
     }
     app.drain_input();
     // Drop acceptance is an immediate native reply, not deferred foreground work.
-    let Ok(mut handler) = app.event_loop.try_borrow_mut() else {
-        crate::warn!("Cannot negotiate native drop during a nested application callback");
-        return;
+    let event = InputEvent::ArkUi(ArkUiInputEvent::Drag(event));
+    let dispatched = match app.render_window_id(owner) {
+        Some(0) => app.emit_event_sync(Event::Input(event)),
+        Some(window_id) => app.emit_event_sync(Event::SubWindowInput { window_id, event }),
+        None => return,
     };
-    if let Some(handler) = handler.as_mut() {
-        let event = InputEvent::ArkUi(ArkUiInputEvent::Drag(event));
-        match app.render_window_id(owner) {
-            Some(0) => handler(Event::Input(event)),
-            Some(window_id) => handler(Event::SubWindowInput { window_id, event }),
-            None => {}
-        }
+    if !dispatched && app.is_dispatching_event() {
+        crate::warn!("Cannot negotiate native drop during a nested application callback");
     }
 }
 
@@ -175,6 +175,21 @@ fn release_gestures(xcomponent: &XComponent, gestures: &mut Vec<Gesture>) {
 
 fn is_mouse_pointer(pointer: &PointerInputData) -> bool {
     pointer.source_type == UIInputSourceType::Mouse || pointer.tool_type == UIInputToolType::Mouse
+}
+
+fn filter_mouse_generated_touch(mut data: TouchEventData) -> Option<TouchEventData> {
+    if data.source == EventSource::Mouse {
+        return None;
+    }
+    if !data.touch_points.is_empty() && data.source == EventSource::Unknown {
+        data.touch_points
+            .retain(|point| point.event_tool_type != TouchPointTool::Mouse);
+        data.num_points = data.touch_points.len() as u32;
+        if data.touch_points.is_empty() {
+            return None;
+        }
+    }
+    Some(data)
 }
 
 fn register_gestures(
@@ -329,7 +344,7 @@ pub fn render(
 }
 
 pub fn render_for_window(
-    env: &Env,
+    _env: &Env,
     slot: ArkUIHandle,
     render_owner: String,
     app: OpenHarmonyApp,
@@ -341,7 +356,6 @@ pub fn render_for_window(
             "Native render requires a nonnegative platform Window ID (0 = main)",
         ));
     }
-    set_main_thread_env(*env);
 
     // All eager `get_helper()` TSFN inits (statusbar tray, vibrancy, clipboard image,
     // updater, account, autostart, opener) have been removed. They were all dead
@@ -427,14 +441,10 @@ pub fn render_for_window(
         on_surface_created_app
             .initialize_render_input(&on_surface_created_owner, native_window_id)?;
 
-        {
-            if let Some(ref mut h) = *on_surface_created_app.event_loop.borrow_mut() {
-                if window_id == 0 {
-                    h(Event::SurfaceCreate)
-                } else {
-                    h(Event::SubWindowSurfaceCreate(window_id))
-                }
-            }
+        if window_id == 0 {
+            on_surface_created_app.emit_event(Event::SurfaceCreate);
+        } else {
+            on_surface_created_app.emit_event(Event::SubWindowSurfaceCreate(window_id));
         }
 
         // Surface lifetime is valid independently of frame callback registration.
@@ -457,10 +467,9 @@ pub fn render_for_window(
         destroyed_pan_tracker.borrow_mut().reset();
         if on_surface_destroyed_app.deactivate_render_surface(&on_surface_destroyed_owner) {
             if window_id == 0 {
-                on_surface_destroyed_app.dispatch_surface_destroy();
-            } else if let Some(ref mut handler) = *on_surface_destroyed_app.event_loop.borrow_mut()
-            {
-                handler(Event::SubWindowSurfaceDestroy(window_id));
+                on_surface_destroyed_app.emit_event(Event::SurfaceDestroy);
+            } else {
+                on_surface_destroyed_app.emit_event(Event::SubWindowSurfaceDestroy(window_id));
             }
         }
         Ok(())
@@ -497,18 +506,13 @@ pub fn render_for_window(
                 height: size.height as _,
             },
         ) {
-            if let Some(ref mut h) = *on_surface_changed_app.event_loop.borrow_mut() {
-                // Phase 3 (design.md D6 / task 3.5): XComponent is the main window's
-                // surface, so window_id is always 0. Carrying it explicitly lets tao's
-                // run_loop route WindowResize uniformly (instead of a special-cased ZST).
-                h(Event::WindowResize {
-                    window_id,
-                    size: Size {
-                        width: size.width as _,
-                        height: size.height as _,
-                    },
-                })
-            }
+            on_surface_changed_app.emit_event(Event::WindowResize {
+                window_id,
+                size: Size {
+                    width: size.width as _,
+                    height: size.height as _,
+                },
+            });
         }
         Ok(())
     });
@@ -516,15 +520,10 @@ pub fn render_for_window(
     if touch_input_delivery.delivers_raw_touch() {
         let on_touch_event_app = app.clone();
         let on_touch_event_owner = render_owner.clone();
-        xcomponent.on_touch_event(move |_, _, mut data| {
-            if !data.touch_points.is_empty() {
-                data.touch_points
-                    .retain(|point| point.event_tool_type != TouchPointTool::Mouse);
-                data.num_points = data.touch_points.len() as u32;
-                if data.touch_points.is_empty() {
-                    return Ok(());
-                }
-            }
+        xcomponent.on_touch_event(move |_, _, data| {
+            let Some(data) = filter_mouse_generated_touch(data) else {
+                return Ok(());
+            };
             dispatch_input(
                 &on_touch_event_app,
                 &on_touch_event_owner,
@@ -787,21 +786,119 @@ impl OpenHarmonyApp {
             let Some(event_loop) = event_loop.upgrade() else {
                 return Ok(());
             };
-            if let Some(handler) = event_loop.borrow_mut().as_mut() {
-                let interval = crate::IntervalInfo {
-                    time_stamp: time_stamp as _,
-                    target_time_stamp: time as _,
-                };
-                if window_id == 0 {
-                    handler(Event::WindowRedraw(interval));
-                } else {
-                    handler(Event::SubWindowRedraw {
-                        window_id,
-                        interval,
-                    });
+            let interval = crate::IntervalInfo {
+                time_stamp: time_stamp as _,
+                target_time_stamp: time as _,
+            };
+            let event = if window_id == 0 {
+                Event::WindowRedraw(interval)
+            } else {
+                Event::SubWindowRedraw {
+                    window_id,
+                    interval,
                 }
-            }
+            };
+            emit_queued_event(&event_loop, QueuedEvent::Owned(event));
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ohos_xcomponent_binding::TouchPointData;
+
+    use super::*;
+
+    fn touch_point(id: i32, tool: TouchPointTool) -> TouchPointData {
+        TouchPointData {
+            id,
+            event_tool_type: tool,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mouse_source_touch_is_filtered_even_with_unknown_tool() {
+        let data = TouchEventData {
+            source: EventSource::Mouse,
+            id: 1001,
+            touch_points: vec![touch_point(1001, TouchPointTool::Unknown)],
+            num_points: 1,
+            ..Default::default()
+        };
+        assert!(filter_mouse_generated_touch(data).is_none());
+    }
+
+    #[test]
+    fn touchscreen_and_touchpad_touches_are_preserved() {
+        for source in [EventSource::Touchscreen, EventSource::Touchpad] {
+            for tool in [TouchPointTool::Finger, TouchPointTool::Unknown] {
+                let data = TouchEventData {
+                    source,
+                    id: 1001,
+                    touch_points: vec![touch_point(1001, tool)],
+                    num_points: 1,
+                    ..Default::default()
+                };
+                let preserved = filter_mouse_generated_touch(data).expect("touch preserved");
+                assert_eq!(preserved.num_points, 1);
+                assert_eq!(preserved.touch_points.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn pen_touches_are_preserved() {
+        for source in [EventSource::Touchscreen, EventSource::Unknown] {
+            let data = TouchEventData {
+                source,
+                id: 7,
+                touch_points: vec![touch_point(7, TouchPointTool::Pen)],
+                num_points: 1,
+                ..Default::default()
+            };
+            let preserved = filter_mouse_generated_touch(data).expect("pen preserved");
+            assert_eq!(preserved.num_points, 1);
+            assert_eq!(
+                preserved.touch_points[0].event_tool_type,
+                TouchPointTool::Pen
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_source_filters_only_mouse_tool_points() {
+        let mouse_only = TouchEventData {
+            source: EventSource::Unknown,
+            id: 0,
+            touch_points: vec![touch_point(0, TouchPointTool::Mouse)],
+            num_points: 1,
+            ..Default::default()
+        };
+        assert!(filter_mouse_generated_touch(mouse_only).is_none());
+
+        let mixed = TouchEventData {
+            source: EventSource::Unknown,
+            id: 1,
+            touch_points: vec![
+                touch_point(0, TouchPointTool::Mouse),
+                touch_point(1, TouchPointTool::Finger),
+                touch_point(2, TouchPointTool::Pen),
+            ],
+            num_points: 3,
+            ..Default::default()
+        };
+        let filtered = filter_mouse_generated_touch(mixed).expect("non-mouse contacts preserved");
+        assert_eq!(filtered.num_points, 2);
+        assert_eq!(filtered.touch_points.len(), 2);
+        assert_eq!(
+            filtered.touch_points[0].event_tool_type,
+            TouchPointTool::Finger
+        );
+        assert_eq!(
+            filtered.touch_points[1].event_tool_type,
+            TouchPointTool::Pen
+        );
     }
 }

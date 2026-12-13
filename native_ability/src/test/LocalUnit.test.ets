@@ -3,13 +3,17 @@ import { SerialTaskQueue } from "../main/ets/runtime/SerialTaskQueue";
 import { AbilityStateCodec } from "../main/ets/runtime/AbilityStateCodec";
 import { CancellableTaskScope } from "../main/ets/runtime/CancellableTaskScope";
 import { NativeModuleLoader } from "../main/ets/runtime/NativeModuleLoader";
-import { ProcessInitializer } from "../main/ets/ability/ProcessInitializer";
+import {
+  createInitContext,
+  normalizeConfiguration,
+} from "../main/ets/runtime/AbilityConfiguration";
 import { Configuration, ConfigurationConstant } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
 import { FrameNode } from "@ohos.arkui.node";
 import { UIContext } from "@ohos.arkui.UIContext";
 import {
+  ApplicationLifecycle,
   AsyncPluginBase,
   BridgeAbilityCreateLifecyclePayload,
   BridgeCallContext,
@@ -23,6 +27,16 @@ import {
   LazyPlugin,
 } from "../main/ets/ability/type";
 import { BridgeHostRegistry } from "../main/ets/bridge/BridgeHost";
+import { MAIN_WINDOW_ID } from "../main/ets/helper/constants";
+import {
+  clearSessionNativeMouseTracked,
+  clearWindowNativeMouseTracked,
+  feedCursorFromMouse,
+  isModuleWindowNativeMouseTracked,
+  MainWindowStageTarget,
+  notifyMainWindowStageCreated,
+  setWindowNativeMouseTracked,
+} from "../main/ets/helper/cursor_feed";
 
 let installProbeCount: number = 0;
 let installProbeSinkCount: number = 0;
@@ -141,6 +155,79 @@ class LifecycleOrderProbePlugin extends AsyncPluginBase {
   }
 }
 
+class StubRootFrameNode {
+  appendChild(_child: FrameNode): void {}
+  removeChild(_child: FrameNode): void {}
+}
+
+class StubMouseEvent {
+  readonly displayX: number;
+  readonly displayY: number;
+  readonly globalDisplayX: number;
+  readonly globalDisplayY: number;
+
+  constructor(x: number, y: number) {
+    this.displayX = x;
+    this.displayY = y;
+    this.globalDisplayX = x;
+    this.globalDisplayY = y;
+  }
+}
+
+class DeferredUiDestroyProbePlugin extends AsyncPluginBase {
+  readonly id = "test.deferred-ui-destroy-probe";
+  readonly requires: BridgeContextRequirement[] = ["ui-context"];
+  private readonly gate: Promise<void>;
+  private readonly onDestroyStart: () => void;
+  private readonly onDestroyEnd: () => void;
+  private readonly onReady?: (context: BridgePluginHookContext) => void;
+  private readonly onInvoke?: (
+    request: BridgeTypedValue,
+    context: BridgeCallContext,
+  ) => Promise<BridgeTypedValue>;
+
+  constructor(
+    gate: Promise<void>,
+    onDestroyStart: () => void,
+    onDestroyEnd: () => void,
+    onReady?: (context: BridgePluginHookContext) => void,
+    onInvoke?: (request: BridgeTypedValue, context: BridgeCallContext) => Promise<BridgeTypedValue>,
+  ) {
+    super();
+    this.gate = gate;
+    this.onDestroyStart = onDestroyStart;
+    this.onDestroyEnd = onDestroyEnd;
+    this.onReady = onReady;
+    this.onInvoke = onInvoke;
+  }
+
+  override async onLifecycle(
+    event: BridgeLifecycleEvent,
+    context: BridgePluginHookContext,
+  ): Promise<void> {
+    if (event.kind === "ui-context-ready") {
+      this.onReady?.(context);
+      return;
+    }
+    if (event.kind === "ui-context-destroy") {
+      this.onDestroyStart();
+      await this.gate;
+      this.onDestroyEnd();
+    }
+  }
+
+  async invokeAsync(
+    _action: string,
+    request: BridgeTypedValue,
+    context: BridgeCallContext,
+  ): Promise<BridgeTypedValue> {
+    if (this.onInvoke !== undefined) {
+      return await this.onInvoke(request, context);
+    }
+    return request;
+  }
+}
+
 class BroadcastProbePlugin extends AsyncPluginBase {
   readonly id = "test.broadcast-probe";
   readonly requires: BridgeContextRequirement[] = ["ability"];
@@ -159,6 +246,36 @@ class BroadcastProbePlugin extends AsyncPluginBase {
   ): Promise<BridgeTypedValue> {
     return request;
   }
+}
+
+function createCursorProbeLifecycle(
+  onCursorMove: (x: number, y: number) => void,
+): ApplicationLifecycle {
+  return {
+    bridgePlugins: [],
+    environmentCallback: {
+      onConfigurationUpdated: (): void => {},
+      onMemoryLevel: (): void => {},
+    },
+    windowStageEventCallback: {
+      onWindowStageCreate: (): void => {},
+      onWindowStageDestroy: (): void => {},
+      onAbilityCreate: (): void => {},
+      onAbilityCreateWithWant: (): void => {},
+      onAbilityDestroy: (): void => {},
+      onAbilitySaveState: (): string => "",
+      onWindowStageEvent: (): void => {},
+      onWindowSizeChange: (): void => {},
+      onWindowRectChange: (): void => {},
+      onWindowFocusChange: (): void => {},
+      onAvoidAreaChange: (): void => {},
+      onCursorMove,
+      onNewWant: (): void => {},
+    },
+    keyboardEventCallback: {
+      onKeyboardHeightChange: (): void => {},
+    },
+  };
 }
 
 export default function localUnitTest() {
@@ -710,8 +827,247 @@ export default function localUnitTest() {
       BridgeHostRegistry.beginClosing(sessionId);
       await BridgeHostRegistry.dispose(sessionId);
     });
+    it("overlappingDetachComponentCallsWaitForUiContextDestroy", 0, async () => {
+      const moduleName = "overlapping_detach_module";
+      let releaseDestroy: () => void = (): void => {};
+      const destroyGate = new Promise<void>((resolve) => {
+        releaseDestroy = resolve;
+      });
+      let notifyDestroyStarted: () => void = (): void => {};
+      const destroyStartedPromise = new Promise<void>((resolve) => {
+        notifyDestroyStarted = resolve;
+      });
+      let ownerReadyCount = 0;
+      let childCleaned = false;
+      let destroyStarted = false;
+      let destroyFinished = false;
+      let firstDetachResolved = false;
+      let secondDetachResolved = false;
+      let secondSawDestroyFinished = false;
+      let secondSawChildCleaned = false;
+      let ownerBAttachResolved = false;
+
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, [
+        new LazyPlugin(
+          () =>
+            new DeferredUiDestroyProbePlugin(
+              destroyGate,
+              (): void => {
+                destroyStarted = true;
+                notifyDestroyStarted();
+              },
+              (): void => {
+                destroyFinished = true;
+              },
+              (context: BridgePluginHookContext): void => {
+                ownerReadyCount += 1;
+                if (ownerReadyCount === 1) {
+                  context.appendChild("owner-a-child", {} as FrameNode, (): void => {
+                    childCleaned = true;
+                  });
+                }
+              },
+            ),
+        ),
+      ]);
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, [
+        asyncPluginDeclaration("test.deferred-ui-destroy-probe", ["ui-context"]),
+      ]);
+      await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      await BridgeHostRegistry.setWindowStage(sessionId, moduleName, {} as window.WindowStage);
+      await BridgeHostRegistry.attachComponent(
+        sessionId,
+        moduleName,
+        "owner-a",
+        {} as UIContext,
+        new StubRootFrameNode() as object as FrameNode,
+      );
+
+      const firstDetach = BridgeHostRegistry.detachComponent(sessionId, moduleName, "owner-a").then(
+        (): void => {
+          firstDetachResolved = true;
+        },
+      );
+
+      await destroyStartedPromise;
+      const ownerBAttach = BridgeHostRegistry.attachComponent(
+        sessionId,
+        moduleName,
+        "owner-b",
+        {} as UIContext,
+        new StubRootFrameNode() as object as FrameNode,
+      ).then((): void => {
+        ownerBAttachResolved = true;
+      });
+      const secondDetach = BridgeHostRegistry.detachComponent(
+        sessionId,
+        moduleName,
+        "owner-a",
+      ).then((): void => {
+        secondDetachResolved = true;
+        secondSawDestroyFinished = destroyFinished;
+        secondSawChildCleaned = childCleaned;
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(destroyStarted).assertTrue();
+      expect(destroyFinished).assertFalse();
+      expect(childCleaned).assertFalse();
+      expect(firstDetachResolved).assertFalse();
+      expect(secondDetachResolved).assertFalse();
+      expect(ownerBAttachResolved).assertFalse();
+
+      releaseDestroy();
+      await Promise.all([firstDetach, secondDetach, ownerBAttach]);
+      expect(destroyFinished).assertTrue();
+      expect(childCleaned).assertTrue();
+      expect(firstDetachResolved).assertTrue();
+      expect(secondDetachResolved).assertTrue();
+      expect(secondSawDestroyFinished).assertTrue();
+      expect(secondSawChildCleaned).assertTrue();
+      expect(ownerBAttachResolved).assertTrue();
+      expect(ownerReadyCount).assertEqual(2);
+
+      BridgeHostRegistry.beginClosing(sessionId);
+      await BridgeHostRegistry.dispose(sessionId);
+    });
+    it("reentrantDetachFromCallCancellationWaitsForUiContextDestroy", 0, async () => {
+      const moduleName = "reentrant_detach_module";
+      let releaseDestroy: () => void = (): void => {};
+      const destroyGate = new Promise<void>((resolve) => {
+        releaseDestroy = resolve;
+      });
+      let notifyDestroyStarted: () => void = (): void => {};
+      const destroyStartedPromise = new Promise<void>((resolve) => {
+        notifyDestroyStarted = resolve;
+      });
+      let notifyCallActive: () => void = (): void => {};
+      const callActivePromise = new Promise<void>((resolve) => {
+        notifyCallActive = resolve;
+      });
+      let sessionId = "";
+      let childCleaned = false;
+      let destroyStarted = false;
+      let destroyFinished = false;
+      let cancelListenerInvoked = false;
+      let firstDetachResolved = false;
+      let reentrantDetachResolved = false;
+      let reentrantSawDestroyFinished = false;
+      let reentrantSawChildCleaned = false;
+      const reentrantDetaches: Promise<void>[] = [];
+      let activeCallRejected = false;
+
+      sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, [
+        new LazyPlugin(
+          () =>
+            new DeferredUiDestroyProbePlugin(
+              destroyGate,
+              (): void => {
+                destroyStarted = true;
+                notifyDestroyStarted();
+              },
+              (): void => {
+                destroyFinished = true;
+              },
+              (context: BridgePluginHookContext): void => {
+                context.appendChild("owner-a-child", {} as FrameNode, (): void => {
+                  childCleaned = true;
+                });
+              },
+              async (
+                request: BridgeTypedValue,
+                context: BridgeCallContext,
+              ): Promise<BridgeTypedValue> =>
+                await new Promise<BridgeTypedValue>((resolve) => {
+                  context.onCancel((): void => {
+                    cancelListenerInvoked = true;
+                    reentrantDetaches.push(
+                      BridgeHostRegistry.detachComponent(sessionId, moduleName, "owner-a").then(
+                        (): void => {
+                          reentrantDetachResolved = true;
+                          reentrantSawDestroyFinished = destroyFinished;
+                          reentrantSawChildCleaned = childCleaned;
+                        },
+                      ),
+                    );
+                    resolve(request);
+                  });
+                  notifyCallActive();
+                }),
+            ),
+        ),
+      ]);
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, [
+        asyncPluginDeclaration("test.deferred-ui-destroy-probe", ["ui-context"]),
+      ]);
+      await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      await BridgeHostRegistry.setWindowStage(sessionId, moduleName, {} as window.WindowStage);
+      await BridgeHostRegistry.attachComponent(
+        sessionId,
+        moduleName,
+        "owner-a",
+        {} as UIContext,
+        new StubRootFrameNode() as object as FrameNode,
+      );
+
+      const activeCall: Promise<void> = BridgeHostRegistry.invokeAsync(
+        sessionId,
+        moduleName,
+        "test.deferred-ui-destroy-probe",
+        "hold",
+        "test.InstallRequest",
+        "test.InstallRequest",
+        new InstallProbeRequest(),
+        5_000,
+      ).then(
+        (): void => {},
+        (): void => {
+          activeCallRejected = true;
+        },
+      );
+      await callActivePromise;
+
+      const firstDetach = BridgeHostRegistry.detachComponent(sessionId, moduleName, "owner-a").then(
+        (): void => {
+          firstDetachResolved = true;
+        },
+      );
+
+      await destroyStartedPromise;
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(cancelListenerInvoked).assertTrue();
+      expect(reentrantDetaches.length).assertEqual(1);
+      expect(destroyStarted).assertTrue();
+      expect(destroyFinished).assertFalse();
+      expect(childCleaned).assertFalse();
+      expect(firstDetachResolved).assertFalse();
+      expect(reentrantDetachResolved).assertFalse();
+
+      releaseDestroy();
+      await activeCall;
+      await firstDetach;
+      await Promise.all(reentrantDetaches);
+      expect(activeCallRejected).assertTrue();
+      expect(destroyFinished).assertTrue();
+      expect(childCleaned).assertTrue();
+      expect(firstDetachResolved).assertTrue();
+      expect(reentrantDetachResolved).assertTrue();
+      expect(reentrantSawDestroyFinished).assertTrue();
+      expect(reentrantSawChildCleaned).assertTrue();
+
+      BridgeHostRegistry.beginClosing(sessionId);
+      await BridgeHostRegistry.dispose(sessionId);
+    });
     it("normalizeConfigurationFillsDefaultsAndMergesPartialUpdates", 0, () => {
-      const defaults = ProcessInitializer.normalizeConfiguration();
+      const defaults = normalizeConfiguration();
       expect(defaults.language).assertEqual("");
       expect(defaults.colorMode).assertEqual(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
       expect(defaults.direction).assertEqual(ConfigurationConstant.Direction.DIRECTION_NOT_SET);
@@ -742,7 +1098,7 @@ export default function localUnitTest() {
         displayId: 0,
         hasPointerDevice: false,
       };
-      const merged = ProcessInitializer.normalizeConfiguration(delta, fallback);
+      const merged = normalizeConfiguration(delta, fallback);
       expect(merged.language).assertEqual("zh-Hans");
       expect(merged.colorMode).assertEqual(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
       expect(merged.direction).assertEqual(ConfigurationConstant.Direction.DIRECTION_HORIZONTAL);
@@ -755,7 +1111,7 @@ export default function localUnitTest() {
       expect(merged.mcc).assertEqual("");
       expect(merged.mnc).assertEqual("");
 
-      const initContext = ProcessInitializer.createInitContext(
+      const initContext = createInitContext(
         {
           filesDir: "/data/storage/el2/base/files",
           config: fallback,
@@ -767,6 +1123,157 @@ export default function localUnitTest() {
         ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,
       );
       expect(initContext.configuration?.displayId).assertEqual(2);
+    });
+    it("nativeMouseTrackingSkipsTrackedModuleWhileDeliveringToUntrackedModule", 0, async () => {
+      const modules = ["cursor_module_a", "cursor_module_b"];
+      const receivedA: string[] = [];
+      const receivedB: string[] = [];
+      const sessionId = BridgeHostRegistry.prepare(modules, {} as common.UIAbilityContext, []);
+      BridgeHostRegistry.configurePlugins(sessionId, modules[0], []);
+      BridgeHostRegistry.configurePlugins(sessionId, modules[1], []);
+      BridgeHostRegistry.attachApplicationLifecycle(
+        sessionId,
+        modules[0],
+        createCursorProbeLifecycle((x: number, y: number): void => {
+          receivedA.push(`${x},${y}`);
+        }),
+      );
+      BridgeHostRegistry.attachApplicationLifecycle(
+        sessionId,
+        modules[1],
+        createCursorProbeLifecycle((x: number, y: number): void => {
+          receivedB.push(`${x},${y}`);
+        }),
+      );
+      for (const moduleName of modules) {
+        await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+          kind: "ability-create",
+          payload: new BridgeAbilityCreateLifecyclePayload(""),
+        });
+      }
+
+      setWindowNativeMouseTracked(sessionId, modules[0], 1, true);
+      setWindowNativeMouseTracked(sessionId, modules[1], 1, false);
+      expect(isModuleWindowNativeMouseTracked(sessionId, modules[0], 1)).assertTrue();
+      expect(isModuleWindowNativeMouseTracked(sessionId, modules[1], 1)).assertFalse();
+
+      const isTrackedForWindow1 = (mod: string): boolean =>
+        isModuleWindowNativeMouseTracked(sessionId, mod, 1);
+      expect(
+        BridgeHostRegistry.areAllSessionModulesTracked(sessionId, isTrackedForWindow1),
+      ).assertFalse();
+
+      BridgeHostRegistry.dispatchCursorPosition(sessionId, 120, 240, isTrackedForWindow1);
+      expect(receivedA.length).assertEqual(0);
+      expect(receivedB.join(";")).assertEqual("120,240");
+
+      setWindowNativeMouseTracked(sessionId, modules[1], 1, true);
+      expect(
+        BridgeHostRegistry.areAllSessionModulesTracked(sessionId, isTrackedForWindow1),
+      ).assertTrue();
+
+      clearWindowNativeMouseTracked(sessionId, 1);
+      expect(isModuleWindowNativeMouseTracked(sessionId, modules[0], 1)).assertFalse();
+      expect(isModuleWindowNativeMouseTracked(sessionId, modules[1], 1)).assertFalse();
+      expect(
+        BridgeHostRegistry.areAllSessionModulesTracked(sessionId, isTrackedForWindow1),
+      ).assertFalse();
+
+      clearSessionNativeMouseTracked(sessionId);
+      BridgeHostRegistry.beginClosing(sessionId);
+      await BridgeHostRegistry.dispose(sessionId);
+    });
+    it("mainWindowStageCreateClaimsSingleNativeMouseFilterSlot", 0, async () => {
+      const modules = ["stage_cursor_module_a", "stage_cursor_module_b"];
+      const mainNativeWindowId = 42;
+      let installedFilterOwner = "";
+      const receivedWindowIdsA: number[] = [];
+      const receivedWindowIdsB: number[] = [];
+      const receivedCursorA: string[] = [];
+      const receivedCursorB: string[] = [];
+      const errors: string[] = [];
+
+      const sessionId = BridgeHostRegistry.prepare(modules, {} as common.UIAbilityContext, []);
+      BridgeHostRegistry.configurePlugins(sessionId, modules[0], []);
+      BridgeHostRegistry.configurePlugins(sessionId, modules[1], []);
+      BridgeHostRegistry.attachApplicationLifecycle(
+        sessionId,
+        modules[0],
+        createCursorProbeLifecycle((x: number, y: number): void => {
+          receivedCursorA.push(`${x},${y}`);
+        }),
+      );
+      BridgeHostRegistry.attachApplicationLifecycle(
+        sessionId,
+        modules[1],
+        createCursorProbeLifecycle((x: number, y: number): void => {
+          receivedCursorB.push(`${x},${y}`);
+        }),
+      );
+      for (const moduleName of modules) {
+        await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+          kind: "ability-create",
+          payload: new BridgeAbilityCreateLifecyclePayload(""),
+        });
+      }
+
+      const targets: MainWindowStageTarget[] = [
+        {
+          moduleName: modules[0],
+          onWindowStageCreate: (nativeWindowId: number): boolean => {
+            receivedWindowIdsA.push(nativeWindowId);
+            if (nativeWindowId > 0) {
+              // Model OpenHarmony's single-slot replacement filter per native windowId.
+              installedFilterOwner = modules[0];
+              return true;
+            }
+            return false;
+          },
+        },
+        {
+          moduleName: modules[1],
+          onWindowStageCreate: (nativeWindowId: number): boolean => {
+            receivedWindowIdsB.push(nativeWindowId);
+            if (nativeWindowId > 0) {
+              // A second registration on the same nativeWindowId would overwrite module A.
+              installedFilterOwner = modules[1];
+              return true;
+            }
+            return false;
+          },
+        },
+      ];
+
+      notifyMainWindowStageCreated(
+        sessionId,
+        MAIN_WINDOW_ID,
+        mainNativeWindowId,
+        targets,
+        (error: Error): void => {
+          errors.push(String(error));
+        },
+      );
+
+      expect(errors.length).assertEqual(0);
+      expect(receivedWindowIdsA.length).assertEqual(1);
+      expect(receivedWindowIdsA[0]).assertEqual(mainNativeWindowId);
+      expect(receivedWindowIdsB.length).assertEqual(1);
+      expect(receivedWindowIdsB[0]).assertEqual(0);
+      expect(installedFilterOwner).assertEqual(modules[0]);
+      expect(isModuleWindowNativeMouseTracked(sessionId, modules[0], MAIN_WINDOW_ID)).assertTrue();
+      expect(isModuleWindowNativeMouseTracked(sessionId, modules[1], MAIN_WINDOW_ID)).assertFalse();
+
+      feedCursorFromMouse(
+        sessionId,
+        MAIN_WINDOW_ID,
+        new StubMouseEvent(320, 180) as object as MouseEvent,
+      );
+      expect(receivedCursorA.length).assertEqual(0);
+      expect(receivedCursorB.join(";")).assertEqual("320,180");
+
+      clearSessionNativeMouseTracked(sessionId);
+      BridgeHostRegistry.beginClosing(sessionId);
+      await BridgeHostRegistry.dispose(sessionId);
     });
   });
 }

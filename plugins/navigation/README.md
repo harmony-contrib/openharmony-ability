@@ -71,7 +71,7 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 - System back presses and top-bar back taps pop pushed windows before popping router stack screens.
 - Top and bottom bars dynamically observe `avoidAreaChange` (`TYPE_SYSTEM` and `TYPE_NAVIGATION_INDICATOR`) and only apply the inset portion actually overlapping the system bars.
 - Optional PNG icon payloads (`iconPng`) are decoded to `image.PixelMap` in ArkTS and released when tabs/items are replaced, closed, or when `onDispose` runs.
-- Inbound UI events are sent synchronously via `invokeNativeSync` and queued into `navigation_event_receiver()` on the Rust side; poll that receiver on a worker thread.
+- Inbound UI events are sent synchronously via `invokeNativeSync` and routed to the instance-scoped event sender configured via `NavigationClient::set_event_sender` / `subscribe_events` on the Rust side; poll the receiver on a worker thread.
 
 See the [plugin source](src/main/ets/NavigationPlugin.ets) and the [plugin development standard](../../docs/plugin-development-standard.md).
 

@@ -186,6 +186,7 @@ export interface AbilityInitContext {
   prefPath?: string;
   preferredLocales?: string;
   moduleName?: string;
+  hapModuleName?: string;
 }
 
 export interface ApplicationLifecycle {
@@ -249,8 +250,7 @@ export interface WindowStageEventCallback {
   onWindowStageDestroy: () => void;
   onAbilityCreate: (arg: string) => void;
   onAbilityDestroy: () => void;
-  onAbilitySaveState: () => void;
-  onAbilityRestoreState: () => void;
+  onAbilitySaveState: () => string;
   onWindowStageEvent: (arg: number) => void;
   onWindowSizeChange: (arg: object) => void;
   onWindowRectChange: (arg: object) => void;
@@ -292,24 +292,6 @@ export interface WindowBlurRequest {
 export interface WindowColorRequest {
   windowId: number;
   color: number;
-}
-
-export interface WindowCreateRequest {
-  name: string;
-  width: number;
-  height: number;
-  x: number;
-  y: number;
-  /** Whether to show window decorations (title bar, drag area, close button). */
-  decorations: boolean;
-  /** Fully transparent window background. */
-  transparent: boolean;
-  /** Window background color in 0xAARRGGBB format; ignored when `transparent` is true. */
-  backgroundColor?: number;
-}
-
-export interface WindowCreateResponse {
-  windowId: number;
 }
 
 export interface WindowDecorationsRequest {

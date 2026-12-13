@@ -21,7 +21,6 @@ export {
 } from "./src/main/ets/MenuBarComponent";
 export type { MenuDataCallback } from "./src/main/ets/MenuBarComponent";
 export {
-  setPredefinedActionExecutor,
   getPredefinedActionExecutor,
   PredefinedActionExecutor,
   MenuManager,
@@ -31,13 +30,4 @@ export {
   getAcceleratorMatcher,
   unregisterAcceleratorMatcher,
 } from "./src/main/ets/accelerator_matcher";
-export type {
-  MenuItemData,
-  AboutMetadataData,
-  PredefinedType,
-  MenuCreateOptions,
-  MenuItemCreateOptions,
-  SubmenuCreateOptions,
-  ContextMenuHandle,
-  MenuEventCallback,
-} from "./src/main/ets/menu_types";
+export type { MenuItemData, AboutMetadataData, PredefinedType } from "./src/main/ets/menu_types";

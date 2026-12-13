@@ -111,6 +111,12 @@ pub struct PointerInputData {
     pub pointer_id: Option<i32>,
     /// Current native mouse button state; absent for non-mouse or unavailable snapshots.
     pub mouse_buttons_pressed: Option<bool>,
+    /// Native input device identifier (API 14+); absent for gesture conversions or lower API builds.
+    pub device_id: Option<i32>,
+    /// Unaccelerated horizontal mouse motion in physical units; populated only for `Mouse` `Move` (API 15+).
+    pub mouse_raw_delta_x: Option<f32>,
+    /// Unaccelerated vertical mouse motion in physical units; populated only for `Mouse` `Move` (API 15+).
+    pub mouse_raw_delta_y: Option<f32>,
     /// Pen pose copied while the native input event is alive.
     pub stylus: Option<StylusInputData>,
 }
@@ -124,6 +130,30 @@ pub struct StylusInputData {
     pub rotation: Option<f64>,
 }
 
+#[cfg(any(
+    test,
+    feature = "api-15",
+    feature = "keyboard",
+    feature = "mouse",
+    feature = "stylus"
+))]
+fn snapshot_pointer_motion(
+    event_type: UIInputEvent,
+    action: UIInputAction,
+    raw_dx: f32,
+    raw_dy: f32,
+) -> (Option<f32>, Option<f32>) {
+    if event_type == UIInputEvent::Mouse
+        && action == UIInputAction::Move
+        && raw_dx.is_finite()
+        && raw_dy.is_finite()
+    {
+        (Some(raw_dx), Some(raw_dy))
+    } else {
+        (None, None)
+    }
+}
+
 impl PointerInputData {
     pub(crate) fn from_arkui_event(event: &ArkUIInputEvent) -> Self {
         let pointer_count = event.pointer_count();
@@ -134,7 +164,7 @@ impl PointerInputData {
                 Ok(count) => Some(count > 0),
                 Err(error) => {
                     #[cfg(feature = "log")]
-                    log::warn!("Failed to snapshot pressed mouse buttons: {error:?}");
+                    crate::warn!("Failed to snapshot pressed mouse buttons: {error:?}");
                     #[cfg(not(feature = "log"))]
                     eprintln!("Failed to snapshot pressed mouse buttons: {error:?}");
                     None
@@ -145,6 +175,44 @@ impl PointerInputData {
         };
         #[cfg(not(feature = "mouse"))]
         let mouse_buttons_pressed = None;
+        #[cfg(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        ))]
+        let device_id = Some(event.device_id());
+        #[cfg(not(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        )))]
+        let device_id = None;
+        #[cfg(any(
+            feature = "api-15",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        ))]
+        let (mouse_raw_delta_x, mouse_raw_delta_y) =
+            if event.event_type == UIInputEvent::Mouse && event.action == UIInputAction::Move {
+                snapshot_pointer_motion(
+                    event.event_type,
+                    event.action,
+                    event.mouse_raw_delta_x(),
+                    event.mouse_raw_delta_y(),
+                )
+            } else {
+                (None, None)
+            };
+        #[cfg(not(any(
+            feature = "api-15",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        )))]
+        let (mouse_raw_delta_x, mouse_raw_delta_y) = (None, None);
         Self {
             event_type: event.event_type,
             action: event.action,
@@ -160,6 +228,9 @@ impl PointerInputData {
             pointer_count,
             pointer_id: (pointer_count > 0).then(|| event.pointer_id(0)),
             mouse_buttons_pressed,
+            device_id,
+            mouse_raw_delta_x,
+            mouse_raw_delta_y,
             stylus: (event.tool_type == UIInputToolType::Pen && pointer_count > 0).then(|| {
                 StylusInputData {
                     pressure: event.pointer_pressure(0),
@@ -192,6 +263,9 @@ impl From<GestureInputData> for PointerInputData {
             pointer_count: event.pointer_count,
             pointer_id: event.pointer_id,
             mouse_buttons_pressed: None,
+            device_id: None,
+            mouse_raw_delta_x: None,
+            mouse_raw_delta_y: None,
             stylus: None,
         }
     }
@@ -360,8 +434,80 @@ mod tests {
             pointer_count: 1,
             pointer_id: Some(0),
             mouse_buttons_pressed: None,
+            device_id: None,
+            mouse_raw_delta_x: None,
+            mouse_raw_delta_y: None,
             stylus: None,
         }
+    }
+
+    #[test]
+    fn pointer_motion_and_device_metadata_rules() {
+        let mut mouse_pointer = pointer_input();
+        mouse_pointer.event_type = UIInputEvent::Mouse;
+        mouse_pointer.source_type = UIInputSourceType::Mouse;
+        mouse_pointer.tool_type = UIInputToolType::Mouse;
+        mouse_pointer.device_id = Some(84);
+        let (dx, dy) =
+            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Move, 3.25, -5.5);
+        mouse_pointer.mouse_raw_delta_x = dx;
+        mouse_pointer.mouse_raw_delta_y = dy;
+        assert_eq!(mouse_pointer.device_id, Some(84));
+        assert_eq!(
+            (
+                mouse_pointer.mouse_raw_delta_x,
+                mouse_pointer.mouse_raw_delta_y
+            ),
+            (Some(3.25), Some(-5.5))
+        );
+
+        assert_eq!(
+            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Down, 3.25, -5.5),
+            (None, None)
+        );
+        assert_eq!(
+            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Up, 3.25, -5.5),
+            (None, None)
+        );
+        assert_eq!(
+            snapshot_pointer_motion(UIInputEvent::Touch, UIInputAction::Move, 3.25, -5.5),
+            (None, None)
+        );
+        assert_eq!(
+            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Move, f32::NAN, -5.5),
+            (None, None)
+        );
+        assert_eq!(
+            snapshot_pointer_motion(
+                UIInputEvent::Mouse,
+                UIInputAction::Move,
+                3.25,
+                f32::INFINITY
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn gesture_input_conversion_clears_device_and_raw_mouse_motion() {
+        let pointer = PointerInputData::from(GestureInputData {
+            event_type: UIInputEvent::Touch,
+            action: UIInputAction::Move,
+            source_type: UIInputSourceType::TouchScreen,
+            tool_type: UIInputToolType::Finger,
+            x: 10.0,
+            y: 20.0,
+            window_x: 10.0,
+            window_y: 20.0,
+            display_x: 10.0,
+            display_y: 20.0,
+            timestamp: 99,
+            pointer_count: 1,
+            pointer_id: Some(1),
+        });
+        assert_eq!(pointer.device_id, None);
+        assert_eq!(pointer.mouse_raw_delta_x, None);
+        assert_eq!(pointer.mouse_raw_delta_y, None);
     }
 
     #[test]

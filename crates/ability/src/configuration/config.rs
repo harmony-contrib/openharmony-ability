@@ -72,50 +72,71 @@ impl AbilityInitConfiguration {
         })
     }
 
-    /// Merges a device-level `ResourceManager` snapshot for cold-start seeding.
+    /// Fills unset / empty / `NoSet` fields from a device-level `ResourceManager`
+    /// snapshot during cold-start seeding.
     ///
-    /// OpenHarmony only invokes `onConfigurationUpdate` on change, so the
-    /// per-Ability `context.config` snapshot can lag live theme/device fields on
-    /// cold start. `language` delivered by ArkTS (BCP-47, e.g. `zh-Hans-CN`)
-    /// takes precedence over ICU-form `ResourceManager` locales (`zh_Hans_CN`)
-    /// when non-empty; `mcc`/`mnc` of `0` mean "not reported" and are ignored.
+    /// Populated `context.config` fields (such as an app-level `setColorMode`
+    /// override or BCP-47 `language`) are always preserved.
     pub fn apply_device_configuration(
         &mut self,
         device: &ohos_resource_manager_binding::Configuration,
     ) {
         if self.language.as_deref().unwrap_or("").is_empty() {
             if let Some(locale) = &device.locale {
-                self.language = Some(locale.replace('_', "-"));
+                if !locale.is_empty() {
+                    self.language = Some(locale.replace('_', "-"));
+                }
             }
         }
-        self.color_mode = match device.color_mode {
-            ohos_resource_manager_binding::ColorMode::Dark => Some(0),
-            ohos_resource_manager_binding::ColorMode::Light => Some(1),
-            _ => self.color_mode,
-        };
-        self.direction = match device.direction {
-            ohos_resource_manager_binding::Direction::Vertical => Some(0),
-            ohos_resource_manager_binding::Direction::Horizontal => Some(1),
-            _ => self.direction,
-        };
-        if let Some(density) = device.screen_density {
-            let density_value = match density {
-                ohos_resource_manager_binding::ScreenDensity::ScreenSDPI => Some(120),
-                ohos_resource_manager_binding::ScreenDensity::ScreenMDPI => Some(160),
-                ohos_resource_manager_binding::ScreenDensity::ScreenLDPI => Some(240),
-                ohos_resource_manager_binding::ScreenDensity::ScreenXLDPI => Some(320),
-                ohos_resource_manager_binding::ScreenDensity::ScreenXXLDPI => Some(480),
-                ohos_resource_manager_binding::ScreenDensity::ScreenXXXLDPI => Some(640),
-                _ => None,
+        if self
+            .color_mode
+            .map(ColorMode::from)
+            .unwrap_or(ColorMode::NoSet)
+            == ColorMode::NoSet
+        {
+            self.color_mode = match device.color_mode {
+                ohos_resource_manager_binding::ColorMode::Dark => Some(0),
+                ohos_resource_manager_binding::ColorMode::Light => Some(1),
+                _ => self.color_mode,
             };
-            if let Some(value) = density_value {
-                self.screen_density = Some(value);
+        }
+        if self
+            .direction
+            .map(Direction::from)
+            .unwrap_or(Direction::NoSet)
+            == Direction::NoSet
+        {
+            self.direction = match device.direction {
+                ohos_resource_manager_binding::Direction::Vertical => Some(0),
+                ohos_resource_manager_binding::Direction::Horizontal => Some(1),
+                _ => self.direction,
+            };
+        }
+        if self
+            .screen_density
+            .map(ScreenDensity::from)
+            .unwrap_or(ScreenDensity::NoSet)
+            == ScreenDensity::NoSet
+        {
+            if let Some(density) = device.screen_density {
+                let density_value = match density {
+                    ohos_resource_manager_binding::ScreenDensity::ScreenSDPI => Some(120),
+                    ohos_resource_manager_binding::ScreenDensity::ScreenMDPI => Some(160),
+                    ohos_resource_manager_binding::ScreenDensity::ScreenLDPI => Some(240),
+                    ohos_resource_manager_binding::ScreenDensity::ScreenXLDPI => Some(320),
+                    ohos_resource_manager_binding::ScreenDensity::ScreenXXLDPI => Some(480),
+                    ohos_resource_manager_binding::ScreenDensity::ScreenXXXLDPI => Some(640),
+                    _ => None,
+                };
+                if let Some(value) = density_value {
+                    self.screen_density = Some(value);
+                }
             }
         }
-        if device.mcc != 0 {
+        if self.mcc.as_deref().unwrap_or("").is_empty() && device.mcc != 0 {
             self.mcc = Some(device.mcc.to_string());
         }
-        if device.mnc != 0 {
+        if self.mnc.as_deref().unwrap_or("").is_empty() && device.mnc != 0 {
             self.mnc = Some(device.mnc.to_string());
         }
     }
@@ -202,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_device_configuration_overrides_stale_arkts_fields() {
+    fn apply_device_configuration_preserves_populated_fields_and_fills_unset() {
         use ohos_resource_manager_binding::{
             ColorMode as DeviceColorMode, DeviceType, Direction as DeviceDirection,
             ScreenDensity as DeviceScreenDensity,
@@ -215,31 +236,44 @@ mod tests {
             screen_density: Some(DeviceScreenDensity::ScreenSDPI),
             raw_screen_density: 1,
             color_mode: DeviceColorMode::Dark,
-            mcc: 0,
-            mnc: 0,
+            mcc: 460,
+            mnc: 11,
         };
-        let mut update = AbilityInitConfiguration {
+
+        // Populated app-level context.config fields must NOT be overwritten.
+        let mut populated = AbilityInitConfiguration {
+            language: Some("en-US".to_string()),
             color_mode: Some(1),
             direction: Some(1),
             screen_density: Some(160),
-            mcc: Some("460".to_string()),
+            mcc: Some("310".to_string()),
             mnc: Some("01".to_string()),
             ..Default::default()
         };
+        populated.apply_device_configuration(&device);
+        assert_eq!(populated.language.as_deref(), Some("en-US"));
+        assert_eq!(populated.color_mode, Some(1));
+        assert_eq!(populated.direction, Some(1));
+        assert_eq!(populated.screen_density, Some(160));
+        assert_eq!(populated.mcc.as_deref(), Some("310"));
+        assert_eq!(populated.mnc.as_deref(), Some("01"));
 
-        update.apply_device_configuration(&device);
-        assert_eq!(update.color_mode, Some(0));
-        assert_eq!(update.direction, Some(0));
-        assert_eq!(update.screen_density, Some(120));
-        assert_eq!(update.language.as_deref(), Some("zh-Hans-CN"));
-        assert_eq!(update.mcc.as_deref(), Some("460"));
-        assert_eq!(update.mnc.as_deref(), Some("01"));
-
-        let mut keep = AbilityInitConfiguration {
-            language: Some("zh-Hans-CN".to_string()),
+        // Unset / empty / NoSet fields are backfilled from ResourceManager.
+        let mut unset = AbilityInitConfiguration {
+            language: Some(String::new()),
+            color_mode: Some(-1),
+            direction: Some(-1),
+            screen_density: Some(0),
+            mcc: None,
+            mnc: Some(String::new()),
             ..Default::default()
         };
-        keep.apply_device_configuration(&device);
-        assert_eq!(keep.language.as_deref(), Some("zh-Hans-CN"));
+        unset.apply_device_configuration(&device);
+        assert_eq!(unset.language.as_deref(), Some("zh-Hans-CN"));
+        assert_eq!(unset.color_mode, Some(0));
+        assert_eq!(unset.direction, Some(0));
+        assert_eq!(unset.screen_density, Some(120));
+        assert_eq!(unset.mcc.as_deref(), Some("460"));
+        assert_eq!(unset.mnc.as_deref(), Some("11"));
     }
 }

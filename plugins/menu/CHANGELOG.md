@@ -7,10 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
-
-
-
+- **Breaking**: removed legacy JSON menu actions (`set-menubar`, `popup`) and `JSON.parse` paths in
+  `MenuBarComponent`; only typed `set-menubar-items` and `popup-items` are supported.
 
 ## [1.0.0-beta.8] - 2026-12-02
 

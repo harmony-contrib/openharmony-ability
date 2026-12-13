@@ -107,14 +107,12 @@ ohrs build --arch arm64
 
 ## Plugin configuration
 
-Plugin factories require business-owned protocol configuration:
+Register standalone plugin factories in the Ability's `bridgePlugins` array (optional business configuration, such as a custom notification response URI scheme, is passed to the factory):
 
 ```ts
-new LazyPlugin(() => new ClipboardPlugin({ metadataMimeType: "application/x-my-app-metadata-v1" }));
+new LazyPlugin(() => new ClipboardPlugin());
 new LazyPlugin(() => new NotificationPlugin({ scheme: "my-app-notification" }));
 ```
-
-Register the standalone plugin factories in the Ability's `bridgePlugins` array.
 
 ## License
 

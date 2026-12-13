@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking**: migrated `StatusBarAddRequest` (`ohos.statusbar.AddItemsRequest` / `add-items`) and
+  `StatusBarUpdateMenuRequest` (`ohos.statusbar.UpdateMenuItemsRequest` / `update-menu-items`) from
+  `menu_json` strings to typed Named N-API `menu_groups` arrays (`StatusBarMenuItemWire`,
+  `StatusBarSubMenuItemWire`, `StatusBarMenuItemOptionsWire`, `StatusBarMenuAction`), and removed
+  `serde` / `serde_json` dependencies.
+
 ### Fixed
 
-- `add` / `add-items` / `remove` fail fast below API 14 instead of hanging the
+- `add-items` / `remove` fail fast below API 14 instead of hanging the
   bridge call: the awaited `AsyncCallback` overload of these APIs never
   settles on older systems.
 

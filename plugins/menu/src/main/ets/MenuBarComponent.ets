@@ -1,19 +1,17 @@
-import { MenuItemData } from "./menu_types";
+import { FrameNode, window } from "@kit.ArkUI";
+import { deviceInfo, systemDateTime } from "@kit.BasicServicesKit";
+import { hilog } from "@kit.PerformanceAnalysisKit";
+import { DOMAIN, menuKeyForWindow } from "@ohos-rs/ability";
 import {
   AcceleratorMatcher,
   getAcceleratorMatcher,
   unregisterAcceleratorMatcher,
 } from "./accelerator_matcher";
-import { image } from "@kit.ImageKit";
-import { buffer } from "@kit.ArkTS";
-import { FrameNode, SymbolGlyphModifier, window } from "@kit.ArkUI";
-import { menuKeyForWindow } from "@ohos-rs/ability";
-import { hilog } from "@kit.PerformanceAnalysisKit";
-import { deviceInfo, systemDateTime } from "@kit.BasicServicesKit";
-
+import { estimateMenuWidth, MenuIconCache, nativeIconResource } from "./MenuIconCache";
+import { renderMenuItems } from "./MenuItemsView";
+import { MenuItemData } from "./menu_types";
 import {
   MenuDataCallback,
-  getMenuClickHandler,
   notifyMenuWillOpen,
   registerMenuDataCallback,
   unregisterMenuDataCallback,
@@ -36,12 +34,6 @@ export {
   windowKeyForId,
   isMenubarVisible,
 } from "./MenuWindowRegistry";
-
-interface MenuRenderData {
-  items: MenuItemData[];
-  revision: number;
-  menubarId?: string;
-}
 @Component
 export struct MenuBarComponent {
   @Prop windowId: number = 0;
@@ -52,6 +44,7 @@ export struct MenuBarComponent {
   private registryKey(): string {
     return this.menuKey || this.hostMenuKey;
   }
+
   @Prop showMenuBar: boolean = true;
   /** Shared AcceleratorMatcher instance — the parent (this package's slot
    *  builder, see MenuPlugin.ets) passes the per-window registry instance from
@@ -62,11 +55,9 @@ export struct MenuBarComponent {
   acceleratorMatcher: AcceleratorMatcher = new AcceleratorMatcher();
 
   // --- Callback-driven state (replaces @StorageProp, MW-5) ---
-  @State @Watch("onMenuJsonChange") menuJson: string = "[]";
   @State menuShown: boolean = false;
   @State menuX: number = 0;
   @State menuY: number = 0;
-  @State @Watch("onMenubarJsonChange") menubarJson: string = "[]";
   @State menubarVisible: boolean = true;
 
   // --- Local state ---
@@ -87,41 +78,32 @@ export struct MenuBarComponent {
   private headingPressAt: number = 0;
   private restoreFocusId: string | undefined = undefined;
 
-  private iconPixelMaps: Map<string, image.PixelMap> = new Map();
-  private popupIconIds: Set<string> = new Set();
-  private menubarIconIds: Set<string> = new Set();
+  private readonly menubarIcons: MenuIconCache = new MenuIconCache();
+  private readonly popupIcons: MenuIconCache = new MenuIconCache();
   private menubarItemAreas: Map<string, Area> = new Map();
   private dropdownMouseNodes: Map<string, FrameNode> = new Map();
 
-  // --- Watch handlers ---
+  // --- Menu state updates ---
+
+  private iconTempDir(): string | undefined {
+    try {
+      return this.getUIContext().getHostContext()?.tempDir;
+    } catch {
+      return undefined;
+    }
+  }
 
   private setPopupItems(items: MenuItemData[]): void {
-    this.popupIconIds.clear();
-    this.collectIconIds(items, this.popupIconIds);
-    this.prepareIcons(items);
-    this.cleanupStaleIcons();
+    this.popupIcons.updateIcons(items, this.iconTempDir());
     this.menuItems = items;
     this.popupRevision++;
   }
 
-  onMenuJsonChange(): void {
-    try {
-      const items = JSON.parse(this.menuJson) as MenuItemData[];
-      this.setPopupItems(items);
-    } catch (e) {
-      this.popupIconIds.clear();
-      this.cleanupStaleIcons();
-      this.menuItems = [];
-      this.popupRevision++;
-    }
-  }
-
   private setMenubarItems(items: MenuItemData[]): void {
-    this.menubarIconIds.clear();
-    this.collectIconIds(items, this.menubarIconIds);
-    this.prepareIcons(items);
-    this.cleanupStaleIcons();
-    this.menubarItems = items.filter((i) => i.type === "submenu" && i.text);
+    this.menubarIcons.updateIcons(items, this.iconTempDir());
+    this.menubarItems = items.filter(
+      (i: MenuItemData): boolean => i.type === "submenu" && !!i.text,
+    );
     this.acceleratorMatcher.buildFromItems(items);
     this.menubarRevision++;
     const activeItem = this.getMenubarItem(this.activeDropdownId);
@@ -130,119 +112,6 @@ export struct MenuBarComponent {
       this.activeDropdownId = "";
     }
     // Revision keys rebuild popup contents while keeping its anchor mounted.
-  }
-
-  onMenubarJsonChange(): void {
-    try {
-      const items = JSON.parse(this.menubarJson) as MenuItemData[];
-      this.setMenubarItems(items);
-      const submenuDetails = this.menubarItems.map(
-        (i) => `${i.text}: [${(i.submenuItems ?? []).map((s) => s.text ?? s.id).join(",")}]`,
-      );
-      console.info(
-        `[Menubar] onMenubarJsonChange: items=${items.length}, ` +
-          `submenuItems=${this.menubarItems.length}, details=${submenuDetails.join("; ")}`,
-      );
-    } catch (e) {
-      this.menubarIconIds.clear();
-      this.cleanupStaleIcons();
-      this.menubarItems = [];
-      this.acceleratorMatcher.buildFromItems([]);
-      this.activeDropdownShown = false;
-      this.activeDropdownId = "";
-      console.error(`[Menubar] onMenubarJsonChange failed: ${e}`);
-    }
-  }
-
-  // --- Icon management ---
-
-  private prepareIcons(items: MenuItemData[]): void {
-    const queue: MenuItemData[] = [...items];
-    while (queue.length > 0) {
-      const item = queue.shift()!;
-      if (item.icon) {
-        try {
-          const decoded = buffer.from(item.icon, "base64");
-          const bytes = new Uint8Array(decoded.length);
-          for (let index = 0; index < decoded.length; index++) {
-            bytes[index] = decoded[index];
-          }
-          const arrayBuf = bytes.buffer as ArrayBuffer;
-          const imageSource = image.createImageSource(arrayBuf);
-          const pixelMap = imageSource.createPixelMapSync();
-          imageSource.release();
-          this.iconPixelMaps.get(item.id)?.release();
-          this.iconPixelMaps.set(item.id, pixelMap);
-        } catch (e) {
-          console.error(`[Menu] prepareIcons failed for ${item.id}: ${e}`);
-        }
-      }
-      if (item.submenuItems) {
-        queue.push(...item.submenuItems);
-      }
-    }
-  }
-
-  private cleanupStaleIcons(): void {
-    const liveIds = new Set<string>();
-    for (const id of this.popupIconIds) {
-      liveIds.add(id);
-    }
-    for (const id of this.menubarIconIds) {
-      liveIds.add(id);
-    }
-    for (const id of this.iconPixelMaps.keys()) {
-      if (!liveIds.has(id)) {
-        this.iconPixelMaps.get(id)?.release();
-        this.iconPixelMaps.delete(id);
-      }
-    }
-  }
-
-  private collectIconIds(items: MenuItemData[], ids: Set<string>): void {
-    const queue: MenuItemData[] = [...items];
-    while (queue.length > 0) {
-      const item = queue.shift()!;
-      if (item.icon) {
-        ids.add(item.id);
-      }
-      if (item.submenuItems) {
-        queue.push(...item.submenuItems);
-      }
-    }
-  }
-
-  // --- Native icon resolution ---
-
-  /**
-   * Maps a nativeIcon string (e.g. "sys.symbol.ohos_star") to the raw symbol Resource.
-   * $r() requires compile-time string literals, so we use a switch/case for known-valid variants
-   * (names validated against the SDK's sysResource.js symbol table).
-   * Returns null for unmapped icons, which renders as no icon (consistent with Windows/Linux).
-   */
-  private nativeIconResource(nativeIcon: string): Resource | null {
-    switch (nativeIcon) {
-      case "sys.symbol.ohos_star":
-        return $r("sys.symbol.ohos_star");
-      case "sys.symbol.ohos_lock":
-        return $r("sys.symbol.ohos_lock");
-      case "sys.symbol.ohos_wifi":
-        return $r("sys.symbol.ohos_wifi");
-      case "sys.symbol.folder":
-        return $r("sys.symbol.folder");
-      default:
-        return null;
-    }
-  }
-
-  /**
-   * Maps a nativeIcon string to a SymbolGlyphModifier (for MenuItem symbolStartIcon).
-   */
-  private nativeIconSymbol(nativeIcon: string): SymbolGlyphModifier | null {
-    const resource = this.nativeIconResource(nativeIcon);
-    return resource
-      ? new SymbolGlyphModifier(resource).fontSize(16).fontColor([$r("sys.color.icon_primary")])
-      : null;
   }
 
   /**
@@ -260,194 +129,39 @@ export struct MenuBarComponent {
         return ((cardBg & 0x00ffffff) | 0x1a000000) >>> 0;
       }
     } catch (error) {
-      hilog.warn(0x1999, "MenuBar", "Cannot resolve menu surface color: %{public}s", String(error));
+      hilog.warn(DOMAIN, "MenuBar", "Cannot resolve menu surface color: %{public}s", String(error));
     }
     return $r("sys.color.comp_background_tertiary");
   }
 
-  // --- Menu builders ---
+  private readonly handlePasteDismiss = (): void => {
+    this.menuShown = false;
+    this.activeDropdownShown = false;
+  };
 
-  @Builder
-  RenderStandardMenuItem(item: MenuItemData, data: MenuRenderData) {
-    if (item.type === "submenu") {
-      MenuItem({
-        content: item.text ?? "",
-        // ArkUI MenuItemOptions.startIcon only accepts ResourceStr (not PixelMap).
-        startIcon: item.icon ? "data:image/png;base64," + item.icon : undefined,
-        builder: (): void =>
-          this.SubmenuContent({
-            items: item.submenuItems ?? [],
-            revision: data.revision,
-            menubarId: data.menubarId,
-          }),
-        symbolStartIcon: item.nativeIcon ? this.nativeIconSymbol(item.nativeIcon) : undefined,
-      }).enabled(item.enabled ?? true);
-    } else if (item.type === "check") {
-      MenuItem({
-        content: item.text ?? "",
-        startIcon: item.icon ? "data:image/png;base64," + item.icon : undefined,
-        labelInfo: item.accelerator,
-        symbolStartIcon: item.nativeIcon ? this.nativeIconSymbol(item.nativeIcon) : undefined,
-      })
-        .enabled(item.enabled ?? true)
-        .selected(item.checked ?? false)
-        .selectIcon(true)
-        .onChange((checked: boolean) => {
-          item.checked = checked;
-          const handler = getMenuClickHandler(this.registryKey());
-          if (handler) {
-            handler(item);
-          }
-        });
-    } else if (item.type === "icon" && this.iconPixelMaps.has(item.id)) {
-      MenuItem() {
-        Row() {
-          Image(this.iconPixelMaps.get(item.id))
-            .width(20)
-            .height(20)
-            .objectFit(ImageFit.Contain)
-            .margin({ right: 8 })
-          Text(item.text ?? "")
-            .fontSize($r("sys.float.Body_L"))
-            .fontWeight(FontWeight.Regular)
-            .fontColor($r("sys.color.font_primary"))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          if (item.accelerator) {
-            Text(item.accelerator)
-              .fontSize($r("sys.float.Body_L"))
-              .fontWeight(FontWeight.Regular)
-              .fontColor($r("sys.color.font_secondary"))
-              .margin({ left: 16 });
-          }
-        }
-        .width("100%")
-        .constraintSize({ minHeight: $r("sys.float.option_min_height") })
-        .padding({
-          left: $r("sys.float.padding_level6"),
-          right: $r("sys.float.padding_level6"),
-        })
-        .opacity((item.enabled ?? true) ? 1.0 : $r("sys.float.interactive_disable"))
-        .alignItems(VerticalAlign.Center)
-      }
-      .enabled(item.enabled ?? true)
-      .onClick(() => {
-        const handler = getMenuClickHandler(this.registryKey());
-        if (handler) {
-          handler(item);
-        }
-      });
-    } else {
-      MenuItem({
-        content: item.text ?? item.predefinedType ?? "",
-        labelInfo: item.accelerator,
-        symbolStartIcon: item.nativeIcon ? this.nativeIconSymbol(item.nativeIcon) : undefined,
-      })
-        .enabled(item.enabled ?? true)
-        .onClick(() => {
-          const handler = getMenuClickHandler(this.registryKey());
-          hilog.info(
-            0x1999,
-            "MenuBar",
-            "menuItem onClick id=%{public}s windowId=%{public}d handler=%{public}s",
-            item.id,
-            this.windowId,
-            handler ? "found" : "NULL",
-          );
-          if (handler) {
-            handler(item);
-          }
-        });
+  private readonly handlePasteDenied = (): void => {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: "Clipboard access was denied" });
+    } catch (error) {
+      hilog.warn(DOMAIN, "MenuBar", "Cannot show paste error: %{public}s", String(error));
     }
-  }
+  };
 
-  @Builder
-  RenderPasteMenuItem(item: MenuItemData) {
-    // MenuItem is a focus leaf; a nested button cannot receive keyboard authorization,
-    // and MenuItemGroup only allows MenuItem children. Render the accelerator above a
-    // full-width PasteButton with HitTestMode.None directly inside Menu so hover/press/focus
-    // states and click authorization cover the entire row while keeping shortcut text crisp.
-    Stack({ alignContent: Alignment.End }) {
-      PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-        .id(`native-paste-${this.windowId}-${item.id}`)
-        .width("100%")
-        .height($r("sys.float.option_min_height"))
-        .align(Alignment.Start)
-        .fontSize($r("sys.float.Body_L"))
-        .fontWeight(FontWeight.Regular)
-        .fontColor($r("sys.color.font_primary"))
-        // Lower alpha values are forced opaque by the security component.
-        .backgroundColor(this.pasteButtonBackgroundColor())
-        .borderRadius($r("sys.float.inner_border_radius_token"))
-        .padding({
-          left: $r("sys.float.padding_level6"),
-          right: $r("sys.float.padding_level6"),
-          top: $r("sys.float.padding_level2"),
-          bottom: $r("sys.float.padding_level2"),
-        })
-        .enabled(item.enabled ?? true)
-        .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-          if (result !== PasteButtonOnClickResult.SUCCESS) {
-            hilog.warn(0x1999, "MenuBar", "Native paste authorization failed: %{public}d", result);
-            try {
-              this.getUIContext()
-                .getPromptAction()
-                .showToast({ message: "Clipboard access was denied" });
-            } catch (error) {
-              hilog.warn(0x1999, "MenuBar", "Cannot show paste error: %{public}s", String(error));
-            }
-            return;
-          }
-          this.menuShown = false;
-          this.activeDropdownShown = false;
-          const handler = getMenuClickHandler(this.registryKey());
-          if (handler) {
-            handler(item);
-          }
-        })
-      if (item.accelerator) {
-        Text(item.accelerator)
-          .fontSize($r("sys.float.Body_L"))
-          .fontWeight(FontWeight.Regular)
-          .fontColor($r("sys.color.font_secondary"))
-          .textAlign(TextAlign.End)
-          .margin({ right: $r("sys.float.padding_level6") })
-          .opacity((item.enabled ?? true) ? 1.0 : $r("sys.float.interactive_disable"))
-          .hitTestBehavior(HitTestMode.None);
-      }
-    }.width("100%");
-  }
+  private readonly handleKeyPreIme = (id?: string): boolean => this.isMenuClosing(id);
 
-  private estimateMenuWidth(items: MenuItemData[]): number {
-    let maxWidth = 224;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (
-        item.type === "separator" ||
-        (item.type === "predefined" && item.predefinedType === "separator")
-      ) {
-        continue;
-      }
-      const label = item.text ?? item.predefinedType ?? "";
-      let rowWidth = 48;
-      if (item.icon || item.nativeIcon || item.type === "check") {
-        rowWidth += 28;
-      }
-      for (let j = 0; j < label.length; j++) {
-        rowWidth += label.charCodeAt(j) > 0x7f ? 16 : 9;
-      }
-      if (item.accelerator) {
-        rowWidth += 24 + item.accelerator.length * 8.5;
-      }
-      if (item.type === "submenu") {
-        rowWidth += 24;
-      }
-      if (rowWidth > maxWidth) {
-        maxWidth = rowWidth;
-      }
+  private readonly renderNestedSubmenu = (pathIds: string[], menubarId?: string): void => {
+    this.SubmenuContent(pathIds, menubarId);
+  };
+
+  private resolveSubmenuItems(pathIds: string[], menubarId?: string): MenuItemData[] {
+    let current: MenuItemData[] =
+      menubarId !== undefined
+        ? (this.getMenubarItem(menubarId)?.submenuItems ?? [])
+        : this.activeMenuContentItems();
+    for (const id of pathIds) {
+      current = current.find((item: MenuItemData): boolean => item.id === id)?.submenuItems ?? [];
     }
-    return Math.min(360, Math.ceil(maxWidth));
+    return current;
   }
 
   private activeMenuContentItems(): MenuItemData[] {
@@ -458,107 +172,60 @@ export struct MenuBarComponent {
       return this.menubarItems;
     }
     return (
-      this.menubarItems.find((item: MenuItemData) => item.text === this.applicationMenuName)
-        ?.submenuItems ?? []
+      this.menubarItems.find(
+        (item: MenuItemData): boolean => item.text === this.applicationMenuName,
+      )?.submenuItems ?? []
     );
   }
 
-  private groupHasPaste(group: MenuItemData[]): boolean {
-    for (let i = 0; i < group.length; i++) {
-      if (group[i].predefinedType === "paste") {
-        return true;
-      }
-    }
-    return false;
-  }
-
   @Builder
-  RenderMenuItems(data: MenuRenderData) {
-    ForEach(
-      this.splitByDivider(data.items),
-      (group: MenuItemData[], index: number) => {
-        if (!this.groupHasPaste(group)) {
-          MenuItemGroup() {
-            ForEach(
-              group,
-              (item: MenuItemData) => {
-                this.RenderStandardMenuItem(item, data);
-              },
-              (item: MenuItemData) => item.id,
-            )
-          };
-        } else {
-          if (index > 0) {
-            Divider()
-              .strokeWidth("1px")
-              .color($r("sys.color.comp_divider"))
-              .margin({
-                left: $r("sys.float.padding_level6"),
-                right: $r("sys.float.padding_level6"),
-                top: 4,
-                bottom: 4,
-              });
-          }
-          ForEach(
-            group,
-            (item: MenuItemData) => {
-              if (item.predefinedType === "paste") {
-                this.RenderPasteMenuItem(item);
-              } else {
-                this.RenderStandardMenuItem(item, data);
-              }
-            },
-            (item: MenuItemData) => item.id,
-          );
-        }
-      },
-      (_group: MenuItemData[], index: number) => `${data.revision}:group_${index}`,
-    );
-  }
-
-  private splitByDivider(items: MenuItemData[]): MenuItemData[][] {
-    const groups: MenuItemData[][] = [];
-    let current: MenuItemData[] = [];
-    for (const item of items) {
-      if (
-        item.type === "separator" ||
-        (item.type === "predefined" && item.predefinedType === "separator")
-      ) {
-        if (current.length > 0) {
-          groups.push(current);
-          current = [];
-        }
-      } else {
-        current.push(item);
-      }
-    }
-    if (current.length > 0) {
-      groups.push(current);
-    }
-    return groups;
-  }
-
-  @Builder
-  SubmenuContent(data: MenuRenderData) {
+  SubmenuContent(pathIds: string[], menubarId?: string) {
     Menu() {
-      this.RenderMenuItems(data)
+      renderMenuItems({
+        items: this.resolveSubmenuItems(pathIds, menubarId),
+        revision:
+          menubarId !== undefined || this.applicationMenu
+            ? this.menubarRevision
+            : this.popupRevision,
+        menubarId,
+        parentPath: pathIds,
+        windowId: this.windowId,
+        registryKey: this.registryKey(),
+        icons:
+          menubarId !== undefined || this.applicationMenu ? this.menubarIcons : this.popupIcons,
+        pasteBgColor: this.pasteButtonBackgroundColor(),
+        onPasteDismiss: this.handlePasteDismiss,
+        onPasteDenied: this.handlePasteDenied,
+        onKeyPreIme: this.handleKeyPreIme,
+        buildSubmenu: this.renderNestedSubmenu,
+      })
     }
-    .width(this.estimateMenuWidth(data.items))
-    .onKeyPreIme(() => this.isMenuClosing(data.menubarId));
+    .width(estimateMenuWidth(this.resolveSubmenuItems(pathIds, menubarId)))
+    .onKeyPreIme((): boolean => this.handleKeyPreIme(menubarId));
   }
 
   @Builder
   MenuContent() {
     Menu() {
-      this.RenderMenuItems({
+      // Object-literal reference passing keeps an already-open popup reactive.
+      renderMenuItems({
         items: this.activeMenuContentItems(),
         revision: this.applicationMenu ? this.menubarRevision : this.popupRevision,
+        parentPath: [],
+        windowId: this.windowId,
+        registryKey: this.registryKey(),
+        icons: this.applicationMenu ? this.menubarIcons : this.popupIcons,
+        pasteBgColor: this.pasteButtonBackgroundColor(),
+        onPasteDismiss: this.handlePasteDismiss,
+        onPasteDenied: this.handlePasteDenied,
+        onKeyPreIme: this.handleKeyPreIme,
+        buildSubmenu: this.renderNestedSubmenu,
       })
     }
-    .width(this.estimateMenuWidth(this.activeMenuContentItems()))
+    .width(estimateMenuWidth(this.activeMenuContentItems()))
     .id(`native-application-menu-${this.windowId}`)
     .focusable(true)
-    .onKeyPreIme(() => this.isMenuClosing());
+    .onKeyPreIme((): boolean => this.isMenuClosing());
   }
 
   @Builder
@@ -566,22 +233,24 @@ export struct MenuBarComponent {
     Scroll() {
       Row({ space: 2 }) {
         ForEach(
-          this.menubarItems.map((item: MenuItemData) => item.id),
+          this.menubarItems.map((item: MenuItemData): string => item.id),
           (itemId: string) => {
             Row() {
-              if (this.getMenubarItem(itemId)?.icon && this.iconPixelMaps.has(itemId)) {
-                Image(this.iconPixelMaps.get(itemId))
+              if (
+                this.getMenubarItem(itemId)?.icon instanceof Uint8Array &&
+                (this.getMenubarItem(itemId)?.icon?.byteLength ?? 0) > 0 &&
+                this.menubarIcons.has(itemId)
+              ) {
+                Image(this.menubarIcons.get(itemId))
                   .width(16)
                   .height(16)
                   .objectFit(ImageFit.Contain)
                   .margin({ right: 4 });
-              } else if (this.nativeIconResource(this.getMenubarItem(itemId)?.nativeIcon ?? "")) {
+              } else if (nativeIconResource(this.getMenubarItem(itemId)?.nativeIcon ?? "")) {
                 // Top-level nativeIcon: render as a system symbol, mirroring the
                 // Image branch above (submenu icon and nativeIcon are mutually exclusive)
                 SymbolGlyph(
-                  this.nativeIconResource(
-                    this.getMenubarItem(itemId)?.nativeIcon ?? "",
-                  ) as Resource,
+                  nativeIconResource(this.getMenubarItem(itemId)?.nativeIcon ?? "") as Resource,
                 )
                   .fontSize(16)
                   .fontColor([$r("sys.color.icon_primary")])
@@ -607,10 +276,10 @@ export struct MenuBarComponent {
                   ? $r("sys.color.interactive_hover")
                   : Color.Transparent,
             )
-            .onAreaChange((_oldArea: Area, area: Area) => {
+            .onAreaChange((_oldArea: Area, area: Area): void => {
               this.menubarItemAreas.set(itemId, area);
             })
-            .onTouch((event: TouchEvent) => {
+            .onTouch((event: TouchEvent): void => {
               if (event.type === TouchType.Down) {
                 this.headingPressId = itemId;
                 this.headingPressAt = event.timestamp;
@@ -618,13 +287,13 @@ export struct MenuBarComponent {
                 this.headingPressId = "";
               }
             })
-            .onMouse((event: MouseEvent) => {
+            .onMouse((event: MouseEvent): void => {
               if (event.action === MouseAction.Press) {
                 this.headingPressId = itemId;
                 this.headingPressAt = event.timestamp;
               }
             })
-            .onClick((event: ClickEvent) => {
+            .onClick((event: ClickEvent): void => {
               // Native dismissal can finish before its triggering press reaches the anchor.
               // Compare that press with dismissal so a later, separate press can still reopen.
               const pressedDuringDismissal =
@@ -636,7 +305,7 @@ export struct MenuBarComponent {
                 pressedDuringDismissal && this.dismissedDropdownId === itemId;
               this.headingPressId = "";
               hilog.info(
-                0x1999,
+                DOMAIN,
                 "MenuBar",
                 "dropdown onClick id=%{public}s prevShown=%{public}s prevActive=%{public}s",
                 itemId,
@@ -659,7 +328,7 @@ export struct MenuBarComponent {
               this.activeDropdownId = itemId;
               this.activeDropdownShown = true;
             })
-            .onHover((isHover: boolean) => {
+            .onHover((isHover: boolean): void => {
               if (isHover) {
                 this.hoveredItemId = itemId;
                 this.switchMenubarOnHover(itemId);
@@ -674,15 +343,15 @@ export struct MenuBarComponent {
                 // Keep title dropdowns in their owning window to retain native content focus.
                 showInSubWindow: false,
                 transition: TransitionEffect.IDENTITY.animation({ duration: 0 }),
-                aboutToAppear: () => this.observeDropdownMouse(itemId),
-                onAppear: () => {
+                aboutToAppear: (): void => this.observeDropdownMouse(itemId),
+                onAppear: (): void => {
                   this.observeDropdownMouse(itemId);
                   this.focusDropdown(itemId);
                 },
-                aboutToDisappear: () => {
+                aboutToDisappear: (): void => {
                   this.releaseDropdownMouse(itemId);
                   hilog.info(
-                    0x1999,
+                    DOMAIN,
                     "MenuBar",
                     "aboutToDisappear activeId=%{public}s",
                     this.activeDropdownId,
@@ -696,7 +365,7 @@ export struct MenuBarComponent {
                     this.activeDropdownShown = false;
                   }
                 },
-                onDisappear: () => {
+                onDisappear: (): void => {
                   if (!this.activeDropdownShown && this.activeDropdownId === itemId) {
                     this.activeDropdownId = "";
                   }
@@ -705,7 +374,7 @@ export struct MenuBarComponent {
             )
             .focusable(false);
           },
-          (itemId: string) => itemId,
+          (itemId: string): string => itemId,
         )
       }
       .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -750,7 +419,7 @@ export struct MenuBarComponent {
       node = node.getParent();
     }
     if (node) {
-      node.commonEvent.setOnMouse((event: MouseEvent) => this.handleDropdownMouse(event));
+      node.commonEvent.setOnMouse((event: MouseEvent): void => this.handleDropdownMouse(event));
       this.dropdownMouseNodes.set(itemId, node);
     }
   }
@@ -759,7 +428,7 @@ export struct MenuBarComponent {
     try {
       this.dropdownMouseNodes.get(itemId)?.commonEvent.setOnMouse(undefined);
     } catch (error) {
-      hilog.warn(0x1999, "MenuBar", "release dropdown mouse failed: %{public}s", String(error));
+      hilog.warn(DOMAIN, "MenuBar", "release dropdown mouse failed: %{public}s", String(error));
     }
     this.dropdownMouseNodes.delete(itemId);
   }
@@ -791,16 +460,25 @@ export struct MenuBarComponent {
   MenubarDropdownContent(itemId: string) {
     Menu() {
       // Object-literal reference passing keeps an already-open popup reactive.
-      this.RenderMenuItems({
+      renderMenuItems({
         items: this.getMenubarItem(itemId)?.submenuItems ?? [],
         revision: this.menubarRevision,
         menubarId: itemId,
+        parentPath: [],
+        windowId: this.windowId,
+        registryKey: this.registryKey(),
+        icons: this.menubarIcons,
+        pasteBgColor: this.pasteButtonBackgroundColor(),
+        onPasteDismiss: this.handlePasteDismiss,
+        onPasteDenied: this.handlePasteDenied,
+        onKeyPreIme: this.handleKeyPreIme,
+        buildSubmenu: this.renderNestedSubmenu,
       })
     }
-    .width(this.estimateMenuWidth(this.getMenubarItem(itemId)?.submenuItems ?? []))
+    .width(estimateMenuWidth(this.getMenubarItem(itemId)?.submenuItems ?? []))
     .id(this.dropdownNodeId(itemId))
     .focusable(true)
-    .onKeyPreIme(() => this.isMenuClosing(itemId));
+    .onKeyPreIme((): boolean => this.isMenuClosing(itemId));
   }
 
   private isMenuClosing(menubarId?: string): boolean {
@@ -825,7 +503,7 @@ export struct MenuBarComponent {
     try {
       this.getUIContext().getFocusController().requestFocus(restoreFocusId);
     } catch (error) {
-      hilog.warn(0x1999, "MenuBar", "Cannot restore native menu focus: %{public}s", String(error));
+      hilog.warn(DOMAIN, "MenuBar", "Cannot restore native menu focus: %{public}s", String(error));
     }
   }
 
@@ -838,7 +516,7 @@ export struct MenuBarComponent {
     try {
       this.getUIContext().getFocusController().requestFocus(this.dropdownNodeId(itemId));
     } catch (error) {
-      hilog.warn(0x1999, "MenuBar", "Cannot focus native menu: %{public}s", String(error));
+      hilog.warn(DOMAIN, "MenuBar", "Cannot focus native menu: %{public}s", String(error));
     }
   }
 
@@ -861,7 +539,7 @@ export struct MenuBarComponent {
     this.menuY = y;
     // Close first, then reopen to re-trigger bindMenu.
     this.menuShown = false;
-    setTimeout(() => {
+    setTimeout((): void => {
       this.menuShown = true;
     }, 0);
   }
@@ -876,51 +554,30 @@ export struct MenuBarComponent {
     const windowKey = this.registryKey();
     menubarVisibilityTracker.set(this.registryKey(), this.menubarVisible);
     this.menuCallback = {
-      onMenubarJson: (json: string) => {
-        if (this.menubarJson === json) {
-          // A structured update may have replaced the last JSON-backed state.
-          this.onMenubarJsonChange();
-        } else {
-          this.menubarJson = json;
-        }
-      },
-      onMenubarItems: (items: MenuItemData[]) => {
+      onMenubarItems: (items: MenuItemData[]): void => {
         this.setMenubarItems(items);
       },
-      onMenubarVisible: (visible: boolean) => {
+      onMenubarVisible: (visible: boolean): void => {
         this.menubarVisible = visible;
         menubarVisibilityTracker.set(this.registryKey(), visible);
       },
-      onMenuPopup: (json: string, x: number, y: number) => {
-        hilog.info(
-          0x1999,
-          "MenuBar",
-          "onMenuPopup windowId=%{public}d x=%{public}d y=%{public}d jsonLen=%{public}d",
-          this.windowId,
-          x,
-          y,
-          json.length,
-        );
-        if (this.menuJson === json) {
-          this.onMenuJsonChange();
-        } else {
-          this.menuJson = json;
-        }
-        this.showMenuPopup(x, y);
-      },
-      onMenuPopupItems: (items: MenuItemData[], x: number, y: number) => {
+      onMenuPopupItems: (items: MenuItemData[], x: number, y: number): void => {
         this.setPopupItems(items);
         this.showMenuPopup(x, y);
       },
-      onMenuShown: (shown: boolean) => {
+      onMenuShown: (shown: boolean): void => {
         this.menuShown = shown;
       },
-      onMenuCommands: (items: MenuItemData[], x: number, y: number, restoreFocusId?: string) => {
+      onMenuCommands: (
+        items: MenuItemData[],
+        x: number,
+        y: number,
+        restoreFocusId?: string,
+      ): void => {
         this.restoreFocusId = restoreFocusId;
         this.applicationMenu = false;
         this.commandMenu = true;
-        this.popupIconIds.clear();
-        this.cleanupStaleIcons();
+        this.popupIcons.updateIcons(items, this.iconTempDir());
         this.menuItems = items;
         this.popupRevision++;
         this.menuX = x;
@@ -932,11 +589,11 @@ export struct MenuBarComponent {
         x: number,
         y: number,
         restoreFocusId?: string,
-      ) => {
+      ): void => {
         if (
           this.menubarItems.length === 0 ||
           (menuName !== undefined &&
-            !this.menubarItems.some((item: MenuItemData) => item.text === menuName))
+            !this.menubarItems.some((item: MenuItemData): boolean => item.text === menuName))
         ) {
           throw new Error(`Application menu '${menuName ?? "all"}' is not available`);
         }
@@ -955,7 +612,7 @@ export struct MenuBarComponent {
 
   aboutToDisappear(): void {
     this.restoreFocusId = undefined;
-    for (const itemId of this.dropdownMouseNodes.keys()) {
+    for (const itemId of Array.from(this.dropdownMouseNodes.keys())) {
       this.releaseDropdownMouse(itemId);
     }
     this.menubarItemAreas.clear();
@@ -966,14 +623,8 @@ export struct MenuBarComponent {
       menubarVisibilityTracker.delete(windowKey);
     }
     this.menuCallback = undefined;
-
-    // Release all icon PixelMaps
-    for (const pm of this.iconPixelMaps.values()) {
-      pm.release();
-    }
-    this.iconPixelMaps.clear();
-    this.popupIconIds.clear();
-    this.menubarIconIds.clear();
+    this.menubarIcons.releaseAll();
+    this.popupIcons.releaseAll();
   }
 
   private popupOptions(): ContextMenuOptions {
@@ -989,7 +640,7 @@ export struct MenuBarComponent {
             : ModalMode.AUTO
           : undefined,
       transition: TransitionEffect.IDENTITY.animation({ duration: 0 }),
-      onAppear: () => {
+      onAppear: (): void => {
         if (!this.menuShown) {
           return;
         }
@@ -999,18 +650,18 @@ export struct MenuBarComponent {
             .requestFocus(`native-application-menu-${this.windowId}`);
         } catch (error) {
           hilog.warn(
-            0x1999,
+            DOMAIN,
             "MenuBar",
             "Cannot focus native application menu: %{public}s",
             String(error),
           );
         }
       },
-      aboutToDisappear: () => {
+      aboutToDisappear: (): void => {
         this.menuShown = false;
         this.restorePopupFocus(false);
       },
-      onDisappear: () => {
+      onDisappear: (): void => {
         this.restorePopupFocus(true);
       },
     };

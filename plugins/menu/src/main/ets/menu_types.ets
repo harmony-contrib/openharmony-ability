@@ -1,7 +1,6 @@
 /**
  * Menu module type definitions
  */
-import { SymbolGlyphModifier } from "@kit.ArkUI";
 
 export interface MenuItemData {
   id: string;
@@ -14,7 +13,7 @@ export interface MenuItemData {
   acceleratorDisplayOnly?: boolean;
   predefinedType?: PredefinedType;
   checked?: boolean;
-  icon?: string;
+  icon?: Uint8Array;
   nativeIcon?: string;
   submenuItems?: MenuItemData[];
   aboutMetadata?: AboutMetadataData;
@@ -58,36 +57,3 @@ export type PredefinedType =
   | "services"
   | "bringAllToFront"
   | "none";
-
-export interface MenuCreateOptions {
-  id?: string;
-  items?: MenuItemData[];
-}
-
-export interface MenuItemCreateOptions {
-  id?: string;
-  text: string;
-  enabled?: boolean;
-  accelerator?: string;
-  startIcon?: ResourceStr;
-  endIcon?: ResourceStr;
-  symbolStartIcon?: SymbolGlyphModifier;
-  symbolEndIcon?: SymbolGlyphModifier;
-  selected?: boolean;
-  selectIcon?: ResourceStr | SymbolGlyphModifier;
-}
-
-export interface SubmenuCreateOptions {
-  id?: string;
-  text: string;
-  items?: MenuItemData[];
-}
-
-export interface ContextMenuHandle {
-  popup: (x?: number, y?: number) => void;
-  close: () => void;
-}
-
-export interface MenuEventCallback {
-  onMenuClick: (menuId: string, itemId: string) => void;
-}

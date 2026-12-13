@@ -1,0 +1,848 @@
+import { window, UIContext } from "@kit.ArkUI";
+import { common } from "@kit.AbilityKit";
+import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
+import display from "@ohos.display";
+import { hilog } from "@kit.PerformanceAnalysisKit";
+import * as FloatPage from "../components/FloatPage";
+import { getMenuBarPort } from "../components/MenuBarRegistry";
+import { DOMAIN } from "../helper/constants";
+import { SubWindowOptions } from "../ability/type";
+import { WindowAvoidAreaEventWrap, WindowRectEventWrap } from "./WindowEventTypes";
+import {
+  buildRectEventWrapFromSnapshot,
+  readWindowRectSample,
+  readWindowRectSnapshot,
+  resolveWindowPosition,
+} from "./WindowRectSampler";
+import { applySystemWindowDecorations, inactiveContainerColor } from "./WindowModeResolver";
+
+export const INDEPENDENT_WINDOW_ID_PARAMETER = "openharmony.ability.windowId";
+
+export interface WindowEntry {
+  window: window.Window;
+  storage?: LocalStorage;
+  focusOnShow?: boolean;
+  rectChangeHandler?: (options: window.RectChangeOptions) => void;
+  avoidAreaChangeHandler?: (options: window.AvoidAreaOptions) => void;
+  focusChangeHandler?: (eventType: window.WindowEventType) => void;
+  destroying: boolean;
+  destroyPromise?: Promise<void>;
+}
+
+export interface WindowOwner {
+  ownerStage?: window.WindowStage;
+  ownerContext?: common.UIAbilityContext;
+  hasModuleOwner?: boolean;
+  independentWindowAbility?: string;
+}
+
+interface DeferredAbilityWindow extends WindowOwner {
+  options: SubWindowOptions;
+  start: () => void;
+  cancel: () => void;
+}
+
+interface PendingAbilityWindow {
+  options: SubWindowOptions;
+  resolve: () => void;
+  reject: (error: Error) => void;
+  claimed: boolean;
+  canceled: boolean;
+}
+
+/**
+ * Narrow host interface connecting `ManagedWindowCreator` to `WindowManager` without
+ * creating a circular class dependency.
+ */
+export interface ManagedWindowCreatorHost {
+  getFallbackContext: () => common.UIAbilityContext;
+  getStage: (windowId: number) => window.WindowStage | undefined;
+  getStageContext: (windowId: number) => common.UIAbilityContext | undefined;
+  hasStage: (windowId: number) => boolean;
+  hasWindow: (windowId: number) => boolean;
+  getWindow: (windowId: number) => window.Window | undefined;
+  getWindowEntry: (windowId: number) => WindowEntry | undefined;
+  registerWindowEntry: (windowId: number, entry: WindowEntry) => void;
+  isUIAbilityMainWindow: (windowId: number) => boolean;
+  isUIAbilityWindow: (win: window.Window, hintWindowId?: number) => boolean;
+  getFocusedWindow: () => window.Window | null;
+  getLastFocusedWindowId: () => number;
+  registerUIAbilityStage: (
+    windowId: number,
+    stage: window.WindowStage,
+    context: common.UIAbilityContext,
+    transparent: boolean,
+    trackWindow: boolean,
+  ) => void;
+  clearWindowState: (windowId: number) => void;
+  terminateAbilityWindow: (windowId: number, cleanupAfter: boolean) => Promise<void>;
+  destroyFloatingWindow: (windowId: number) => Promise<void>;
+  registerUIContext: (windowId: number, ctx: UIContext) => void;
+  registerEntryFocusTracking: (win: window.Window, windowId: number, entry: WindowEntry) => void;
+  registerEntryCloseListener: (win: window.Window, windowId: number, entry: WindowEntry) => void;
+  onSystemWindowRecover: (win: window.Window) => boolean;
+  hasRectChangeListeners: () => boolean;
+  emitRectChange: (event: WindowRectEventWrap) => void;
+  emitAvoidAreaChange: (event: WindowAvoidAreaEventWrap) => void;
+}
+
+/**
+ * Cohesive owner for managed sub-window (`FloatPage`) and independent `NativeWindowAbility`
+ * creation, deferred creation configuration, and rollback/settlement tracking.
+ */
+export class ManagedWindowCreator {
+  private readonly host: ManagedWindowCreatorHost;
+  private readonly creatingWindows: Map<number, Promise<number>> = new Map();
+  private readonly pendingAbilityWindows: Map<number, PendingAbilityWindow> = new Map();
+  private readonly deferredAbilityWindows: Map<number, DeferredAbilityWindow> = new Map();
+
+  constructor(host: ManagedWindowCreatorHost) {
+    this.host = host;
+  }
+
+  async waitForWindowCreation(windowId: number): Promise<void> {
+    if (this.isWindowCreationDeferred(windowId)) {
+      throw new Error(`Window ${windowId} is not ready: show the deferred window first`);
+    }
+    const creation = this.creatingWindows.get(windowId);
+    if (creation) {
+      await creation;
+    }
+  }
+
+  async createSubWindow(opts: SubWindowOptions, owner?: WindowOwner): Promise<number> {
+    if (this.creatingWindows.has(opts.windowId)) {
+      throw new Error(`Window ${opts.windowId} is already being created`);
+    }
+    const creation = this.createSubWindowImpl(opts, owner);
+    this.creatingWindows.set(opts.windowId, creation);
+    try {
+      return await creation;
+    } finally {
+      this.creatingWindows.delete(opts.windowId);
+    }
+  }
+
+  hasPendingAbilityWindow(windowId: number): boolean {
+    const pending = this.pendingAbilityWindows.get(windowId);
+    return pending !== undefined && !pending.claimed && !pending.canceled;
+  }
+
+  isWindowCreationDeferred(windowId: number): boolean {
+    return this.deferredAbilityWindows.has(windowId);
+  }
+
+  /** Mutate creation parameters without foregrounding a hidden Ability. */
+  configureDeferredWindow(
+    windowId: number,
+    configure: (options: SubWindowOptions) => void,
+  ): boolean {
+    const deferred = this.deferredAbilityWindows.get(windowId);
+    if (!deferred) {
+      return false;
+    }
+    configure(deferred.options);
+    return true;
+  }
+
+  startDeferredWindowCreation(windowId: number): void {
+    const deferred = this.deferredAbilityWindows.get(windowId);
+    if (deferred) {
+      this.deferredAbilityWindows.delete(windowId);
+      deferred.start();
+    }
+  }
+
+  cancelDeferredWindowCreation(windowId: number): boolean {
+    const deferred = this.deferredAbilityWindows.get(windowId);
+    if (deferred) {
+      this.deferredAbilityWindows.delete(windowId);
+      deferred.cancel();
+      this.host.clearWindowState(windowId);
+      return true;
+    }
+    return false;
+  }
+
+  cancelDeferredForStage(stage: window.WindowStage): void {
+    for (const pair of Array.from(this.deferredAbilityWindows.entries())) {
+      if (pair[1].ownerStage === stage) {
+        this.cancelDeferredWindowCreation(pair[0]);
+      }
+    }
+  }
+
+  cancelUnownedDeferred(): void {
+    for (const pair of Array.from(this.deferredAbilityWindows.entries())) {
+      if (pair[1].ownerStage === undefined) {
+        this.cancelDeferredWindowCreation(pair[0]);
+      }
+    }
+  }
+
+  cancelPendingWindow(windowId: number): void {
+    const pending = this.pendingAbilityWindows.get(windowId);
+    if (pending && !pending.canceled) {
+      // A native setter or content load can outlive its destroyed WindowStage.
+      pending.canceled = true;
+      pending.reject(new Error(`Ability window ${windowId} creation was canceled`));
+    }
+  }
+
+  async attachAbilityWindow(
+    windowId: number,
+    stage: window.WindowStage,
+    context: common.UIAbilityContext,
+  ): Promise<void> {
+    const pending = this.pendingAbilityWindows.get(windowId);
+    if (!pending || pending.claimed || pending.canceled) {
+      throw new Error(`No pending creation for Ability window ${windowId}`);
+    }
+    pending.claimed = true;
+    try {
+      this.host.registerUIAbilityStage(
+        windowId,
+        stage,
+        context,
+        pending.options.transparent ?? false,
+        false,
+      );
+      await this.initializeFloatWindow(stage.getMainWindowSync(), pending.options);
+      if (pending.canceled) {
+        throw new Error(`Ability window ${windowId} creation was canceled`);
+      }
+      pending.resolve();
+    } catch (error) {
+      pending.reject(error as Error);
+    }
+  }
+
+  private async createAbilityWindow(
+    opts: SubWindowOptions,
+    abilityName: string,
+    owner?: WindowOwner,
+  ): Promise<number> {
+    if (opts.show === false) {
+      const requested = await new Promise<boolean>((resolve) => {
+        this.deferredAbilityWindows.set(opts.windowId, {
+          options: opts,
+          ownerStage: owner?.ownerStage ?? this.host.getStage(0),
+          ownerContext: owner?.ownerContext,
+          start: (): void => resolve(true),
+          cancel: (): void => resolve(false),
+        });
+      });
+      if (!requested) {
+        return opts.windowId;
+      }
+    }
+    let contentReady = false;
+    let launchComplete = false;
+    const ready = new Promise<void>((resolve, reject) => {
+      this.pendingAbilityWindows.set(opts.windowId, {
+        options: opts,
+        resolve: (): void => {
+          contentReady = true;
+          if (launchComplete) {
+            resolve();
+          }
+        },
+        reject,
+        claimed: false,
+        canceled: false,
+      });
+    });
+    const pending = this.pendingAbilityWindows.get(opts.windowId);
+    if (!pending) {
+      throw new Error(`Missing creation request for Ability window ${opts.windowId}`);
+    }
+    const timeout = setTimeout(() => {
+      pending.canceled = true;
+      pending.reject(new Error(`Timed out creating Ability window ${opts.windowId}`));
+    }, 30000);
+    try {
+      const lastFocusedId = this.host.getLastFocusedWindowId();
+      const prevFocusedWin = this.host.getFocusedWindow();
+      const previousFocusedWindowId =
+        lastFocusedId >= 0 && lastFocusedId !== opts.windowId ? lastFocusedId : 0;
+      let previousWindow: window.Window | undefined = prevFocusedWin ?? undefined;
+      if (previousWindow === undefined) {
+        if (previousFocusedWindowId === 0 && owner?.ownerStage !== undefined) {
+          try {
+            previousWindow = owner.ownerStage.getMainWindowSync();
+          } catch {}
+        }
+        if (previousWindow === undefined) {
+          previousWindow = this.host.getWindow(previousFocusedWindowId);
+        }
+      }
+      const parameters: Record<string, Object> = {};
+      parameters[INDEPENDENT_WINDOW_ID_PARAMETER] = opts.windowId;
+      const launchContext =
+        owner?.ownerContext ?? this.host.getStageContext(0) ?? this.host.getFallbackContext();
+      await Promise.all([
+        ready,
+        launchContext
+          .startAbility(
+            {
+              bundleName: launchContext.abilityInfo.bundleName,
+              moduleName: launchContext.abilityInfo.moduleName,
+              abilityName,
+              parameters,
+            },
+            {
+              withAnimation: false,
+              hideStartWindow: deviceInfo.sdkApiVersion >= 20 ? true : undefined,
+              windowLeft: opts.x,
+              windowTop: opts.y,
+              windowWidth: opts.width,
+              windowHeight: opts.height,
+              displayId: opts.displayId,
+            },
+          )
+          .then((): void => {
+            launchComplete = true;
+            if (contentReady) {
+              pending.resolve();
+            }
+          }),
+      ]);
+      if (pending.canceled) {
+        throw new Error(`Ability window ${opts.windowId} creation was canceled`);
+      }
+      const launchedWindow = this.host.getWindow(opts.windowId);
+      const currentFocusedWin = this.host.getFocusedWindow();
+      const currentFocusedId = this.host.getLastFocusedWindowId();
+      if (
+        opts.focus === false &&
+        previousWindow !== undefined &&
+        previousWindow !== launchedWindow &&
+        (currentFocusedWin === null
+          ? currentFocusedId < 0 ||
+            currentFocusedId === opts.windowId ||
+            currentFocusedId === previousFocusedWindowId
+          : currentFocusedWin === launchedWindow || currentFocusedWin === previousWindow)
+      ) {
+        await this.restorePreviousFocusAfterAbilityLaunch(
+          opts.windowId,
+          previousWindow,
+          previousFocusedWindowId,
+        );
+      }
+      return opts.windowId;
+    } catch (error) {
+      pending.canceled = true;
+      if (
+        this.host.hasStage(opts.windowId) ||
+        this.host.getWindowEntry(opts.windowId) !== undefined
+      ) {
+        try {
+          await this.host.terminateAbilityWindow(opts.windowId, true);
+        } catch (cleanupError) {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "Ability window rollback failed: %{public}s",
+            String(cleanupError),
+          );
+        }
+      } else {
+        this.host.clearWindowState(opts.windowId);
+      }
+      throw error as Error;
+    } finally {
+      clearTimeout(timeout);
+      this.pendingAbilityWindows.delete(opts.windowId);
+    }
+  }
+
+  private async restorePreviousFocusAfterAbilityLaunch(
+    launchedWindowId: number,
+    previousWindow: window.Window | undefined,
+    previousWindowId: number,
+  ): Promise<void> {
+    if (!previousWindow) {
+      return;
+    }
+    try {
+      if (previousWindow.getWindowStatus() === window.WindowStatusType.MINIMIZE) {
+        return;
+      }
+    } catch {}
+    const launchedWindow = this.host.getWindow(launchedWindowId);
+    if (launchedWindow === previousWindow) {
+      return;
+    }
+    if (launchedWindow) {
+      try {
+        const sourceId = launchedWindow.getWindowProperties().id;
+        const targetId = previousWindow.getWindowProperties().id;
+        if (sourceId > 0 && targetId > 0 && sourceId !== targetId) {
+          await window.shiftAppWindowFocus(sourceId, targetId);
+        }
+      } catch (error) {
+        hilog.debug(
+          DOMAIN,
+          "WindowManager",
+          "shiftAppWindowFocus after non-activating launch failed: %{public}s",
+          String(error),
+        );
+      }
+    }
+    try {
+      if (
+        deviceInfo.sdkApiVersion >= 20 &&
+        !this.host.isUIAbilityWindow(previousWindow, previousWindowId)
+      ) {
+        await previousWindow.showWindow({ focusOnShow: true });
+      } else {
+        await previousWindow.showWindow();
+      }
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "Restoring focus to window %{public}d after non-activating launch failed: %{public}s",
+        previousWindowId,
+        String(error),
+      );
+    }
+  }
+
+  private async createSubWindowImpl(opts: SubWindowOptions, owner?: WindowOwner): Promise<number> {
+    const name = opts.name;
+    const windowId = opts.windowId;
+
+    if (windowId <= 0) {
+      hilog.error(
+        DOMAIN,
+        "WindowManager",
+        "Invalid windowId: %{public}d. Sub-window creation requires windowId > 0.",
+        windowId,
+      );
+      throw new Error(`Invalid windowId: ${windowId}. Must be greater than 0.`);
+    }
+    if (this.host.hasWindow(windowId) || this.host.hasStage(windowId)) {
+      throw new Error(`Window ${windowId} already exists`);
+    }
+
+    let mainStage: window.WindowStage;
+    try {
+      if (opts.displayId !== undefined && deviceInfo.sdkApiVersion < 15) {
+        throw new Error("Moving a sub-window to a display requires API 15");
+      }
+      if (opts.displayId !== undefined) {
+        if (!Number.isSafeInteger(opts.displayId) || opts.displayId < 0) {
+          throw new Error("Invalid sub-window display ID");
+        }
+        display.getDisplayByIdSync(opts.displayId);
+      }
+
+      if (owner?.hasModuleOwner === true && owner.ownerStage === undefined) {
+        hilog.error(DOMAIN, "WindowManager", "WindowStage not ready for module");
+        throw new Error("WindowStage not ready for module");
+      }
+      const resolvedStage = owner?.ownerStage ?? this.host.getStage(0);
+      if (!resolvedStage) {
+        hilog.error(DOMAIN, "WindowManager", "WindowStage not set. Call setWindowStage() first.");
+        throw new Error("WindowStage not set");
+      }
+      mainStage = resolvedStage;
+    } catch (err) {
+      this.host.clearWindowState(windowId);
+      throw err as Error;
+    }
+
+    const independentAbility = owner?.independentWindowAbility?.trim();
+    if (
+      opts.independent &&
+      opts.modal !== true &&
+      opts.nativeModuleName &&
+      independentAbility &&
+      (deviceInfo.deviceType === "2in1" || deviceInfo.deviceType === "tablet")
+    ) {
+      return this.createAbilityWindow(opts, independentAbility, owner);
+    }
+
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      "Creating sub-window via windowStage: %{public}s, id: %{public}d",
+      name,
+      windowId,
+    );
+
+    let win: window.Window;
+    try {
+      if (deviceInfo.sdkApiVersion >= 19) {
+        const windowOptions: window.SubWindowOptions = {
+          title: "",
+          decorEnabled: false,
+          maximizeSupported: true,
+          isModal: opts.modal ?? false,
+        };
+        if (deviceInfo.sdkApiVersion >= 26 && opts.independent === true) {
+          windowOptions.zLevelAboveParentLoosened = true;
+        }
+        win = await mainStage.createSubWindowWithOptions(name, windowOptions);
+      } else {
+        win = await mainStage.createSubWindow(name);
+      }
+      hilog.info(DOMAIN, "WindowManager", "Sub-window created successfully: %{public}d", windowId);
+    } catch (err) {
+      hilog.error(DOMAIN, "WindowManager", "Failed to create sub-window: %{public}s", String(err));
+      this.host.clearWindowState(windowId);
+      throw err as Error;
+    }
+
+    let registeredEntryForWin: WindowEntry | undefined = undefined;
+    try {
+      return await this.initializeFloatWindow(win, opts, (entry: WindowEntry): void => {
+        registeredEntryForWin = entry;
+      });
+    } catch (error) {
+      if (registeredEntryForWin !== undefined) {
+        if (this.host.getWindowEntry(windowId) === registeredEntryForWin) {
+          try {
+            await this.host.destroyFloatingWindow(windowId);
+          } catch (cleanupError) {
+            hilog.warn(
+              DOMAIN,
+              "WindowManager",
+              "Sub-window %{public}d rollback failed: %{public}s",
+              windowId,
+              String(cleanupError),
+            );
+          }
+        }
+      } else {
+        try {
+          await win.destroyWindow();
+        } catch (cleanupError) {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "Sub-window %{public}d rollback failed: %{public}s",
+            windowId,
+            String(cleanupError),
+          );
+        } finally {
+          this.host.clearWindowState(windowId);
+        }
+      }
+      throw error as Error;
+    }
+  }
+
+  private async initializeFloatWindow(
+    win: window.Window,
+    opts: SubWindowOptions,
+    onRegistered?: (entry: WindowEntry) => void,
+  ): Promise<number> {
+    const windowId = opts.windowId;
+    const pending = this.pendingAbilityWindows.get(windowId);
+    let isEntryLive: (() => boolean) | undefined;
+    const ensureCreationActive = (): void => {
+      if (pending && (pending.canceled || !this.host.hasStage(windowId))) {
+        throw new Error(`Ability window ${windowId} creation was canceled`);
+      }
+      if (isEntryLive !== undefined && !isEntryLive()) {
+        throw new Error(`Window ${windowId} closed during initialization`);
+      }
+    };
+    const width = opts.width ?? 800;
+    const height = opts.height ?? 600;
+    const x = opts.x ?? 100;
+    const y = opts.y ?? 100;
+    const displayId = opts.displayId;
+    const decorations = opts.decorations ?? true;
+    const transparent = opts.transparent ?? false;
+    const backgroundColor = opts.backgroundColor;
+
+    const storage = new LocalStorage();
+    storage.setOrCreate("windowId", windowId);
+    storage.setOrCreate("nativeModuleName", opts.nativeModuleName ?? "");
+    storage.setOrCreate("bridgeSessionId", opts.bridgeSessionId ?? "");
+    storage.setOrCreate(
+      "decorations",
+      this.host.isUIAbilityMainWindow(windowId) ? false : decorations,
+    );
+    storage.setOrCreate("fullscreen", false);
+    storage.setOrCreate("closable", true);
+    storage.setOrCreate("maximizable", true);
+    storage.setOrCreate("minimizable", true);
+    storage.setOrCreate("resizable", true);
+    storage.setOrCreate("title", "");
+
+    const registeredEntry: WindowEntry = {
+      window: win,
+      storage,
+      focusOnShow: opts.modal === true ? undefined : (opts.focus ?? true),
+      destroying: false,
+    };
+    this.host.registerWindowEntry(windowId, registeredEntry);
+    onRegistered?.(registeredEntry);
+
+    isEntryLive = (): boolean => {
+      const current = this.host.getWindowEntry(windowId);
+      return current === registeredEntry && current.window === win && !current.destroying;
+    };
+    const checkEntryLive = isEntryLive;
+
+    let rectChangeHandler: ((options: window.RectChangeOptions) => void) | undefined = (
+      options: window.RectChangeOptions,
+    ): void => {
+      if (!checkEntryLive()) {
+        return;
+      }
+      try {
+        const hasListeners = this.host.hasRectChangeListeners();
+        const sample = hasListeners ? readWindowRectSample(win) : undefined;
+        if (
+          options.reason === window.RectChangeReason.RECOVER &&
+          this.host.onSystemWindowRecover(win)
+        ) {
+          try {
+            getMenuBarPort(win, sample?.id, false)?.onMenubarVisibility(windowId, true);
+          } catch {}
+        }
+        if (!hasListeners) {
+          return;
+        }
+        const wrapped = buildRectEventWrapFromSnapshot(
+          windowId,
+          options.reason,
+          options.rect,
+          sample?.snapshot,
+        );
+        if (!checkEntryLive()) {
+          return;
+        }
+        this.host.emitRectChange(wrapped);
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Sub-window rectChange handler failed for %{public}d: %{public}s",
+          windowId,
+          String(e),
+        );
+      }
+    };
+    try {
+      win.on("windowRectChange", rectChangeHandler);
+    } catch (e) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "Failed to register windowRectChange for sub-window %{public}d: %{public}s",
+        windowId,
+        String(e),
+      );
+      rectChangeHandler = undefined;
+    }
+    if (rectChangeHandler) {
+      registeredEntry.rectChangeHandler = rectChangeHandler;
+    }
+
+    const avoidAreaChangeHandler = (options: window.AvoidAreaOptions): void => {
+      if (!checkEntryLive()) {
+        return;
+      }
+      this.host.emitAvoidAreaChange({
+        windowId,
+        type: options.type,
+        area: options.area,
+      });
+    };
+    try {
+      win.on("avoidAreaChange", avoidAreaChangeHandler);
+      registeredEntry.avoidAreaChangeHandler = avoidAreaChangeHandler;
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "Failed to register avoidAreaChange for sub-window %{public}d: %{public}s",
+        windowId,
+        String(error),
+      );
+    }
+
+    this.host.registerEntryFocusTracking(win, windowId, registeredEntry);
+    this.host.registerEntryCloseListener(win, windowId, registeredEntry);
+
+    try {
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "Loading content: FloatPage for window %{public}d",
+        windowId,
+      );
+      await win.loadContentByName(FloatPage.RouteName, storage);
+      ensureCreationActive();
+      if (this.host.isUIAbilityMainWindow(windowId) && opts.decorations !== undefined) {
+        applySystemWindowDecorations(win, opts.decorations, true);
+      }
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "UI content loaded successfully for window: %{public}d",
+        windowId,
+      );
+
+      try {
+        if (checkEntryLive() && this.host.hasRectChangeListeners()) {
+          const snapshot = readWindowRectSnapshot(win);
+          if (snapshot && checkEntryLive()) {
+            this.host.emitRectChange({
+              windowId,
+              reason: window.RectChangeReason.UNDEFINED,
+              rect: snapshot.rect,
+              drawable: snapshot.drawable,
+            });
+          }
+        }
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Rect cache seed failed for window %{public}d: %{public}s",
+          windowId,
+          String(e),
+        );
+      }
+
+      try {
+        const uiCtx = win.getUIContext();
+        if (uiCtx) {
+          this.host.registerUIContext(windowId, uiCtx);
+          hilog.info(
+            DOMAIN,
+            "WindowManager",
+            "Sub-window UIContext registered for window: %{public}d",
+            windowId,
+          );
+        }
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Failed to get UIContext for window %{public}d: %{public}s",
+          windowId,
+          String(e),
+        );
+      }
+    } catch (err) {
+      hilog.error(
+        DOMAIN,
+        "WindowManager",
+        "Failed to load content for window %{public}d: %{public}s",
+        windowId,
+        String(err),
+      );
+      throw err as Error;
+    }
+
+    try {
+      if (transparent) {
+        hilog.info(
+          DOMAIN,
+          "WindowManager",
+          "Setting Float window %{public}d to transparent",
+          windowId,
+        );
+        await win.setWindowBackgroundColor("#00000000");
+        ensureCreationActive();
+        if (deviceInfo.sdkApiVersion >= 20) {
+          try {
+            win.setWindowContainerColor("#00000000", inactiveContainerColor(win, 0));
+            hilog.info(
+              DOMAIN,
+              "WindowManager",
+              "Float window %{public}d container color set to transparent (API %{public}d)",
+              windowId,
+              deviceInfo.sdkApiVersion,
+            );
+          } catch (containerErr) {
+            const error = containerErr as BusinessError;
+            if (error.code === 801) {
+              hilog.debug(
+                DOMAIN,
+                "WindowManager",
+                "setWindowContainerColor not supported (error 801)",
+              );
+            } else if (error.code === 201) {
+              hilog.error(
+                DOMAIN,
+                "WindowManager",
+                "setWindowContainerColor permission denied (error 201): missing ohos.permission.SET_WINDOW_TRANSPARENT",
+              );
+            } else {
+              hilog.warn(
+                DOMAIN,
+                "WindowManager",
+                "Float window container color failed: code=%{public}d",
+                error.code,
+              );
+            }
+          }
+        }
+      } else if (backgroundColor !== undefined) {
+        const colorStr = "#" + backgroundColor.toString(16).padStart(8, "0");
+        hilog.info(
+          DOMAIN,
+          "WindowManager",
+          "Setting window %{public}d background color to %{public}s",
+          windowId,
+          colorStr,
+        );
+        await win.setWindowBackgroundColor(colorStr);
+        ensureCreationActive();
+      }
+
+      const canPlace =
+        !this.host.isUIAbilityMainWindow(windowId) ||
+        win.getWindowStatus() === window.WindowStatusType.FLOATING;
+      if (canPlace) {
+        await win.resize(width, height);
+        ensureCreationActive();
+      }
+      const position = canPlace ? await resolveWindowPosition(win, x, y, displayId) : undefined;
+      ensureCreationActive();
+      const applyPosition = async (): Promise<void> => {
+        if (!position) {
+          return;
+        }
+        if (displayId === undefined) {
+          await win.moveWindowTo(position.x, position.y);
+        } else {
+          await win.moveWindowToGlobal(position.x, position.y, { displayId });
+        }
+        ensureCreationActive();
+      };
+      await applyPosition();
+      if (opts.show !== false) {
+        if (deviceInfo.sdkApiVersion >= 20 && opts.modal !== true) {
+          await win.showWindow({ focusOnShow: opts.focus ?? true });
+          ensureCreationActive();
+        } else {
+          await win.showWindow();
+          ensureCreationActive();
+        }
+      }
+      await applyPosition();
+      ensureCreationActive();
+      hilog.info(DOMAIN, "WindowManager", "Window initialized: %{public}d", windowId);
+    } catch (err) {
+      hilog.error(
+        DOMAIN,
+        "WindowManager",
+        "Failed to resize/move/show window: %{public}s",
+        String(err),
+      );
+      throw err as Error;
+    }
+
+    return windowId;
+  }
+}

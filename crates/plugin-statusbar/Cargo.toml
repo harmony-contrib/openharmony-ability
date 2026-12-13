@@ -7,11 +7,10 @@ description = "Status bar (tray icon) bridge plugin facade for openharmony-abili
 
 [dependencies]
 openharmony-ability = { workspace = true }
+openharmony-ability-plugin-menu = { workspace = true }
 napi-ohos = { workspace = true }
 napi-derive-ohos = { workspace = true }
 crossbeam-channel = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 
 [lib]
 path = "src/lib.rs"

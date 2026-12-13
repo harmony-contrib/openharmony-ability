@@ -59,23 +59,22 @@ ArkTS 对象引用跨线程。
    use openharmony_ability_plugin_resource::ResourceExt;
 
    if let Some(manager) = app.resource_manager() {
-       let dir = manager.open_dir("");
+       let dir = manager.with(|rm| rm.open_dir("", false));
        // ...
    }
    ```
 
 ## 时序说明
 
-推送发生在 `onInstall`：入站事件 sink 已 attach，Rust registry 也已经收到 `AbilityCreated`，但不
-依赖 WindowStage 或 DefaultXComponent。因此只依赖 `ability` 的插件可以在渲染前收到入站事件；
-需要 `ui-context` 的插件
-（如 webview）仍按其自身 requires 等到对应上下文就绪。
+`OpenHarmonyApp` 在 `module.init` 阶段即从 `initContext` 预置同步化的原生资源管理器，因此只要注册了
+`ResourceBridgePlugin`，`app.resource_manager()` 在 `Event::Create` 回调中即可使用；ArkTS wrapper 也会在
+`onInstall` 经入站事件刷新该句柄，不依赖 WindowStage 或 DefaultXComponent。
 
 ## 线程安全
 
-`NativeResourceManager` 的读取方法本身**非线程安全**（`ohos-resource-manager-binding` 文档
-明确说明）。`ResourceManager` 可跨线程 Clone，但并发读取需要调用方自行串行化（例如
-`Mutex<ResourceManager>`）。Ability 重建时 plugin 会先清空旧 manager，再接收新 wrapper 的 handle。
+底层 C API 的 `NativeResourceManager` 读取方法非线程安全，因此 `ResourceManager` 内部持有
+`Arc<Mutex<NativeResourceManager>>`，通过 `lock()`、`with(...)` 与 `read_raw_file_into(...)`
+自动串行化并发访问。Ability 重建时 plugin 会先清空旧 manager，再接收新 wrapper 的 handle。
 
 ## License
 

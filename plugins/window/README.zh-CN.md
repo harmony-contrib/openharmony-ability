@@ -3,8 +3,7 @@
 [English](README.md) | 简体中文
 
 这是 `openharmony-ability-plugin-window` 的 ArkTS HAR。插件在当前 Host 所绑定
-`DefaultXComponent` 的实际窗口上查询避让区，并通过异步平台 API 创建和管理 OS sub-window；实现不
-读取 native module 名称。
+`DefaultXComponent` 的实际窗口上查询避让区，并通过异步平台 API 控制已托管的 OS 窗口（`windowId === 0` 路由到当前组件窗口，`windowId > 0` 路由到 `WindowManager` 托管窗口）；实现不读取 native module 名称。
 
 ## Install
 
@@ -40,17 +39,16 @@ export default class EntryAbility extends NativeAbility {
 | `execution` | `async` |
 | `requires` | `["ui-context"]` |
 | 查询 action | `get-avoid-area`、`is-maximized`、`is-minimized` |
-| 窗口 action | `create-os-window`、装饰/背景/阴影、焦点、移动/缩放、最小化/最大化/恢复/显示/销毁 |
+| 窗口 action | 装饰/背景/阴影/隐私/`set-input-region`、焦点、移动/缩放/`set-bounds-on-display`、最小化/最大化/恢复/还原/显示/销毁 |
 
-`get-avoid-area` 返回完整的 `{ visible, leftRect, topRect, rightRect, bottomRect }`。创建窗口返回
-platform `windowId`，后续操作只按这个业务句柄路由，不按 native module 配置。
+`get-avoid-area` 返回完整的 `{ visible, leftRect, topRect, rightRect, bottomRect }`。窗口创建统一由
+`openharmony_ability::window::create_os_window` 完成；`windowId === 0` 路由到当前组件窗口，`windowId > 0` 路由到 `WindowManager` 托管窗口。
 
 ## 运行限制
 
 - 当前 Host 的 `DefaultXComponent` 注入 UIContext 后插件才满足 requirements；异步调用由 Host 等待
   context 或响应取消。
-- 一个插件实例可同时持有多个 sub-window；窗口 ID 在该实例内查找，`onDispose` 会逐个销毁。
-- 创建流程会等待 move、resize、背景/装饰和 show 完成后再返回，任一步失败都会回收已创建窗口。
+- 单一窗口 ID 模型：`windowId === 0` 始终解析 `context.getWindow()`，`windowId > 0` 始终解析 `WindowManager` 托管窗口（`FloatPage` 或 `NativeWindowAbility`）。
 - `context.getWindow()` 始终解析该 component 的实际窗口，不会把 Ability 主窗口广播给 sub-window
   component。
 - request/response typeName 必须精确匹配；不支持 JSON 或动态兼容层。

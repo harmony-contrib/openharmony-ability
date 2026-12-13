@@ -30,7 +30,7 @@ use openharmony_ability_plugin_system_state::SystemStateBridgePlugin;
 
 #[ability]
 fn configure_ability(app: OpenHarmonyApp) {
-    app.register_plugin(SystemStateBridgePlugin)
+    app.register_plugin(SystemStateBridgePlugin::new())
         .expect("register the plugin once");
 }
 ```
@@ -71,9 +71,9 @@ async fn displays(app: &OpenHarmonyApp) -> Result<Vec<DisplaySnapshot>> {
 
 ## Behavior and lifecycle
 
-- Construct the client with `SystemStateClient::new(app)?`. There is no `SystemStateExt` trait.
-- Thermal values follow platform `ThermalLevel` (0–7). Display sizes/areas retain platform numeric values; density is provided separately as `density_pixels`.
-- Inject a consumer-owned crossbeam sender with `register_system_state_event_sender`; the first registration wins. Event `kind` is `thermal`, `sleep`, `wake`, `available-area` or `displays`; inspect the corresponding optional fields.
+- Construct the client with `app.system_state()?` (`SystemStateExt`) or `SystemStateClient::new(app)?`.
+- Thermal values follow platform `ThermalLevel` (0–7). Display sizes/areas retain platform numeric values; density is provided separately as `density_pixels`. `SetNowPlayingRequest.artwork` carries raw image bytes (`Option<Uint8Array>`).
+- Subscribe to system state and media command events via `SystemStateClient::set_event_sender` / `set_media_command_sender` (instance-scoped to `SystemStateBridgePlugin`, cleared on `AbilityDestroyed`). Event `kind` is one of `thermal`, `sleep`, `wake`, `lock-screen`, `unlock-screen`, `locale`, `power-source`, `network`, `available-area`, `displays`, or `suspend-delay-expired`.
 - ArkTS subscribes to thermal, display and screen/sleep events during installation and releases listeners on disposal. Some subscription failures are logged; not every event source is guaranteed.
 
 Clients bind to the bridge session active at construction; obtain a new client after that session closes. See the [Rust source](src/lib.rs) and [plugin development standard](../../docs/plugin-development-standard.md) for complete contracts.

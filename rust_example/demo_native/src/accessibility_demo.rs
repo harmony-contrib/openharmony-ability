@@ -22,7 +22,7 @@ pub async fn demo_announce(text: String) -> Result<()> {
 pub async fn demo_observe_motion() -> Result<()> {
     let observation = AccessibilityClient::new(&super::current_app()?)?
         .observe_reduce_motion(|enabled| {
-            log::info!("reduced motion: {enabled}");
+            openharmony_ability::info!("reduced motion: {enabled}");
         })
         .await?;
     *MOTION.lock().unwrap_or_else(|error| error.into_inner()) = Some(observation);

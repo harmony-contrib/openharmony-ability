@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking**: migrated `MenuSetMenubarRequest` (`ohos.menu.SetMenubarItemsRequest` / `set-menubar-items`)
+  and `MenuPopupRequest` (`ohos.menu.PopupItemsRequest` / `popup-items`) to typed `Vec<MenuItemData>` N-API
+  contracts; replaced `MenuClient::set_menu_json` with `MenuClient::set_menubar_items` and dropped
+  `serde` / `serde_json` dependencies.
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-menu-v1.0.0-beta.5...openharmony-ability-plugin-menu-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

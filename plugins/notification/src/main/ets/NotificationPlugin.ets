@@ -5,20 +5,27 @@ import wantAgent, { WantAgent } from "@ohos.app.ability.wantAgent";
 import { notificationManager } from "@kit.NotificationKit";
 import {
   AsyncPluginBase,
+  BridgeAcknowledgement,
   BridgeCallContext,
   BridgeContextRequirement,
   BridgeTypedValue,
   expectBridgeRequestType,
 } from "@ohos-rs/ability";
 
-const SHOW_REQUEST_TYPE = "ohos.notification.ShowRequest";
+const PLUGIN_ID = "ohos.notification";
+const SET_BADGE_REQUEST_TYPE = "ohos.notification.SetBadgeRequest";
+const RESPONSE_REQUEST_TYPE = "ohos.notification.ResponseRequest";
+const RESPONSE_TYPE = "ohos.notification.Response";
+const EMPTY_REQUEST_TYPE = "ohos.notification.EmptyRequest";
+const SHOW_REQUEST_TYPE = "ohos.notification.PublishRequest";
 const DISMISS_REQUEST_TYPE = "ohos.notification.DismissRequest";
 const ACKNOWLEDGEMENT_TYPE = "ohos.notification.Acknowledgement";
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_RESPONSE_SCHEME = "ohos-notification";
 
 export interface NotificationPluginOptions {
   /** URI scheme consumed by the application's onNewWant handler, without ':'. */
-  scheme: string;
+  scheme?: string;
 }
 
 interface SetBadgeRequest {
@@ -38,8 +45,8 @@ interface ShowRequest {
   silent?: boolean | null;
   group?: string | null;
   senderName?: string | null;
-  image?: number[] | null;
-  avatar?: number[] | null;
+  image?: Uint8Array | null;
+  avatar?: Uint8Array | null;
   slot?: string | null;
 }
 
@@ -55,14 +62,6 @@ class NotificationResponse {
 
 interface DismissRequest {
   tag: string;
-}
-
-class NotificationAcknowledgement {
-  readonly accepted: boolean;
-
-  constructor(accepted: boolean) {
-    this.accepted = accepted;
-  }
 }
 
 // The URI is delivered to NativeAbility.onNewWant when the notification is tapped.
@@ -82,18 +81,20 @@ function requestCode(uri: string): number {
   return hash & 0x7fffffff;
 }
 
-function notificationLabel(tag: string): string {
-  return `${requestCode(tag)}:${requestCode(tag + "#")}`;
+function copyBytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer as ArrayBuffer;
 }
 
 export class NotificationPlugin extends AsyncPluginBase {
-  readonly id = "ohos.notification";
+  readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
   private readonly responseScheme: string;
 
-  constructor(options: NotificationPluginOptions) {
+  constructor(options?: NotificationPluginOptions) {
     super();
-    const scheme = options?.scheme;
+    const scheme = options?.scheme ?? DEFAULT_RESPONSE_SCHEME;
     if (typeof scheme !== "string" || !/^[A-Za-z][A-Za-z0-9+.-]*$/.test(scheme)) {
       throw new Error("NotificationPlugin options.scheme must be a URI scheme without ':'");
     }
@@ -108,25 +109,30 @@ export class NotificationPlugin extends AsyncPluginBase {
     if (!context.isActive()) {
       throw new Error("Notification bridge session is no longer active");
     }
+
     if (action === "set-badge") {
       const request = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.notification.SetBadgeRequest",
+        SET_BADGE_REQUEST_TYPE,
       ) as SetBadgeRequest;
       if (!Number.isInteger(request.count) || request.count < 0 || request.count > 2147483647) {
         throw new Error("Invalid badge count");
       }
       await notificationManager.setBadgeNumber(request.count);
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new NotificationAcknowledgement(true) };
+      if (!context.isActive()) {
+        throw new Error("Notification bridge session ended during set-badge");
+      }
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
+
     if (action === "parse-response") {
       const request = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.notification.ResponseRequest",
+        RESPONSE_REQUEST_TYPE,
       ) as NotificationResponseRequest;
       const result = new NotificationResponse();
       try {
@@ -143,16 +149,21 @@ export class NotificationPlugin extends AsyncPluginBase {
             result.action = parsed.searchParams.get("action") ?? "";
           }
         }
-      } catch (_) {
+      } catch {
         /* Ordinary non-URL wants do not match. */
       }
-      return { typeName: "ohos.notification.Response", value: result };
+      return { typeName: RESPONSE_TYPE, value: result };
     }
+
     if (action === "dismiss-all") {
-      expectBridgeRequestType(payload, this.id, action, "ohos.notification.EmptyRequest");
+      expectBridgeRequestType(payload, this.id, action, EMPTY_REQUEST_TYPE);
       await notificationManager.cancelAll();
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new NotificationAcknowledgement(true) };
+      if (!context.isActive()) {
+        throw new Error("Notification bridge session ended during dismiss-all");
+      }
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
+
     if (action === "show") {
       const request = expectBridgeRequestType(
         payload,
@@ -177,7 +188,7 @@ export class NotificationPlugin extends AsyncPluginBase {
       }
       if (
         request.actions.some(
-          (item: NotificationAction) =>
+          (item: NotificationAction): boolean =>
             !item ||
             typeof item.id !== "string" ||
             !item.id.trim() ||
@@ -190,17 +201,17 @@ export class NotificationPlugin extends AsyncPluginBase {
       const silent = request.silent ?? false;
       const group = request.group ?? "";
       const senderName = request.senderName ?? "";
-      const imageBytes = request.image ?? [];
-      const avatarBytes = request.avatar ?? [];
+      const imageBytes = request.image ?? undefined;
+      const avatarBytes = request.avatar ?? undefined;
       const slot = request.slot ?? "default";
       if (
         typeof silent !== "boolean" ||
         typeof group !== "string" ||
         typeof senderName !== "string" ||
-        !Array.isArray(imageBytes) ||
-        imageBytes.length > MAX_IMAGE_BYTES ||
-        !Array.isArray(avatarBytes) ||
-        avatarBytes.length > MAX_IMAGE_BYTES ||
+        (imageBytes !== undefined &&
+          (!(imageBytes instanceof Uint8Array) || imageBytes.byteLength > MAX_IMAGE_BYTES)) ||
+        (avatarBytes !== undefined &&
+          (!(avatarBytes instanceof Uint8Array) || avatarBytes.byteLength > MAX_IMAGE_BYTES)) ||
         (slot !== "default" && slot !== "social")
       ) {
         throw new Error("Invalid notification presentation options");
@@ -209,6 +220,9 @@ export class NotificationPlugin extends AsyncPluginBase {
         throw new Error("Silent notification flags require API 23 or later");
       }
       if (!(await notificationManager.isNotificationEnabled())) {
+        if (!context.isActive()) {
+          throw new Error("Notification bridge session ended before authorization");
+        }
         await notificationManager.requestEnableNotification(context.abilityContext);
       }
       if (!context.isActive()) {
@@ -231,9 +245,13 @@ export class NotificationPlugin extends AsyncPluginBase {
       };
       const buttons: notificationManager.NotificationActionButton[] = [];
       for (const item of request.actions) {
+        const buttonAgent = await agentFor(responseUri(this.responseScheme, request.tag, item.id));
+        if (!context.isActive()) {
+          throw new Error("Notification bridge session ended while creating action buttons");
+        }
         buttons.push({
           title: item.label,
-          wantAgent: await agentFor(responseUri(this.responseScheme, request.tag, item.id)),
+          wantAgent: buttonAgent,
         });
       }
       // additionalText is not rendered by the notification center. Keep
@@ -247,14 +265,18 @@ export class NotificationPlugin extends AsyncPluginBase {
         text: bodyText,
         additionalText: senderName || undefined,
       };
+      const primaryAgent = await agentFor(responseUri(this.responseScheme, request.tag));
+      if (!context.isActive()) {
+        throw new Error("Notification bridge session ended while creating wantAgent");
+      }
       const notification: notificationManager.NotificationRequest = {
         id: requestCode(request.tag),
-        label: notificationLabel(request.tag),
+        label: request.tag,
         content: {
           notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
           normal,
         },
-        wantAgent: await agentFor(responseUri(this.responseScheme, request.tag)),
+        wantAgent: primaryAgent,
         actionButtons: buttons,
       };
       if (group.length > 0) {
@@ -273,9 +295,12 @@ export class NotificationPlugin extends AsyncPluginBase {
       let icon: image.PixelMap | undefined;
       let source: image.ImageSource | undefined;
       try {
-        if (imageBytes.length > 0) {
-          source = image.createImageSource(new Uint8Array(imageBytes).buffer as ArrayBuffer);
+        if (imageBytes !== undefined && imageBytes.byteLength > 0) {
+          source = image.createImageSource(copyBytesToArrayBuffer(imageBytes));
           const info = await source.getImageInfo();
+          if (!context.isActive()) {
+            throw new Error("Notification session ended during image decode");
+          }
           if (info.size.width <= 0 || info.size.height <= 0) {
             throw new Error("Invalid notification image dimensions");
           }
@@ -287,6 +312,9 @@ export class NotificationPlugin extends AsyncPluginBase {
             },
             desiredPixelFormat: image.PixelMapFormat.RGBA_8888,
           });
+          if (!context.isActive()) {
+            throw new Error("Notification session ended during image pixelMap creation");
+          }
           // Picture content is the public attachment presentation. It avoids
           // relying on the optional large application icon's device policy.
           notification.content = {
@@ -301,33 +329,40 @@ export class NotificationPlugin extends AsyncPluginBase {
             },
           };
         }
-        if (avatarBytes.length > 0) {
-          avatarSource = image.createImageSource(new Uint8Array(avatarBytes).buffer as ArrayBuffer);
+        if (avatarBytes !== undefined && avatarBytes.byteLength > 0) {
+          avatarSource = image.createImageSource(copyBytesToArrayBuffer(avatarBytes));
           avatar = await avatarSource.createPixelMap({
             desiredSize: { width: 128, height: 128 },
           });
+          if (!context.isActive()) {
+            throw new Error("Notification session ended during avatar decode");
+          }
           notification.smallIcon = avatar;
         }
         if (!context.isActive()) {
           throw new Error("Notification session ended before publish");
         }
         await notificationManager.publish(notification);
+        if (!context.isActive()) {
+          throw new Error("Notification session ended after publish");
+        }
       } finally {
-        if (avatar !== undefined) {
-          await avatar.release();
-        }
-        if (avatarSource !== undefined) {
-          avatarSource.release();
-        }
-        if (icon !== undefined) {
-          await icon.release();
-        }
-        if (source !== undefined) {
-          source.release();
-        }
+        try {
+          await avatar?.release();
+        } catch {}
+        try {
+          await avatarSource?.release();
+        } catch {}
+        try {
+          await icon?.release();
+        } catch {}
+        try {
+          await source?.release();
+        } catch {}
       }
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new NotificationAcknowledgement(true) };
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
+
     if (action === "dismiss") {
       const request = expectBridgeRequestType(
         payload,
@@ -338,9 +373,13 @@ export class NotificationPlugin extends AsyncPluginBase {
       if (!request.tag) {
         throw new Error("Notification tag must be non-empty");
       }
-      await notificationManager.cancel(requestCode(request.tag), notificationLabel(request.tag));
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new NotificationAcknowledgement(true) };
+      await notificationManager.cancel(requestCode(request.tag), request.tag);
+      if (!context.isActive()) {
+        throw new Error("Notification bridge session ended during dismiss");
+      }
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
+
     throw new Error(`Unsupported ${this.id} action '${action}'`);
   }
 }

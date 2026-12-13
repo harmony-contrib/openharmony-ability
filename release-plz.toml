@@ -93,10 +93,6 @@ name = "openharmony-ability-plugin-clipboard"
 changelog_path = "crates/plugin-clipboard/CHANGELOG.md"
 
 [[package]]
-name = "openharmony-ability-plugin-continuation"
-changelog_path = "crates/plugin-continuation/CHANGELOG.md"
-
-[[package]]
 name = "openharmony-ability-plugin-deep-link"
 changelog_path = "crates/plugin-deep-link/CHANGELOG.md"
 
@@ -127,10 +123,6 @@ changelog_path = "crates/plugin-permission/CHANGELOG.md"
 [[package]]
 name = "openharmony-ability-plugin-resource"
 changelog_path = "crates/plugin-resource/CHANGELOG.md"
-
-[[package]]
-name = "openharmony-ability-plugin-screenshot"
-changelog_path = "crates/plugin-screenshot/CHANGELOG.md"
 
 [[package]]
 name = "openharmony-ability-plugin-statusbar"

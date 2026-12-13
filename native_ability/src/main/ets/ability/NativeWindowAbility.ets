@@ -119,7 +119,9 @@ export class NativeWindowAbility extends UIAbility {
       manager.isUIAbilityMainWindow(windowId) &&
       (stage === undefined || manager.isStageCurrent(windowId, stage))
     ) {
-      manager.notifyWindowCloseRequested(windowId);
+      if (!manager.isWindowDestroying(windowId)) {
+        manager.notifyWindowCloseRequested(windowId);
+      }
       manager.removeWindow(windowId, this.tryGetStageMainWindow(stage), stage);
     }
     manager.unregisterUIAbilityStage(windowId, stage);

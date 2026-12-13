@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `set_cursor_visible` / `try_set_cursor_visible` try native `OH_Input_SetPointerVisible` first
   when `api-22` is enabled and fall back to the ArkTS bridge action on `801` (`NotSupported`).
 
+### Removed
+
+- **Breaking**: removed the unused raw-window bridge path (`create-os-window`, `WindowCreateRequest`,
+  `WindowCreateResponse`, `WindowClient::create_os_window`). Window creation goes exclusively
+  through `openharmony_ability::window::create_os_window` (`OpenHarmonyApp::create_os_window`),
+  enforcing a single window-ID namespace (`0` = calling component's window, `>0` = `WindowManager`-managed window).
+
 ## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-window-v1.0.0-beta.7...openharmony-ability-plugin-window-v1.0.0-beta.8) - 2026-12-08
 
 ### Other

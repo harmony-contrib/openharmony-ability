@@ -6,7 +6,7 @@ use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
     BridgeRuntime, OpenHarmonyApp,
 };
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 
 pub struct AudioBridgePlugin;
 impl BridgePlugin for AudioBridgePlugin {
@@ -62,6 +62,18 @@ pub struct AudioUpdateResponse {
 }
 impl_bridge_napi_type!(AudioUpdateResponse, "ohos.audio.UpdateResponse");
 
+fn duplicate_source_fd(source: Option<BorrowedFd<'_>>) -> Result<Option<OwnedFd>> {
+    source
+        .map(|fd| fd.try_clone_to_owned().map_err(format_dup_error))
+        .transpose()
+}
+
+fn format_dup_error(error: std::io::Error) -> Error {
+    Error::from_reason(format!(
+        "Failed to duplicate audio source descriptor: {error}"
+    ))
+}
+
 #[derive(Clone)]
 pub struct AudioClient {
     bridge: BridgeRuntime,
@@ -72,17 +84,20 @@ impl AudioClient {
             bridge: app.bridge()?,
         })
     }
-    /// The source is borrowed until ArkTS acknowledges its synchronous `fs.dup`.
-    /// The wire descriptor is derived from this borrow, never from caller-supplied integers.
+    /// Duplicates the borrowed source descriptor before dispatching the async bridge call and
+    /// transfers ownership to the bridge Promise lifecycle so cancelling the future cannot close
+    /// the descriptor before ArkTS settles (including through async dispatch hooks and `fs.dup`).
+    /// The wire descriptor is derived from this owned duplicate, never from caller-supplied integers.
     pub async fn update(
         &self,
         request: AudioUpdateRequest,
         source: Option<BorrowedFd<'_>>,
     ) -> Result<()> {
         request.validate(source.is_some())?;
+        let duplicated = duplicate_source_fd(source)?;
         let payload = AudioUpdatePayload {
             player: request.player,
-            source_fd: source.map(|fd| fd.as_raw_fd()),
+            source_fd: duplicated.as_ref().map(AsRawFd::as_raw_fd),
             replace: request.replace,
             release: request.release,
             play: request.play,
@@ -92,7 +107,12 @@ impl AudioClient {
         };
         let response: AudioUpdateResponse = self
             .bridge
-            .call_async::<AudioBridgePlugin, _, _>("update", payload, BridgeCallOptions::default())
+            .call_async_with_retained::<AudioBridgePlugin, _, _, _>(
+                "update",
+                payload,
+                BridgeCallOptions::default(),
+                duplicated,
+            )
             .await?;
         if response.accepted {
             Ok(())
@@ -155,5 +175,31 @@ mod tests {
         request.volume = 1.0;
         request.player.clear();
         assert!(request.validate(false).is_err());
+    }
+
+    #[test]
+    fn duplicates_source_fd_independently_of_caller_lifetime() {
+        use std::os::fd::AsFd;
+
+        assert!(duplicate_source_fd(None).unwrap().is_none());
+
+        let file = std::fs::File::open("/dev/null").expect("open /dev/null");
+        let original_raw = file.as_raw_fd();
+        let duplicated = duplicate_source_fd(Some(file.as_fd()))
+            .expect("dup succeeds")
+            .expect("duplicated fd present");
+        let dup_raw = duplicated.as_raw_fd();
+        assert_ne!(dup_raw, original_raw);
+        drop(file);
+        assert!(duplicated.try_clone().is_ok());
+
+        let dup_err = format_dup_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "bad descriptor",
+        ));
+        assert!(dup_err
+            .reason
+            .contains("Failed to duplicate audio source descriptor"));
+        assert!(dup_err.reason.contains("bad descriptor"));
     }
 }

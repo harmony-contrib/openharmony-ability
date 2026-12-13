@@ -30,7 +30,7 @@ use openharmony_ability_plugin_navigation::NavigationBridgePlugin;
 
 #[ability]
 fn configure_ability(app: OpenHarmonyApp) {
-    app.register_plugin(NavigationBridgePlugin)
+    app.register_plugin(NavigationBridgePlugin::new())
         .expect("register the plugin once");
 }
 ```
@@ -56,12 +56,12 @@ Call asynchronous functions from the application's Rust executor/worker. Do not 
 use napi_ohos::Result;
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_plugin_navigation::{
-    navigation_event_receiver, NavigationClient, NavigationEvent, NavigationSetTabsRequest,
-    NavigationTabItem,
+    NavigationEvent, NavigationExt, NavigationSetTabsRequest, NavigationTabItem,
 };
 
 async fn setup_tabs(app: &OpenHarmonyApp) -> Result<()> {
-    let client = NavigationClient::new(app)?;
+    let client = app.navigation()?;
+    let rx = client.subscribe_events()?;
     client
         .set_tabs(NavigationSetTabsRequest {
             window_id: 0,
@@ -85,7 +85,7 @@ async fn setup_tabs(app: &OpenHarmonyApp) -> Result<()> {
         })
         .await?;
 
-    if let Ok(event) = navigation_event_receiver().try_recv() {
+    if let Ok(event) = rx.try_recv() {
         match event {
             NavigationEvent::TabSelected(_)
             | NavigationEvent::WindowPopped(_)
@@ -111,9 +111,9 @@ async fn setup_tabs(app: &OpenHarmonyApp) -> Result<()> {
 
 ## Behavior and lifecycle
 
-- Construct the client with `NavigationClient::new(app)?` or `NavigationClient::from_bridge(bridge)`.
+- Construct the client with `app.navigation()?` (`NavigationExt`), `NavigationClient::new(app)?`, or `NavigationClient::from_bridge(bridge)`.
 - `set_tabs` validates on the Rust side that `tabs` is non-empty and `selected` is in bounds; `select_tab`, `set_tab_badge`, and `set_tab_title` reject negative indices before crossing the bridge.
-- Inbound UI events (`tab-selected`, `window-popped`, `stack-popped`, `bar-item-clicked`) arrive synchronously on `NavigationBridgePlugin::on_main_thread_event` and are forwarded into the process-wide `navigation_event_receiver()` channel; drain it on a worker thread rather than blocking the N-API main thread.
+- Inbound UI events (`tab-selected`, `window-popped`, `stack-popped`, `bar-item-clicked`) arrive synchronously on `NavigationBridgePlugin::on_main_thread_event` and are forwarded into the instance-scoped sender configured via `NavigationClient::set_event_sender` or `NavigationClient::subscribe_events` (cleared on `AbilityDestroyed`); drain it on a worker thread rather than blocking the N-API main thread.
 - ArkTS owns the `NavigationTopBarComponent` and `NavigationBottomTabBarComponent` views, safe-area inset adjustment, system back-press interception, and decoded `image.PixelMap` icon lifetimes.
 
 Clients bind to the bridge session active at construction; obtain a new client after that session closes. See the [Rust source](src/lib.rs) and [plugin development standard](../../docs/plugin-development-standard.md) for complete contracts.

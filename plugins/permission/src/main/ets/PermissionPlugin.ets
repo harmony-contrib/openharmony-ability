@@ -1,15 +1,18 @@
 import abilityAccessCtrl, { Permissions } from "@ohos.abilityAccessCtrl";
 import common from "@ohos.app.ability.common";
+import { BusinessError } from "@ohos.base";
 import hilog from "@ohos.hilog";
 import {
-  BridgeCallContext,
-  BridgeTypedValue,
   AsyncPluginBase,
+  BridgeCallContext,
   BridgeContextRequirement,
-  WindowManager,
+  BridgeTypedValue,
+  DOMAIN,
+  expectBridgeRequestType,
 } from "@ohos-rs/ability";
 
 const TAG = "PermissionBridgePlugin";
+const PLUGIN_ID = "ohos.permission";
 const REQUEST_FAILED = -1;
 const PERMISSION_REQUEST_TYPE = "ohos.permission.PermissionRequest";
 const PERMISSION_RESPONSE_TYPE = "ohos.permission.PermissionResponse";
@@ -26,26 +29,45 @@ class PermissionResponse {
   }
 }
 
-function parsePermissions(payload: BridgeTypedValue): string[] {
-  try {
-    if (payload.typeName !== PERMISSION_REQUEST_TYPE || typeof payload.value !== "object") {
-      throw new Error(`requires bridge type ${PERMISSION_REQUEST_TYPE}`);
-    }
-    const request = payload.value as PermissionRequestPayload;
-    if (!request || !Array.isArray(request.permissions) || request.permissions.length === 0) {
-      throw new Error("permissions must be a non-empty array");
-    }
-    if (request.permissions.some((permission) => !permission?.trim())) {
-      throw new Error("permissions must contain only non-empty strings");
-    }
-    return request.permissions;
-  } catch (error) {
-    throw new Error(`Invalid permission request: ${String(error)}`);
+function parsePermissions(action: string, payload: BridgeTypedValue): string[] {
+  expectBridgeRequestType(payload, PLUGIN_ID, action, PERMISSION_REQUEST_TYPE);
+  const request = payload.value as PermissionRequestPayload;
+  if (!request || !Array.isArray(request.permissions) || request.permissions.length === 0) {
+    throw new Error("Invalid permission request: permissions must be a non-empty array");
   }
+  if (
+    request.permissions.some((permission) => typeof permission !== "string" || !permission.trim())
+  ) {
+    throw new Error("Invalid permission request: permissions must contain only non-empty strings");
+  }
+  return request.permissions;
+}
+
+function resolveHostAbilityContext(context: BridgeCallContext): common.UIAbilityContext {
+  try {
+    const hostContext = context.getWindow().getUIContext().getHostContext();
+    if (hostContext !== undefined && hostContext !== null) {
+      return hostContext as common.UIAbilityContext;
+    }
+  } catch {
+    // Calling component window may not be attached yet; fall back to the Ability context.
+  }
+  return context.abilityContext;
+}
+
+function formatPermissionError(error: ESObject): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  const err = error as BusinessError;
+  if (err && typeof err.code === "number") {
+    return `${err.code}:${err.message ?? "Permission request failed"}`;
+  }
+  return String(error);
 }
 
 export class PermissionPlugin extends AsyncPluginBase {
-  readonly id = "ohos.permission";
+  readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
 
   async invokeAsync(
@@ -59,32 +81,27 @@ export class PermissionPlugin extends AsyncPluginBase {
     if (action !== "request") {
       throw new Error(`Unsupported ohos.permission action '${action}'`);
     }
-    const permissions = parsePermissions(payload);
-    const codes: number[] = [];
-    for (let index = 0; index < permissions.length; index++) {
-      codes.push(REQUEST_FAILED);
-    }
+    const permissions = parsePermissions(action, payload);
+    const manager = abilityAccessCtrl.createAtManager();
+    const abilityContext = resolveHostAbilityContext(context);
+    let authResults: number[];
     try {
-      const manager = abilityAccessCtrl.createAtManager();
-      // Independent windows share a bridge session but have their own Ability.
-      // Attaching to the original Ability can hide the dialog behind the caller.
-      const focusedWindow = WindowManager.getInstance().getFocusedWindow();
-      const abilityContext = focusedWindow
-        ? (focusedWindow.getUIContext().getHostContext() as common.UIAbilityContext)
-        : context.abilityContext;
       const result = await manager.requestPermissionsFromUser(
         abilityContext,
         permissions as Permissions[],
       );
-      const authResults = result.authResults || [];
-      for (let index = 0; index < codes.length; index++) {
-        codes[index] = authResults[index] ?? REQUEST_FAILED;
-      }
+      authResults = result.authResults || [];
     } catch (error) {
-      hilog.error(0x0000, TAG, `request failed: ${String(error)}`);
+      const message = formatPermissionError(error);
+      hilog.error(DOMAIN, TAG, "request failed: %{public}s", message);
+      throw new Error(message);
     }
     if (!context.isActive()) {
       throw new Error("Ability was destroyed while permission request was pending");
+    }
+    const codes: number[] = [];
+    for (let index = 0; index < permissions.length; index++) {
+      codes.push(authResults[index] ?? REQUEST_FAILED);
     }
     return { typeName: PERMISSION_RESPONSE_TYPE, value: new PermissionResponse(codes) };
   }

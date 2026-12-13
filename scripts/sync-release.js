@@ -16,6 +16,15 @@ const HISTORICAL_RELEASE_COMMITS = {
   "1.0.0-beta.3": "439b682ad664e7107143d5b800687f63df03f1b5",
 };
 
+// Historical directory paths for HAR packages renamed after an earlier release.
+const HISTORICAL_HAR_DIRS = {
+  "plugins/fault-injection": ["plugins/faultinjection"],
+};
+
+function harDirCandidates(harDir) {
+  return [harDir, ...(HISTORICAL_HAR_DIRS[harDir] ?? [])];
+}
+
 function git(args, allowFailure = false) {
   try {
     return execFileSync("git", args, {
@@ -88,12 +97,17 @@ function readHarVersionAtCommit(rev, harDir) {
   if (!commitExists(rev)) {
     return null;
   }
-  const content = git(["show", `${rev}:${harDir}/oh-package.json5`], true);
-  if (!content) {
-    return null;
+  for (const dir of harDirCandidates(harDir)) {
+    const content = git(["show", `${rev}:${dir}/oh-package.json5`], true);
+    if (!content) {
+      continue;
+    }
+    const versionMatch = content.match(/^  "version"\s*:\s*"([^"]+)"/m);
+    if (versionMatch) {
+      return versionMatch[1];
+    }
   }
-  const versionMatch = content.match(/^  "version"\s*:\s*"([^"]+)"/m);
-  return versionMatch ? versionMatch[1] : null;
+  return null;
 }
 
 function readCrateManifest(crateDir) {
@@ -191,26 +205,33 @@ function findHarReleaseBaseCommit(harDir, harName, harVersion, crateName) {
     }
   }
 
+  const candidateDirs = harDirCandidates(harDir);
   const historicalCommit = HISTORICAL_RELEASE_COMMITS[harVersion];
-  if (historicalCommit && fileExistsAtCommit(historicalCommit, `${harDir}/oh-package.json5`)) {
+  if (
+    historicalCommit &&
+    candidateDirs.some((dir) => fileExistsAtCommit(historicalCommit, `${dir}/oh-package.json5`))
+  ) {
     return historicalCommit;
   }
 
-  const modifiedVersionCommit = git(
-    [
-      "log",
-      "--diff-filter=M",
-      "-1",
-      "--format=%H",
-      "-S",
-      `"version": "${harVersion}"`,
-      "--",
-      `${harDir}/oh-package.json5`,
-    ],
-    true,
-  );
-  if (modifiedVersionCommit) {
-    return modifiedVersionCommit;
+  for (const dir of candidateDirs) {
+    const modifiedVersionCommit = git(
+      [
+        "log",
+        "--follow",
+        "--diff-filter=M",
+        "-1",
+        "--format=%H",
+        "-S",
+        `"version": "${harVersion}"`,
+        "--",
+        `${dir}/oh-package.json5`,
+      ],
+      true,
+    );
+    if (modifiedVersionCommit) {
+      return modifiedVersionCommit;
+    }
   }
 
   // Never released yet at its initial version (e.g. a newly added HAR package).
@@ -350,10 +371,7 @@ function discoverHarPackages() {
     .filter((dirName) => fs.existsSync(path.join(rootDir, "plugins", dirName, "oh-package.json5")))
     .map((dirName) => ({
       harDir: path.posix.join("plugins", dirName),
-      crateDir: path.posix.join(
-        "crates",
-        dirName === "faultinjection" ? "plugin-fault-injection" : `plugin-${dirName}`,
-      ),
+      crateDir: path.posix.join("crates", `plugin-${dirName}`),
     }));
 
   return [

@@ -54,9 +54,9 @@ HAR 不包含任何剪贴板 action。`invokeAsync` 对所有 action 直接报�
 - metadata MIME 在 Rust 侧通过 `ClipboardClient::with_metadata_mime_type` 配置；HAR
   构造函数不接受任何选项。
 - Rust crate 与 HAR 必须来自**同一个源码版本**。
-- `read_authorized_records` 不会弹出授权提示。需通过应用自身的权限流程获取原生粘贴访问权或
+- 插件不会弹出隐式授权提示。需通过应用自身的权限流程获取原生粘贴访问权或
   `ohos.permission.READ_PASTEBOARD`，再调用 `read_records`。
-- revision 是原生拉取查询（crate feature `api-18`），桥接层没有订阅或变更事件。
+- revision 查询（`ClipboardClient::revision`）是原生拉取接口（crate feature `api-18`），桥接层没有订阅或变更事件。
 
 线程、生命周期与契约验收规则见[插件开发规范](../../docs/plugin-development-standard.md)。
 

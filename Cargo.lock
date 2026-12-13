@@ -87,7 +87,6 @@ dependencies = [
  "futures-channel",
  "futures-executor",
  "http",
- "log",
  "napi-build-ohos",
  "napi-derive-ohos",
  "napi-ohos",
@@ -112,7 +111,6 @@ dependencies = [
 name = "demo_sub_native"
 version = "1.0.0-beta.3"
 dependencies = [
- "log",
  "napi-build-ohos",
  "napi-derive-ohos",
  "napi-ohos",
@@ -381,9 +379,9 @@ dependencies = [
 
 [[package]]
 name = "ohos-arkui-binding"
-version = "0.6.7"
+version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "472fea7fa0996630cb986221a163931fc924394e719bea37b7f141086bd38e76"
+checksum = "072d33817660a3203fa8203b956154d3e9efc773c55ef444ab25a50866aeacfe"
 dependencies = [
  "bitflags 2.13.2",
  "log",
@@ -688,9 +686,9 @@ dependencies = [
 
 [[package]]
 name = "ohos-udmf-binding"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8895443e5e305d76e4f19c24c61136a5e25aebda40317e648dddddf2dcbc1425"
+checksum = "25ee2ffc10abe560488c57a5ae2299f83c7954bcf7f10c2fdad47aae59cea243"
 dependencies = [
  "ohos-enum-derive",
  "ohos-image-native-binding",
@@ -737,9 +735,9 @@ dependencies = [
 
 [[package]]
 name = "ohos-xcomponent-binding"
-version = "0.6.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0843a69b6f8304c92b0700bd290f3425452ab7b917b0d7c09e66b1164e73cd58"
+checksum = "ecef29a1e3b5956131ec48442cfe7169911c7e845374dd3af4bbbf306ac4aa49"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -810,8 +808,6 @@ dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
  "openharmony-ability",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -846,19 +842,11 @@ dependencies = [
 name = "openharmony-ability-plugin-clipboard"
 version = "1.0.0-beta.6"
 dependencies = [
- "napi-derive-ohos",
  "napi-ohos",
  "ohos-pasteboard-binding",
  "ohos-udmf-binding",
  "openharmony-ability",
  "png",
-]
-
-[[package]]
-name = "openharmony-ability-plugin-continuation"
-version = "1.0.0-beta.6"
-dependencies = [
- "openharmony-ability",
 ]
 
 [[package]]
@@ -877,8 +865,6 @@ dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
  "openharmony-ability",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -898,8 +884,6 @@ dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
  "openharmony-ability",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -941,15 +925,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openharmony-ability-plugin-screenshot"
-version = "1.0.0-beta.9"
-dependencies = [
- "napi-ohos",
- "openharmony-ability",
- "openharmony-ability-plugin-webview",
-]
-
-[[package]]
 name = "openharmony-ability-plugin-statusbar"
 version = "1.0.0-beta.6"
 dependencies = [
@@ -957,8 +932,7 @@ dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
  "openharmony-ability",
- "serde",
- "serde_json",
+ "openharmony-ability-plugin-menu",
 ]
 
 [[package]]
@@ -978,8 +952,6 @@ dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
  "openharmony-ability",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -995,7 +967,6 @@ dependencies = [
 name = "openharmony-ability-plugin-webview"
 version = "1.0.0-beta.9"
 dependencies = [
- "crossbeam-channel",
  "http",
  "log",
  "napi-derive-ohos",
@@ -1069,49 +1040,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
-name = "serde"
-version = "1.0.229"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
-dependencies = [
- "serde_core",
- "serde_derive",
-]
-
-[[package]]
-name = "serde_core"
-version = "1.0.229"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
-dependencies = [
- "serde_derive",
-]
-
-[[package]]
-name = "serde_derive"
-version = "1.0.229"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.5",
-]
-
-[[package]]
-name = "serde_json"
-version = "1.0.151"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
-dependencies = [
- "itoa",
- "memchr",
- "serde",
- "serde_core",
- "zmij",
-]
-
-[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1177,9 +1105,3 @@ name = "zlib-rs"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34b31d188d9d685a4f9c7b46d6e36631b07058d2cfe190267adce54dc230bf12"
-
-[[package]]
-name = "zmij"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"

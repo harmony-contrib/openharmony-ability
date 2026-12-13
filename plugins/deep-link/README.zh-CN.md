@@ -48,15 +48,15 @@ export default class EntryAbility extends NativeAbility {
 | --- | --- | --- |
 | `get_initial_uri` | `get-initial-uri` | 读取冷启动 URI，不消费。 |
 | `get_latest_uri` | `get-latest-uri` | 读取最近一次 Want URI。 |
-| `take_initial_uri` | —（同步会话读取） | 取出并清空 Rust 初始 URI。 |
-| `take_want_parameters` | —（同步会话读取） | 取出并清空最近一次 Want 参数数据。 |
+| `take_initial_uri` | —（同步会话读取） | 取出并清空当前活跃会话的初始 URI（`Result<Option<String>>`）。 |
+| `take_want_parameters` | —（同步会话读取） | 取出并清空当前活跃会话最近一次的具名标量 `Want.parameters` 列表（`Result<Vec<WantParameterEntry>>`）。 |
 
 业务通过 Rust facade 调用，Host 分发具名 N-API 请求和响应；平台对象留在 ArkTS。
 
 ## 运行限制
 
-- 异步 URI 查询读取 `NativeAbility` 维护的 `AppStorage` 初始/最新 URI；没有 URI 时返回 `None`。
-- `take_*` 读取 Rust app 的生命周期状态，不经过 ArkTS；消费后再次读取为空字符串，与异步非消费式查询不同。
+- 异步 URI 查询读取当前 `BridgeHost` session 捕获的初始/最新 `want.uri`（不依赖全局 `AppStorage`）；没有 URI 时返回 `None`。
+- `take_*` 读取 Rust app 的生命周期状态，不经过 ArkTS，并校验 client 所属 bridge session 仍处于活跃状态；消费后再次读取返回 `Ok(None)` / 空数组，跨 session 失效 client 返回 `Err`。
 - 启动数据在对应生命周期回调到达后才可读取。保留 `NativeAbility` 的 `onCreate`、`onNewWant` 调用链。
 - URI scheme 必须在应用清单中声明；本插件只读取投递数据，不会在运行时注册 scheme。
 

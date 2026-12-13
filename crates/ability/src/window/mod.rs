@@ -2,10 +2,9 @@
 //!
 //! Window operations go through the typed bridge facade `WindowClient` in the
 //! `plugin-window` crate (e.g. `app.window()?.focus_window(id).await`). Window
-//! creation uses [`create_os_window`] / [`WindowCreateParams`] (or
-//! [`crate::OpenHarmonyApp::create_os_window`]) for both floating sub-windows
-//! (`independent: false`) and independent `NativeWindowAbility` windows
-//! (`independent: true`).
+//! creation uses [`crate::OpenHarmonyApp::create_os_window`] / [`WindowCreateParams`]
+//! for both floating sub-windows (`independent: false`) and independent
+//! `NativeWindowAbility` windows (`independent: true`).
 
 use napi_ohos::bindgen_prelude::*;
 use napi_ohos::threadsafe_function::{
@@ -13,16 +12,17 @@ use napi_ohos::threadsafe_function::{
 };
 use napi_ohos::{Env, ValueType};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
+use std::sync::{Mutex, RwLock};
 
-/// Global window ID generator to ensure unique IDs across Rust and ArkTS.
-static NEXT_WINDOW_ID: AtomicI64 = AtomicI64::new(1);
+/// Fixed per-module window ID block size assigned by ArkTS `BridgeHostRegistry`.
+pub(crate) const WINDOW_ID_STRIDE: i64 = 1_000_000;
+/// Maximum legal ArkTS/OHOS window ID (`i32::MAX`, which also fits cleanly in `u32`).
+const MAX_WINDOW_ID: i64 = i32::MAX as i64;
 
 /// Parameters for creating a new OS-level window on OpenHarmony.
 ///
-/// `windowId` is auto-generated internally by [`create_os_window`] via
-/// `NEXT_WINDOW_ID` to ensure global uniqueness.
+/// `windowId` is auto-generated internally by [`crate::OpenHarmonyApp::create_os_window`]
+/// from the module session's process-unique `windowIdBase` range.
 pub struct WindowCreateParams {
     /// Window label/name, used as the ArkTS sub-window name.
     pub name: String,
@@ -103,11 +103,72 @@ struct PendingFloat {
     waker: Option<crate::OpenHarmonyWaker>,
 }
 
+struct WindowIdRange {
+    base: i64,
+    next_id: i64,
+    max_id: i64,
+}
+
+impl Default for WindowIdRange {
+    fn default() -> Self {
+        Self::from_base(0)
+    }
+}
+
+impl WindowIdRange {
+    fn from_base(base: i64) -> Self {
+        if !(0..MAX_WINDOW_ID).contains(&base) {
+            return Self {
+                base,
+                next_id: MAX_WINDOW_ID.saturating_add(1),
+                max_id: MAX_WINDOW_ID,
+            };
+        }
+        let max_id = base
+            .checked_add(WINDOW_ID_STRIDE)
+            .map_or(MAX_WINDOW_ID, |end| end.min(MAX_WINDOW_ID));
+        Self {
+            base,
+            next_id: base + 1,
+            max_id,
+        }
+    }
+
+    fn allocate(&mut self) -> Result<i64> {
+        if !(0..MAX_WINDOW_ID).contains(&self.base) {
+            return Err(Error::from_reason(format!(
+                "Window ID base {} is outside valid range 0..{}",
+                self.base, MAX_WINDOW_ID
+            )));
+        }
+        let id = self.next_id;
+        if id <= self.base || id > self.max_id || id > MAX_WINDOW_ID {
+            return Err(Error::from_reason(format!(
+                "Window ID range ({}..={}) exhausted",
+                self.base + 1,
+                self.max_id
+            )));
+        }
+        self.next_id = id.saturating_add(1);
+        Ok(id)
+    }
+}
+
 /// Per-[`crate::OpenHarmonyApp`] window creation transport and readiness registry.
-#[derive(Default)]
 pub(crate) struct WindowCreationRegistry {
+    id_range: Mutex<WindowIdRange>,
     tsfn: RwLock<Option<CreateSubWindowTsfn>>,
     pending: Mutex<Option<HashMap<i64, PendingFloat>>>,
+}
+
+impl Default for WindowCreationRegistry {
+    fn default() -> Self {
+        Self {
+            id_range: Mutex::new(WindowIdRange::default()),
+            tsfn: RwLock::new(None),
+            pending: Mutex::new(None),
+        }
+    }
 }
 
 impl WindowCreationRegistry {
@@ -115,9 +176,42 @@ impl WindowCreationRegistry {
         Self::default()
     }
 
-    pub(crate) fn set_tsfn(&self, tsfn: Option<CreateSubWindowTsfn>) {
+    fn id_range_guard(&self) -> std::sync::MutexGuard<'_, WindowIdRange> {
+        self.id_range
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn set_tsfn(&self, tsfn: Option<CreateSubWindowTsfn>, window_id_base: Option<i64>) {
+        let mut slot = self
+            .tsfn
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(base) = window_id_base {
+            *self.id_range_guard() = WindowIdRange::from_base(base);
+        }
+        *slot = tsfn;
+    }
+
+    pub(crate) fn allocate_window_id(&self) -> Result<i64> {
+        self.id_range_guard().allocate()
+    }
+
+    /// Clears the window-creation TSFN, drains any unsettled pending entries, and wakes
+    /// their waiters outside the mutex during bridge-session teardown.
+    pub(crate) fn reset(&self) {
         if let Ok(mut slot) = self.tsfn.write() {
-            *slot = tsfn;
+            *slot = None;
+        }
+        let wakers: Vec<crate::OpenHarmonyWaker> = {
+            let mut guard = self.pending_guard();
+            guard
+                .take()
+                .map(|map| map.into_values().filter_map(|p| p.waker).collect())
+                .unwrap_or_default()
+        };
+        for waker in wakers {
+            waker.wake();
         }
     }
 
@@ -128,9 +222,6 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn create_os_window(&self, params: WindowCreateParams) -> napi_ohos::Result<i64> {
-        let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst);
-        crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
-
         let tsfn_guard = self
             .tsfn
             .read()
@@ -141,6 +232,9 @@ impl WindowCreationRegistry {
             );
             return Err(Error::from_reason("create_sub_window TSFN not initialized"));
         };
+
+        let id = self.allocate_window_id()?;
+        crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
 
         self.register_pending(id);
 
@@ -289,6 +383,23 @@ pub(crate) fn parse_create_sub_window_tsfn(
     Ok(Some(tsfn))
 }
 
+pub(crate) fn parse_window_id_base(bindings: &Object<'_>) -> Result<Option<i64>> {
+    if !bindings.has_named_property("windowIdBase")? {
+        return Ok(None);
+    }
+    let prop: Unknown<'_> = bindings.get_named_property("windowIdBase")?;
+    if prop.get_type()? != ValueType::Number {
+        return Ok(None);
+    }
+    let base: i64 = bindings.get_named_property("windowIdBase")?;
+    if !(0..MAX_WINDOW_ID).contains(&base) {
+        return Err(Error::from_reason(format!(
+            "BridgeBindings.windowIdBase must be in 0..{MAX_WINDOW_ID}"
+        )));
+    }
+    Ok(Some(base))
+}
+
 fn build_create_sub_window_args(
     env: Env,
     value: CreateSubWindowParams,
@@ -335,76 +446,6 @@ fn build_create_sub_window_args(
         config.set("backgroundColor", color)?;
     }
     Ok((config,))
-}
-
-static ACTIVE_WINDOW_CREATION: LazyLock<RwLock<Option<Weak<WindowCreationRegistry>>>> =
-    LazyLock::new(|| RwLock::new(None));
-static FALLBACK_WINDOW_CREATION: LazyLock<Arc<WindowCreationRegistry>> =
-    LazyLock::new(|| Arc::new(WindowCreationRegistry::new()));
-
-pub(crate) fn set_active_window_creation(registry: &Arc<WindowCreationRegistry>) {
-    if let Ok(mut slot) = ACTIVE_WINDOW_CREATION.write() {
-        *slot = Some(Arc::downgrade(registry));
-    }
-}
-
-pub(crate) fn clear_active_window_creation(registry: &Arc<WindowCreationRegistry>) {
-    if let Ok(mut slot) = ACTIVE_WINDOW_CREATION.write() {
-        let matches = slot
-            .as_ref()
-            .is_some_and(|current| Weak::ptr_eq(current, &Arc::downgrade(registry)));
-        if matches {
-            *slot = None;
-        }
-    }
-}
-
-fn active_window_creation() -> Arc<WindowCreationRegistry> {
-    ACTIVE_WINDOW_CREATION
-        .read()
-        .ok()
-        .and_then(|slot| slot.as_ref().and_then(Weak::upgrade))
-        .unwrap_or_else(|| FALLBACK_WINDOW_CREATION.clone())
-}
-
-/// Creates a new OS-level window on OpenHarmony (either a sub-window or an
-/// independent `NativeWindowAbility` window when `params.independent` is `true`).
-///
-/// Pre-allocates a unique window ID, opens a pending readiness entry gated by
-/// [`is_window_ready`], and dispatches the creation request asynchronously to
-/// the ArkTS UI thread via the session's `BridgeBindings.createSubWindow` TSFN.
-pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
-    active_window_creation().create_os_window(params)
-}
-
-/// Opens the pending readiness entry for an OS window id pre-allocated by
-/// [`create_os_window`].
-pub fn register_pending_float(id: i64) {
-    active_window_creation().register_pending(id);
-}
-
-/// Whether the ArkTS creation chain for window `id` has settled.
-/// Unknown ids (including main window `0`) read as `true`.
-pub fn is_float_window_ready(id: i64) -> bool {
-    active_window_creation().is_ready(id)
-}
-
-/// Readiness gate for window-operation queuing: `true` unless `id` is currently
-/// awaiting [`create_os_window`] settlement on the ArkTS side.
-pub fn is_window_ready(id: i64) -> bool {
-    is_float_window_ready(id)
-}
-
-/// Attaches an event-loop waker to a pending window creation. If creation has
-/// already settled (or `id` was never pending), wakes immediately so queued
-/// operations drain on the next pass.
-pub fn set_float_window_waker(id: i64, waker: crate::OpenHarmonyWaker) {
-    active_window_creation().set_waker(id, waker);
-}
-
-/// Removes the pending entry for a destroyed or dropped window handle.
-pub fn unregister_pending_float(id: i64) {
-    active_window_creation().unregister_pending(id);
 }
 
 // ─── Content protection (OH_WindowManager_SetWindowPrivacyMode, API 15+) ─────
@@ -492,51 +533,41 @@ pub use snapshot::{snapshot_window, WindowSnapshot, WindowSnapshotError};
 mod tests {
     use super::*;
 
-    static WINDOW_REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn lock_registry() -> std::sync::MutexGuard<'static, ()> {
-        WINDOW_REGISTRY_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     const A: i64 = 9_000_001;
     const B: i64 = 9_000_002;
     const C: i64 = 9_000_003;
 
     #[test]
     fn register_gates_and_notify_settles() {
-        let _guard = lock_registry();
-        register_pending_float(A);
-        assert!(!is_float_window_ready(A));
-        assert!(!is_window_ready(A));
-        active_window_creation().settle(A, true);
-        assert!(is_float_window_ready(A));
-        assert!(is_window_ready(A));
+        let reg = WindowCreationRegistry::new();
+        reg.register_pending(A);
+        assert!(!reg.is_ready(A));
+        reg.settle(A, true);
+        assert!(reg.is_ready(A));
     }
 
     #[test]
     fn notify_failure_also_settles() {
-        let _guard = lock_registry();
-        register_pending_float(B);
-        assert!(!is_window_ready(B));
-        active_window_creation().settle(B, false);
-        assert!(is_window_ready(B));
+        let reg = WindowCreationRegistry::new();
+        reg.register_pending(B);
+        assert!(!reg.is_ready(B));
+        reg.settle(B, false);
+        assert!(reg.is_ready(B));
     }
 
     #[test]
     fn unknown_ids_read_ready_and_unregister_is_idempotent() {
-        let _guard = lock_registry();
-        assert!(is_window_ready(0));
-        assert!(is_window_ready(9_000_004));
+        let reg = WindowCreationRegistry::new();
+        assert!(reg.is_ready(0));
+        assert!(reg.is_ready(9_000_004));
 
-        register_pending_float(C);
-        assert!(!is_window_ready(C));
-        unregister_pending_float(C);
-        unregister_pending_float(C);
-        assert!(is_window_ready(C));
-        active_window_creation().settle(C, true);
-        assert!(is_window_ready(C));
+        reg.register_pending(C);
+        assert!(!reg.is_ready(C));
+        reg.unregister_pending(C);
+        reg.unregister_pending(C);
+        assert!(reg.is_ready(C));
+        reg.settle(C, true);
+        assert!(reg.is_ready(C));
     }
 
     #[test]
@@ -548,6 +579,66 @@ mod tests {
         assert!(reg_b.is_ready(42));
         reg_a.settle(42, true);
         assert!(reg_a.is_ready(42));
+    }
+
+    #[test]
+    fn window_id_ranges_are_scoped_per_registry_and_reset_drains_pending() {
+        let reg_a = WindowCreationRegistry::new();
+        let reg_b = WindowCreationRegistry::new();
+
+        assert_eq!(reg_a.allocate_window_id().unwrap(), 1);
+        assert_eq!(reg_a.allocate_window_id().unwrap(), 2);
+
+        reg_a.set_tsfn(None, Some(0));
+        reg_b.set_tsfn(None, Some(WINDOW_ID_STRIDE));
+        assert_eq!(reg_a.allocate_window_id().unwrap(), 1);
+        assert_eq!(reg_b.allocate_window_id().unwrap(), WINDOW_ID_STRIDE + 1);
+        assert_eq!(reg_b.allocate_window_id().unwrap(), WINDOW_ID_STRIDE + 2);
+
+        reg_a.register_pending(1);
+        reg_a.register_pending(2);
+        assert!(!reg_a.is_ready(1));
+        assert!(!reg_a.is_ready(2));
+        reg_a.reset();
+        assert!(reg_a.is_ready(1));
+        assert!(reg_a.is_ready(2));
+    }
+
+    #[test]
+    fn window_id_allocation_enforces_stride_and_i32_u32_upper_bounds() {
+        let reg = WindowCreationRegistry::new();
+        reg.set_tsfn(None, Some(0));
+
+        // Without an attached TSFN, create_os_window must fail before consuming an ID or registering pending.
+        let err = reg
+            .create_os_window(WindowCreateParams::default())
+            .unwrap_err();
+        assert!(err.reason.contains("not initialized"));
+        assert_eq!(reg.id_range_guard().next_id, 1);
+        assert!(reg.pending_guard().is_none());
+
+        reg.id_range_guard().next_id = WINDOW_ID_STRIDE;
+        assert_eq!(reg.allocate_window_id().unwrap(), WINDOW_ID_STRIDE);
+
+        // Exhausted stride must fail before touching pending entries.
+        let err = reg.allocate_window_id().unwrap_err();
+        assert!(err.reason.contains("exhausted"));
+        assert!(reg.pending_guard().is_none());
+
+        // Partial range near i32::MAX caps cleanly at i32::MAX.
+        let near_max_base = MAX_WINDOW_ID - 2;
+        reg.set_tsfn(None, Some(near_max_base));
+        assert_eq!(reg.allocate_window_id().unwrap(), MAX_WINDOW_ID - 1);
+        assert_eq!(reg.allocate_window_id().unwrap(), MAX_WINDOW_ID);
+        assert!(reg.allocate_window_id().is_err());
+
+        // Bases at/above i32::MAX (including u32 overflow like 4_295_000_000) or negative fail.
+        for invalid_base in [-1, MAX_WINDOW_ID, 2_148_000_000, 4_295_000_000] {
+            reg.set_tsfn(None, Some(invalid_base));
+            assert!(reg.allocate_window_id().is_err());
+            assert!(reg.create_os_window(WindowCreateParams::default()).is_err());
+            assert!(reg.pending_guard().is_none());
+        }
     }
 
     #[test]

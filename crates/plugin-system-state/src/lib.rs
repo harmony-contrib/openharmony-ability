@@ -1,16 +1,195 @@
 //! System thermal and screen sleep state for OpenHarmony consumers.
 
-use std::sync::RwLock;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{unbounded, Receiver, Sender, TrySendError};
 use napi_derive_ohos::napi;
-use napi_ohos::{bindgen_prelude::Unknown, Error, Result};
+use napi_ohos::bindgen_prelude::{Uint8Array, Unknown};
+use napi_ohos::{Error, Result};
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
-    BridgeMainThreadEvent, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
+    BridgeMainThreadEvent, BridgePlugin, BridgeRuntime, OpenHarmonyApp, PluginLifecycleEvent,
 };
 
-pub struct SystemStateBridgePlugin;
+#[derive(Default)]
+struct SystemStateSessionState {
+    retired: AtomicBool,
+    session_generation: AtomicU64,
+    state_event_sender: RwLock<Option<Sender<SystemStateChangedEvent>>>,
+    media_command_sender: RwLock<Option<Sender<MediaCommandEvent>>>,
+}
+
+impl SystemStateSessionState {
+    fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
+    fn mark_retired(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        if self.is_retired() {
+            return Err(Error::from_reason("SystemState session has been destroyed"));
+        }
+        Ok(())
+    }
+
+    fn bind_generation(&self, generation: u64) -> Result<()> {
+        if generation == 0 {
+            return Err(Error::from_reason(
+                "SystemState bridge session generation is invalid",
+            ));
+        }
+        self.ensure_active()?;
+        match self.session_generation.compare_exchange(
+            0,
+            generation,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => self.ensure_active(),
+            Err(existing) if existing == generation => self.ensure_active(),
+            Err(_) => Err(Error::from_reason(
+                "SystemState bridge runtime and plugin state belong to different Ability sessions",
+            )),
+        }
+    }
+
+    fn bind_runtime(&self, bridge: &BridgeRuntime) -> Result<()> {
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "SystemState bridge session has been closed",
+            ));
+        }
+        self.bind_generation(bridge.session_generation())?;
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "SystemState bridge session has been closed",
+            ));
+        }
+        Ok(())
+    }
+
+    fn set_state_event_sender(
+        &self,
+        sender: Option<Sender<SystemStateChangedEvent>>,
+    ) -> Result<()> {
+        let mut slot = self
+            .state_event_sender
+            .write()
+            .map_err(|_| Error::from_reason("System state event sender lock poisoned"))?;
+        self.ensure_active()?;
+        *slot = sender;
+        Ok(())
+    }
+
+    fn set_media_command_sender(&self, sender: Option<Sender<MediaCommandEvent>>) -> Result<()> {
+        let mut slot = self
+            .media_command_sender
+            .write()
+            .map_err(|_| Error::from_reason("Media command event sender lock poisoned"))?;
+        self.ensure_active()?;
+        *slot = sender;
+        Ok(())
+    }
+
+    fn emit_state_event(&self, event: SystemStateChangedEvent) {
+        let sender = self
+            .state_event_sender
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(sender) = sender {
+            if let Err(TrySendError::Full(_)) = sender.try_send(event) {
+                openharmony_ability::warn!(
+                    "[ohos.system-state] dropping state-changed event: channel full"
+                );
+            }
+        }
+    }
+
+    fn emit_media_command(&self, event: MediaCommandEvent) {
+        let sender = self
+            .media_command_sender
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(sender) = sender {
+            if let Err(TrySendError::Full(_)) = sender.try_send(event) {
+                openharmony_ability::warn!(
+                    "[ohos.system-state] dropping media-command event: channel full"
+                );
+            }
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut slot) = self.state_event_sender.write() {
+            *slot = None;
+        }
+        if let Ok(mut slot) = self.media_command_sender.write() {
+            *slot = None;
+        }
+    }
+}
+
+pub struct SystemStateBridgePlugin {
+    state: RwLock<Arc<SystemStateSessionState>>,
+}
+
+impl Default for SystemStateBridgePlugin {
+    fn default() -> Self {
+        Self {
+            state: RwLock::new(Arc::new(SystemStateSessionState::default())),
+        }
+    }
+}
+
+impl SystemStateBridgePlugin {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn current_state(&self) -> Arc<SystemStateSessionState> {
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Replaces the session-scoped system-state event sender (pass `None` to clear).
+    pub fn set_state_event_sender(
+        &self,
+        sender: impl Into<Option<Sender<SystemStateChangedEvent>>>,
+    ) -> Result<()> {
+        self.current_state().set_state_event_sender(sender.into())
+    }
+
+    /// Replaces the session-scoped media-command event sender (pass `None` to clear).
+    pub fn set_media_command_sender(
+        &self,
+        sender: impl Into<Option<Sender<MediaCommandEvent>>>,
+    ) -> Result<()> {
+        self.current_state().set_media_command_sender(sender.into())
+    }
+
+    /// Installs a fresh session-scoped channel for system-state events and returns its receiver.
+    pub fn subscribe_state_events(&self) -> Result<Receiver<SystemStateChangedEvent>> {
+        let (tx, rx) = unbounded();
+        self.set_state_event_sender(Some(tx))?;
+        Ok(rx)
+    }
+
+    /// Installs a fresh session-scoped channel for media-command events and returns its receiver.
+    pub fn subscribe_media_commands(&self) -> Result<Receiver<MediaCommandEvent>> {
+        let (tx, rx) = unbounded();
+        self.set_media_command_sender(Some(tx))?;
+        Ok(rx)
+    }
+}
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
 pub struct PreferredLanguagesRequest {}
@@ -126,33 +305,37 @@ impl BridgePlugin for SystemStateBridgePlugin {
         &self,
         event: BridgeMainThreadEvent<'env>,
     ) -> Result<Unknown<'env>> {
+        let state = self.current_state();
         match event.name() {
             "state-changed" => {
                 let change: SystemStateChangedEvent = event.decode()?;
-                let sender = SYSTEM_STATE_EVENT_SENDER
-                    .read()
-                    .ok()
-                    .and_then(|slot| slot.clone());
-                if let Some(sender) = sender {
-                    let _ = sender.send(change);
-                }
+                state.emit_state_event(change);
                 event.respond(true)
             }
             "media-command" => {
                 let cmd: MediaCommandEvent = event.decode()?;
-                let sender = MEDIA_COMMAND_EVENT_SENDER
-                    .read()
-                    .ok()
-                    .and_then(|slot| slot.clone());
-                if let Some(sender) = sender {
-                    let _ = sender.send(cmd);
-                }
+                state.emit_media_command(cmd);
                 event.respond(true)
             }
             other => Err(Error::from_reason(format!(
                 "Unsupported ohos.system-state event '{other}'"
             ))),
         }
+    }
+
+    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
+        if matches!(event, PluginLifecycleEvent::AbilityDestroyed) {
+            let previous = {
+                let mut guard = self
+                    .state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.mark_retired();
+                std::mem::replace(&mut *guard, Arc::new(SystemStateSessionState::default()))
+            };
+            previous.clear();
+        }
+        Ok(())
     }
 }
 
@@ -378,13 +561,12 @@ pub mod media_command {
 }
 
 #[napi(object)]
-#[derive(Clone, Debug)]
 pub struct SetNowPlayingRequest {
     pub active: bool,
     pub title: String,
     pub artist: String,
     pub album: String,
-    pub artwork: Option<Vec<u8>>,
+    pub artwork: Option<Uint8Array>,
     pub state: String,
     pub duration_ms: i64,
     pub position_ms: i64,
@@ -392,10 +574,47 @@ pub struct SetNowPlayingRequest {
     /// Bitmask of [`media_command`] flags indicating which transport controls are enabled.
     pub commands: u32,
 }
-impl_bridge_napi_type!(
-    SetNowPlayingRequest,
-    "ohos.system-state.SetNowPlayingRequest"
-);
+
+impl Clone for SetNowPlayingRequest {
+    fn clone(&self) -> Self {
+        Self {
+            active: self.active,
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            artwork: self
+                .artwork
+                .as_ref()
+                .map(|bytes| Uint8Array::with_data_copied(bytes.as_ref())),
+            state: self.state.clone(),
+            duration_ms: self.duration_ms,
+            position_ms: self.position_ms,
+            rate: self.rate,
+            commands: self.commands,
+        }
+    }
+}
+
+impl fmt::Debug for SetNowPlayingRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetNowPlayingRequest")
+            .field("active", &self.active)
+            .field("title", &self.title)
+            .field("artist", &self.artist)
+            .field("album", &self.album)
+            .field(
+                "artwork_bytes",
+                &self.artwork.as_ref().map(|bytes| bytes.len()),
+            )
+            .field("state", &self.state)
+            .field("duration_ms", &self.duration_ms)
+            .field("position_ms", &self.position_ms)
+            .field("rate", &self.rate)
+            .field("commands", &self.commands)
+            .finish()
+    }
+}
+impl_bridge_napi_type!(SetNowPlayingRequest, "ohos.system-state.NowPlayingRequest");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -408,51 +627,81 @@ impl_bridge_napi_type!(
 );
 
 #[napi(object)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaCommandEvent {
     pub command: String,
     pub position_ms: i64,
 }
 impl_bridge_napi_type!(MediaCommandEvent, "ohos.system-state.MediaCommandEvent");
 
-static SYSTEM_STATE_EVENT_SENDER: RwLock<Option<Sender<SystemStateChangedEvent>>> =
-    RwLock::new(None);
-static MEDIA_COMMAND_EVENT_SENDER: RwLock<Option<Sender<MediaCommandEvent>>> = RwLock::new(None);
-
-pub fn register_system_state_event_sender(sender: Sender<SystemStateChangedEvent>) {
-    if let Ok(mut slot) = SYSTEM_STATE_EVENT_SENDER.write() {
-        *slot = Some(sender);
-    }
-}
-
-pub fn unregister_system_state_event_sender() {
-    if let Ok(mut slot) = SYSTEM_STATE_EVENT_SENDER.write() {
-        *slot = None;
-    }
-}
-
-pub fn register_media_command_event_sender(sender: Sender<MediaCommandEvent>) {
-    if let Ok(mut slot) = MEDIA_COMMAND_EVENT_SENDER.write() {
-        *slot = Some(sender);
-    }
-}
-
-pub fn unregister_media_command_event_sender() {
-    if let Ok(mut slot) = MEDIA_COMMAND_EVENT_SENDER.write() {
-        *slot = None;
-    }
-}
-
 #[derive(Clone)]
 pub struct SystemStateClient {
     bridge: BridgeRuntime,
+    state: Arc<SystemStateSessionState>,
 }
 
 impl SystemStateClient {
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
-        Ok(Self {
-            bridge: app.bridge()?,
-        })
+        let plugin = app
+            .registered_plugin::<SystemStateBridgePlugin>()?
+            .ok_or_else(|| {
+                Error::from_reason(
+                    "SystemStateBridgePlugin is not registered on this OpenHarmonyApp",
+                )
+            })?;
+        app.with_active_bridge_session(|bridge| Self::from_plugin(bridge, &plugin))
+    }
+
+    pub fn from_plugin(bridge: BridgeRuntime, plugin: &SystemStateBridgePlugin) -> Result<Self> {
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "SystemState bridge session has been closed",
+            ));
+        }
+        let state = plugin.current_state();
+        state.bind_runtime(&bridge)?;
+        Ok(Self { bridge, state })
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        if self.bridge.is_closed() {
+            return Err(Error::from_reason(
+                "SystemState bridge session has been closed",
+            ));
+        }
+        self.state.ensure_active()
+    }
+
+    /// Replaces the session-scoped system-state event sender (pass `None` to clear).
+    pub fn set_state_event_sender(
+        &self,
+        sender: impl Into<Option<Sender<SystemStateChangedEvent>>>,
+    ) -> Result<()> {
+        self.ensure_active()?;
+        self.state.set_state_event_sender(sender.into())
+    }
+
+    /// Replaces the session-scoped media-command event sender (pass `None` to clear).
+    pub fn set_media_command_sender(
+        &self,
+        sender: impl Into<Option<Sender<MediaCommandEvent>>>,
+    ) -> Result<()> {
+        self.ensure_active()?;
+        self.state.set_media_command_sender(sender.into())
+    }
+
+    /// Installs a fresh session-scoped channel for system-state events and returns its receiver.
+    pub fn subscribe_state_events(&self) -> Result<Receiver<SystemStateChangedEvent>> {
+        let (tx, rx) = unbounded();
+        self.set_state_event_sender(Some(tx))?;
+        Ok(rx)
+    }
+
+    /// Installs a fresh session-scoped channel for media-command events and returns its receiver.
+    pub fn subscribe_media_commands(&self) -> Result<Receiver<MediaCommandEvent>> {
+        let (tx, rx) = unbounded();
+        self.set_media_command_sender(Some(tx))?;
+        Ok(rx)
     }
 
     pub async fn preferred_languages(&self) -> Result<Vec<String>> {
@@ -666,6 +915,17 @@ impl SystemStateClient {
     }
 }
 
+/// Extension trait providing the `system_state()` client on [`OpenHarmonyApp`].
+pub trait SystemStateExt {
+    fn system_state(&self) -> Result<SystemStateClient>;
+}
+
+impl SystemStateExt for OpenHarmonyApp {
+    fn system_state(&self) -> Result<SystemStateClient> {
+        SystemStateClient::new(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,7 +1064,7 @@ mod tests {
         );
         assert_eq!(
             SetNowPlayingRequest::TYPE_NAME,
-            "ohos.system-state.SetNowPlayingRequest"
+            "ohos.system-state.NowPlayingRequest"
         );
         assert_eq!(
             SetNowPlayingResponse::TYPE_NAME,
@@ -818,47 +1078,125 @@ mod tests {
     }
 
     #[test]
-    fn event_senders_can_be_replaced_and_cleared() {
+    fn event_senders_are_instance_scoped_and_clear_on_ability_destroy() {
+        let plugin_a = SystemStateBridgePlugin::new();
+        let plugin_b = SystemStateBridgePlugin::new();
+        let session_a1 = plugin_a.current_state();
+
         let (tx1, rx1) = crossbeam_channel::unbounded();
-        let (tx2, rx2) = crossbeam_channel::unbounded();
-        register_system_state_event_sender(tx1);
-        register_system_state_event_sender(tx2);
-        let sender = SYSTEM_STATE_EVENT_SENDER
-            .read()
-            .unwrap()
-            .clone()
-            .expect("sender registered");
-        sender
-            .send(SystemStateChangedEvent {
-                kind: "network".to_string(),
-                thermal_level: None,
-                available_area: None,
-                displays: None,
-            })
-            .unwrap();
+        let rx2 = plugin_a.subscribe_state_events().unwrap();
+        plugin_b.set_state_event_sender(tx1).unwrap();
+
+        session_a1.emit_state_event(SystemStateChangedEvent {
+            kind: "network".to_string(),
+            thermal_level: None,
+            available_area: None,
+            displays: None,
+        });
         assert!(rx1.try_recv().is_err());
         assert_eq!(rx2.try_recv().unwrap().kind, "network");
-        unregister_system_state_event_sender();
-        assert!(SYSTEM_STATE_EVENT_SENDER.read().unwrap().is_none());
 
-        let (mtx1, mrx1) = crossbeam_channel::unbounded();
-        let (mtx2, mrx2) = crossbeam_channel::unbounded();
-        register_media_command_event_sender(mtx1);
-        register_media_command_event_sender(mtx2);
-        let msender = MEDIA_COMMAND_EVENT_SENDER
-            .read()
-            .unwrap()
-            .clone()
-            .expect("media sender registered");
-        msender
-            .send(MediaCommandEvent {
+        let rx_media = plugin_a.subscribe_media_commands().unwrap();
+        session_a1.emit_media_command(MediaCommandEvent {
+            command: "play".to_string(),
+            position_ms: 42,
+        });
+        assert_eq!(
+            rx_media.try_recv().unwrap(),
+            MediaCommandEvent {
                 command: "play".to_string(),
-                position_ms: 0,
-            })
+                position_ms: 42,
+            }
+        );
+
+        let now_playing = SetNowPlayingRequest {
+            active: true,
+            title: "Track".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            artwork: Some(Uint8Array::new(vec![1, 2, 3, 4])),
+            state: "playing".to_string(),
+            duration_ms: 1000,
+            position_ms: 100,
+            rate: 1.0,
+            commands: media_command::PLAY | media_command::PAUSE,
+        };
+        assert_eq!(now_playing.clone().artwork.unwrap().as_ref(), &[1, 2, 3, 4]);
+
+        plugin_a
+            .on_lifecycle(&PluginLifecycleEvent::AbilityDestroyed)
             .unwrap();
-        assert!(mrx1.try_recv().is_err());
-        assert_eq!(mrx2.try_recv().unwrap().command, "play");
-        unregister_media_command_event_sender();
-        assert!(MEDIA_COMMAND_EVENT_SENDER.read().unwrap().is_none());
+        assert!(matches!(
+            rx2.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        ));
+        assert!(matches!(
+            rx_media.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        ));
+
+        // Retained session state from the destroyed Ability cannot mutate the next session.
+        let session_a2 = plugin_a.current_state();
+        assert!(!Arc::ptr_eq(&session_a1, &session_a2));
+        let (tx_stale, _rx_stale) = crossbeam_channel::unbounded();
+        assert!(session_a1.set_state_event_sender(Some(tx_stale)).is_err());
+        let rx_a2 = plugin_a.subscribe_state_events().unwrap();
+        assert!(session_a1.set_state_event_sender(None).is_err());
+        session_a2.emit_state_event(SystemStateChangedEvent {
+            kind: "wake".to_string(),
+            thermal_level: None,
+            available_area: None,
+            displays: None,
+        });
+        assert_eq!(rx_a2.try_recv().unwrap().kind, "wake");
+    }
+
+    #[test]
+    fn emit_is_nonblocking_when_bounded_channel_is_full() {
+        let plugin = SystemStateBridgePlugin::new();
+        let (state_tx, state_rx) = crossbeam_channel::bounded::<SystemStateChangedEvent>(1);
+        let (media_tx, media_rx) = crossbeam_channel::bounded::<MediaCommandEvent>(0);
+        plugin.set_state_event_sender(state_tx).unwrap();
+        plugin.set_media_command_sender(media_tx).unwrap();
+        let state = plugin.current_state();
+
+        state.emit_state_event(SystemStateChangedEvent {
+            kind: "first".to_string(),
+            thermal_level: None,
+            available_area: None,
+            displays: None,
+        });
+        state.emit_state_event(SystemStateChangedEvent {
+            kind: "dropped".to_string(),
+            thermal_level: None,
+            available_area: None,
+            displays: None,
+        });
+        state.emit_media_command(MediaCommandEvent {
+            command: "pause".to_string(),
+            position_ms: 0,
+        });
+
+        assert_eq!(state_rx.try_recv().unwrap().kind, "first");
+        assert!(state_rx.try_recv().is_err());
+        assert!(media_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn session_state_enforces_single_bridge_generation() {
+        let plugin = SystemStateBridgePlugin::new();
+        let state_1 = plugin.current_state();
+        assert!(state_1.bind_generation(0).is_err());
+        assert!(state_1.bind_generation(21).is_ok());
+        assert!(state_1.bind_generation(21).is_ok());
+        assert!(state_1.bind_generation(22).is_err());
+
+        plugin
+            .on_lifecycle(&PluginLifecycleEvent::AbilityDestroyed)
+            .unwrap();
+        assert!(state_1.bind_generation(21).is_err());
+        let state_2 = plugin.current_state();
+        assert!(state_2.bind_generation(22).is_ok());
+        assert!(state_2.bind_generation(21).is_err());
     }
 }

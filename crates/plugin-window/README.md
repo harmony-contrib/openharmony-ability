@@ -4,7 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 `openharmony-ability-plugin-window` is an async window facade paired with
 `@ohos-rs/ability-plugin-window`. Query avoid areas for the actual window containing the current
-`DefaultXComponent`, or create and manage multiple OS sub-windows.
+`DefaultXComponent` and control managed OS windows (`windowId = 0` for the component's window,
+`windowId > 0` for windows created via `openharmony_ability::window::create_os_window`).
 
 ## Contract
 
@@ -16,7 +17,7 @@ English | [简体中文](README.zh-CN.md)
 | Execution | `AsyncBridge` / `invokeAsync` |
 | Required context | `ui-context` |
 | Queries | `get-avoid-area`, `is-maximized`, `is-minimized` |
-| Window actions | `create-os-window`, decorations/background/shadow, focus, move/resize, minimize/maximize/restore/show/destroy |
+| Window actions | decorations/background/shadow/privacy/`set-input-region`, focus, move/resize/`set-bounds-on-display`, minimize/maximize/restore/recover/show/destroy |
 
 `AvoidArea` preserves `visible` and all four rectangles: `left_rect`, `top_rect`, `right_rect`
 and `bottom_rect`. Do not drop fields when migrating helpers. Requests/responses use named
@@ -49,25 +50,13 @@ export default class EntryAbility extends NativeAbility {
 
 ```rust
 use openharmony_ability::{AvoidAreaType, OpenHarmonyApp};
-use openharmony_ability_plugin_window::{WindowCreateRequest, WindowExt};
+use openharmony_ability_plugin_window::WindowExt;
 use napi_ohos::Result;
 
-async fn open_tools(app: &OpenHarmonyApp) -> Result<()> {
+async fn inspect_and_move(app: &OpenHarmonyApp, window_id: i64) -> Result<()> {
     let window = app.window()?;
     let area = window.query_avoid_area(AvoidAreaType::Keyboard).await?;
-    let id = window
-        .create_os_window(WindowCreateRequest {
-            name: "tools".to_owned(),
-            width: 720,
-            height: 480,
-            x: 80,
-            y: 80,
-            decorations: true,
-            transparent: false,
-            background_color: Some(0xff202020),
-        })
-        .await?;
-    window.move_window_to(id, 120, 120).await?;
+    window.move_window_to(window_id, 120, 120).await?;
     println!("keyboard inset: {}", area.bottom_rect.height);
     Ok(())
 }
@@ -76,11 +65,10 @@ async fn open_tools(app: &OpenHarmonyApp) -> Result<()> {
 ## Calls and lifecycle
 
 - `WindowClient` retains only a worker-safe `BridgeRuntime`; platform `Window` objects stay in ArkTS.
-- Plugins do not read native-module names. Each instance maintains its own platform-window-ID
-  map and can create multiple sub-windows without overwriting another instance's calls.
+- Window creation goes exclusively through `openharmony_ability::window::create_os_window` (`OpenHarmonyApp::create_os_window`); `windowId = 0` targets the calling component's actual `Window` (`context.getWindow()`), and `windowId > 0` targets the matching `WindowManager`-managed window.
 - The host context gate manages calls before UI readiness; cancelled calls or destroyed sessions
   cannot publish stale results.
-- `onDispose` destroys sub-windows created by that instance. Unknown or released IDs fail explicitly.
+- Non-destroy operations fail explicitly for unknown, closing, or destroyed window IDs, while `destroy-window` is idempotent for closing or already-destroyed sub-windows (still rejecting `windowId = 0` and non-closable windows) so `WindowCloseRequested` cleanup succeeds cleanly.
 - `context.getWindow()` resolves the component's actual window, so main/sub-window components
   receive their own avoid areas.
 

@@ -30,7 +30,7 @@ use openharmony_ability_plugin_statusbar::StatusBarBridgePlugin;
 
 #[ability]
 fn configure_ability(app: OpenHarmonyApp) {
-    app.register_plugin(StatusBarBridgePlugin)
+    app.register_plugin(StatusBarBridgePlugin::new())
         .expect("register the plugin once");
 }
 ```
@@ -66,16 +66,15 @@ async fn update_tooltip(app: &OpenHarmonyApp) -> Result<()> {
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `add / remove` | `add / remove` | Add or remove the status-bar item. API 14+ only: the awaited `AsyncCallback` overload never settles below API 14, so the plugin rejects these actions immediately instead of hanging. |
-| — | `add-items` | ArkTS-level structured add with menu groups (contract table only). Same API 14+ fail-fast guard. |
-| `update_icon / update_menu / update_tips` | `update-icon / update-menu / update-tips` | Update icons, menus or tooltips. |
+| `add / remove` | `add-items / remove` | Add or remove the status-bar item with typed menu groups. API 14+ only: the awaited `AsyncCallback` overload never settles below API 14, so the plugin rejects these actions immediately instead of hanging. |
+| `update_icon / update_menu / update_tips` | `update-icon / update-menu-items / update-tips` | Update icons, structured menu groups or tooltips. |
 | `execute_predefined` | `execute-predefined` | Execute predefined tray-menu actions. |
 
 ## Behavior and lifecycle
 
 - Call `add(StatusBarAddRequest)` before updates. Icons are square RGBA pixel buffers, with optional white and black variants.
 - The target device must provide `DeskTopExtensionKit.statusBarManager`. This is primarily a desktop/2-in-1 capability and is not guaranteed on every device.
-- Inject consumer-owned crossbeam channels with `register_icon_click_sender` and `register_menu_click_sender`. The first registration wins; keep the receiver alive.
+- Subscribe to icon and menu click events via `StatusBarClient::set_event_sender` or `StatusBarClient::subscribe_events` (receiving `StatusBarEvent`). Senders are instance-scoped to `StatusBarBridgePlugin` and cleared on `AbilityDestroyed`.
 - Both Rust and ArkTS depend on the menu package for shared behavior. Register the menu plugin separately if the application also uses window menus.
 - Platform item creation/removal and resources stay in ArkTS; do not retain platform status-bar objects in Rust.
 

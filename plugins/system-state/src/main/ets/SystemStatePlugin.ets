@@ -4,20 +4,36 @@ import commonEventManager from "@ohos.commonEventManager";
 import thermal from "@ohos.thermal";
 import runningLock from "@ohos.runningLock";
 import display from "@ohos.display";
-import { batteryInfo, deviceInfo } from "@kit.BasicServicesKit";
+import { batteryInfo, BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { bundleManager } from "@kit.AbilityKit";
 import { backgroundTaskManager } from "@kit.BackgroundTasksKit";
+import { hilog } from "@kit.PerformanceAnalysisKit";
 import { ThermalSubscriptions } from "./ThermalSubscriptions";
 import { NowPlayingController, SetNowPlayingRequest } from "./NowPlayingController";
 import {
   AsyncPluginBase,
+  BridgeAcknowledgement,
   BridgeCallContext,
   BridgeContextRequirement,
   BridgePluginHookContext,
   BridgeTypedValue,
+  DOMAIN,
   expectBridgeRequestType,
 } from "@ohos-rs/ability";
 
+const PLUGIN_ID = "ohos.system-state";
+const PREFERRED_LANGUAGES_REQUEST_TYPE = "ohos.system-state.PreferredLanguagesRequest";
+const PREFERRED_LANGUAGES_RESPONSE_TYPE = "ohos.system-state.PreferredLanguagesResponse";
+const RESOLVE_PROXY_REQUEST_TYPE = "ohos.system-state.ResolveProxyRequest";
+const RESOLVE_PROXY_RESPONSE_TYPE = "ohos.system-state.ResolveProxyResponse";
+const PREVENT_SLEEP_REQUEST_TYPE = "ohos.system-state.PreventSleepRequest";
+const PREVENT_SLEEP_RESPONSE_TYPE = "ohos.system-state.PreventSleepResponse";
+const RELEASE_SLEEP_REQUEST_TYPE = "ohos.system-state.ReleaseSleepRequest";
+const RELEASE_SLEEP_RESPONSE_TYPE = "ohos.system-state.ReleaseSleepResponse";
+const SUSPEND_DELAY_REQUEST_TYPE = "ohos.system-state.SuspendDelayRequest";
+const SUSPEND_DELAY_RESPONSE_TYPE = "ohos.system-state.SuspendDelayResponse";
+const CANCEL_SUSPEND_DELAY_REQUEST_TYPE = "ohos.system-state.CancelSuspendDelayRequest";
+const CANCEL_SUSPEND_DELAY_RESPONSE_TYPE = "ohos.system-state.CancelSuspendDelayResponse";
 const GET_THERMAL_LEVEL_REQUEST_TYPE = "ohos.system-state.GetThermalLevelRequest";
 const GET_THERMAL_LEVEL_RESPONSE_TYPE = "ohos.system-state.GetThermalLevelResponse";
 const GET_BUNDLE_CODE_DIR_REQUEST_TYPE = "ohos.system-state.GetBundleCodeDirRequest";
@@ -26,6 +42,19 @@ const GET_AVAILABLE_AREA_REQUEST_TYPE = "ohos.system-state.GetAvailableAreaReque
 const GET_AVAILABLE_AREA_RESPONSE_TYPE = "ohos.system-state.GetAvailableAreaResponse";
 const GET_DISPLAYS_REQUEST_TYPE = "ohos.system-state.GetDisplaysRequest";
 const GET_DISPLAYS_RESPONSE_TYPE = "ohos.system-state.GetDisplaysResponse";
+const GET_LOCALE_REGION_REQUEST_TYPE = "ohos.system-state.GetLocaleRegionRequest";
+const GET_LOCALE_REGION_RESPONSE_TYPE = "ohos.system-state.GetLocaleRegionResponse";
+const SET_APP_PREFERRED_LANGUAGE_REQUEST_TYPE = "ohos.system-state.SetAppPreferredLanguageRequest";
+const SET_APP_PREFERRED_LANGUAGE_RESPONSE_TYPE =
+  "ohos.system-state.SetAppPreferredLanguageResponse";
+const GET_PACKAGE_INFO_REQUEST_TYPE = "ohos.system-state.GetPackageInfoRequest";
+const GET_PACKAGE_INFO_RESPONSE_TYPE = "ohos.system-state.GetPackageInfoResponse";
+const GET_NETWORK_STATUS_REQUEST_TYPE = "ohos.system-state.GetNetworkStatusRequest";
+const GET_NETWORK_STATUS_RESPONSE_TYPE = "ohos.system-state.GetNetworkStatusResponse";
+const GET_POWER_STATUS_REQUEST_TYPE = "ohos.system-state.GetPowerStatusRequest";
+const GET_POWER_STATUS_RESPONSE_TYPE = "ohos.system-state.GetPowerStatusResponse";
+const SET_NOW_PLAYING_REQUEST_TYPE = "ohos.system-state.NowPlayingRequest";
+const SET_NOW_PLAYING_RESPONSE_TYPE = "ohos.system-state.SetNowPlayingResponse";
 const CHANGED_EVENT_TYPE = "ohos.system-state.ChangedEvent";
 
 class PreferredLanguagesResponse {
@@ -34,45 +63,46 @@ class PreferredLanguagesResponse {
     this.languages = languages;
   }
 }
+
 interface ResolveProxyRequest {
   url: string;
 }
+
 class ResolveProxyResponse {
   readonly directives: string;
   constructor(directives: string) {
     this.directives = directives;
   }
 }
+
 interface PreventSleepRequest {
   reason: string;
 }
+
 interface ReleaseSleepRequest {
   id: string;
 }
+
 class PreventSleepResponse {
   readonly id: string;
   constructor(id: string) {
     this.id = id;
   }
 }
-class ReleaseSleepResponse {
-  readonly accepted: boolean = true;
-}
 
 interface SuspendDelayRequest {
   reason: string;
 }
+
 class SuspendDelayResponse {
   readonly id: string;
   constructor(id: string) {
     this.id = id;
   }
 }
+
 interface CancelSuspendDelayRequest {
   id: string;
-}
-class CancelSuspendDelayResponse {
-  readonly accepted: boolean = true;
 }
 
 function validateReason(reason: string, label: string): void {
@@ -201,14 +231,6 @@ class GetPowerStatusResponse {
   }
 }
 
-class SetNowPlayingResponse {
-  readonly accepted: boolean;
-
-  constructor(accepted: boolean) {
-    this.accepted = accepted;
-  }
-}
-
 interface I18nFirstDayApi {
   getFirstDayOfWeek?: () => number;
 }
@@ -219,51 +241,48 @@ interface I18nAppLanguageApi {
 }
 
 export class SystemStatePlugin extends AsyncPluginBase {
-  readonly id = "ohos.system-state";
+  readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
 
   private subscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private subscriberPromise: Promise<commonEventManager.CommonEventSubscriber | null> | null = null;
   private active = false;
+  private disposed = false;
   private sleepLocks: Map<string, runningLock.RunningLock> = new Map();
   private nextSleepLock: number = 0;
   private sleepEpoch: number = 0;
   private forcedSleep: boolean = false;
   private unsubscribeThermal?: () => void;
   private currentDisplay: display.Display | null = null;
-  private availableAreaCallback: (area: display.Rect) => void = () => {};
-  private displayChangeCallback: (id: number) => void = () => {};
+  private availableAreaCallback: (area: display.Rect) => void = (): void => {};
+  private displayChangeCallback: (id: number) => void = (): void => {};
   private netConn: connection.NetConnection | null = null;
   private suspendDelays: Map<string, number> = new Map();
-  private hookContext: BridgePluginHookContext | null = null;
   private readonly nowPlaying = new NowPlayingController();
 
-  onInstall(context: BridgePluginHookContext): void {
+  onInstall(_context: BridgePluginHookContext): void {
     if (this.active) {
       return;
     }
     this.active = true;
-    this.hookContext = context;
+    this.disposed = false;
     this.nowPlaying.reset();
     try {
       this.unsubscribeThermal = ThermalSubscriptions.subscribe(
         (level: thermal.ThermalLevel): void => {
-          this.emit(context, "thermal", level);
+          this.emit("thermal", level);
         },
       );
     } catch (error) {
-      console.warn(`[SystemState] thermal registration failed: ${String(error)}`);
+      hilog.warn(DOMAIN, "SystemState", "thermal registration failed: %{public}s", String(error));
     }
-    try {
-      this.currentDisplay = display.getDefaultDisplaySync();
-      this.availableAreaCallback = (area: display.Rect): void => {
-        this.emit(context, "available-area", undefined, area);
-      };
-      this.currentDisplay.on("availableAreaChange", this.availableAreaCallback);
-    } catch (error) {
-      console.warn(`[SystemState] available area registration failed: ${String(error)}`);
-    }
+    this.bindDefaultDisplay();
     this.displayChangeCallback = (_id: number): void => {
-      this.refreshDisplays(context);
+      if (this.disposed || !this.active) {
+        return;
+      }
+      this.bindDefaultDisplay();
+      this.refreshDisplays();
     };
     try {
       // The add/remove/change overloads exist since API 7. oxk currently
@@ -272,9 +291,84 @@ export class SystemStatePlugin extends AsyncPluginBase {
       display.on("remove", this.displayChangeCallback);
       display.on("change", this.displayChangeCallback);
     } catch (error) {
-      console.warn(`[SystemState] display change registration failed: ${String(error)}`);
+      hilog.warn(
+        DOMAIN,
+        "SystemState",
+        "display change registration failed: %{public}s",
+        String(error),
+      );
     }
 
+    // Start creating the common event subscriber eagerly; prevent-sleep also
+    // awaits this promise lazily so early calls never race startup.
+    void this.ensureCommonEventSubscriber();
+
+    try {
+      const netConn = connection.createNetConnection();
+      netConn.on("netAvailable", (): void => this.emit("network"));
+      netConn.on("netCapabilitiesChange", (): void => this.emit("network"));
+      netConn.on("netLost", (): void => this.emit("network"));
+      netConn.on("netUnavailable", (): void => this.emit("network"));
+      netConn.register((err): void => {
+        if (err) {
+          hilog.warn(
+            DOMAIN,
+            "SystemState",
+            "netConnection register failed: %{public}s",
+            String(err),
+          );
+        }
+      });
+      this.netConn = netConn;
+    } catch (error) {
+      hilog.warn(DOMAIN, "SystemState", "netConnection creation failed: %{public}s", String(error));
+    }
+  }
+
+  private bindDefaultDisplay(): void {
+    try {
+      const nextDefault = display.getDefaultDisplaySync();
+      if (this.currentDisplay !== null && this.currentDisplay.id === nextDefault.id) {
+        return;
+      }
+      if (this.currentDisplay !== null) {
+        try {
+          this.currentDisplay.off("availableAreaChange", this.availableAreaCallback);
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            "SystemState",
+            "available area unregister failed: %{public}s",
+            String(error),
+          );
+        }
+        this.currentDisplay = null;
+      }
+      this.availableAreaCallback = (area: display.Rect): void => {
+        this.emit("available-area", undefined, area);
+      };
+      nextDefault.on("availableAreaChange", this.availableAreaCallback);
+      this.currentDisplay = nextDefault;
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "SystemState",
+        "available area registration failed: %{public}s",
+        String(error),
+      );
+    }
+  }
+
+  private ensureCommonEventSubscriber(): Promise<commonEventManager.CommonEventSubscriber | null> {
+    if (this.subscriber !== null) {
+      return Promise.resolve(this.subscriber);
+    }
+    if (this.subscriberPromise !== null) {
+      return this.subscriberPromise;
+    }
+    if (!this.active || this.disposed) {
+      return Promise.resolve(null);
+    }
     const info: commonEventManager.CommonEventSubscribeInfo = {
       events: [
         commonEventManager.Support.COMMON_EVENT_SCREEN_OFF,
@@ -288,18 +382,19 @@ export class SystemStatePlugin extends AsyncPluginBase {
         commonEventManager.Support.COMMON_EVENT_POWER_DISCONNECTED,
       ],
     };
-    commonEventManager
+    const pending = commonEventManager
       .createSubscriber(info)
-      .then(async (subscriber): Promise<void> => {
-        if (!this.active || !context.isActive()) {
-          await this.unsubscribeSubscriber(subscriber);
-          return;
+      .then((subscriber): commonEventManager.CommonEventSubscriber | null => {
+        if (!this.active || this.disposed || !this.getContext().isActive()) {
+          // Subscriber was never subscribed — do not call unsubscribe on a fresh handle.
+          return null;
         }
-        commonEventManager.subscribe(subscriber, (error, data) => {
+        commonEventManager.subscribe(subscriber, (error, data): void => {
           if (error) {
             this.releaseAllSleep();
             this.subscriber = null;
-            console.warn(`[SystemState] common event failed: ${String(error)}`);
+            this.subscriberPromise = null;
+            hilog.warn(DOMAIN, "SystemState", "common event failed: %{public}s", String(error));
             return;
           }
           const event = data.event;
@@ -313,51 +408,46 @@ export class SystemStatePlugin extends AsyncPluginBase {
             event === commonEventManager.Support.COMMON_EVENT_SCREEN_OFF ||
             event === commonEventManager.Support.COMMON_EVENT_ENTER_FORCE_SLEEP
           ) {
-            this.emit(context, "sleep");
+            this.emit("sleep");
           } else if (
             event === commonEventManager.Support.COMMON_EVENT_SCREEN_ON ||
             event === commonEventManager.Support.COMMON_EVENT_EXIT_FORCE_SLEEP
           ) {
-            this.emit(context, "wake");
+            this.emit("wake");
           } else if (event === commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED) {
-            this.emit(context, "lock-screen");
+            this.emit("lock-screen");
           } else if (event === commonEventManager.Support.COMMON_EVENT_SCREEN_UNLOCKED) {
-            this.emit(context, "unlock-screen");
+            this.emit("unlock-screen");
           } else if (event === commonEventManager.Support.COMMON_EVENT_LOCALE_CHANGED) {
-            this.emit(context, "locale");
+            this.emit("locale");
           } else if (
             event === commonEventManager.Support.COMMON_EVENT_POWER_CONNECTED ||
             event === commonEventManager.Support.COMMON_EVENT_POWER_DISCONNECTED
           ) {
-            this.emit(context, "power-source");
+            this.emit("power-source");
           }
         });
         this.subscriber = subscriber;
+        return subscriber;
       })
-      .catch((error: Error) => {
-        console.warn(`[SystemState] common event registration failed: ${String(error)}`);
+      .catch((error: Error): null => {
+        this.subscriberPromise = null;
+        hilog.warn(
+          DOMAIN,
+          "SystemState",
+          "common event registration failed: %{public}s",
+          String(error),
+        );
+        return null;
       });
-
-    try {
-      const netConn = connection.createNetConnection();
-      netConn.on("netAvailable", () => this.emit(context, "network"));
-      netConn.on("netCapabilitiesChange", () => this.emit(context, "network"));
-      netConn.on("netLost", () => this.emit(context, "network"));
-      netConn.on("netUnavailable", () => this.emit(context, "network"));
-      netConn.register((err) => {
-        if (err) {
-          console.warn(`[SystemState] netConnection register failed: ${String(err)}`);
-        }
-      });
-      this.netConn = netConn;
-    } catch (error) {
-      console.warn(`[SystemState] netConnection creation failed: ${String(error)}`);
-    }
+    this.subscriberPromise = pending;
+    return pending;
   }
 
   async onDispose(): Promise<void> {
     this.active = false;
-    this.hookContext = null;
+    this.disposed = true;
+    this.subscriberPromise = null;
     this.releaseAllSleep();
     for (const reqId of Array.from(this.suspendDelays.values())) {
       try {
@@ -368,13 +458,15 @@ export class SystemStatePlugin extends AsyncPluginBase {
     if (this.netConn !== null) {
       const conn = this.netConn;
       this.netConn = null;
-      conn.unregister(() => {});
+      try {
+        conn.unregister((): void => {});
+      } catch {}
     }
     await this.nowPlaying.dispose();
     try {
       this.unsubscribeThermal?.();
     } catch (error) {
-      console.warn(`[SystemState] thermal unregister failed: ${String(error)}`);
+      hilog.warn(DOMAIN, "SystemState", "thermal unregister failed: %{public}s", String(error));
     } finally {
       this.unsubscribeThermal = undefined;
     }
@@ -382,7 +474,12 @@ export class SystemStatePlugin extends AsyncPluginBase {
       try {
         this.currentDisplay.off("availableAreaChange", this.availableAreaCallback);
       } catch (error) {
-        console.warn(`[SystemState] available area unregister failed: ${String(error)}`);
+        hilog.warn(
+          DOMAIN,
+          "SystemState",
+          "available area unregister failed: %{public}s",
+          String(error),
+        );
       }
       this.currentDisplay = null;
     }
@@ -391,7 +488,12 @@ export class SystemStatePlugin extends AsyncPluginBase {
       display.off("remove", this.displayChangeCallback);
       display.off("change", this.displayChangeCallback);
     } catch (error) {
-      console.warn(`[SystemState] display change unregister failed: ${String(error)}`);
+      hilog.warn(
+        DOMAIN,
+        "SystemState",
+        "display change unregister failed: %{public}s",
+        String(error),
+      );
     }
     if (this.subscriber !== null) {
       const subscriber = this.subscriber;
@@ -414,7 +516,7 @@ export class SystemStatePlugin extends AsyncPluginBase {
       try {
         this.releaseSleep(id);
       } catch (error) {
-        console.warn(`[SystemState] sleep release failed: ${String(error)}`);
+        hilog.warn(DOMAIN, "SystemState", "sleep release failed: %{public}s", String(error));
       }
     }
   }
@@ -426,15 +528,31 @@ export class SystemStatePlugin extends AsyncPluginBase {
       try {
         commonEventManager.unsubscribe(subscriber, (error): void => {
           if (error) {
-            console.warn(`[SystemState] common event unregister failed: ${String(error)}`);
+            hilog.warn(
+              DOMAIN,
+              "SystemState",
+              "common event unregister failed: %{public}s",
+              String(error),
+            );
           }
           resolve();
         });
       } catch (error) {
-        console.warn(`[SystemState] common event unregister failed: ${String(error)}`);
+        hilog.warn(
+          DOMAIN,
+          "SystemState",
+          "common event unregister failed: %{public}s",
+          String(error),
+        );
         resolve();
       }
     });
+  }
+
+  private assertActive(context: BridgeCallContext): void {
+    if (this.disposed || !this.active || !context.isActive()) {
+      throw new Error("System state bridge session is no longer active");
+    }
   }
 
   async invokeAsync(
@@ -442,27 +560,22 @@ export class SystemStatePlugin extends AsyncPluginBase {
     payload: BridgeTypedValue,
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
-    if (!context.isActive()) {
-      throw new Error("System state bridge session is no longer active");
-    }
+    this.assertActive(context);
+
     if (action === "preferred-languages") {
-      expectBridgeRequestType(
-        payload,
-        this.id,
-        action,
-        "ohos.system-state.PreferredLanguagesRequest",
-      );
+      expectBridgeRequestType(payload, this.id, action, PREFERRED_LANGUAGES_REQUEST_TYPE);
       return {
-        typeName: "ohos.system-state.PreferredLanguagesResponse",
+        typeName: PREFERRED_LANGUAGES_RESPONSE_TYPE,
         value: new PreferredLanguagesResponse(i18n.System.getPreferredLanguageList()),
       };
     }
+
     if (action === "resolve-proxy") {
       const request = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.system-state.ResolveProxyRequest",
+        RESOLVE_PROXY_REQUEST_TYPE,
       ) as ResolveProxyRequest;
       if (
         typeof request.url !== "string" ||
@@ -476,26 +589,28 @@ export class SystemStatePlugin extends AsyncPluginBase {
         throw new Error("System PAC policy unavailable on this device");
       }
       return {
-        typeName: "ohos.system-state.ResolveProxyResponse",
+        typeName: RESOLVE_PROXY_RESPONSE_TYPE,
         value: new ResolveProxyResponse(directives),
       };
     }
+
     if (action === "prevent-sleep") {
       const request = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.system-state.PreventSleepRequest",
+        PREVENT_SLEEP_REQUEST_TYPE,
       ) as PreventSleepRequest;
       validateReason(request.reason, "sleep prevention");
-      // A forced-sleep listener is required by the running-lock contract.
       const epoch = this.sleepEpoch;
-      if (
-        !this.active ||
-        this.forcedSleep ||
-        this.subscriber === null ||
-        !(await runningLock.isSupported(runningLock.RunningLockType.BACKGROUND_USER_IDLE))
-      ) {
+      // Await lazy subscriber readiness before checking the forced-sleep contract.
+      const subscriber = await this.ensureCommonEventSubscriber();
+      this.assertActive(context);
+      const supported = await runningLock.isSupported(
+        runningLock.RunningLockType.BACKGROUND_USER_IDLE,
+      );
+      this.assertActive(context);
+      if (this.forcedSleep || subscriber === null || this.subscriber === null || !supported) {
         throw new Error("Idle sleep prevention is unavailable");
       }
       const lock = await runningLock.create(
@@ -503,6 +618,7 @@ export class SystemStatePlugin extends AsyncPluginBase {
         runningLock.RunningLockType.BACKGROUND_USER_IDLE,
       );
       if (
+        this.disposed ||
         !this.active ||
         !context.isActive() ||
         this.forcedSleep ||
@@ -512,7 +628,7 @@ export class SystemStatePlugin extends AsyncPluginBase {
         throw new Error("Sleep prevention request cancelled");
       }
       lock.hold(-1);
-      if (!context.isActive()) {
+      if (this.disposed || !context.isActive()) {
         lock.unhold();
         throw new Error("Sleep prevention request cancelled while acquiring");
       }
@@ -523,26 +639,28 @@ export class SystemStatePlugin extends AsyncPluginBase {
       const id = `sleep-${++this.nextSleepLock}`;
       this.sleepLocks.set(id, lock);
       return {
-        typeName: "ohos.system-state.PreventSleepResponse",
+        typeName: PREVENT_SLEEP_RESPONSE_TYPE,
         value: new PreventSleepResponse(id),
       };
     }
+
     if (action === "release-sleep") {
       const request = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.system-state.ReleaseSleepRequest",
+        RELEASE_SLEEP_REQUEST_TYPE,
       ) as ReleaseSleepRequest;
       if (typeof request.id !== "string" || !request.id) {
         throw new Error("Invalid sleep prevention id");
       }
       this.releaseSleep(request.id);
       return {
-        typeName: "ohos.system-state.ReleaseSleepResponse",
-        value: new ReleaseSleepResponse(),
+        typeName: RELEASE_SLEEP_RESPONSE_TYPE,
+        value: new BridgeAcknowledgement(true),
       };
     }
+
     if (action === "get-thermal-level") {
       expectBridgeRequestType(payload, this.id, action, GET_THERMAL_LEVEL_REQUEST_TYPE);
       return {
@@ -550,6 +668,7 @@ export class SystemStatePlugin extends AsyncPluginBase {
         value: new GetThermalLevelResponse(thermal.getLevel()),
       };
     }
+
     if (action === "get-bundle-code-dir") {
       expectBridgeRequestType(payload, this.id, action, GET_BUNDLE_CODE_DIR_REQUEST_TYPE);
       return {
@@ -557,23 +676,29 @@ export class SystemStatePlugin extends AsyncPluginBase {
         value: new GetBundleCodeDirResponse(context.abilityContext.bundleCodeDir),
       };
     }
+
     if (action === "get-available-area") {
       expectBridgeRequestType(payload, this.id, action, GET_AVAILABLE_AREA_REQUEST_TYPE);
       const area = await display.getDefaultDisplaySync().getAvailableArea();
+      this.assertActive(context);
       return {
         typeName: GET_AVAILABLE_AREA_RESPONSE_TYPE,
         value: new GetAvailableAreaResponse(area),
       };
     }
+
     if (action === "get-displays") {
       expectBridgeRequestType(payload, this.id, action, GET_DISPLAYS_REQUEST_TYPE);
+      const displays = await this.loadDisplays();
+      this.assertActive(context);
       return {
         typeName: GET_DISPLAYS_RESPONSE_TYPE,
-        value: new GetDisplaysResponse(await this.loadDisplays()),
+        value: new GetDisplaysResponse(displays),
       };
     }
+
     if (action === "get-locale-region") {
-      expectBridgeRequestType(payload, this.id, action, "ohos.system-state.GetLocaleRegionRequest");
+      expectBridgeRequestType(payload, this.id, action, GET_LOCALE_REGION_REQUEST_TYPE);
       const sys = i18n.System;
       let locale = "";
       try {
@@ -600,32 +725,34 @@ export class SystemStatePlugin extends AsyncPluginBase {
         } catch {}
       }
       return {
-        typeName: "ohos.system-state.GetLocaleRegionResponse",
+        typeName: GET_LOCALE_REGION_RESPONSE_TYPE,
         value: new GetLocaleRegionResponse(locale, firstWeekday, hourCycle, appLang),
       };
     }
+
     if (action === "set-app-preferred-language") {
       const req = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.system-state.SetAppPreferredLanguageRequest",
+        SET_APP_PREFERRED_LANGUAGE_REQUEST_TYPE,
       ) as SetAppPreferredLanguageRequest;
       const appLangApi = i18n.System as ESObject as I18nAppLanguageApi;
       if (typeof appLangApi.setAppPreferredLanguage !== "function") {
         return {
-          typeName: "ohos.system-state.SetAppPreferredLanguageResponse",
+          typeName: SET_APP_PREFERRED_LANGUAGE_RESPONSE_TYPE,
           value: new SetAppPreferredLanguageResponse(false),
         };
       }
       appLangApi.setAppPreferredLanguage(req.tag === "" ? "default" : req.tag);
       return {
-        typeName: "ohos.system-state.SetAppPreferredLanguageResponse",
+        typeName: SET_APP_PREFERRED_LANGUAGE_RESPONSE_TYPE,
         value: new SetAppPreferredLanguageResponse(true),
       };
     }
+
     if (action === "get-package-info") {
-      expectBridgeRequestType(payload, this.id, action, "ohos.system-state.GetPackageInfoRequest");
+      expectBridgeRequestType(payload, this.id, action, GET_PACKAGE_INFO_REQUEST_TYPE);
       const info = bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION,
       );
@@ -636,17 +763,13 @@ export class SystemStatePlugin extends AsyncPluginBase {
         } catch {}
       }
       return {
-        typeName: "ohos.system-state.GetPackageInfoResponse",
+        typeName: GET_PACKAGE_INFO_RESPONSE_TYPE,
         value: new GetPackageInfoResponse(info.name, name, info.versionName),
       };
     }
+
     if (action === "get-network-status") {
-      expectBridgeRequestType(
-        payload,
-        this.id,
-        action,
-        "ohos.system-state.GetNetworkStatusRequest",
-      );
+      expectBridgeRequestType(payload, this.id, action, GET_NETWORK_STATUS_REQUEST_TYPE);
       let online = false;
       let metered = false;
       try {
@@ -660,15 +783,21 @@ export class SystemStatePlugin extends AsyncPluginBase {
           metered = online && !list.includes(connection.NetCap.NET_CAPABILITY_NOT_METERED);
         }
       } catch (error) {
-        console.warn(`[SystemState] network status query failed: ${String(error)}`);
+        const err = error as BusinessError;
+        const message =
+          typeof err?.code === "number"
+            ? `get-network-status failed (${err.code}): ${err.message}`
+            : `get-network-status failed: ${String(error)}`;
+        throw new Error(message);
       }
       return {
-        typeName: "ohos.system-state.GetNetworkStatusResponse",
+        typeName: GET_NETWORK_STATUS_RESPONSE_TYPE,
         value: new GetNetworkStatusResponse(online, metered),
       };
     }
+
     if (action === "get-power-status") {
-      expectBridgeRequestType(payload, this.id, action, "ohos.system-state.GetPowerStatusRequest");
+      expectBridgeRequestType(payload, this.id, action, GET_POWER_STATUS_REQUEST_TYPE);
       const hasBattery =
         typeof batteryInfo.isBatteryPresent === "boolean"
           ? batteryInfo.isBatteryPresent
@@ -676,21 +805,22 @@ export class SystemStatePlugin extends AsyncPluginBase {
       const onBattery =
         hasBattery && batteryInfo.pluggedType === batteryInfo.BatteryPluggedType.NONE;
       return {
-        typeName: "ohos.system-state.GetPowerStatusResponse",
+        typeName: GET_POWER_STATUS_RESPONSE_TYPE,
         value: new GetPowerStatusResponse(onBattery, hasBattery),
       };
     }
+
     if (action === "request-suspend-delay") {
       const req = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.system-state.SuspendDelayRequest",
+        SUSPEND_DELAY_REQUEST_TYPE,
       ) as SuspendDelayRequest;
       validateReason(req.reason, "suspend delay");
       const key = `suspend-${++this.nextSleepLock}`;
       let requestId = -1;
-      const info = backgroundTaskManager.requestSuspendDelay(req.reason, () => {
+      const info = backgroundTaskManager.requestSuspendDelay(req.reason, (): void => {
         const activeId = this.suspendDelays.get(key) ?? requestId;
         this.suspendDelays.delete(key);
         if (activeId >= 0) {
@@ -698,23 +828,22 @@ export class SystemStatePlugin extends AsyncPluginBase {
             backgroundTaskManager.cancelSuspendDelay(activeId);
           } catch {}
         }
-        if (this.hookContext !== null) {
-          this.emit(this.hookContext, "suspend-delay-expired");
-        }
+        this.emit("suspend-delay-expired");
       });
       requestId = info.requestId;
       this.suspendDelays.set(key, info.requestId);
       return {
-        typeName: "ohos.system-state.SuspendDelayResponse",
+        typeName: SUSPEND_DELAY_RESPONSE_TYPE,
         value: new SuspendDelayResponse(key),
       };
     }
+
     if (action === "cancel-suspend-delay") {
       const req = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.system-state.CancelSuspendDelayRequest",
+        CANCEL_SUSPEND_DELAY_REQUEST_TYPE,
       ) as CancelSuspendDelayRequest;
       if (typeof req.id !== "string" || !req.id) {
         throw new Error("Invalid suspend delay id");
@@ -725,23 +854,31 @@ export class SystemStatePlugin extends AsyncPluginBase {
         backgroundTaskManager.cancelSuspendDelay(reqId);
       }
       return {
-        typeName: "ohos.system-state.CancelSuspendDelayResponse",
-        value: new CancelSuspendDelayResponse(),
+        typeName: CANCEL_SUSPEND_DELAY_RESPONSE_TYPE,
+        value: new BridgeAcknowledgement(true),
       };
     }
+
     if (action === "set-now-playing") {
       const req = expectBridgeRequestType(
         payload,
         this.id,
         action,
-        "ohos.system-state.SetNowPlayingRequest",
+        SET_NOW_PLAYING_REQUEST_TYPE,
       ) as SetNowPlayingRequest;
-      const accepted = await this.nowPlaying.apply(req, context.abilityContext, this.hookContext);
+      const accepted = await this.nowPlaying.apply(
+        req,
+        context.abilityContext,
+        this.getContext(),
+        (): boolean => context.isActive(),
+      );
+      this.assertActive(context);
       return {
-        typeName: "ohos.system-state.SetNowPlayingResponse",
-        value: new SetNowPlayingResponse(accepted),
+        typeName: SET_NOW_PLAYING_RESPONSE_TYPE,
+        value: new BridgeAcknowledgement(accepted),
       };
     }
+
     throw new Error(`Unsupported ${this.id} action '${action}'`);
   }
 
@@ -750,14 +887,18 @@ export class SystemStatePlugin extends AsyncPluginBase {
     const all = await display.getAllDisplays();
     return Promise.all(
       all
-        .filter((item) => item.alive)
-        .map(async (item) => {
+        .filter((item: display.Display): boolean => item.alive)
+        .map(async (item: display.Display): Promise<DisplaySnapshot> => {
           let area: display.Rect | undefined;
           try {
             area = await item.getAvailableArea();
           } catch (error) {
-            console.warn(
-              `[SystemState] available area for display ${item.id} failed: ${String(error)}`,
+            hilog.warn(
+              DOMAIN,
+              "SystemState",
+              "available area for display %{public}d failed: %{public}s",
+              item.id,
+              String(error),
             );
           }
           return new DisplaySnapshot(item, item.id === defaultId, area);
@@ -765,35 +906,41 @@ export class SystemStatePlugin extends AsyncPluginBase {
     );
   }
 
-  private refreshDisplays(context: BridgePluginHookContext): void {
+  private refreshDisplays(): void {
     this.loadDisplays()
-      .then((displays) => {
-        this.emit(context, "displays", undefined, undefined, displays);
+      .then((displays: DisplaySnapshot[]): void => {
+        if (this.disposed || !this.active) {
+          return;
+        }
+        this.emit("displays", undefined, undefined, displays);
       })
-      .catch((error: Error) => {
-        console.warn(`[SystemState] display enumeration failed: ${String(error)}`);
+      .catch((error: Error): void => {
+        hilog.warn(DOMAIN, "SystemState", "display enumeration failed: %{public}s", String(error));
       });
   }
 
   private emit(
-    context: BridgePluginHookContext,
     kind: string,
     thermalLevel?: number,
     availableArea?: display.Rect,
     displays?: DisplaySnapshot[],
   ): void {
-    if (!this.active || !context.isActive()) {
+    if (this.disposed || !this.active) {
       return;
     }
     try {
-      context.invokeNativeSync("state-changed", CHANGED_EVENT_TYPE, "std.bool", {
+      const ctx = this.getContext();
+      if (!ctx.isActive()) {
+        return;
+      }
+      ctx.invokeNativeSync("state-changed", CHANGED_EVENT_TYPE, "std.bool", {
         kind,
         thermalLevel,
         availableArea,
         displays,
       });
     } catch (error) {
-      console.warn(`[SystemState] state dispatch failed: ${String(error)}`);
+      hilog.warn(DOMAIN, "SystemState", "state dispatch failed: %{public}s", String(error));
     }
   }
 }

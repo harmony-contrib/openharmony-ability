@@ -46,8 +46,8 @@ export default class EntryAbility extends NativeAbility {
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `set_menubar / set_menu_json` | `set-menubar` | 替换指定窗口的菜单数据。 |
-| `popup` | `popup` | 在指定窗口弹出菜单。 |
+| `set_menubar / set_menubar_items` | `set-menubar-items` | 替换指定窗口的结构化菜单数据。 |
+| `popup` | `popup-items` | 在指定窗口弹出结构化菜单。 |
 | `set_menubar_visible / is_menubar_visible` | `set-menubar-visible / —` | 修改可见性，或读取 Rust 缓存。 |
 | `execute_predefined` | `execute-predefined` | 执行复制、粘贴、窗口操作等预定义动作。 |
 
@@ -57,8 +57,8 @@ export default class EntryAbility extends NativeAbility {
 
 - 需要 `DefaultXComponent` 对应的 UI context 就绪及窗口菜单挂载回调；主窗口标识为 `main`，子窗口使用其数值 ID 的字符串。
 - 菜单数据相关字段和模型见 `MenuSetMenubarRequest`、`MenuPopupRequest`、`MenuItemData` 源码；示例不需要创建新的桥接协议。
-- `is_menubar_visible` 读取可见性与内容缓存，不是同步平台查询；只有最近成功更新的缓存可反映已提交状态。
-- 通过 `register_menu_event_sender` 和 `register_menu_open_event_sender` 注入 crossbeam sender；第一次注册生效，业务方保留并消费 receiver。
+- `is_menubar_visible` 读取当前 `MenuBridgePlugin` 实例上的可见性与内容缓存，未设置时默认 `false`，并在 `AbilityDestroyed` 时清空。
+- 通过 `MenuClient::set_click_sender`（接收完整 `MenuClickEvent { menu_id, window_id }`）与 `MenuClient::set_open_sender`（接收 `MenuOpenEvent`）注册回调 sender；sender 属于当前 `MenuBridgePlugin` 实例并在 `AbilityDestroyed` 时清空。
 - ArkTS 包负责菜单栏挂载、下拉状态、快捷键匹配和平台动作；core 不反向依赖菜单插件。
 
 当前实现见 [插件源码](src/main/ets/MenuPlugin.ets)，完整规范见 [插件开发规范](../../docs/plugin-development-standard.md)。

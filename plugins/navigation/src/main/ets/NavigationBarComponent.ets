@@ -1,10 +1,10 @@
 import { window, UIContext } from "@kit.ArkUI";
-import { navKeyForWindow } from "@ohos-rs/ability";
+import { navKeyForWindow, subscribeWindowNavigation } from "@ohos-rs/ability";
 import {
   BottomBarSnapshot,
   DecodedBarItem,
   DecodedTabItem,
-  getNavigationStore,
+  getNavigationStoreForWindow,
   NavigationWindowStore,
   TopBarSnapshot,
 } from "./NavigationState";
@@ -30,9 +30,6 @@ function readBottomInsetVp(win: window.Window, uiContext: UIContext): number {
 export struct NavigationTopBarComponent {
   @Prop windowId: number = 0;
   @Prop @Watch("onStoreRegistryChanged") navKey: string = "";
-  @StorageLink("__ohos_navigation_store_version__")
-  @Watch("onStoreRegistryChanged")
-  storeVersion: number = 0;
 
   @State private visible: boolean = false;
   @State private title: string = "";
@@ -44,23 +41,19 @@ export struct NavigationTopBarComponent {
   private hostNavKey: string = "";
   private store?: NavigationWindowStore;
   private unsubscribeStore?: () => void;
+  private unsubscribeRegistry?: () => void;
   private hostWindow?: window.Window;
   private avoidAreaListener?: (options: window.AvoidAreaOptions) => void;
   private rectChangeListener?: (options: window.RectChangeOptions) => void;
   private rawTopInsetVp: number = 0;
   private barTopGlobalYVp?: number;
 
-  private resolvedNavKey(): string {
-    return this.navKey || this.hostNavKey;
-  }
-
   private onStoreRegistryChanged(): void {
     this.rebindStore();
   }
 
   private rebindStore(): void {
-    const key = this.resolvedNavKey();
-    const nextStore = key.length > 0 ? getNavigationStore(key) : undefined;
+    const nextStore = getNavigationStoreForWindow(this.hostWindow);
     if (nextStore === this.store) {
       return;
     }
@@ -109,10 +102,14 @@ export struct NavigationTopBarComponent {
         win.on("windowRectChange", rectListener);
       } catch {}
     } catch {}
+    this.unsubscribeRegistry?.();
+    this.unsubscribeRegistry = subscribeWindowNavigation((): void => this.rebindStore());
     this.rebindStore();
   }
 
   aboutToDisappear(): void {
+    this.unsubscribeRegistry?.();
+    this.unsubscribeRegistry = undefined;
     this.unsubscribeStore?.();
     this.unsubscribeStore = undefined;
     if (this.hostWindow !== undefined && this.avoidAreaListener !== undefined) {
@@ -235,9 +232,6 @@ export struct NavigationTopBarComponent {
 export struct NavigationBottomTabBarComponent {
   @Prop windowId: number = 0;
   @Prop @Watch("onStoreRegistryChanged") navKey: string = "";
-  @StorageLink("__ohos_navigation_store_version__")
-  @Watch("onStoreRegistryChanged")
-  storeVersion: number = 0;
 
   @State private visible: boolean = false;
   @State private tabs: DecodedTabItem[] = [];
@@ -247,6 +241,7 @@ export struct NavigationBottomTabBarComponent {
   private hostNavKey: string = "";
   private store?: NavigationWindowStore;
   private unsubscribeStore?: () => void;
+  private unsubscribeRegistry?: () => void;
   private hostWindow?: window.Window;
   private avoidAreaListener?: (options: window.AvoidAreaOptions) => void;
   private rectChangeListener?: (options: window.RectChangeOptions) => void;
@@ -254,17 +249,12 @@ export struct NavigationBottomTabBarComponent {
   private barBottomGlobalYVp?: number;
   private hostWindowHeightPx: number = 0;
 
-  private resolvedNavKey(): string {
-    return this.navKey || this.hostNavKey;
-  }
-
   private onStoreRegistryChanged(): void {
     this.rebindStore();
   }
 
   private rebindStore(): void {
-    const key = this.resolvedNavKey();
-    const nextStore = key.length > 0 ? getNavigationStore(key) : undefined;
+    const nextStore = getNavigationStoreForWindow(this.hostWindow);
     if (nextStore === this.store) {
       return;
     }
@@ -302,7 +292,7 @@ export struct NavigationBottomTabBarComponent {
       const win = window.findWindow(uiCtx.getWindowName());
       this.hostWindow = win;
       const props = win.getWindowProperties();
-      this.hostNavKey = `native:${props.id}`;
+      this.hostNavKey = navKeyForWindow(win);
       const winHeightPx = props.windowRect?.height ?? 0;
       if (Number.isFinite(winHeightPx) && winHeightPx > 0) {
         this.hostWindowHeightPx = winHeightPx;
@@ -328,10 +318,14 @@ export struct NavigationBottomTabBarComponent {
         win.on("windowRectChange", rectListener);
       } catch {}
     } catch {}
+    this.unsubscribeRegistry?.();
+    this.unsubscribeRegistry = subscribeWindowNavigation((): void => this.rebindStore());
     this.rebindStore();
   }
 
   aboutToDisappear(): void {
+    this.unsubscribeRegistry?.();
+    this.unsubscribeRegistry = undefined;
     this.unsubscribeStore?.();
     this.unsubscribeStore = undefined;
     if (this.hostWindow !== undefined && this.avoidAreaListener !== undefined) {

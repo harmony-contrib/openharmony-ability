@@ -1,6 +1,6 @@
 //! Named, side-effect-free decoding of the native attachment handshake.
 
-use crate::{impl_bridge_napi_type, BridgeMainThreadEvent};
+use crate::{impl_bridge_napi_type, BridgeMainThreadEvent, BridgeNapiType};
 use napi_derive_ohos::napi;
 use napi_ohos::{
     bindgen_prelude::{FromNapiValue, Object},
@@ -8,6 +8,28 @@ use napi_ohos::{
 };
 
 use super::NativeAttachment;
+
+fn validate_attachment_object<'env, T: BridgeNapiType>(
+    event: &'env BridgeMainThreadEvent<'env>,
+    expected_target_id: u32,
+    mismatch_message: &str,
+) -> Result<(&'env napi_ohos::Env, Object<'env>)> {
+    if event.request_type_name() != T::TYPE_NAME {
+        return Err(napi_ohos::Error::from_reason(format!(
+            "Main-thread bridge event '{}.{}' received {}, expected {}",
+            event.plugin_id(),
+            event.name(),
+            event.request_type_name(),
+            T::TYPE_NAME,
+        )));
+    }
+    let (env, value) = event.request_value();
+    let object = Object::from_unknown(value)?;
+    if object.get::<u32>("targetId")? != Some(expected_target_id) {
+        return Err(napi_ohos::Error::from_reason(mismatch_message));
+    }
+    Ok((env, object))
+}
 
 /// Identifies a ready FrameNode. Decoding never attaches it.
 #[napi(object)]
@@ -21,13 +43,11 @@ impl_bridge_napi_type!(NativeNodeReady, "ohos.node.NativeNodeReady");
 impl NativeNodeReady {
     /// Explicitly consumes the callback-scoped FrameNode and retains it in its target.
     pub fn attach(self, event: &BridgeMainThreadEvent<'_>) -> Result<()> {
-        if event.decode::<Self>()?.target_id != self.target_id {
-            return Err(napi_ohos::Error::from_reason(
-                "NativeNodeReady target does not match its event",
-            ));
-        }
-        let (env, value) = event.request_value();
-        let object = Object::from_unknown(value)?;
+        let (env, object) = validate_attachment_object::<Self>(
+            event,
+            self.target_id,
+            "NativeNodeReady target does not match its event",
+        )?;
         let content: Object<'_> = object.get("content")?.ok_or_else(|| {
             napi_ohos::Error::from_reason("NativeNodeReady is missing its FrameNode content")
         })?;
@@ -46,13 +66,11 @@ impl_bridge_napi_type!(NativeSubtreeReady, "ohos.node.NativeSubtreeReady");
 
 impl NativeSubtreeReady {
     pub fn attach(self, event: &BridgeMainThreadEvent<'_>) -> Result<()> {
-        if event.decode::<Self>()?.target_id != self.target_id {
-            return Err(napi_ohos::Error::from_reason(
-                "NativeSubtreeReady target does not match its event",
-            ));
-        }
-        let (env, value) = event.request_value();
-        let object = Object::from_unknown(value)?;
+        let (env, object) = validate_attachment_object::<Self>(
+            event,
+            self.target_id,
+            "NativeSubtreeReady target does not match its event",
+        )?;
         let content: Object<'_> = object.get("content")?.ok_or_else(|| {
             napi_ohos::Error::from_reason("NativeSubtreeReady is missing its FrameNode content")
         })?;

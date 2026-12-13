@@ -1,4 +1,6 @@
 import { image } from "@kit.ImageKit";
+import { window } from "@kit.ArkUI";
+import { getNavigationPort, type NavigationPort } from "@ohos-rs/ability";
 
 export interface NavigationTabItemPayload {
   title: string;
@@ -124,6 +126,9 @@ export class NavigationWindowStore {
   private barItemsByWindow: Map<number, DecodedBarItem[]> = new Map();
   private listeners: Set<() => void> = new Set();
   private eventSink?: NavigationEventSink;
+  private disposed: boolean = false;
+  private tabsRevision: number = 0;
+  private barItemsRevisions: Map<number, number> = new Map();
 
   constructor(hostWindowId: number, sink?: NavigationEventSink) {
     this.hostWindowId = hostWindowId;
@@ -145,10 +150,25 @@ export class NavigationWindowStore {
     }
   }
 
-  async setTabs(items: NavigationTabItemPayload[], selected: number): Promise<void> {
+  async setTabs(
+    items: NavigationTabItemPayload[],
+    selected: number,
+    isCallActive: () => boolean = (): boolean => true,
+  ): Promise<void> {
+    if (this.disposed || !isCallActive()) {
+      return;
+    }
+    const revision = ++this.tabsRevision;
     const decoded: DecodedTabItem[] = [];
     for (const item of items) {
       const iconPixelMap = await decodePngPixelMap(item.iconPng);
+      if (this.disposed || this.tabsRevision !== revision || !isCallActive()) {
+        releasePixelMap(iconPixelMap);
+        for (const itemDecoded of decoded) {
+          releasePixelMap(itemDecoded.iconPixelMap);
+        }
+        return;
+      }
       decoded.push({
         title: item.title,
         symbol: item.symbol ?? "",
@@ -156,6 +176,12 @@ export class NavigationWindowStore {
         windowId: item.windowId,
         iconPixelMap,
       });
+    }
+    if (this.disposed || this.tabsRevision !== revision || !isCallActive()) {
+      for (const itemDecoded of decoded) {
+        releasePixelMap(itemDecoded.iconPixelMap);
+      }
+      return;
     }
     const previous = this.tabs;
     this.tabs = decoded;
@@ -200,6 +226,7 @@ export class NavigationWindowStore {
   }
 
   closeTabs(): void {
+    this.tabsRevision++;
     const previous = this.tabs;
     this.tabs = [];
     this.selectedTab = 0;
@@ -209,16 +236,38 @@ export class NavigationWindowStore {
     this.notify();
   }
 
-  async setBarItems(windowId: number, items: NavigationBarItemPayload[]): Promise<void> {
+  async setBarItems(
+    windowId: number,
+    items: NavigationBarItemPayload[],
+    isCallActive: () => boolean = (): boolean => true,
+  ): Promise<void> {
+    if (this.disposed || !isCallActive()) {
+      return;
+    }
+    const revision = (this.barItemsRevisions.get(windowId) ?? 0) + 1;
+    this.barItemsRevisions.set(windowId, revision);
     const decoded: DecodedBarItem[] = [];
     for (const item of items) {
       const iconPixelMap = await decodePngPixelMap(item.iconPng);
+      if (this.disposed || this.barItemsRevisions.get(windowId) !== revision || !isCallActive()) {
+        releasePixelMap(iconPixelMap);
+        for (const itemDecoded of decoded) {
+          releasePixelMap(itemDecoded.iconPixelMap);
+        }
+        return;
+      }
       decoded.push({
         id: item.id,
         title: item.title,
         symbol: item.symbol ?? "",
         iconPixelMap,
       });
+    }
+    if (this.disposed || this.barItemsRevisions.get(windowId) !== revision || !isCallActive()) {
+      for (const itemDecoded of decoded) {
+        releasePixelMap(itemDecoded.iconPixelMap);
+      }
+      return;
     }
     const previous = this.barItemsByWindow.get(windowId);
     if (decoded.length === 0) {
@@ -417,6 +466,9 @@ export class NavigationWindowStore {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.tabsRevision++;
+    this.barItemsRevisions.clear();
     for (const tab of this.tabs) {
       releasePixelMap(tab.iconPixelMap);
     }
@@ -475,29 +527,30 @@ export class NavigationWindowStore {
   }
 }
 
-export const NAVIGATION_STORE_VERSION_KEY = "__ohos_navigation_store_version__";
+/**
+ * NavigationPort backed directly by the window's `NavigationWindowStore`.
+ * Stored in core's `WindowSlotRegistry` via `registerWindowNavigation`, eliminating
+ * duplicate `storesByKey` / `AppStorage` global mirrors.
+ */
+export class NavigationWindowPort implements NavigationPort {
+  readonly store: NavigationWindowStore;
+  onHostDisappear?: () => void;
 
-const storesByKey: Map<string, NavigationWindowStore> = new Map();
+  constructor(store: NavigationWindowStore) {
+    this.store = store;
+  }
 
-function notifyNavigationStoreChanged(): void {
-  AppStorage.setOrCreate<number>(
-    NAVIGATION_STORE_VERSION_KEY,
-    (AppStorage.get<number>(NAVIGATION_STORE_VERSION_KEY) ?? 0) + 1,
-  );
-}
-
-export function registerNavigationStore(navKey: string, store: NavigationWindowStore): void {
-  storesByKey.set(navKey, store);
-  notifyNavigationStoreChanged();
-}
-
-export function unregisterNavigationStore(navKey: string, store: NavigationWindowStore): void {
-  if (storesByKey.get(navKey) === store) {
-    storesByKey.delete(navKey);
-    notifyNavigationStoreChanged();
+  onBackPress(_windowId: number): boolean {
+    return this.store.handleBackAction();
   }
 }
 
-export function getNavigationStore(navKey: string): NavigationWindowStore | undefined {
-  return storesByKey.get(navKey);
+export function getNavigationStoreForWindow(
+  win?: window.Window,
+): NavigationWindowStore | undefined {
+  if (win === undefined) {
+    return undefined;
+  }
+  const port = getNavigationPort(win);
+  return port instanceof NavigationWindowPort ? port.store : undefined;
 }

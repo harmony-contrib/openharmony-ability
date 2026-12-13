@@ -105,14 +105,12 @@ ohrs build --arch arm64
 
 ## 插件配置
 
-插件 factory 使用业务提供的协议配置：
+将独立插件的 factory 注册到 Ability 的 `bridgePlugins` 数组（可选的业务配置如自定义通知响应 scheme 在构造时传入）：
 
 ```ts
-new LazyPlugin(() => new ClipboardPlugin({ metadataMimeType: "application/x-my-app-metadata-v1" }));
+new LazyPlugin(() => new ClipboardPlugin());
 new LazyPlugin(() => new NotificationPlugin({ scheme: "my-app-notification" }));
 ```
-
-将独立插件的 factory 注册到 Ability 的 `bridgePlugins` 数组。
 
 ## License
 

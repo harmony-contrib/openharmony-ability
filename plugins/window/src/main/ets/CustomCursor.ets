@@ -1,4 +1,7 @@
-import { BridgeTypedValue } from "@ohos-rs/ability";
+import window from "@ohos.window";
+import pointer from "@ohos.multimodalInput.pointer";
+import { image } from "@kit.ImageKit";
+import { BridgeCallContext, BridgeTypedValue } from "@ohos-rs/ability";
 
 export interface CustomCursorRequest {
   windowId: number;
@@ -39,4 +42,40 @@ export function parseCustomCursor(payload: BridgeTypedValue): CustomCursorReques
     throw new Error("Invalid RGBA cursor dimensions, bytes or hotspot");
   }
   return request;
+}
+
+export async function applyCustomCursor(
+  win: window.Window,
+  request: CustomCursorRequest,
+  context: BridgeCallContext,
+): Promise<void> {
+  const bytes = new Uint8Array(request.rgba);
+  const pixelMap = await image.createPixelMap(bytes.buffer, {
+    size: { width: request.width, height: request.height },
+    pixelFormat: image.PixelMapFormat.RGBA_8888,
+    srcPixelFormat: image.PixelMapFormat.RGBA_8888,
+    alphaType: image.AlphaType.UNPREMUL,
+    editable: false,
+  });
+  try {
+    if (!context.isActive()) {
+      throw new Error("Window bridge call is no longer active");
+    }
+    const nativeId = win.getWindowProperties().id;
+    await pointer.setCustomCursor(nativeId, pixelMap, request.hotspotX, request.hotspotY);
+    if (!context.isActive()) {
+      throw new Error("Window bridge call is no longer active");
+    }
+  } catch (error) {
+    try {
+      await pixelMap.release();
+    } catch (releaseError) {
+      console.warn(`Cursor release failed: ${String(releaseError)}`);
+    }
+    throw error as Error;
+  }
+  await pixelMap.release();
+  if (!context.isActive()) {
+    throw new Error("Window bridge call is no longer active");
+  }
 }

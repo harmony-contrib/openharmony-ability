@@ -1,32 +1,26 @@
 //! Fault injection facade for coverage testing.
 //!
 //! This crate is the Rust half of the `ohos.fault-injection` test tooling. Its
-//! ArkTS half is the [`plugins/faultinjection`] HAR
+//! ArkTS half is the [`plugins/fault-injection`] HAR
 //! (`@ohos-rs/ability-plugin-fault-injection`), installed on demand like every
-//! other bridge plugin: the app lists a `FaultInjectionPlugin` factory in
+//! other plugin: the app lists a `FaultInjectionPlugin` factory in
 //! `NativeAbility#bridgePlugins` and registers the [`FaultInjectionBridgePlugin`]
 //! declaration here. Interception runs through the generic `BridgeHost`
-//! dispatch-hook seam: the ArkTS plugin registers one hook on install, and the
-//! host consults it before every plugin invocation while the registry is
-//! enabled. `FAULT_REGISTRY.enabled` defaults to `false` and `match()`
-//! short-circuits on its first line, so production builds that never call
-//! "enable" pay zero overhead.
-//!
-//! Only this facade calls the "enable" action to turn injection on; when no
-//! rule is ever installed, the registry stays disabled.
+//! dispatch-hook seam: each plugin instance owns its own rule registry (cleared
+//! on `onDispose`), registers one hook on install, skips self-interception for
+//! `ohos.fault-injection`, and automatically enables injection on `"set-rule"`.
 
 use napi_derive_ohos::napi;
-use napi_ohos::Result;
+use napi_ohos::{Error, Result};
 use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeClient, BridgeContextRequirement,
-    BridgeNapiType, BridgePlugin, OpenHarmonyApp,
+    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
+    BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
 };
-use serde::{Deserialize, Serialize};
 
 // ── Plugin identity ────────────────────────────────────────────────────────
 
 /// Bridge plugin identity for the ArkTS `FaultInjectionPlugin`
-/// (`plugins/faultinjection`, `@ohos-rs/ability-plugin-fault-injection`).
+/// (`plugins/fault-injection`, `@ohos-rs/ability-plugin-fault-injection`).
 pub struct FaultInjectionBridgePlugin;
 
 impl BridgePlugin for FaultInjectionBridgePlugin {
@@ -38,10 +32,9 @@ impl BridgePlugin for FaultInjectionBridgePlugin {
 
 // ── Request / Response contracts ────────────────────────────────────────────
 
-/// Empty request marker for the "enable" / "disable" / "clear" actions.
-/// The ArkTS plugin ignores the request value for these actions.
+/// Empty request marker for the `"disable"` / `"clear"` actions.
 #[napi(object)]
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct FaultNoopRequest {}
 
 impl_bridge_napi_type!(FaultNoopRequest, "ohos.fault-injection.NoopRequest");
@@ -52,8 +45,7 @@ impl_bridge_napi_type!(FaultNoopRequest, "ohos.fault-injection.NoopRequest");
 /// `kind` is one of: `"error"`, `"exception"`, `"delay"`, `"timeout"`.
 /// `code`/`message` are used by error/exception; `ms` by delay; timeout uses none.
 #[napi(object)]
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default)]
 pub struct FaultOutcomeWire {
     pub kind: String,
     pub code: Option<i32>,
@@ -61,11 +53,10 @@ pub struct FaultOutcomeWire {
     pub ms: Option<u32>,
 }
 
-/// Wire format for a fault rule — sent via the "set-rule" action.
+/// Wire format for a fault rule — sent via the `"set-rule"` action.
 /// napi-derive emits camelCase keys (`pluginId`, `action`, `outcome`, `hits`).
 #[napi(object)]
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct FaultRuleWire {
     pub plugin_id: String,
     pub action: Option<String>,
@@ -73,9 +64,56 @@ pub struct FaultRuleWire {
     pub hits: Option<i32>,
 }
 
+fn is_valid_bridge_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+impl FaultRuleWire {
+    /// Validates the rule before crossing the N-API bridge.
+    pub fn validate(&self) -> Result<()> {
+        if !is_valid_bridge_identifier(&self.plugin_id) {
+            return Err(Error::from_reason(
+                "Fault rule plugin_id must be a non-empty bridge identifier",
+            ));
+        }
+        if self.plugin_id == FaultInjectionBridgePlugin::ID {
+            return Err(Error::from_reason(
+                "Fault rule cannot target ohos.fault-injection itself",
+            ));
+        }
+        if let Some(action) = self.action.as_deref() {
+            if !action.is_empty() && !is_valid_bridge_identifier(action) {
+                return Err(Error::from_reason(format!(
+                    "Fault rule action '{action}' is not a valid bridge identifier"
+                )));
+            }
+        }
+        if !matches!(
+            self.outcome.kind.as_str(),
+            "error" | "exception" | "delay" | "timeout"
+        ) {
+            return Err(Error::from_reason(format!(
+                "Unsupported fault outcome kind '{}'; expected error, exception, delay, or timeout",
+                self.outcome.kind
+            )));
+        }
+        if let Some(hits) = self.hits {
+            if hits != -1 && hits < 1 {
+                return Err(Error::from_reason(format!(
+                    "Fault rule hits must be -1 (permanent) or >= 1, got {hits}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl_bridge_napi_type!(FaultRuleWire, "ohos.fault-injection.SetRuleRequest");
 
-/// Acknowledgement response — mirrors the ArkTS `FaultInjectionAck` class.
+/// Acknowledgement response — mirrors the ArkTS `BridgeAcknowledgement` class.
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
 pub struct FaultInjectionAck {
@@ -89,14 +127,18 @@ impl_bridge_napi_type!(FaultInjectionAck, "ohos.fault-injection.Ack");
 /// Coverage-testing facade for the fault-injection plugin.
 #[derive(Clone)]
 pub struct FaultInjectionClient {
-    client: BridgeClient,
+    bridge: BridgeRuntime,
 }
 
 impl FaultInjectionClient {
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
         Ok(Self {
-            client: app.bridge()?.client(),
+            bridge: app.bridge()?,
         })
+    }
+
+    pub fn from_bridge(bridge: BridgeRuntime) -> Self {
+        Self { bridge }
     }
 
     async fn call<Request, Response>(&self, action: &str, request: Request) -> Result<Response>
@@ -104,7 +146,7 @@ impl FaultInjectionClient {
         Request: BridgeNapiType,
         Response: BridgeNapiType,
     {
-        self.client
+        self.bridge
             .call_async::<FaultInjectionBridgePlugin, Request, Response>(
                 action,
                 request,
@@ -113,24 +155,39 @@ impl FaultInjectionClient {
             .await
     }
 
-    /// Enables the registry and installs one rule.
-    ///
-    /// The "enable" action is idempotent — safe to call before every rule, so
-    /// callers never need to track registry state. The acknowledgement's
-    /// `accepted` flag is deliberately not checked (parity with the former
-    /// `OpenHarmonyApp::set_fault_rule`).
+    /// Validates and installs one fault rule, automatically enabling the session registry.
     pub async fn set_fault_rule(&self, rule: FaultRuleWire) -> Result<()> {
-        self.call::<FaultNoopRequest, FaultInjectionAck>("enable", FaultNoopRequest {})
+        rule.validate()?;
+        let ack = self
+            .call::<FaultRuleWire, FaultInjectionAck>("set-rule", rule)
             .await?;
-        self.call::<FaultRuleWire, FaultInjectionAck>("set-rule", rule)
-            .await?;
+        if !ack.accepted {
+            return Err(Error::from_reason("Fault injection rule was not accepted"));
+        }
         Ok(())
     }
 
-    /// Clears all installed rules (the registry stays enabled).
+    /// Clears all installed rules for this session.
     pub async fn clear_fault_rules(&self) -> Result<()> {
-        self.call::<FaultNoopRequest, FaultInjectionAck>("clear", FaultNoopRequest {})
+        let ack = self
+            .call::<FaultNoopRequest, FaultInjectionAck>("clear", FaultNoopRequest {})
             .await?;
+        if !ack.accepted {
+            return Err(Error::from_reason("Fault injection clear was not accepted"));
+        }
+        Ok(())
+    }
+
+    /// Disables fault injection and clears all rules for this session.
+    pub async fn disable(&self) -> Result<()> {
+        let ack = self
+            .call::<FaultNoopRequest, FaultInjectionAck>("disable", FaultNoopRequest {})
+            .await?;
+        if !ack.accepted {
+            return Err(Error::from_reason(
+                "Fault injection disable was not accepted",
+            ));
+        }
         Ok(())
     }
 }
@@ -152,6 +209,20 @@ impl FaultInjectionExt for OpenHarmonyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_rule() -> FaultRuleWire {
+        FaultRuleWire {
+            plugin_id: "ohos.clipboard".to_owned(),
+            action: Some("read-text".to_owned()),
+            outcome: FaultOutcomeWire {
+                kind: "error".to_owned(),
+                code: Some(42),
+                message: Some("injected".to_owned()),
+                ms: None,
+            },
+            hits: Some(3),
+        }
+    }
 
     #[test]
     fn bridge_plugin_contract_is_stable() {
@@ -176,27 +247,36 @@ mod tests {
     }
 
     #[test]
-    fn fault_rule_wire_roundtrips_with_camel_case_keys() {
-        let rule = FaultRuleWire {
-            plugin_id: "ohos.clipboard".to_owned(),
-            action: Some("read-text".to_owned()),
-            outcome: FaultOutcomeWire {
-                kind: "error".to_owned(),
-                code: Some(42),
-                message: Some("injected".to_owned()),
-                ms: None,
-            },
-            hits: Some(3),
-        };
-        let json = serde_json::to_value(&rule).unwrap();
-        assert_eq!(json["pluginId"], "ohos.clipboard");
-        assert_eq!(json["action"], "read-text");
-        assert_eq!(json["outcome"]["kind"], "error");
-        assert_eq!(json["outcome"]["code"], 42);
-        assert_eq!(json["hits"], 3);
-        let decoded: FaultRuleWire = serde_json::from_value(json).unwrap();
-        assert_eq!(decoded.plugin_id, rule.plugin_id);
-        assert_eq!(decoded.outcome.code, Some(42));
-        assert_eq!(decoded.hits, Some(3));
+    fn fault_rule_validation_accepts_valid_rules_and_rejects_invalid_ones() {
+        assert!(sample_rule().validate().is_ok());
+
+        let mut permanent = sample_rule();
+        permanent.hits = Some(-1);
+        permanent.action = None;
+        assert!(permanent.validate().is_ok());
+
+        let mut self_target = sample_rule();
+        self_target.plugin_id = "ohos.fault-injection".to_owned();
+        assert!(self_target.validate().is_err());
+
+        let mut empty_plugin = sample_rule();
+        empty_plugin.plugin_id = String::new();
+        assert!(empty_plugin.validate().is_err());
+
+        let mut bad_action = sample_rule();
+        bad_action.action = Some("bad action".to_owned());
+        assert!(bad_action.validate().is_err());
+
+        let mut bad_kind = sample_rule();
+        bad_kind.outcome.kind = "crash".to_owned();
+        assert!(bad_kind.validate().is_err());
+
+        let mut zero_hits = sample_rule();
+        zero_hits.hits = Some(0);
+        assert!(zero_hits.validate().is_err());
+
+        let mut neg_hits = sample_rule();
+        neg_hits.hits = Some(-2);
+        assert!(neg_hits.validate().is_err());
     }
 }
