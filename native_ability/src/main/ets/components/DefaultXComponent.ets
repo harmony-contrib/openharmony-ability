@@ -156,7 +156,13 @@ export struct DefaultXComponent {
       }
       const renderOwner = `${this.bridgeSessionId}:${moduleName}:${nextRenderOwnerId++}`;
       const componentWindow = window.findWindow(this.getUIContext().getWindowName());
-      const nativeWindowId = componentWindow.getWindowProperties().id;
+      let nativeWindowId: number | undefined;
+      try {
+        const id = componentWindow.getWindowProperties().id;
+        if (typeof id === "number" && Number.isInteger(id) && id > 0) {
+          nativeWindowId = id;
+        }
+      } catch {}
       nativeModule.renderWindow(this.rootSlot, renderOwner, this.windowId, nativeWindowId);
       if (generation !== this.appearanceGeneration) {
         nativeModule.disposeRender(renderOwner);
@@ -224,7 +230,13 @@ export struct DefaultXComponent {
     // supplies the render surface and UI root; ability-only plugins never depend on appearance.
     const renderOwner = `${sessionId}:${moduleName}:${nextRenderOwnerId++}`;
     const componentWindow = window.findWindow(this.getUIContext().getWindowName());
-    const nativeWindowId = componentWindow.getWindowProperties().id;
+    let nativeWindowId: number | undefined;
+    try {
+      const id = componentWindow.getWindowProperties().id;
+      if (typeof id === "number" && Number.isInteger(id) && id > 0) {
+        nativeWindowId = id;
+      }
+    } catch {}
     nativeModule.render(this.rootSlot, renderOwner, nativeWindowId);
 
     if (generation !== this.appearanceGeneration) {
@@ -337,15 +349,28 @@ export struct DefaultXComponent {
       });
   }
 
+  private resolveComponentWindow(): window.Window | undefined {
+    if (this.attachment !== undefined) {
+      return this.attachment.componentWindow;
+    }
+    try {
+      return window.findWindow(this.getUIContext().getWindowName());
+    } catch {
+      return undefined;
+    }
+  }
+
   private attachSurfaceBlur(generation: number): void {
     if (generation !== this.appearanceGeneration) {
       return;
     }
     const manager = WindowManager.getInstance();
-    this.blurRadius = manager.getPendingBlur(this.windowId);
+    const hostWindow = this.resolveComponentWindow();
+    this.blurRadius = manager.getPendingSurfaceBlur(this.windowId, hostWindow);
     this.releaseSurfaceBlur?.();
-    this.releaseSurfaceBlur = manager.registerSurfaceBlurCallback(
+    this.releaseSurfaceBlur = manager.registerWindowSurfaceBlurCallback(
       this.windowId,
+      hostWindow,
       (radius: number): void => {
         if (generation === this.appearanceGeneration) {
           this.blurRadius = radius;

@@ -1,6 +1,7 @@
 import window from "@ohos.window";
 import display from "@ohos.display";
 import { WindowDisplayGeometry } from "./DisplayGeometry";
+import * as RawWindowPage from "./RawWindowPage";
 import pointer from "@ohos.multimodalInput.pointer";
 import { image } from "@kit.ImageKit";
 import { setWindowIcon } from "./WindowIcon";
@@ -74,7 +75,9 @@ const STATE_RESPONSE_TYPE = "ohos.window.StateResponse";
 const IME_POSITION_RESPONSE_TYPE = "ohos.window.ImePositionResponse";
 const REAL_WINDOW_ID_RESPONSE_TYPE = "ohos.window.RealWindowIdResponse";
 const RECTS_RESPONSE_TYPE = "ohos.window.RectsResponse";
+const CLIENT_RECTS_RESPONSE_TYPE = "ohos.window.ClientRectsResponse";
 const MAX_SAFE_INTEGER: number = 9007199254740991;
+const MAX_WINDOW_DIMENSION: number = 2147483647;
 const MAX_ARGB_COLOR: number = 0xffffffff;
 
 // Monotonic notification id for request-user-attention — avoids concurrent
@@ -395,6 +398,137 @@ class WindowRectsResponse {
   }
 }
 
+class WindowClientRectsResponse {
+  readonly windowRect: PlainRectResponse;
+  readonly clientRect: PlainRectResponse;
+
+  constructor(windowRect: window.Rect, clientRect: window.Rect) {
+    this.windowRect = new PlainRectResponse(windowRect);
+    this.clientRect = new PlainRectResponse(clientRect);
+  }
+}
+
+interface ValidatedWindowRects {
+  outer: window.Rect;
+  drawable: window.Rect;
+}
+
+interface ComputedClientGeometry {
+  outer: window.Rect;
+  client: window.Rect;
+  extraWidth: number;
+  extraHeight: number;
+}
+
+interface RawWindowEntry {
+  win: window.Window;
+  cleanups: (() => void)[];
+  destroyPromise?: Promise<void>;
+}
+
+interface ResolvedWindowTarget {
+  window: window.Window;
+  hintWindowId: number;
+  isRaw: boolean;
+}
+
+function copyLegacyRect(rect: window.Rect | undefined, label: string): window.Rect {
+  if (rect === undefined || rect === null) {
+    throw new Error(`${label} is unavailable`);
+  }
+  if (
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height)
+  ) {
+    throw new Error(`${label} contains non-finite coordinates`);
+  }
+  const left = Math.round(rect.left);
+  const top = Math.round(rect.top);
+  const width = Math.round(rect.width);
+  const height = Math.round(rect.height);
+  if (width < 0 || height < 0) {
+    throw new Error(`${label} has negative dimensions (${width}x${height})`);
+  }
+  return { left, top, width, height };
+}
+
+function copyFiniteRect(rect: window.Rect | undefined, label: string): window.Rect {
+  if (rect === undefined || rect === null) {
+    throw new Error(`${label} is unavailable`);
+  }
+  if (
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height)
+  ) {
+    throw new Error(`${label} contains non-finite coordinates`);
+  }
+  const left = Math.round(rect.left);
+  const top = Math.round(rect.top);
+  const width = Math.round(rect.width);
+  const height = Math.round(rect.height);
+  if (width <= 0 || height <= 0) {
+    throw new Error(`${label} has non-positive dimensions (${width}x${height})`);
+  }
+  return { left, top, width, height };
+}
+
+function validateWindowRectPair(
+  rawOuter: window.Rect | undefined,
+  rawDrawable: window.Rect | undefined,
+): ValidatedWindowRects {
+  const outer = copyFiniteRect(rawOuter, "windowRect");
+  const drawable = copyFiniteRect(rawDrawable, "drawableRect");
+  if (
+    drawable.left < 0 ||
+    drawable.top < 0 ||
+    drawable.left + drawable.width > outer.width ||
+    drawable.top + drawable.height > outer.height
+  ) {
+    throw new Error(
+      `drawableRect (${drawable.left},${drawable.top},${drawable.width}x${drawable.height}) extends outside windowRect (${outer.width}x${outer.height})`,
+    );
+  }
+  return { outer, drawable };
+}
+
+function computeClientGeometry(
+  win: window.Window,
+  hintWindowId: number,
+  isRaw: boolean,
+  manager: WindowManager,
+): ComputedClientGeometry {
+  // Single getWindowProperties() read; no await between properties and FrameNode measurement.
+  const props = win.getWindowProperties();
+  const rects = validateWindowRectPair(props?.windowRect, props?.drawableRect);
+  const bar = isRaw ? 0 : manager.resolveClientTitleBarHeightPx(win, hintWindowId);
+  if (!Number.isInteger(bar) || bar < 0 || bar >= rects.drawable.height) {
+    throw new Error(
+      `Invalid client title bar height ${bar} for drawable height ${rects.drawable.height}`,
+    );
+  }
+  const client: window.Rect = {
+    left: rects.drawable.left,
+    top: rects.drawable.top + bar,
+    width: rects.drawable.width,
+    height: rects.drawable.height - bar,
+  };
+  const extraWidth = rects.outer.width - client.width;
+  const extraHeight = rects.outer.height - client.height;
+  if (extraWidth < 0 || extraHeight < 0) {
+    throw new Error(`Computed negative chrome delta (${extraWidth}x${extraHeight})`);
+  }
+  return {
+    outer: rects.outer,
+    client,
+    extraWidth,
+    extraHeight,
+  };
+}
+
 function parseAvoidAreaRequest(payload: BridgeTypedValue): AvoidAreaRequest {
   if (payload.typeName !== AVOID_AREA_REQUEST_TYPE || typeof payload.value !== "object") {
     throw new Error(`ohos.window.get-avoid-area requires bridge type ${AVOID_AREA_REQUEST_TYPE}`);
@@ -552,9 +686,11 @@ function parseResizeRequest(
     !isSafeInteger(request.width) ||
     !isSafeInteger(request.height) ||
     request.width <= 0 ||
-    request.height <= 0
+    request.height <= 0 ||
+    request.width > MAX_WINDOW_DIMENSION ||
+    request.height > MAX_WINDOW_DIMENSION
   ) {
-    throw new Error(`${action}.width and height must be positive`);
+    throw new Error(`${action}.width and height must be positive 32-bit integers`);
   }
   return request;
 }
@@ -603,9 +739,12 @@ function parseTitleRequest(payload: BridgeTypedValue): WindowTitleRequest {
   return request;
 }
 
-function parseLimitsRequest(payload: BridgeTypedValue): WindowLimitsRequest {
+function parseLimitsRequest(
+  payload: BridgeTypedValue,
+  action: string = "set-limits",
+): WindowLimitsRequest {
   if (payload.typeName !== LIMITS_REQUEST_TYPE || typeof payload.value !== "object") {
-    throw new Error(`ohos.window.set-limits requires bridge type ${LIMITS_REQUEST_TYPE}`);
+    throw new Error(`ohos.window.${action} requires bridge type ${LIMITS_REQUEST_TYPE}`);
   }
   const request = payload.value as WindowLimitsRequest;
   if (
@@ -617,9 +756,19 @@ function parseLimitsRequest(payload: BridgeTypedValue): WindowLimitsRequest {
     request.minWidth < 0 ||
     request.minHeight < 0 ||
     request.maxWidth < 0 ||
-    request.maxHeight < 0
+    request.maxHeight < 0 ||
+    request.minWidth > MAX_WINDOW_DIMENSION ||
+    request.minHeight > MAX_WINDOW_DIMENSION ||
+    request.maxWidth > MAX_WINDOW_DIMENSION ||
+    request.maxHeight > MAX_WINDOW_DIMENSION
   ) {
-    throw new Error("set-limits requires a valid windowId and non-negative integer limits");
+    throw new Error(`${action} requires a valid windowId and non-negative 32-bit integer limits`);
+  }
+  if (
+    (request.minWidth > 0 && request.maxWidth > 0 && request.minWidth > request.maxWidth) ||
+    (request.minHeight > 0 && request.maxHeight > 0 && request.minHeight > request.maxHeight)
+  ) {
+    throw new Error(`${action} min limits must not exceed max limits`);
   }
   return request;
 }
@@ -714,25 +863,125 @@ export class WindowPlugin extends AsyncPluginBase {
   readonly requires: BridgeContextRequirement[] = ["ui-context"];
   private readonly prompts: PromptDialogs = new PromptDialogs();
   private readonly promptChoices: PromptChoices = new PromptChoices();
-  private readonly windows: Map<number, window.Window> = new Map();
-  private readonly decorationsByWindow: Map<number, boolean> = new Map();
+  private readonly rawWindows: Map<number, RawWindowEntry> = new Map();
+  private readonly destroyingRawWindows: Set<number> = new Set();
+  private readonly rawWindowCloseSubscribers: Set<(windowId: number) => void> = new Set();
   private removeCloseInterceptor?: () => void;
 
-  private isPluginWindowDecorated(windowId: number): boolean {
-    return this.decorationsByWindow.get(Number(windowId)) === true;
+  private subscribeRawWindowClose(windowId: number, cancel: () => void): () => void {
+    const listener = (closedId: number): void => {
+      if (closedId === windowId) {
+        cancel();
+      }
+    };
+    this.rawWindowCloseSubscribers.add(listener);
+    return (): void => {
+      this.rawWindowCloseSubscribers.delete(listener);
+    };
   }
 
-  private decoratedChromeHeightPx(win: window.Window): number {
+  private hasRawWindowId(windowId: number): boolean {
+    return (
+      windowId > 0 && (this.rawWindows.has(windowId) || this.destroyingRawWindows.has(windowId))
+    );
+  }
+
+  private isAbilityMainWindow(
+    target: ResolvedWindowTarget,
+    context: BridgeCallContext,
+    manager: WindowManager,
+  ): boolean {
+    if (target.isRaw) return false;
+    if (manager.isUIAbilityWindow(target.window, target.hintWindowId)) return true;
     try {
-      const decorVp = win.getWindowDecorHeight();
-      if (!Number.isFinite(decorVp) || decorVp <= 0) {
-        return 0;
-      }
-      return Math.round(win.getUIContext().vp2px(decorVp));
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, "title-bar height fallback failed: %{public}s", String(error));
-      return 0;
+      return context.getWindowStage().getMainWindowSync() === target.window;
+    } catch {
+      return false;
     }
+  }
+
+  private invokeCloseRequested(windowId: number, context: BridgePluginContext): boolean {
+    if (!context.isActive()) return false;
+    try {
+      const response = context.invokeNativeSync(
+        "close-requested",
+        CLOSE_REQUESTED_TYPE,
+        CLOSE_RESPONSE_TYPE,
+        { windowId },
+      ) as WindowCloseResponse;
+      if (typeof response?.preventClose !== "boolean") {
+        throw new Error("Invalid window close response");
+      }
+      return response.preventClose;
+    } catch (error) {
+      hilog.error(DOMAIN, TAG, "Window close request failed: %{public}s", String(error));
+      return true;
+    }
+  }
+
+  private detachRawWindow(windowId: number, entry: RawWindowEntry): void {
+    if (this.rawWindows.get(windowId) === entry) this.rawWindows.delete(windowId);
+    for (const cleanup of entry.cleanups.splice(0)) {
+      try {
+        cleanup();
+      } catch {}
+    }
+    for (const subscriber of Array.from(this.rawWindowCloseSubscribers)) {
+      try {
+        subscriber(windowId);
+      } catch {}
+    }
+  }
+
+  private async destroyRawWindowEntry(windowId: number, entry: RawWindowEntry): Promise<void> {
+    if (entry.destroyPromise !== undefined) return entry.destroyPromise;
+    this.destroyingRawWindows.add(windowId);
+    const promise = (async (): Promise<void> => {
+      try {
+        await entry.win.destroyWindow();
+        this.detachRawWindow(windowId, entry);
+      } finally {
+        this.destroyingRawWindows.delete(windowId);
+      }
+    })();
+    entry.destroyPromise = promise;
+    try {
+      await promise;
+    } finally {
+      if (entry.destroyPromise === promise) entry.destroyPromise = undefined;
+    }
+  }
+
+  private async disposeRawWindows(): Promise<void> {
+    const entries = Array.from(this.rawWindows.entries());
+    await Promise.all(
+      entries.map(async (pair: [number, RawWindowEntry]): Promise<void> => {
+        try {
+          await this.destroyRawWindowEntry(pair[0], pair[1]);
+        } catch {
+          this.detachRawWindow(pair[0], pair[1]);
+        }
+      }),
+    );
+  }
+
+  private subscribePromptTargetClose(
+    target: ResolvedWindowTarget,
+  ): ((cancel: () => void) => () => void) | undefined {
+    if (target.isRaw) {
+      return (cancel: () => void): (() => void) =>
+        this.subscribeRawWindowClose(target.hintWindowId, cancel);
+    }
+    if (target.hintWindowId > 0) {
+      const targetId = target.hintWindowId;
+      return (cancel: () => void): (() => void) =>
+        WindowManager.getInstance().onWindowClosed((closedId: number): void => {
+          if (closedId === targetId) {
+            cancel();
+          }
+        });
+    }
+    return undefined;
   }
 
   onComponentTouch(event: BridgeComponentTouchEvent, context: BridgePluginContext): void {
@@ -759,34 +1008,31 @@ export class WindowPlugin extends AsyncPluginBase {
     }
   }
 
-  override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
+  override onLifecycle(
+    event: BridgeLifecycleEvent,
+    context: BridgePluginHookContext,
+  ): void | Promise<void> {
     if (event.kind === "window-stage-create") {
       this.removeCloseInterceptor?.();
       this.removeCloseInterceptor = WindowManager.getInstance().registerCloseRequestInterceptor(
-        (windowId: number): boolean => {
+        (windowId: number, targetWindow?: window.Window): boolean => {
           if (!context.isActive()) {
             return false;
           }
-          try {
-            const response = context.invokeNativeSync(
-              "close-requested",
-              CLOSE_REQUESTED_TYPE,
-              CLOSE_RESPONSE_TYPE,
-              { windowId },
-            ) as WindowCloseResponse;
-            if (typeof response?.preventClose !== "boolean") {
-              throw new Error("Invalid window close response");
+          if (windowId === 0 && targetWindow !== undefined) {
+            try {
+              if (context.getWindow() !== targetWindow) return false;
+            } catch {
+              return false;
             }
-            return response.preventClose;
-          } catch (error) {
-            hilog.error(DOMAIN, TAG, "Window close request failed: %{public}s", String(error));
-            return true;
           }
+          return this.invokeCloseRequested(windowId, context);
         },
       );
     } else if (event.kind === "window-stage-destroy") {
       this.removeCloseInterceptor?.();
       this.removeCloseInterceptor = undefined;
+      return this.disposeRawWindows();
     }
   }
 
@@ -798,7 +1044,8 @@ export class WindowPlugin extends AsyncPluginBase {
     this.assertCallActive(context);
     if (action === "set-status-bar") {
       const request = parseStatusBarRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       this.assertCallActive(context);
       const properties: window.SystemBarProperties = {
         statusBarContentColor: request.lightContent ? "#ffffffff" : "#ff000000",
@@ -826,12 +1073,12 @@ export class WindowPlugin extends AsyncPluginBase {
       }
       const aliases: Map<number, number> = new Map();
       for (const id of request.windowIds) {
-        if (WindowManager.getInstance().isWindowCreationDeferred(id)) {
+        if (!this.hasRawWindowId(id) && WindowManager.getInstance().isWindowCreationDeferred(id)) {
           continue;
         }
         try {
-          const nativeWindow = await this.requireWindow(id, context);
-          aliases.set(nativeWindow.getWindowProperties().id, id);
+          const target = await this.resolveTargetWindow(id, context);
+          aliases.set(target.window.getWindowProperties().id, id);
         } catch (error) {
           hilog.warn(
             DOMAIN,
@@ -869,10 +1116,12 @@ export class WindowPlugin extends AsyncPluginBase {
       if (!isWindowId(request?.windowId)) {
         throw new Error("Invalid prompt choice window");
       }
+      const target = await this.resolveTargetWindow(request.windowId, context);
       const result = await this.promptChoices.show(
-        await this.requireWindow(request.windowId, context),
+        target.window,
         request,
         context,
+        this.subscribePromptTargetClose(target),
       );
       this.assertCallActive(context);
       return { typeName: "ohos.window.PromptChoiceResponse", value: result };
@@ -886,10 +1135,12 @@ export class WindowPlugin extends AsyncPluginBase {
       if (!isWindowId(request?.windowId)) {
         throw new Error("Invalid prompt window");
       }
+      const target = await this.resolveTargetWindow(request.windowId, context);
       const index = await this.prompts.show(
-        await this.requireWindow(request.windowId, context),
+        target.window,
         request,
         context,
+        this.subscribePromptTargetClose(target),
       );
       this.assertCallActive(context);
       return { typeName: "ohos.window.PromptResponse", value: { index } };
@@ -897,9 +1148,11 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "get-avoid-area") {
       const request = parseAvoidAreaRequest(payload);
+      const target = await this.resolveTargetWindow(0, context);
       try {
         const areaType = request.areaType as window.AvoidAreaType;
-        const response = new AvoidAreaResponse(context.getWindow().getWindowAvoidArea(areaType));
+        const response = new AvoidAreaResponse(target.window.getWindowAvoidArea(areaType));
+        this.assertCallActive(context);
         return { typeName: AVOID_AREA_RESPONSE_TYPE, value: response };
       } catch (error) {
         throw new Error(`Unable to get window avoid area: ${String(error)}`);
@@ -919,16 +1172,28 @@ export class WindowPlugin extends AsyncPluginBase {
       );
       let created: window.Window | undefined;
       try {
-        created = await context.getWindowStage().createSubWindow(request.name.trim());
+        const name = request.name.trim();
+        const stage = context.getWindowStage();
+        if (typeof stage.createSubWindowWithOptions === "function") {
+          try {
+            const options: window.SubWindowOptions = { title: "", decorEnabled: true };
+            if (deviceInfo.sdkApiVersion >= 19) options.maximizeSupported = true;
+            created = await stage.createSubWindowWithOptions(name, options);
+          } catch (error) {
+            const code = (error as BusinessError).code;
+            if (code !== 801 && code !== 1300002) {
+              throw error as Error;
+            }
+            created = await stage.createSubWindow(name);
+          }
+        } else {
+          created = await stage.createSubWindow(name);
+        }
         this.assertCallActive(context);
-        await created.resize(request.width, request.height);
-        const position = await WindowManager.getInstance().resolveWindowPosition(
-          created,
-          request.x,
-          request.y,
-        );
-        await created.moveWindowTo(position.x, position.y);
-        created.setWindowDecorVisible(request.decorations);
+        await created.loadContentByName(RawWindowPage.RouteName);
+        this.assertCallActive(context);
+        const manager = WindowManager.getInstance();
+        manager.applySystemWindowDecorations(created, request.decorations, !request.decorations);
         const backgroundColor = request.transparent
           ? "#00000000"
           : this.colorString(request.backgroundColor ?? 0xffffffff);
@@ -941,7 +1206,7 @@ export class WindowPlugin extends AsyncPluginBase {
           try {
             created.setWindowContainerColor(
               "#00000000",
-              WindowManager.getInstance().inactiveContainerColor(created, 0),
+              manager.inactiveContainerColor(created, 0),
             );
           } catch (containerErr) {
             const error = containerErr as BusinessError;
@@ -950,13 +1215,20 @@ export class WindowPlugin extends AsyncPluginBase {
             }
           }
         }
+        await created.resize(request.width, request.height);
+        this.assertCallActive(context);
+        const position = await manager.resolveWindowPosition(created, request.x, request.y);
+        this.assertCallActive(context);
+        await created.moveWindowTo(position.x, position.y);
+        this.assertCallActive(context);
         await created.showWindow();
         this.assertCallActive(context);
         // showWindow() can reset a newly created float window to the origin.
         // Apply the requested GPUI bounds after the window is visible.
         await created.moveWindowTo(position.x, position.y);
         this.assertCallActive(context);
-        const actualRect = created.getWindowProperties().windowRect;
+        const props = created.getWindowProperties();
+        const actualRect = props.windowRect;
         hilog.info(
           DOMAIN,
           TAG,
@@ -964,26 +1236,31 @@ export class WindowPlugin extends AsyncPluginBase {
           actualRect.left,
           actualRect.top,
         );
-        const windowId = created.getWindowProperties().id;
-        if (!isWindowId(windowId)) {
+        const windowId = props.id;
+        if (!Number.isInteger(windowId) || windowId < 1 || windowId > MAX_WINDOW_DIMENSION) {
           throw new Error(`createSubWindow returned invalid window id '${windowId}'`);
         }
-        const replaced = this.windows.get(windowId);
-        if (replaced !== undefined && replaced !== created) {
-          await replaced.destroyWindow();
+        const replaced = this.rawWindows.get(windowId);
+        if (replaced !== undefined && replaced.win !== created) {
+          this.detachRawWindow(windowId, replaced);
+          try {
+            await replaced.win.destroyWindow();
+          } catch {}
         }
-        this.windows.set(windowId, created);
-        this.decorationsByWindow.set(windowId, request.decorations);
+        const entry: RawWindowEntry = { win: created, cleanups: [] };
+        this.rawWindows.set(windowId, entry);
+        const onWindowEvent = (eventType: window.WindowEventType): void => {
+          if (
+            eventType === window.WindowEventType.WINDOW_DESTROYED &&
+            this.rawWindows.get(windowId) === entry &&
+            !this.destroyingRawWindows.has(windowId)
+          ) {
+            this.detachRawWindow(windowId, entry);
+          }
+        };
         try {
-          created.on("windowEvent", (eventType: window.WindowEventType): void => {
-            if (
-              eventType === window.WindowEventType.WINDOW_DESTROYED &&
-              this.windows.get(windowId) === created
-            ) {
-              this.windows.delete(windowId);
-              this.decorationsByWindow.delete(windowId);
-            }
-          });
+          created.on("windowEvent", onWindowEvent);
+          entry.cleanups.push((): void => entry.win.off("windowEvent", onWindowEvent));
         } catch (error) {
           hilog.warn(
             DOMAIN,
@@ -992,6 +1269,40 @@ export class WindowPlugin extends AsyncPluginBase {
             windowId,
             String(error),
           );
+        }
+        const onRectChange = (options: window.RectChangeOptions): void => {
+          if (
+            this.rawWindows.get(windowId) === entry &&
+            options.reason === window.RectChangeReason.RECOVER
+          ) {
+            WindowManager.getInstance().onSystemWindowRecover(entry.win);
+          }
+        };
+        try {
+          created.on("windowRectChange", onRectChange);
+          entry.cleanups.push((): void => entry.win.off("windowRectChange", onRectChange));
+        } catch {}
+        const onStatusChange = (status: window.WindowStatusType): void => {
+          if (
+            this.rawWindows.get(windowId) === entry &&
+            status === window.WindowStatusType.FLOATING
+          ) {
+            WindowManager.getInstance().onSystemWindowRecover(entry.win);
+          }
+        };
+        try {
+          created.on("windowStatusChange", onStatusChange);
+          entry.cleanups.push((): void => entry.win.off("windowStatusChange", onStatusChange));
+        } catch {}
+        if (deviceInfo.sdkApiVersion >= 15) {
+          const onWillClose = async (): Promise<boolean> =>
+            this.rawWindows.get(windowId) === entry && !this.destroyingRawWindows.has(windowId)
+              ? this.invokeCloseRequested(windowId, context)
+              : false;
+          try {
+            created.on("windowWillClose", onWillClose);
+            entry.cleanups.push((): void => entry.win.off("windowWillClose", onWillClose));
+          } catch {}
         }
         return { typeName: CREATE_RESPONSE_TYPE, value: new WindowCreateResponse(windowId) };
       } catch (error) {
@@ -1006,37 +1317,16 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-decorations") {
       const request = parseDecorationsRequest(payload);
-      const pluginWindow = this.windows.get(request.windowId);
-      if (pluginWindow !== undefined) {
-        try {
-          pluginWindow.setWindowDecorVisible(request.decorations);
-        } catch (error) {
-          throw new Error(`set-decorations failed: window ${request.windowId}: ${String(error)}`);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const manager = WindowManager.getInstance();
+      try {
+        if (target.isRaw) {
+          manager.applySystemWindowDecorations(target.window, request.decorations, false);
+        } else {
+          manager.setDecorationsForWindow(target.window, target.hintWindowId, request.decorations);
         }
-        this.decorationsByWindow.set(request.windowId, request.decorations);
-        if (deviceInfo.sdkApiVersion >= 14) {
-          try {
-            pluginWindow.setWindowTitleButtonVisible(
-              request.decorations,
-              request.decorations,
-              request.decorations,
-            );
-          } catch (error) {
-            hilog.warn(
-              DOMAIN,
-              TAG,
-              "set-decorations title-button call failed for %{public}d: %{public}s",
-              request.windowId,
-              String(error),
-            );
-          }
-        }
-        this.assertCallActive(context);
-        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      }
-      await this.requireWindow(request.windowId, context);
-      if (!WindowManager.getInstance().setDecorations(request.windowId, request.decorations)) {
-        throw new Error(`set-decorations failed: window ${request.windowId}`);
+      } catch (error) {
+        throw new Error(`set-decorations failed: window ${request.windowId}: ${String(error)}`);
       }
       this.assertCallActive(context);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
@@ -1044,40 +1334,41 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-fullscreen") {
       const request = parseFullscreenRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
-      await WindowManager.getInstance().setFullscreenAsync(request.windowId, request.on, {
-        window: win,
-        beforeRun: (): void => this.assertCallActive(context),
-      });
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      await WindowManager.getInstance().setFullscreenForWindow(
+        target.window,
+        target.hintWindowId,
+        request.on,
+        {
+          beforeRun: (): void => this.assertCallActive(context),
+        },
+      );
       this.assertCallActive(context);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-background-color") {
       const request = parseColorRequest(payload);
+      const manager = WindowManager.getInstance();
       if (
-        WindowManager.getInstance().configureDeferredWindow(request.windowId, (options): void => {
+        !this.hasRawWindowId(request.windowId) &&
+        manager.configureDeferredWindow(request.windowId, (options): void => {
           options.transparent = false;
           options.backgroundColor = request.color;
         })
       ) {
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       }
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       try {
         const color = this.colorString(request.color);
         win.setWindowBackgroundColor(color);
-        if (
-          WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) &&
-          deviceInfo.sdkApiVersion >= 20
-        ) {
+        if (this.isAbilityMainWindow(target, context, manager) && deviceInfo.sdkApiVersion >= 20) {
           // The main window has a separate container layer. A transparent content
           // background alone leaves that layer opaque and hides the blur beneath.
           try {
-            win.setWindowContainerColor(
-              color,
-              WindowManager.getInstance().inactiveContainerColor(win, request.color),
-            );
+            win.setWindowContainerColor(color, manager.inactiveContainerColor(win, request.color));
           } catch (containerError) {
             if ((containerError as BusinessError).code !== 801) {
               throw containerError as Error;
@@ -1089,6 +1380,7 @@ export class WindowPlugin extends AsyncPluginBase {
             );
           }
         }
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`set window background failed: ${String(error)}`);
@@ -1097,16 +1389,21 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-blur") {
       const request = parseBlurRequest(payload);
-      await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       hilog.info(
         DOMAIN,
         TAG,
         "set-blur: ENTER windowId=%{public}d radius=%{public}f",
-        Number(request.windowId),
+        Number(target.hintWindowId),
         request.radius,
       );
       // Refresh both WebView and the native XComponent background layer.
-      WindowManager.getInstance().applyWindowBlur(request.windowId, request.radius);
+      WindowManager.getInstance().applyWindowBlurForWindow(
+        target.window,
+        target.hintWindowId,
+        request.radius,
+      );
+      this.assertCallActive(context);
       hilog.info(DOMAIN, TAG, "set-blur: applyWindowBlur returned, ack=true");
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -1114,27 +1411,31 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "focus") {
       const request = parseWindowIdRequest(payload);
       const manager = WindowManager.getInstance();
-      manager.configureDeferredWindow(request.windowId, (options): void => {
-        options.focus = true;
-      });
-      manager.startDeferredWindowCreation(request.windowId);
-      const win = await this.requireWindow(request.windowId, context);
+      if (!this.hasRawWindowId(request.windowId)) {
+        manager.configureDeferredWindow(request.windowId, (options): void => {
+          options.focus = true;
+        });
+        manager.startDeferredWindowCreation(request.windowId);
+      }
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       try {
-        if (manager.isUIAbilityMainWindow(request.windowId)) {
-          await manager.restoreWindow(request.windowId, {
+        if (this.isAbilityMainWindow(target, context, manager)) {
+          await manager.restoreWindow(target.hintWindowId, {
             window: win,
             onlyIfMinimized: true,
             focus: true,
             beforeRun: (): void => this.assertCallActive(context),
           });
+          this.assertCallActive(context);
           // Transfer intra-stage focus when focusing the primary window (id 0)
           // while a child sub-window on the same WindowStage holds focus.
           // Independent NativeWindowAbility windows own a separate WindowStage,
           // so never pass them to shiftAppWindowFocus.
-          if (request.windowId === 0 && deviceInfo.sdkApiVersion >= 12) {
+          if (target.hintWindowId === 0 && deviceInfo.sdkApiVersion >= 12) {
             const lastInteracted = manager.getUserInteractedWindowId();
             if (lastInteracted > 0 && !manager.isUIAbilityMainWindow(lastInteracted)) {
-              const targetRealId = manager.getRealWindowId(0);
+              const targetRealId = win.getWindowProperties().id;
               const sourceRealId = manager.getRealWindowId(lastInteracted);
               if (sourceRealId >= 0 && targetRealId >= 0 && sourceRealId !== targetRealId) {
                 await window.shiftAppWindowFocus(sourceRealId, targetRealId);
@@ -1143,7 +1444,7 @@ export class WindowPlugin extends AsyncPluginBase {
           }
         } else {
           await manager.serializeOp(
-            request.windowId,
+            target.hintWindowId,
             async (): Promise<void> => {
               this.assertCallActive(context);
               // showWindow also raises independent child windows and restores hidden ones.
@@ -1166,9 +1467,10 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-focusable") {
       const request = parseFocusableRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        await win.setFocusable(request.focusable);
+        await target.window.setFocusable(request.focusable);
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`setFocusable failed: ${String(error)}`);
@@ -1177,9 +1479,10 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-touchable") {
       const request = parseTouchableRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        await win.setWindowTouchable(request.touchable);
+        await target.window.setWindowTouchable(request.touchable);
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`set-touchable failed: ${String(error)}`);
@@ -1188,13 +1491,18 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "get-geometry-on-display") {
       const request = parseWindowIdRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
       const root =
         request.windowId === 0
           ? context.getRootFrameNode()
-          : WindowManager.getInstance().getComponentRoot(request.windowId);
-      return { typeName: DISPLAY_GEOMETRY_TYPE, value: new WindowDisplayGeometry(win, root) };
+          : target.isRaw
+            ? undefined
+            : WindowManager.getInstance().getComponentRoot(target.hintWindowId);
+      return {
+        typeName: DISPLAY_GEOMETRY_TYPE,
+        value: new WindowDisplayGeometry(target.window, root),
+      };
     }
 
     if (action === "set-bounds-on-display") {
@@ -1206,6 +1514,7 @@ export class WindowPlugin extends AsyncPluginBase {
       display.getDisplayByIdSync(request.displayId);
       const manager = WindowManager.getInstance();
       if (
+        !this.hasRawWindowId(request.windowId) &&
         manager.configureDeferredWindow(request.windowId, (options): void => {
           options.displayId = request.displayId;
           options.x = request.x;
@@ -1216,10 +1525,11 @@ export class WindowPlugin extends AsyncPluginBase {
       ) {
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       }
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       this.assertCallActive(context);
       await manager.serializeOp(
-        request.windowId,
+        target.hintWindowId,
         async (): Promise<void> => {
           this.assertCallActive(context);
           await win.moveWindowToGlobal(request.x, request.y, { displayId: request.displayId });
@@ -1235,6 +1545,7 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "move-to") {
       const request = parseMoveRequest(payload);
       if (
+        !this.hasRawWindowId(request.windowId) &&
         WindowManager.getInstance().configureDeferredWindow(request.windowId, (options): void => {
           options.x = request.x;
           options.y = request.y;
@@ -1242,9 +1553,10 @@ export class WindowPlugin extends AsyncPluginBase {
       ) {
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       }
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        await win.moveWindowTo(request.x, request.y);
+        await target.window.moveWindowTo(request.x, request.y);
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`moveWindowTo failed: ${String(error)}`);
@@ -1254,6 +1566,7 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "resize") {
       const request = parseResizeRequest(payload);
       if (
+        !this.hasRawWindowId(request.windowId) &&
         WindowManager.getInstance().configureDeferredWindow(request.windowId, (options): void => {
           options.width = request.width;
           options.height = request.height;
@@ -1261,47 +1574,55 @@ export class WindowPlugin extends AsyncPluginBase {
       ) {
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       }
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        await win.resize(request.width, request.height);
+        await target.window.resize(request.width, request.height);
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`resize failed: ${String(error)}`);
       }
     }
 
+    if (action === "get-client-rects") {
+      const request = parseWindowIdRequest(payload);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      try {
+        const geom = computeClientGeometry(
+          target.window,
+          target.hintWindowId,
+          target.isRaw,
+          WindowManager.getInstance(),
+        );
+        this.assertCallActive(context);
+        return {
+          typeName: CLIENT_RECTS_RESPONSE_TYPE,
+          value: new WindowClientRectsResponse(geom.outer, geom.client),
+        };
+      } catch (error) {
+        throw new Error(`get-client-rects failed: ${String(error)}`);
+      }
+    }
+
     if (action === "resize-inner") {
       const request = parseResizeRequest(payload, "resize-inner");
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        const props = win.getWindowProperties();
-        const outer = props.windowRect;
-        const drawable = props.drawableRect;
-        let chromeWidth = 0;
-        let chromeHeight = 0;
-        if (drawable.width > 0 && drawable.height > 0) {
-          if (outer.width <= 0 || outer.height <= 0) {
-            throw new Error(
-              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
-            );
-          }
-          chromeWidth = outer.width - drawable.width;
-          chromeHeight = outer.height - drawable.height;
-          if (chromeWidth < 0 || chromeHeight < 0) {
-            throw new Error(
-              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
-            );
-          }
-        } else if (WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
+        const geom = computeClientGeometry(
+          target.window,
+          target.hintWindowId,
+          target.isRaw,
+          WindowManager.getInstance(),
+        );
+        const targetWidth = request.width + geom.extraWidth;
+        const targetHeight = request.height + geom.extraHeight;
+        if (targetWidth > MAX_WINDOW_DIMENSION || targetHeight > MAX_WINDOW_DIMENSION) {
           throw new Error(
-            `no precise decor available (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
-          );
-        } else if (this.isPluginWindowDecorated(request.windowId)) {
-          throw new Error(
-            `no precise decor available for decorated window ${request.windowId} (outer=${outer.width}x${outer.height}, drawable=${drawable.width}x${drawable.height} — content not loaded / window state abnormal)`,
+            `computed outer resize dimensions (${targetWidth}x${targetHeight}) exceed i32::MAX`,
           );
         }
-        await win.resize(request.width + chromeWidth, request.height + chromeHeight);
+        await target.window.resize(targetWidth, targetHeight);
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`resize-inner failed: ${String(error)}`);
@@ -1310,12 +1631,15 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "get-window-rects") {
       const request = parseWindowIdRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        const props = win.getWindowProperties();
+        const props = target.window.getWindowProperties();
+        const outer = copyLegacyRect(props?.windowRect, "windowRect");
+        const drawable = copyLegacyRect(props?.drawableRect, "drawableRect");
+        this.assertCallActive(context);
         return {
           typeName: RECTS_RESPONSE_TYPE,
-          value: new WindowRectsResponse(props.windowRect, props.drawableRect),
+          value: new WindowRectsResponse(outer, drawable),
         };
       } catch (error) {
         throw new Error(`get-window-rects failed: ${String(error)}`);
@@ -1349,8 +1673,14 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-topmost") {
       const request = parseTopmostRequest(payload);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        await WindowManager.getInstance().setWindowTopmost(request.windowId, request.topmost);
+        await WindowManager.getInstance().setWindowTopmostForWindow(
+          target.window,
+          target.hintWindowId,
+          request.topmost,
+        );
+        this.assertCallActive(context);
       } catch (error) {
         throw new Error(`set-topmost failed: ${String(error)}`);
       }
@@ -1359,8 +1689,14 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-title") {
       const request = parseTitleRequest(payload);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        await WindowManager.getInstance().setWindowTitle(request.windowId, request.title);
+        await WindowManager.getInstance().setWindowTitleForWindow(
+          target.window,
+          target.hintWindowId,
+          request.title,
+        );
+        this.assertCallActive(context);
       } catch (error) {
         throw new Error(`set-title failed: ${String(error)}`);
       }
@@ -1368,52 +1704,65 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "set-limits") {
-      const request = parseLimitsRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
-      const decoratedWindow =
-        WindowManager.getInstance().isUIAbilityMainWindow(request.windowId) ||
-        this.isPluginWindowDecorated(request.windowId);
-      let chromeWidth = 0;
-      let chromeHeight = 0;
+      // Restores 1.0.0-beta.8 outer-frame semantics (0 getWindowProperties() reads)
+      // while applying directly to the resolved target Window and awaiting completion.
+      const request = parseLimitsRequest(payload, "set-limits");
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        const props = win.getWindowProperties();
-        const outer = props.windowRect;
-        const drawable = props.drawableRect;
-        if (drawable.width > 0 && drawable.height > 0) {
-          if (outer.width <= 0 || outer.height <= 0) {
-            throw new Error(
-              `degenerate window rect (${outer.width}x${outer.height} — window state abnormal)`,
-            );
-          }
-          chromeWidth = outer.width - drawable.width;
-          chromeHeight = outer.height - drawable.height;
-          if (chromeWidth < 0 || chromeHeight < 0) {
-            throw new Error(
-              `drawable rect (${drawable.width}x${drawable.height}) exceeds window rect (${outer.width}x${outer.height})`,
-            );
-          }
-        } else if (decoratedWindow) {
-          chromeHeight = this.decoratedChromeHeightPx(win);
-        }
-      } catch (error) {
-        if (decoratedWindow) {
-          chromeHeight = this.decoratedChromeHeightPx(win);
-        }
-        hilog.warn(
-          DOMAIN,
-          TAG,
-          "set-limits %{public}d: chrome compensation degraded (%{public}s) — chrome=%{public}dx%{public}d",
-          request.windowId,
-          String(error),
-          chromeWidth,
-          chromeHeight,
+        await WindowManager.getInstance().setWindowLimitsForWindow(
+          target.window,
+          request.minWidth,
+          request.minHeight,
+          request.maxWidth,
+          request.maxHeight,
         );
+        this.assertCallActive(context);
+      } catch (error) {
+        throw new Error(`set-limits failed: ${String(error)}`);
       }
-      const minW = request.minWidth > 0 ? request.minWidth + chromeWidth : 0;
-      const minH = request.minHeight > 0 ? request.minHeight + chromeHeight : 0;
-      const maxW = request.maxWidth > 0 ? request.maxWidth + chromeWidth : 0;
-      const maxH = request.maxHeight > 0 ? request.maxHeight + chromeHeight : 0;
-      WindowManager.getInstance().setWindowLimits(request.windowId, minW, minH, maxW, maxH);
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+    }
+
+    if (action === "set-client-limits") {
+      const request = parseLimitsRequest(payload, "set-client-limits");
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const manager = WindowManager.getInstance();
+      try {
+        if (
+          request.minWidth === 0 &&
+          request.minHeight === 0 &&
+          request.maxWidth === 0 &&
+          request.maxHeight === 0
+        ) {
+          // Clearing all limits skips geometry reads (§4.2).
+          await manager.setWindowLimitsForWindow(target.window, 0, 0, 0, 0);
+        } else {
+          const geom = computeClientGeometry(
+            target.window,
+            target.hintWindowId,
+            target.isRaw,
+            manager,
+          );
+          const minW = request.minWidth > 0 ? request.minWidth + geom.extraWidth : 0;
+          const minH = request.minHeight > 0 ? request.minHeight + geom.extraHeight : 0;
+          const maxW = request.maxWidth > 0 ? request.maxWidth + geom.extraWidth : 0;
+          const maxH = request.maxHeight > 0 ? request.maxHeight + geom.extraHeight : 0;
+          if (
+            minW > MAX_WINDOW_DIMENSION ||
+            minH > MAX_WINDOW_DIMENSION ||
+            maxW > MAX_WINDOW_DIMENSION ||
+            maxH > MAX_WINDOW_DIMENSION
+          ) {
+            throw new Error(
+              `computed outer limits (${minW}x${minH}..${maxW}x${maxH}) exceed i32::MAX`,
+            );
+          }
+          await manager.setWindowLimitsForWindow(target.window, minW, minH, maxW, maxH);
+        }
+        this.assertCallActive(context);
+      } catch (error) {
+        throw new Error(`set-client-limits failed: ${String(error)}`);
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
@@ -1541,9 +1890,10 @@ export class WindowPlugin extends AsyncPluginBase {
       if (deviceInfo.sdkApiVersion < 20) {
         throw new Error(`set-draggable requires API20+, current ${deviceInfo.sdkApiVersion}`);
       }
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
-        await win.enableDrag(request.enable);
+        await target.window.enableDrag(request.enable);
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`set-draggable failed: ${String(error)}`);
@@ -1552,8 +1902,8 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-keep-screen-on") {
       const request = parseKeepScreenOnRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
-      await win.setWindowKeepScreenOn(request.on);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      await target.window.setWindowKeepScreenOn(request.on);
       this.assertCallActive(context);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -1561,9 +1911,10 @@ export class WindowPlugin extends AsyncPluginBase {
     if (action === "set-resize-by-drag") {
       const request = parseDraggableRequest(payload);
       const manager = WindowManager.getInstance();
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       try {
-        if (manager.isUIAbilityMainWindow(request.windowId)) {
+        if (this.isAbilityMainWindow(target, context, manager)) {
           if (deviceInfo.sdkApiVersion < 14) {
             throw new Error(
               `setResizeByDragEnabled requires API14+, current ${deviceInfo.sdkApiVersion}`,
@@ -1577,7 +1928,11 @@ export class WindowPlugin extends AsyncPluginBase {
             );
           }
           await win.enableDrag(request.enable);
+          if (!target.isRaw) {
+            manager.syncFloatResizableFlag(win, target.hintWindowId, request.enable);
+          }
         }
+        this.assertCallActive(context);
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
       } catch (error) {
         throw new Error(`set-resize-by-drag failed: ${String(error)}`);
@@ -1585,14 +1940,16 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "get-real-window-id") {
-      // Resolves tao's placeholder windowId (0 = main window) to the REAL OHOS
-      // window id (getWindowProperties().id) required by native
-      // OH_WindowManager_* C APIs (e.g. the cursor-grab FFI).
+      // §4.1 & G2: read getWindowProperties().id directly from the resolved target Window.
       const request = parseWindowIdRequest(payload);
-      const realId = WindowManager.getInstance().getRealWindowId(request.windowId);
-      if (realId < 0) {
-        throw new Error(`get-real-window-id: window ${request.windowId} not found`);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const realId = target.window.getWindowProperties().id;
+      if (!Number.isInteger(realId) || realId < 1 || realId > MAX_WINDOW_DIMENSION) {
+        throw new Error(
+          `get-real-window-id: window ${request.windowId} returned invalid id '${realId}'`,
+        );
       }
+      this.assertCallActive(context);
       return { typeName: REAL_WINDOW_ID_RESPONSE_TYPE, value: new RealWindowIdResponse(realId) };
     }
 
@@ -1602,7 +1959,8 @@ export class WindowPlugin extends AsyncPluginBase {
     }
     if (action === "set-custom-cursor") {
       const request = parseCustomCursor(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       const bytes = new Uint8Array(request.rgba);
       const pixelMap = await image.createPixelMap(bytes.buffer, {
         size: { width: request.width, height: request.height },
@@ -1631,10 +1989,10 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-cursor-icon") {
       const request = parseCursorIconRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       try {
         pointer.setPointerStyleSync(
-          win.getWindowProperties().id,
+          target.window.getWindowProperties().id,
           request.style as pointer.PointerStyle,
         );
         this.assertCallActive(context);
@@ -1663,8 +2021,19 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-decoration-flags") {
       const request = parseDecorationFlagsRequest(payload);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      if (target.isRaw) {
+        throw new Error(
+          `set-decoration-flags failed: raw OS window ${request.windowId} has no framework title bar`,
+        );
+      }
       try {
-        WindowManager.getInstance().setDecorationFlags(request.windowId, request.flags);
+        WindowManager.getInstance().setDecorationFlagsForWindow(
+          target.window,
+          target.hintWindowId,
+          request.flags,
+        );
+        this.assertCallActive(context);
       } catch (error) {
         throw new Error(`set-decoration-flags failed: ${String(error)}`);
       }
@@ -1681,8 +2050,8 @@ export class WindowPlugin extends AsyncPluginBase {
       if (!isWindowId(request?.windowId) || typeof request?.enabled !== "boolean") {
         throw new Error("set-privacy-mode requires a valid windowId and boolean enabled");
       }
-      const win = await this.requireWindow(request.windowId, context);
-      await win.setWindowPrivacyMode(request.enabled);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      await target.window.setWindowPrivacyMode(request.enabled);
       this.assertCallActive(context);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -1703,11 +2072,12 @@ export class WindowPlugin extends AsyncPluginBase {
       ) {
         throw new Error("set-shadow requires a valid windowId, enabled, and radius >= 0");
       }
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       this.assertCallActive(context);
       const shadowApi = win as ESObject as WindowShadowApi;
       let accepted = false;
-      if (WindowManager.getInstance().isUIAbilityMainWindow(request.windowId)) {
+      if (this.isAbilityMainWindow(target, context, WindowManager.getInstance())) {
         if (
           deviceInfo.sdkApiVersion >= 20 &&
           typeof shadowApi.setWindowShadowEnabled === "function"
@@ -1742,10 +2112,10 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "get-title-button-rect") {
       const request = parseWindowIdRequest(payload);
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
       try {
-        const rect = win.getTitleButtonRect();
+        const rect = target.window.getTitleButtonRect();
         return {
           typeName: TITLE_BUTTON_RECT_RESPONSE_TYPE,
           value: new TitleButtonRectResponse(true, rect.right, rect.top, rect.width, rect.height),
@@ -1792,7 +2162,8 @@ export class WindowPlugin extends AsyncPluginBase {
           );
         }
       }
-      const win = await this.requireWindow(request.windowId, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      const win = target.window;
       this.assertCallActive(context);
       if (!request.reset && request.rects.length === 0) {
         await win.setWindowTouchable(false);
@@ -1805,7 +2176,9 @@ export class WindowPlugin extends AsyncPluginBase {
       const rootNode =
         request.windowId === 0
           ? context.getRootFrameNode?.()
-          : manager.getComponentRoot(request.windowId);
+          : target.isRaw
+            ? undefined
+            : manager.getComponentRoot(target.hintWindowId);
       const touchAreasApi = win as ESObject as WindowTouchableAreasApi;
       if (
         deviceInfo.sdkApiVersion >= 26 &&
@@ -1872,80 +2245,63 @@ export class WindowPlugin extends AsyncPluginBase {
     // destroy-window is idempotent: a window closed via FloatPage ✕ / system X
     // (`notifyWindowCloseRequested` + `removeWindow` + `destroyWindow`) is already
     // destroyed by the time the Rust event loop's close handler spawns its safety
-    // destroy_window bridge call. requireWindow would throw "Unknown OS sub-window"
-    // for those — instead soft-lookup and treat already-gone as success.
+    // destroy_window bridge call.
     if (action === "destroy-window") {
-      if (request.windowId === 0) {
-        throw new Error("Cannot destroy the main Ability window (id 0)");
+      if (request.windowId === 0) throw new Error("Cannot destroy the main Ability window (id 0)");
+      let raw = this.rawWindows.get(request.windowId);
+      if (raw === undefined) {
+        const manager = WindowManager.getInstance();
+        manager.cancelDeferredWindowCreation(request.windowId);
+        await manager.waitForWindowCreation(request.windowId);
+        this.assertCallActive(context);
+        raw = this.rawWindows.get(request.windowId);
+        if (raw === undefined) await manager.destroyWindow(request.windowId);
       }
-      const manager = WindowManager.getInstance();
-      manager.cancelDeferredWindowCreation(request.windowId);
-      await manager.waitForWindowCreation(request.windowId);
+      if (raw !== undefined) await this.destroyRawWindowEntry(request.windowId, raw);
       this.assertCallActive(context);
-      const existing = this.windows.get(request.windowId);
-      if (manager.isUIAbilityMainWindow(request.windowId) || existing === undefined) {
-        this.decorationsByWindow.delete(request.windowId);
-        await manager.destroyWindow(request.windowId);
-      } else {
-        await existing.destroyWindow();
-        if (this.windows.get(request.windowId) === existing) {
-          this.windows.delete(request.windowId);
-          this.decorationsByWindow.delete(request.windowId);
-        }
-      }
-      this.assertCallActive(context);
-      // else: already destroyed — idempotent success
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     const manager = WindowManager.getInstance();
-    if (action === "show" || action === "restore") {
+    if ((action === "show" || action === "restore") && !this.hasRawWindowId(request.windowId)) {
       manager.startDeferredWindowCreation(request.windowId);
     }
-    const win = await this.requireWindow(request.windowId, context);
+    const target = await this.resolveTargetWindow(request.windowId, context);
+    const win = target.window;
     try {
       if (
         action === "restore" ||
-        (action === "show" && manager.isUIAbilityMainWindow(request.windowId))
+        (action === "show" && this.isAbilityMainWindow(target, context, manager))
       ) {
-        await manager.restoreWindow(request.windowId, {
+        await manager.restoreWindow(target.hintWindowId, {
           window: win,
           onlyIfMinimized: action === "show",
           beforeRun: (): void => this.assertCallActive(context),
         });
       } else {
         await manager.runSerializedWindowOp(
-          request.windowId,
+          target.hintWindowId,
           async (): Promise<void> => {
             this.assertCallActive(context);
-            const dynamic: ESObject = this.dynamic(win);
             if (action === "minimize") {
-              await (dynamic.minimize() as Promise<void>);
+              await win.minimize();
             } else if (action === "maximize") {
-              // Use FOLLOW_APP_IMMERSIVE_SETTING (not the default ENTER_IMMERSIVE) to
-              // preserve the existing fullscreen layout mode. ENTER_IMMERSIVE causes a
-              // layout gap (white bar at bottom) after recover().
-              // Snapshot the floating rect first: WMS recover() re-anchors the floating
-              // position to the pointer (GetFullScreenToFloatingRect), so the paired
-              // recover below must moveTo() back — see WindowManager.preMaximizeRects.
-              // Cannot delegate to WindowManager.maximizeWindow (fire-and-forget) without
-              // losing this bridge's await-completion semantics (callers immediately
-              // query is-maximized afterwards).
-              manager.snapshotPreMaximizeRect(request.windowId, win);
+              manager.snapshotPreMaximizeRect(target.hintWindowId, win);
               await win.maximize(window.MaximizePresentation.FOLLOW_APP_IMMERSIVE_SETTING);
             } else if (action === "recover") {
-              await (dynamic.recover() as Promise<void>);
-              // Restore the pre-maximize position snapshotted above (WMS recover()
-              // pointer-anchors the floating rect). Best-effort — recover already
-              // succeeded.
-              await manager.restorePreMaximizeRect(request.windowId, win);
-              // NOTE: Do NOT call showWindow() after recover() — recover() already makes
-              // the window visible, and showWindow() resets the window position to centered
-              // state, causing the window to jump to the center of the screen.
+              const saved = manager.takePreMaximizeRect(win);
+              try {
+                await win.recover();
+              } catch (err) {
+                manager.restorePreMaximizeRectIfAbsent(win, saved);
+                throw err as Error;
+              }
+              this.assertCallActive(context);
+              await manager.restorePreMaximizeRect(target.hintWindowId, win, saved);
             } else if (action === "show") {
-              // A hidden window can still report its pre-placement rectangle. The
-              // OS applies its pending move on show; replaying that snapshot loses it.
-              const focusOnShow = manager.focusOnShow(request.windowId);
+              const focusOnShow = target.isRaw
+                ? undefined
+                : manager.focusOnShow(target.hintWindowId);
               if (deviceInfo.sdkApiVersion >= 20 && focusOnShow !== undefined) {
                 await win.showWindow({ focusOnShow });
               } else {
@@ -1969,39 +2325,63 @@ export class WindowPlugin extends AsyncPluginBase {
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
     const request = parseWindowIdRequest(payload);
-    const win = await this.requireWindow(request.windowId, context);
+    const target = await this.resolveTargetWindow(request.windowId, context);
     try {
-      const status = win.getWindowStatus();
       const value: boolean =
         action === "is-maximized"
-          ? status === window.WindowStatusType.MAXIMIZE
-          : status === window.WindowStatusType.MINIMIZE;
+          ? WindowManager.getInstance().isWindowMaximized(target.window)
+          : target.window.getWindowStatus() === window.WindowStatusType.MINIMIZE;
+      this.assertCallActive(context);
       return { typeName: STATE_RESPONSE_TYPE, value: new WindowStateResponse(value) };
     } catch (error) {
       throw new Error(`${action} failed: ${String(error)}`);
     }
   }
 
-  private async requireWindow(
+  private async resolveTargetWindow(
     windowId: number,
     context: BridgeCallContext,
-  ): Promise<window.Window> {
+  ): Promise<ResolvedWindowTarget> {
     this.assertCallActive(context);
-    if (windowId === 0) {
-      const hostWindow = context.getWindow?.();
-      if (hostWindow !== undefined) {
-        return hostWindow;
-      }
-    }
     const manager = WindowManager.getInstance();
+    if (windowId === 0) {
+      // §4.1: Component logical ID 0 MUST resolve through BridgeHost's actual component Window;
+      // never silently fall back to WindowManager.getWindow(0) (Ability main window).
+      const win = context.getWindow();
+      const managedId = manager.findManagedWindowId(win);
+      if (managedId !== undefined && manager.isWindowDestroying(managedId)) {
+        throw new Error(`Window '${managedId}' is closing`);
+      }
+      return { window: win, hintWindowId: managedId ?? 0, isRaw: false };
+    }
+    if (this.destroyingRawWindows.has(windowId)) {
+      throw new Error(`Window '${windowId}' is closing`);
+    }
+    const raw = this.rawWindows.get(windowId);
+    if (raw !== undefined) {
+      return { window: raw.win, hintWindowId: windowId, isRaw: true };
+    }
+    if (manager.isWindowDestroying(windowId)) {
+      throw new Error(`Window '${windowId}' is closing`);
+    }
     // Rust can enqueue operations while createSubWindow is awaiting ArkUI content loading.
     await manager.waitForWindowCreation(windowId);
     this.assertCallActive(context);
-    const win = this.windows.get(windowId) ?? manager.getWindow(windowId);
+    if (this.destroyingRawWindows.has(windowId)) {
+      throw new Error(`Window '${windowId}' is closing`);
+    }
+    const rawAfterWait = this.rawWindows.get(windowId);
+    if (rawAfterWait !== undefined) {
+      return { window: rawAfterWait.win, hintWindowId: windowId, isRaw: true };
+    }
+    if (manager.isWindowDestroying(windowId)) {
+      throw new Error(`Window '${windowId}' is closing`);
+    }
+    const win = manager.getWindow(windowId);
     if (win === undefined) {
       throw new Error(`Unknown OS window '${windowId}' for this plugin instance`);
     }
-    return win;
+    return { window: win, hintWindowId: windowId, isRaw: false };
   }
 
   private assertCallActive(context: BridgeCallContext): void {
@@ -2019,19 +2399,6 @@ export class WindowPlugin extends AsyncPluginBase {
     this.removeCloseInterceptor = undefined;
     await this.prompts.dispose();
     this.promptChoices.dispose();
-    const windows = Array.from(this.windows.values());
-    this.windows.clear();
-    this.decorationsByWindow.clear();
-    await Promise.all(
-      windows.map(async (win: window.Window): Promise<void> => {
-        try {
-          await win.destroyWindow();
-        } catch {}
-      }),
-    );
-  }
-
-  private dynamic(win: window.Window): ESObject {
-    return win as ESObject;
+    await this.disposeRawWindows();
   }
 }

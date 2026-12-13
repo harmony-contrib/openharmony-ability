@@ -252,6 +252,7 @@ export struct NavigationBottomTabBarComponent {
   private rectChangeListener?: (options: window.RectChangeOptions) => void;
   private rawBottomInsetVp: number = 0;
   private barBottomGlobalYVp?: number;
+  private hostWindowHeightPx: number = 0;
 
   private resolvedNavKey(): string {
     return this.navKey || this.hostNavKey;
@@ -279,12 +280,11 @@ export struct NavigationBottomTabBarComponent {
   }
 
   private recomputeBottomInset(): void {
-    if (this.barBottomGlobalYVp === undefined || this.hostWindow === undefined) {
+    if (this.barBottomGlobalYVp === undefined || this.hostWindowHeightPx <= 0) {
       return;
     }
     try {
-      const winHeightPx = this.hostWindow.getWindowProperties().windowRect.height;
-      const winHeightVp = this.getUIContext().px2vp(winHeightPx);
+      const winHeightVp = this.getUIContext().px2vp(this.hostWindowHeightPx);
       const distanceFromBottom = Math.max(0, winHeightVp - this.barBottomGlobalYVp);
       const needed = Math.max(
         0,
@@ -301,7 +301,12 @@ export struct NavigationBottomTabBarComponent {
       const uiCtx = this.getUIContext();
       const win = window.findWindow(uiCtx.getWindowName());
       this.hostWindow = win;
-      this.hostNavKey = navKeyForWindow(win);
+      const props = win.getWindowProperties();
+      this.hostNavKey = `native:${props.id}`;
+      const winHeightPx = props.windowRect?.height ?? 0;
+      if (Number.isFinite(winHeightPx) && winHeightPx > 0) {
+        this.hostWindowHeightPx = winHeightPx;
+      }
       this.rawBottomInsetVp = readBottomInsetVp(win, uiCtx);
       const listener = (options: window.AvoidAreaOptions): void => {
         if (options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
@@ -311,7 +316,10 @@ export struct NavigationBottomTabBarComponent {
       };
       this.avoidAreaListener = listener;
       win.on("avoidAreaChange", listener);
-      const rectListener = (_options: window.RectChangeOptions): void => {
+      const rectListener = (options: window.RectChangeOptions): void => {
+        if (options.rect && Number.isFinite(options.rect.height) && options.rect.height > 0) {
+          this.hostWindowHeightPx = options.rect.height;
+        }
         this.rawBottomInsetVp = readBottomInsetVp(win, uiCtx);
         this.recomputeBottomInset();
       };
@@ -339,6 +347,7 @@ export struct NavigationBottomTabBarComponent {
     this.avoidAreaListener = undefined;
     this.rectChangeListener = undefined;
     this.hostWindow = undefined;
+    this.hostWindowHeightPx = 0;
     this.hostNavKey = "";
     this.store = undefined;
   }

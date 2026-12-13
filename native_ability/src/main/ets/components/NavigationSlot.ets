@@ -34,6 +34,7 @@ export interface NavigationPort {
 }
 
 interface WindowNavigation {
+  win: window.Window;
   topBuilder: NavigationSlotBuilder | null;
   bottomBuilder: NavigationSlotBuilder | null;
   port: NavigationPort;
@@ -63,7 +64,7 @@ export function registerWindowNavigation(
   windowId: number = 0,
 ): () => boolean {
   const key = navKeyForWindow(win);
-  const registration: WindowNavigation = { topBuilder, bottomBuilder, port, windowId };
+  const registration: WindowNavigation = { win, topBuilder, bottomBuilder, port, windowId };
   windowNavigations.set(key, registration);
   notifyNavSlotChanged();
   return (): boolean => {
@@ -76,25 +77,26 @@ export function registerWindowNavigation(
   };
 }
 
-export function getNavigationTopBuilder(win?: window.Window): NavigationSlotBuilder | null {
-  if (!win) {
-    return null;
+function findWindowNavigation(win: window.Window, knownKey?: string): WindowNavigation | undefined {
+  for (const registration of windowNavigations.values()) {
+    if (registration.win === win) return registration;
   }
-  return windowNavigations.get(navKeyForWindow(win))?.topBuilder ?? null;
+  if (knownKey !== undefined) return knownKey ? windowNavigations.get(knownKey) : undefined;
+  return windowNavigations.get(navKeyForWindow(win));
+}
+
+export function getNavigationTopBuilder(win?: window.Window): NavigationSlotBuilder | null {
+  return win && windowNavigations.size > 0 ? (findWindowNavigation(win)?.topBuilder ?? null) : null;
 }
 
 export function getNavigationBottomBuilder(win?: window.Window): NavigationSlotBuilder | null {
-  if (!win) {
-    return null;
-  }
-  return windowNavigations.get(navKeyForWindow(win))?.bottomBuilder ?? null;
+  return win && windowNavigations.size > 0
+    ? (findWindowNavigation(win)?.bottomBuilder ?? null)
+    : null;
 }
 
 export function getNavigationPort(win?: window.Window): NavigationPort | null {
-  if (!win) {
-    return null;
-  }
-  return windowNavigations.get(navKeyForWindow(win))?.port ?? null;
+  return win && windowNavigations.size > 0 ? (findWindowNavigation(win)?.port ?? null) : null;
 }
 
 /** Renders the registered top navigation bar slot (internal to MainPage / FloatPage). */
@@ -111,24 +113,19 @@ export struct NavigationTopSlotHost {
   aboutToAppear(): void {
     try {
       this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+      this.navKey = this.hostWindow ? navKeyForWindow(this.hostWindow) : "";
     } catch {
-      this.hostWindow = undefined;
+      this.navKey = "";
     }
     this.onSlotRegistered();
   }
 
   onSlotRegistered(): void {
     const win = this.hostWindow;
-    if (!win) {
-      this.slot = null;
-      return;
-    }
-    try {
-      this.navKey = navKeyForWindow(win);
-      this.slot = getNavigationTopBuilder(win);
-    } catch {
-      this.slot = null;
-    }
+    this.slot =
+      win && windowNavigations.size > 0
+        ? (findWindowNavigation(win, this.navKey)?.topBuilder ?? null)
+        : null;
   }
 
   aboutToDisappear(): void {
@@ -161,24 +158,19 @@ export struct NavigationBottomSlotHost {
   aboutToAppear(): void {
     try {
       this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+      this.navKey = this.hostWindow ? navKeyForWindow(this.hostWindow) : "";
     } catch {
-      this.hostWindow = undefined;
+      this.navKey = "";
     }
     this.onSlotRegistered();
   }
 
   onSlotRegistered(): void {
     const win = this.hostWindow;
-    if (!win) {
-      this.slot = null;
-      return;
-    }
-    try {
-      this.navKey = navKeyForWindow(win);
-      this.slot = getNavigationBottomBuilder(win);
-    } catch {
-      this.slot = null;
-    }
+    this.slot =
+      win && windowNavigations.size > 0
+        ? (findWindowNavigation(win, this.navKey)?.bottomBuilder ?? null)
+        : null;
   }
 
   aboutToDisappear(): void {

@@ -11,7 +11,6 @@ import { pointer } from "@kit.InputKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { window as arkWindow, CursorController } from "@kit.ArkUI";
-import { display } from "@kit.ArkUI";
 import { WindowManager } from "../window/WindowManager";
 import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { DOMAIN } from "../helper/constants";
@@ -25,6 +24,7 @@ struct FloatPage {
   @LocalStorageProp("windowId") windowId: number = 0;
   @LocalStorageProp("nativeModuleName") nativeModuleName: string = "";
   @LocalStorageProp("decorations") decorations: boolean = true;
+  @LocalStorageProp("fullscreen") fullscreen: boolean = false;
   // D group: decoration button availability (all available by default). Written by WindowManager.setDecorationFlags.
   @LocalStorageProp("closable") closable: boolean = true;
   @LocalStorageProp("maximizable") maximizable: boolean = true;
@@ -40,7 +40,6 @@ struct FloatPage {
 
   // Window control
   private windowClass: arkWindow.Window | null = null;
-  @State dpiScale: number = 1;
   private cursorController: CursorController | null = null;
 
   // Resize tracking
@@ -52,7 +51,21 @@ struct FloatPage {
   // Prevent double NAPI notification when window is closed via multiple paths
   private closeNotified: boolean = false;
 
+  private isCurrentWindow(): boolean {
+    if (this.windowClass === null || this.windowId <= 0) {
+      return false;
+    }
+    try {
+      return WindowManager.getInstance().isCurrentWindow(this.windowId, this.windowClass);
+    } catch {
+      return false;
+    }
+  }
+
   private onWindowStatusChange = (status: arkWindow.WindowStatusType): void => {
+    if (!this.isCurrentWindow()) {
+      return;
+    }
     // System/tao transitions drive the restore icon, including changes that did
     // not originate from the title-bar button.
     // Apps targeting API < 14 receive FULL_SCREEN for maximized windows. Both
@@ -64,6 +77,9 @@ struct FloatPage {
   };
 
   private onWindowEvent = (event: arkWindow.WindowEventType): void => {
+    if (!this.isCurrentWindow()) {
+      return;
+    }
     if (event === arkWindow.WindowEventType.WINDOW_ACTIVE) {
       this.windowFocused = true;
     } else if (event === arkWindow.WindowEventType.WINDOW_INACTIVE) {
@@ -85,8 +101,11 @@ struct FloatPage {
   }
 
   onBackPress(): boolean {
+    if (!this.isCurrentWindow()) {
+      return false;
+    }
     try {
-      const win = this.windowClass ?? arkWindow.findWindow(this.getUIContext().getWindowName());
+      const win = this.windowClass!;
       const navPort = getNavigationPort(win);
       if (navPort?.onBackPress?.(this.windowId) === true) {
         return true;
@@ -99,16 +118,18 @@ struct FloatPage {
   }
 
   aboutToDisappear(): void {
+    const win = this.windowClass;
     this.detachWindowListeners();
+    this.windowClass = null;
     // When the OHOS system close button destroys the sub-window,
     // neither the FloatPage × onClick nor the webview onCloseWindow fires.
     // aboutToDisappear is our last chance to notify Rust.
-    if (this.closeNotified) {
+    if (this.closeNotified || win === null || this.windowId <= 0) {
       return;
     }
     const wm = WindowManager.getInstance();
-    if (!wm.getWindow(this.windowId)) {
-      // Window already removed by our own close paths — skip
+    if (!wm.isCurrentWindow(this.windowId, win)) {
+      // Window already removed or replaced by a successor reusing windowId — skip
       return;
     }
     hilog.info(
@@ -120,7 +141,7 @@ struct FloatPage {
     this.closeNotified = true;
     try {
       wm.notifyWindowCloseRequested(this.windowId);
-      wm.removeWindow(this.windowId);
+      wm.removeWindow(this.windowId, win);
     } catch (e) {
       hilog.error(
         DOMAIN,
@@ -145,17 +166,25 @@ struct FloatPage {
     }
   }
 
-  private readInitialWindowRect(win: arkWindow.Window): arkWindow.Rect {
-    if (deviceInfo.sdkApiVersion >= 13 && typeof win.getGlobalRect === "function") {
-      try {
-        return win.getGlobalRect();
-      } catch (err) {
-        if ((err as BusinessError).code !== 801) {
-          throw err as Error;
-        }
-      }
+  private sampleWindowSize(): void {
+    this.startWidth = this.currentWidth;
+    this.startHeight = this.currentHeight;
+    if (!this.windowClass) {
+      return;
     }
-    return win.getWindowProperties().windowRect;
+    try {
+      const rect = this.windowClass.getWindowProperties().windowRect;
+      if (rect.width > 0) {
+        this.startWidth = rect.width;
+        this.currentWidth = rect.width;
+      }
+      if (rect.height > 0) {
+        this.startHeight = rect.height;
+        this.currentHeight = rect.height;
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, "FloatPage", "Failed to sample window rect: %{public}s", String(e));
+    }
   }
 
   aboutToAppear(): void {
@@ -179,7 +208,7 @@ struct FloatPage {
         this.windowClass = arkWindow.findWindow(winName);
         if (this.windowClass) {
           try {
-            const rect = this.readInitialWindowRect(this.windowClass);
+            const rect = this.windowClass.getWindowProperties().windowRect;
             if (rect.width > 0) this.currentWidth = rect.width;
             if (rect.height > 0) this.currentHeight = rect.height;
             hilog.info(
@@ -236,17 +265,12 @@ struct FloatPage {
     } catch (e) {
       hilog.warn(DOMAIN, "FloatPage", "Failed to get CursorController: %{public}s", String(e));
     }
-
-    try {
-      const defaultDisplay = display.getDefaultDisplaySync();
-      this.dpiScale = defaultDisplay.densityPixels;
-      hilog.info(DOMAIN, "FloatPage", "Display densityPixels: %{public}s", String(this.dpiScale));
-    } catch (e) {
-      hilog.warn(DOMAIN, "FloatPage", "Failed to get display scale: %{public}s", String(e));
-    }
   }
 
   private minimizeWindow(): void {
+    if (!this.isCurrentWindow()) {
+      return;
+    }
     try {
       WindowManager.getInstance().minimizeWindow(this.windowId);
     } catch (error) {
@@ -255,6 +279,9 @@ struct FloatPage {
   }
 
   private toggleMaximize(): void {
+    if (!this.isCurrentWindow()) {
+      return;
+    }
     try {
       if (this.isMaximized) {
         // recover(), rather than the main-window-only restore(), returns a
@@ -275,12 +302,13 @@ struct FloatPage {
 
   private async closeWindow(): Promise<void> {
     hilog.info(DOMAIN, "FloatPage", "Close button clicked for window %{public}d", this.windowId);
-    if (this.closeNotified) {
+    if (this.closeNotified || !this.isCurrentWindow()) {
       return;
     }
+    const wm = WindowManager.getInstance();
     // Check closable flag BEFORE anything else (must precede notifyWindowCloseRequested
     // so blocked closes never trigger the Rust close event chain).
-    if (!WindowManager.getInstance().getDecorationFlag(this.windowId, "closable")) {
+    if (!wm.getDecorationFlag(this.windowId, "closable")) {
       hilog.warn(
         DOMAIN,
         "FloatPage",
@@ -289,29 +317,20 @@ struct FloatPage {
       );
       return;
     }
-    if (WindowManager.getInstance().requestWindowClose(this.windowId)) {
+    if (wm.requestWindowClose(this.windowId, this.windowClass ?? undefined)) {
       return;
     }
     this.closeNotified = true;
     try {
       // Notify Rust event loop before destroying the OHOS window so
       // WindowCloseRequested → SubWindowClosed cleanup runs deterministically.
-      const wm = WindowManager.getInstance();
       wm.notifyWindowCloseRequested(this.windowId);
-
-      // removeWindow BEFORE destroyWindow so that aboutToDisappear
-      // sees the window as already handled (consistent with ArkHelper.onCloseWindow)
-      wm.removeWindow(this.windowId);
-      if (this.windowClass) {
-        await this.windowClass.destroyWindow();
-        hilog.info(
-          DOMAIN,
-          "FloatPage",
-          "Window %{public}d destroyed and cleaned up",
-          this.windowId,
-        );
-      }
+      await wm.closeWindow(this.windowId);
+      hilog.info(DOMAIN, "FloatPage", "Window %{public}d destroyed and cleaned up", this.windowId);
     } catch (e) {
+      if (this.isCurrentWindow()) {
+        this.closeNotified = false;
+      }
       hilog.error(
         DOMAIN,
         "FloatPage",
@@ -327,8 +346,9 @@ struct FloatPage {
       Column() {
         // The floating window draws its own title controls. Keep them above the
         // menubar, matching the main window's system title bar and menubar order.
-        if (this.windowClass && this.decorations) {
+        if (this.windowClass && this.decorations && !this.fullscreen) {
           WindowTitleBar({
+            windowId: this.windowId,
             title: this.title,
             windowFocused: this.windowFocused,
             maximized: this.isMaximized,
@@ -369,7 +389,7 @@ struct FloatPage {
       if (this.isDesktop && this.windowClass && this.resizable && !this.isMaximized) {
         // Right edge resize handle (offset below the title bar so it never overlaps close button)
         Column() {
-          if (this.decorations) {
+          if (this.decorations && !this.fullscreen) {
             Blank().height(WINDOW_TITLE_BAR_HEIGHT);
           }
           Row()
@@ -386,15 +406,25 @@ struct FloatPage {
             .gesture(
               PanGesture({ direction: PanDirection.Horizontal })
                 .onActionStart(() => {
-                  this.startWidth = this.currentWidth;
+                  this.sampleWindowSize();
                 })
                 .onActionUpdate((event: GestureEvent) => {
                   if (!this.windowClass) return;
                   try {
-                    this.currentWidth = Math.round(
-                      Math.max(200, this.startWidth + event.offsetX * this.dpiScale),
-                    );
-                    this.windowClass.resize(this.currentWidth, this.currentHeight);
+                    const deltaX = this.getUIContext().vp2px(event.offsetX);
+                    this.currentWidth = Math.round(Math.max(200, this.startWidth + deltaX));
+                    this.windowClass
+                      .resize(this.currentWidth, this.currentHeight)
+                      .catch((e: ESObject) => {
+                        hilog.error(
+                          DOMAIN,
+                          "FloatPage",
+                          "Right resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
+                          this.currentWidth,
+                          this.currentHeight,
+                          String(e),
+                        );
+                      });
                   } catch (e) {
                     hilog.error(
                       DOMAIN,
@@ -429,15 +459,25 @@ struct FloatPage {
           .gesture(
             PanGesture({ direction: PanDirection.Vertical })
               .onActionStart(() => {
-                this.startHeight = this.currentHeight;
+                this.sampleWindowSize();
               })
               .onActionUpdate((event: GestureEvent) => {
                 if (!this.windowClass) return;
                 try {
-                  this.currentHeight = Math.round(
-                    Math.max(150, this.startHeight + event.offsetY * this.dpiScale),
-                  );
-                  this.windowClass.resize(this.currentWidth, this.currentHeight);
+                  const deltaY = this.getUIContext().vp2px(event.offsetY);
+                  this.currentHeight = Math.round(Math.max(150, this.startHeight + deltaY));
+                  this.windowClass
+                    .resize(this.currentWidth, this.currentHeight)
+                    .catch((e: ESObject) => {
+                      hilog.error(
+                        DOMAIN,
+                        "FloatPage",
+                        "Bottom resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
+                        this.currentWidth,
+                        this.currentHeight,
+                        String(e),
+                      );
+                    });
                 } catch (e) {
                   hilog.error(
                     DOMAIN,
@@ -467,19 +507,28 @@ struct FloatPage {
           .gesture(
             PanGesture({ direction: PanDirection.All })
               .onActionStart(() => {
-                this.startWidth = this.currentWidth;
-                this.startHeight = this.currentHeight;
+                this.sampleWindowSize();
               })
               .onActionUpdate((event: GestureEvent) => {
                 if (!this.windowClass) return;
                 try {
-                  this.currentWidth = Math.round(
-                    Math.max(200, this.startWidth + event.offsetX * this.dpiScale),
-                  );
-                  this.currentHeight = Math.round(
-                    Math.max(150, this.startHeight + event.offsetY * this.dpiScale),
-                  );
-                  this.windowClass.resize(this.currentWidth, this.currentHeight);
+                  const ui = this.getUIContext();
+                  const deltaX = ui.vp2px(event.offsetX);
+                  const deltaY = ui.vp2px(event.offsetY);
+                  this.currentWidth = Math.round(Math.max(200, this.startWidth + deltaX));
+                  this.currentHeight = Math.round(Math.max(150, this.startHeight + deltaY));
+                  this.windowClass
+                    .resize(this.currentWidth, this.currentHeight)
+                    .catch((e: ESObject) => {
+                      hilog.error(
+                        DOMAIN,
+                        "FloatPage",
+                        "Corner resize failed: w=%{public}d, h=%{public}d, err=%{public}s",
+                        this.currentWidth,
+                        this.currentHeight,
+                        String(e),
+                      );
+                    });
                 } catch (e) {
                   hilog.error(
                     DOMAIN,
@@ -498,10 +547,13 @@ struct FloatPage {
     .height("100%")
     .backgroundColor(Color.Transparent)
     .onKeyPreIme((event: KeyEvent) => {
+      if (!this.isCurrentWindow()) {
+        return false;
+      }
       // Menu key handling — clipboard / zoom shortcut blocking per window
       // flags, accelerator dispatch, ESC fullscreen recover — lives in the
       // menu plugin's MenuBarPort implementation (MenuBarSlot.ets seam).
-      const menuPort = getMenuBarPort(arkWindow.findWindow(this.getUIContext().getWindowName()));
+      const menuPort = getMenuBarPort(this.windowClass!);
       if (menuPort !== null && menuPort.onKeyPreIme(event, this.windowId)) {
         return true;
       }
@@ -513,7 +565,7 @@ struct FloatPage {
     // If webview touch tracking is unreliable, add onTouch to DefaultXComponent as fallback.
     // onTouch does not compete with Gesture (PanGesture for drag/resize), confirmed by ArkUI docs.
     .onTouch((event: TouchEvent) => {
-      if (event.type === TouchType.Down) {
+      if (event.type === TouchType.Down && this.isCurrentWindow()) {
         try {
           WindowManager.getInstance().setUserInteractedWindow(this.windowId);
         } catch (e) {
@@ -527,7 +579,10 @@ struct FloatPage {
       }
     })
     .onMouse((event: MouseEvent) => {
-      if (event.action === MouseAction.Move || event.action === MouseAction.Press) {
+      if (
+        (event.action === MouseAction.Move || event.action === MouseAction.Press) &&
+        this.isCurrentWindow()
+      ) {
         feedCursorFromMouse(this.bridgeSessionId, this.windowId, event);
       }
     });

@@ -9,12 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Window geometry and resize APIs: `get_window_rects` (outer and drawable rects from one
-  snapshot), `resize_inner_window` and `set_resize_by_drag`, backed by the ArkTS
-  `get-window-rects`, `resize-inner` and `set-resize-by-drag` actions.
+- Window geometry and resize APIs:
+  - `get_window_rects` (`get-window-rects` / `ohos.window.RectsResponse`): returns the WM outer
+    `windowRect` and raw OS `drawableRect` from one `getWindowProperties()` snapshot (system
+    container-modal decorations only; does not deduct ArkTS `FloatPage` CSD title bars).
+  - `get_client_rects` (`get-client-rects` / `ohos.window.ClientRectsResponse`): computes the WM
+    outer `windowRect` and exact window-relative `clientRect` on demand in ArkTS, deducting both
+    OS system decorations (SSD) and any visible `FloatPage` CSD title bar while keeping client-area
+    shell slots inside.
+  - `resize_inner_window` (`resize-inner`): resizes a window so its exact client area matches the
+    requested width/height (paired with `get_client_rects`).
+  - `set_client_limits` (`set-client-limits`): sets min/max client-area size limits in physical px,
+    compensating on demand for OS SSD and visible `FloatPage` CSD (passing all zeros clears limits
+    without reading geometry). `set_window_limits` (`set-limits`) preserves `1.0.0-beta.8`
+    outer-frame semantics.
+  - `set_resize_by_drag` (`set-resize-by-drag`).
 - Opt-in synchronous NDK fast paths behind a monotone Cargo feature ladder
-  (`api-22` ⇒ `api-20` ⇒ `api-15`): `get_window_rects_sync` (`@since 15`),
-  `pointer_location_sync` (`@since 20`) and `set_cursor_icon_sync` (`@since 22`).
+  (`api-22` ⇒ `api-20` ⇒ `api-15`): `get_window_rects_sync` (`@since 15`, raw OS `windowRect` and
+  `drawableRect`), `pointer_location_sync` (`@since 20`) and `set_cursor_icon_sync` (`@since 22`).
 
 ### Changed
 

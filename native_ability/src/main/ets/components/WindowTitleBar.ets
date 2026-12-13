@@ -7,6 +7,10 @@ const CONTROL_SIZE: number = 28;
 const CONTROL_ICON_SIZE: number = 20;
 const CONTROL_SPACING: number = 12;
 
+export function windowTitleBarNodeId(windowId: number): string {
+  return `__ohos_ability_title_bar_${windowId}__`;
+}
+
 @Component
 struct WindowControlButton {
   @Prop icon: Resource = $r("app.media.window_minimize");
@@ -91,6 +95,7 @@ struct WindowControlButton {
 }
 @Component
 export struct WindowTitleBar {
+  @Prop windowId: number = 0;
   @Prop title: string = "";
   @Prop windowFocused: boolean = true;
   @Prop maximized: boolean = false;
@@ -167,6 +172,7 @@ export struct WindowTitleBar {
         : $r("sys.color.container_modal_unfocus_background"),
     )
     .border({ width: { bottom: "1px" }, color: $r("sys.color.comp_divider") })
+    .id(windowTitleBarNodeId(this.windowId))
     .focusable(false);
   }
 }
