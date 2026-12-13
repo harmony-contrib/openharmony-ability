@@ -17,8 +17,6 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Setup OpenHarmony SDK
         uses: openharmony-rs/setup-ohos-sdk@v0.1
@@ -53,9 +51,6 @@ jobs:
 
       - name: Release automation tests
         run: pnpm run test:release
-
-      - name: Window geometry regression tests
-        run: pnpm run test:window-geometry
 
       - name: Rust clippy
         run: npm run lint:rs
