@@ -584,7 +584,17 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-title") {
       const request = parseTitleRequest(payload);
-      const target = await this.resolveTargetWindow(request.windowId, context);
+      let target: ResolvedWindowTarget;
+      try {
+        // Resolve INSIDE error handling: an unknown target window must surface
+        // as the tracked "set-title failed: ..." rejection (issue #219 M3
+        // contract in examples/api tracked_reject_probe), not as a bare
+        // resolve error. The cancellation check stays outside the wrapper, as
+        // in the other window actions.
+        target = await this.resolveTargetWindow(request.windowId, context);
+      } catch (error) {
+        throw new Error(`set-title failed: ${String(error)}`);
+      }
       this.assertCallActive(context);
       try {
         await WindowManager.getInstance().setWindowTitleForWindow(
