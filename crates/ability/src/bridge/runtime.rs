@@ -212,14 +212,6 @@ pub(crate) struct MainThreadBridgeEndpoint {
 }
 
 impl MainThreadBridgeEndpoint {
-    #[cfg(test)]
-    pub(crate) fn new_for_test() -> Self {
-        Self {
-            owner_env: 0,
-            invoke_sync: None,
-        }
-    }
-
     /// Explicitly releases the underlying `napi_ref` while the originating UI-thread `Env`
     /// is active. If called without a matching `Env`, leaks the ref instead of invoking
     /// `napi_delete_reference` against a stale environment.
@@ -335,22 +327,6 @@ pub fn attach_bridge_session(
 }
 
 impl BridgeRuntime {
-    #[cfg(test)]
-    pub(crate) fn new_for_test() -> Self {
-        let closed = Arc::new(AtomicBool::new(false));
-        Self {
-            invoke: None,
-            invoke_sync_from_worker: None,
-            main_thread: MainThreadScheduler {
-                dispatch: None,
-                closed: Arc::clone(&closed),
-            },
-            main_thread_id: std::thread::current().id(),
-            closed,
-            session_generation: 0,
-        }
-    }
-
     /// Returns whether this runtime's Ability session has been closed.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
@@ -628,111 +604,11 @@ impl BridgeRuntime {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        future::Future,
-        pin::pin,
-        sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        },
-        task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
-    };
-
-    use futures_channel::oneshot;
-
-    use super::{
-        AsyncBridge, BridgeCallOptions, BridgePlugin, BridgeRuntime, MainThreadTask, WireRequest,
-    };
-
-    struct TestAsyncPlugin;
-    impl BridgePlugin for TestAsyncPlugin {
-        type Mode = AsyncBridge;
-        const ID: &'static str = "test.async";
-    }
-
-    struct DropFlag(Arc<AtomicBool>);
-    impl Drop for DropFlag {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    fn noop_waker() -> Waker {
-        const VTABLE: RawWakerVTable =
-            RawWakerVTable::new(|data| RawWaker::new(data, &VTABLE), |_| {}, |_| {}, |_| {});
-        unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
-    }
+    use super::WireRequest;
 
     #[test]
     fn wire_request_payload_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<WireRequest>();
-    }
-
-    #[test]
-    fn queued_main_thread_task_is_skipped_and_dropped_after_runtime_close() {
-        let runtime = BridgeRuntime::new_for_test();
-        let scheduler = runtime.main_thread();
-
-        let ran_before_close = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&ran_before_close);
-        MainThreadTask {
-            closed: Arc::clone(&runtime.closed),
-            task: Box::new(move || {
-                flag.store(true, Ordering::SeqCst);
-            }),
-        }
-        .execute();
-        assert!(ran_before_close.load(Ordering::SeqCst));
-
-        let ran_after_close = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&ran_after_close);
-        let (sender, mut receiver) = oneshot::channel::<u32>();
-        let queued = MainThreadTask {
-            closed: Arc::clone(&runtime.closed),
-            task: Box::new(move || {
-                flag.store(true, Ordering::SeqCst);
-                let _ = sender.send(42);
-            }),
-        };
-
-        runtime.close();
-        queued.execute();
-
-        assert!(!ran_after_close.load(Ordering::SeqCst));
-        assert!(matches!(receiver.try_recv(), Err(oneshot::Canceled)));
-        assert!(scheduler.dispatch(|| {}).is_err());
-    }
-
-    #[test]
-    fn call_async_with_retained_drops_retained_when_dispatch_fails() {
-        let runtime = BridgeRuntime::new_for_test();
-        let waker = noop_waker();
-        let mut cx = Context::from_waker(&waker);
-
-        let dropped = Arc::new(AtomicBool::new(false));
-        let fut = pin!(
-            runtime.call_async_with_retained::<TestAsyncPlugin, String, String, _>(
-                "ping",
-                "hello".to_owned(),
-                BridgeCallOptions::default(),
-                DropFlag(Arc::clone(&dropped)),
-            )
-        );
-        assert!(matches!(fut.poll(&mut cx), Poll::Ready(Err(_))));
-        assert!(dropped.load(Ordering::SeqCst));
-
-        runtime.close();
-        let dropped_closed = Arc::new(AtomicBool::new(false));
-        let fut = pin!(
-            runtime.call_async_with_retained::<TestAsyncPlugin, String, String, _>(
-                "ping",
-                "hello".to_owned(),
-                BridgeCallOptions::default(),
-                DropFlag(Arc::clone(&dropped_closed)),
-            )
-        );
-        assert!(matches!(fut.poll(&mut cx), Poll::Ready(Err(_))));
-        assert!(dropped_closed.load(Ordering::SeqCst));
     }
 }

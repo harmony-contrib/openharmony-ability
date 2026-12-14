@@ -223,11 +223,6 @@ impl WindowCreationRegistry {
         *slot = tsfn;
     }
 
-    #[cfg(test)]
-    pub(crate) fn allocate_window_id(&self) -> Result<i64> {
-        self.id_range_guard().allocate_with_parent(None)
-    }
-
     /// Clears the window-creation TSFN, drains any unsettled pending entries, and wakes
     /// their waiters outside the mutex during bridge-session teardown.
     pub(crate) fn reset(&self) {
@@ -656,14 +651,29 @@ mod tests {
         let reg_a = WindowCreationRegistry::new();
         let reg_b = WindowCreationRegistry::new();
 
-        assert_eq!(reg_a.allocate_window_id().unwrap(), 1);
-        assert_eq!(reg_a.allocate_window_id().unwrap(), 2);
+        assert_eq!(
+            reg_a.id_range_guard().allocate_with_parent(None).unwrap(),
+            1
+        );
+        assert_eq!(
+            reg_a.id_range_guard().allocate_with_parent(None).unwrap(),
+            2
+        );
 
         reg_a.set_tsfn(None, Some(0));
         reg_b.set_tsfn(None, Some(WINDOW_ID_STRIDE));
-        assert_eq!(reg_a.allocate_window_id().unwrap(), 1);
-        assert_eq!(reg_b.allocate_window_id().unwrap(), WINDOW_ID_STRIDE + 1);
-        assert_eq!(reg_b.allocate_window_id().unwrap(), WINDOW_ID_STRIDE + 2);
+        assert_eq!(
+            reg_a.id_range_guard().allocate_with_parent(None).unwrap(),
+            1
+        );
+        assert_eq!(
+            reg_b.id_range_guard().allocate_with_parent(None).unwrap(),
+            WINDOW_ID_STRIDE + 1
+        );
+        assert_eq!(
+            reg_b.id_range_guard().allocate_with_parent(None).unwrap(),
+            WINDOW_ID_STRIDE + 2
+        );
 
         reg_a.register_pending(1);
         reg_a.register_pending(2);
@@ -688,24 +698,33 @@ mod tests {
         assert!(reg.pending_guard().is_none());
 
         reg.id_range_guard().next_id = WINDOW_ID_STRIDE;
-        assert_eq!(reg.allocate_window_id().unwrap(), WINDOW_ID_STRIDE);
+        assert_eq!(
+            reg.id_range_guard().allocate_with_parent(None).unwrap(),
+            WINDOW_ID_STRIDE
+        );
 
         // Exhausted stride must fail before touching pending entries.
-        let err = reg.allocate_window_id().unwrap_err();
+        let err = reg.id_range_guard().allocate_with_parent(None).unwrap_err();
         assert!(err.reason.contains("exhausted"));
         assert!(reg.pending_guard().is_none());
 
         // Partial range near i32::MAX caps cleanly at i32::MAX.
         let near_max_base = MAX_WINDOW_ID - 2;
         reg.set_tsfn(None, Some(near_max_base));
-        assert_eq!(reg.allocate_window_id().unwrap(), MAX_WINDOW_ID - 1);
-        assert_eq!(reg.allocate_window_id().unwrap(), MAX_WINDOW_ID);
-        assert!(reg.allocate_window_id().is_err());
+        assert_eq!(
+            reg.id_range_guard().allocate_with_parent(None).unwrap(),
+            MAX_WINDOW_ID - 1
+        );
+        assert_eq!(
+            reg.id_range_guard().allocate_with_parent(None).unwrap(),
+            MAX_WINDOW_ID
+        );
+        assert!(reg.id_range_guard().allocate_with_parent(None).is_err());
 
         // Bases at/above i32::MAX (including u32 overflow like 4_295_000_000) or negative fail.
         for invalid_base in [-1, MAX_WINDOW_ID, 2_148_000_000, 4_295_000_000] {
             reg.set_tsfn(None, Some(invalid_base));
-            assert!(reg.allocate_window_id().is_err());
+            assert!(reg.id_range_guard().allocate_with_parent(None).is_err());
             assert!(reg.create_os_window(WindowCreateParams::default()).is_err());
             assert!(reg.pending_guard().is_none());
         }

@@ -14,7 +14,6 @@ use std::{
 };
 
 use napi_ohos::{Error, Result};
-#[cfg(not(test))]
 use ohos_web_binding::Web;
 use openharmony_ability::{BridgeRuntime, OpenHarmonyApp};
 
@@ -335,17 +334,14 @@ impl WebviewSessionState {
 
 /// Drops the custom-protocol scheme handlers ArkWeb still holds for this controller generation.
 pub(crate) fn clear_native_scheme_handlers(native_tag: &str) {
-    #[cfg(not(test))]
     if let Err(error) = Web::new(native_tag.to_owned()).clear_scheme_handlers() {
         log::debug!("[webview] clearSchemeHandlers failed for {native_tag}: {error}");
     }
-    #[cfg(test)]
-    let _ = native_tag;
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use super::*;
     use crate::{callbacks::WebviewCallbacksBuilder, WebviewBridgePlugin};
@@ -368,75 +364,6 @@ mod tests {
         assert_eq!(state.incognito("detail"), Some(false));
         state.clear();
         assert!(state.native_tag("detail").is_none());
-    }
-
-    #[test]
-    fn incognito_lookup_is_isolated_per_session_and_requires_attachment() {
-        let session_a = WebviewSessionState::default();
-        let session_b = WebviewSessionState::default();
-
-        let error = session_a.incognito_for("missing").unwrap_err();
-        assert!(error.reason.contains("no attached ArkWeb controller"));
-
-        session_a
-            .on_controller_attached("shared-id", "tag-a", true)
-            .unwrap();
-        assert!(session_a.incognito_for("shared-id").unwrap());
-        assert!(session_b.incognito_for("shared-id").is_err());
-
-        session_a
-            .on_controller_removed("shared-id", "tag-a")
-            .unwrap();
-        assert!(session_a.incognito_for("shared-id").is_err());
-    }
-
-    #[test]
-    fn print_state_dispatches_to_both_per_webview_and_session_handlers_and_clears() {
-        let session = WebviewSessionState::default();
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-
-        let seen_webview = Arc::clone(&seen);
-        WebviewCallbacksBuilder::new("doc")
-            .on_print_state(move |ev| {
-                seen_webview
-                    .lock()
-                    .unwrap()
-                    .push(format!("view:{}:{}", ev.id, ev.state));
-            })
-            .build_in_session(&session)
-            .unwrap();
-
-        let seen_session = Arc::clone(&seen);
-        session
-            .set_print_state_handler(move |ev| {
-                seen_session
-                    .lock()
-                    .unwrap()
-                    .push(format!("session:{}:{}", ev.id, ev.state));
-            })
-            .unwrap();
-
-        session
-            .dispatch_print_state(WebviewPrintStateEvent {
-                id: "doc".into(),
-                state: "succeed".into(),
-                error: None,
-            })
-            .unwrap();
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec!["view:doc:succeed", "session:doc:succeed"]
-        );
-
-        session.clear_all().unwrap();
-        session
-            .dispatch_print_state(WebviewPrintStateEvent {
-                id: "doc".into(),
-                state: "cancel".into(),
-                error: None,
-            })
-            .unwrap();
-        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
     #[test]

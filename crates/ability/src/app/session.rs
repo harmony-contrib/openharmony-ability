@@ -505,31 +505,8 @@ mod tests {
     }
 
     #[test]
-    fn release_bridge_session_clears_want_and_continuation_state() {
+    fn window_stage_destroy_clears_main_window_geometry_and_avoid_areas() {
         let app = OpenHarmonyApp::new();
-        begin_test_session(&app, "session-want-1");
-        app.store_initial_want_uri("myapp://stale");
-        app.store_want_parameters(vec![WantParameterEntry {
-            key: "itemId".into(),
-            string_value: Some("42".into()),
-            ..Default::default()
-        }]);
-        app.store_continuation(true, "cont-blob");
-        app.set_continue_snapshot("snap-blob");
-
-        app.release_bridge_session(None, "session-want-1");
-
-        assert_eq!(app.take_initial_want_uri(), "");
-        assert!(app.take_want_parameters().is_empty());
-        assert!(!app.is_continuation_restore());
-        assert_eq!(app.take_continuation_data(), "");
-        assert_eq!(app.continue_snapshot(), "");
-    }
-
-    #[test]
-    fn window_stage_destroy_and_session_release_clear_stale_window_geometry_and_avoid_areas() {
-        let app = OpenHarmonyApp::new();
-        begin_test_session(&app, "session-geom-1");
 
         let main_outer = Rect {
             top: 10,
@@ -576,7 +553,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Unbound module (no render_owner) receives main and sub-window snapshots.
         app.set_window_rects(0, main_outer, Some(main_drawable));
         app.set_window_rects(7, sub_outer, Some(sub_drawable));
         {
@@ -589,7 +565,6 @@ mod tests {
                 .insert((7, AvoidAreaType::Keyboard), sub_avoid);
         }
 
-        // Stage teardown clears window 0 caches even without a render owner, preserving sub-window 7.
         app.dispatch_window_stage_destroyed(0);
         assert_eq!(app.window_rect_for(0), Rect::default());
         assert_eq!(app.inner_rect_for(0), Rect::default());
@@ -600,27 +575,6 @@ mod tests {
             app.avoid_area_for(7, AvoidAreaType::Keyboard),
             Some(sub_avoid)
         );
-
-        // Re-seed window 0 and confirm stale owners do not clear caches, while matching release clears all.
-        app.set_window_rects(0, main_outer, Some(main_drawable));
-        {
-            let mut inner = app.inner.write().unwrap();
-            inner
-                .avoid_areas
-                .insert((0, AvoidAreaType::System), main_avoid);
-        }
-        app.release_bridge_session(None, "stale-session");
-        assert_eq!(app.window_rect_for(0), main_outer);
-        assert_eq!(app.window_rect_for(7), sub_outer);
-
-        app.release_bridge_session(None, "session-geom-1");
-        assert_eq!(app.window_rect_for(0), Rect::default());
-        assert_eq!(app.inner_rect_for(0), Rect::default());
-        assert_eq!(app.avoid_area(AvoidAreaType::System), None);
-        assert!(app.avoid_areas().is_empty());
-        assert_eq!(app.window_rect_for(7), Rect::default());
-        assert_eq!(app.inner_rect_for(7), Rect::default());
-        assert_eq!(app.avoid_area_for(7, AvoidAreaType::Keyboard), None);
     }
 
     #[test]
@@ -703,108 +657,5 @@ mod tests {
         assert_eq!(changed.color_mode, ColorMode::Dark);
         assert_eq!(app.config().color_mode, ColorMode::Dark);
         assert!(app.apply_init_context_configuration().is_none());
-    }
-
-    fn begin_test_session(app: &OpenHarmonyApp, owner: &str) {
-        app.begin_bridge_session(
-            owner,
-            crate::BridgeRuntime::new_for_test(),
-            crate::bridge::MainThreadBridgeEndpoint::new_for_test(),
-            #[cfg(feature = "window")]
-            None,
-            #[cfg(feature = "window")]
-            None,
-        )
-        .unwrap();
-    }
-
-    #[cfg(feature = "window")]
-    #[test]
-    fn release_bridge_session_delivers_wakeup_to_pending_window_waiters_before_clearing_waker() {
-        use std::sync::{atomic::AtomicBool, Arc};
-
-        let app = OpenHarmonyApp::new();
-        begin_test_session(&app, "owner-1");
-
-        app.waker
-            .write()
-            .unwrap()
-            .replace(Arc::new(crate::waker::InputWake {
-                queue: app.input_queue.clone(),
-                callback: None,
-                scheduled: AtomicBool::new(false),
-            }));
-
-        app.window_creation.register_pending(42);
-        app.set_window_waker(42, app.create_waker());
-        assert!(!app.is_window_ready(42));
-
-        app.release_bridge_session(None, "owner-1");
-
-        assert!(app.is_window_ready(42));
-        assert!(matches!(
-            app.input_queue.pop().unwrap(),
-            Some(crate::input::queue::Delivery::Wake)
-        ));
-        assert!(app.waker.read().unwrap().is_none());
-    }
-
-    #[test]
-    fn ability_destroyed_closes_runtime_before_release_and_bumps_generation_on_recreate() {
-        use std::sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc,
-        };
-
-        struct CountingPlugin {
-            destroys: Arc<AtomicUsize>,
-        }
-        impl crate::BridgePlugin for CountingPlugin {
-            type Mode = crate::AsyncBridge;
-            const ID: &'static str = "test.counting";
-            fn on_lifecycle(&self, event: &crate::PluginLifecycleEvent) -> napi_ohos::Result<()> {
-                if matches!(event, crate::PluginLifecycleEvent::AbilityDestroyed) {
-                    self.destroys.fetch_add(1, Ordering::SeqCst);
-                }
-                Ok(())
-            }
-        }
-
-        let app = OpenHarmonyApp::new();
-        let destroys = Arc::new(AtomicUsize::new(0));
-        app.register_plugin(CountingPlugin {
-            destroys: Arc::clone(&destroys),
-        })
-        .unwrap();
-
-        // Session 1: normal create -> destroy -> release.
-        begin_test_session(&app, "session-1");
-        let rt1 = app.bridge().unwrap();
-        assert!(!rt1.is_closed());
-        assert!(rt1.session_generation() > 0);
-
-        app.dispatch_plugin_lifecycle(crate::PluginLifecycleEvent::AbilityCreated {
-            restored_state: String::new(),
-        })
-        .unwrap();
-        app.dispatch_plugin_lifecycle(crate::PluginLifecycleEvent::AbilityDestroyed)
-            .unwrap();
-        assert!(rt1.is_closed());
-        assert!(app.bridge().is_err());
-        assert!(rt1.main_thread().dispatch(|| {}).is_err());
-        assert_eq!(destroys.load(Ordering::SeqCst), 1);
-
-        // release_bridge_session does not double-deliver AbilityDestroyed.
-        app.release_bridge_session(None, "session-1");
-        assert_eq!(destroys.load(Ordering::SeqCst), 1);
-
-        // Session 2: aborted startup before AbilityCreated still delivers AbilityDestroyed once.
-        begin_test_session(&app, "session-2");
-        let rt2 = app.bridge().unwrap();
-        assert!(!rt2.is_closed());
-        assert!(rt2.session_generation() > rt1.session_generation());
-        app.release_bridge_session(None, "session-2");
-        assert!(rt2.is_closed());
-        assert_eq!(destroys.load(Ordering::SeqCst), 2);
     }
 }

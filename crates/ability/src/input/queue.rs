@@ -1,4 +1,4 @@
-#[cfg(any(feature = "keyboard", test))]
+#[cfg(feature = "keyboard")]
 use std::sync::{
     atomic::{AtomicU8, Ordering},
     Weak,
@@ -16,7 +16,7 @@ pub(crate) struct InputOwner {
 
 enum InputKind {
     Ordinary,
-    #[cfg(any(feature = "keyboard", test))]
+    #[cfg(feature = "keyboard")]
     Key(Arc<AtomicU8>),
 }
 
@@ -41,7 +41,7 @@ enum Entry<T> {
 struct State<T> {
     owners: HashMap<String, Arc<()>>,
     events: VecDeque<Entry<T>>,
-    #[cfg(any(feature = "keyboard", test))]
+    #[cfg(feature = "keyboard")]
     current_keys: HashMap<String, Weak<AtomicU8>>,
 }
 
@@ -55,7 +55,7 @@ impl<T> Default for InputQueue<T> {
             state: Mutex::new(State {
                 owners: HashMap::new(),
                 events: VecDeque::new(),
-                #[cfg(any(feature = "keyboard", test))]
+                #[cfg(feature = "keyboard")]
                 current_keys: HashMap::new(),
             }),
         }
@@ -70,7 +70,7 @@ impl<T> InputQueue<T> {
             .map_err(|_| "Native input queue poisoned")?;
         let lifetime = Arc::new(());
         state.owners.insert(name.to_owned(), lifetime.clone());
-        #[cfg(any(feature = "keyboard", test))]
+        #[cfg(feature = "keyboard")]
         state.current_keys.remove(name);
         state
             .events
@@ -87,7 +87,7 @@ impl<T> InputQueue<T> {
             .lock()
             .map_err(|_| "Native input queue poisoned")?;
         state.owners.remove(name);
-        #[cfg(any(feature = "keyboard", test))]
+        #[cfg(feature = "keyboard")]
         state.current_keys.remove(name);
         state
             .events
@@ -99,7 +99,7 @@ impl<T> InputQueue<T> {
         self.push_with_kind(owner, value, InputKind::Ordinary)
     }
 
-    #[cfg(any(feature = "keyboard", test))]
+    #[cfg(feature = "keyboard")]
     pub(crate) fn push_key(&self, owner: &InputOwner, value: T) -> Result<bool, &'static str> {
         self.push_with_kind(owner, value, InputKind::Key(Arc::new(AtomicU8::new(0))))
     }
@@ -121,7 +121,7 @@ impl<T> InputQueue<T> {
         {
             return Ok(false);
         }
-        #[cfg(any(feature = "keyboard", test))]
+        #[cfg(feature = "keyboard")]
         if let InputKind::Key(disposition) = &kind {
             if let Some(previous) = state
                 .current_keys
@@ -139,17 +139,17 @@ impl<T> InputQueue<T> {
         Ok(true)
     }
 
-    #[cfg(any(feature = "keyboard", test))]
+    #[cfg(feature = "keyboard")]
     pub(crate) fn after_ime(&self, owner: &InputOwner) -> Result<(), &'static str> {
         self.resolve_key(owner, 1)
     }
 
-    #[cfg(any(feature = "keyboard", test))]
+    #[cfg(feature = "keyboard")]
     pub(crate) fn ime_edit(&self, owner: &InputOwner) -> Result<(), &'static str> {
         self.resolve_key(owner, 2)
     }
 
-    #[cfg(any(feature = "keyboard", test))]
+    #[cfg(feature = "keyboard")]
     fn resolve_key(&self, owner: &InputOwner, resolved: u8) -> Result<(), &'static str> {
         let mut state = self
             .state
@@ -198,7 +198,7 @@ impl<T> InputQueue<T> {
         // IME post callbacks may arrive after a foreground wake. An unresolved
         // key is not evidence of consumption, and must not stall unrelated wakes.
         let ready = state.events.iter().position(|entry| match entry {
-            #[cfg(any(feature = "keyboard", test))]
+            #[cfg(feature = "keyboard")]
             Entry::Input {
                 kind: InputKind::Key(disposition),
                 ..
@@ -214,7 +214,7 @@ impl<T> InputQueue<T> {
                     value,
                     ime_consumed: match kind {
                         InputKind::Ordinary => None,
-                        #[cfg(any(feature = "keyboard", test))]
+                        #[cfg(feature = "keyboard")]
                         InputKind::Key(disposition) => {
                             Some(disposition.load(Ordering::Acquire) != 1)
                         }
@@ -258,6 +258,7 @@ mod tests {
         assert!(queue.pop().unwrap().is_none());
     }
 
+    #[cfg(feature = "keyboard")]
     #[test]
     fn each_physical_key_is_delivered_once_without_timestamp_deduplication() {
         let queue = InputQueue::default();
@@ -277,6 +278,7 @@ mod tests {
         assert!(queue.pop().unwrap().is_none());
     }
 
+    #[cfg(feature = "keyboard")]
     #[test]
     fn foreground_wake_does_not_consume_a_key_before_its_post_ime_callback(
     ) -> Result<(), &'static str> {
@@ -292,6 +294,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "keyboard")]
     #[test]
     fn ime_edit_resolves_a_key_after_an_early_foreground_drain() -> Result<(), &'static str> {
         let queue = InputQueue::default();
@@ -306,6 +309,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "keyboard")]
     #[test]
     fn consumed_key_without_an_edit_is_delivered_before_the_next_key() {
         let queue = InputQueue::default();
@@ -321,6 +325,7 @@ mod tests {
         assert!(!queue.has_pending());
     }
 
+    #[cfg(feature = "keyboard")]
     #[test]
     fn key_resolution_never_crosses_owner_boundaries() {
         let queue = InputQueue::default();
@@ -335,6 +340,7 @@ mod tests {
         assert_eq!(input(queue.pop().unwrap()).2, Some(true));
     }
 
+    #[cfg(feature = "keyboard")]
     #[test]
     fn duplicate_post_callback_cannot_reclassify_an_older_consumed_key() {
         let queue = InputQueue::default();
@@ -349,6 +355,7 @@ mod tests {
         assert!(queue.pop().unwrap().is_none());
     }
 
+    #[cfg(feature = "keyboard")]
     #[test]
     fn retired_key_callbacks_cannot_change_replacement_disposition() {
         let queue = InputQueue::default();

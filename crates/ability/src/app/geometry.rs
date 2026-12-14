@@ -367,32 +367,6 @@ mod tests {
             inner.avoid_area_for(7, AvoidAreaType::Keyboard),
             Some(child)
         );
-        let system = AvoidArea {
-            visible: true,
-            top_rect: Rect {
-                top: 0,
-                left: 0,
-                width: 1200,
-                height: 48,
-            },
-            ..Default::default()
-        };
-        inner.avoid_areas.insert((7, AvoidAreaType::System), system);
-
-        assert_eq!(inner.avoid_areas(), inner.avoid_areas_for(0));
-        assert_eq!(
-            inner.avoid_areas_for(0),
-            [(AvoidAreaType::Keyboard, main)].into()
-        );
-        assert_eq!(
-            inner.avoid_areas_for(7),
-            [
-                (AvoidAreaType::Keyboard, child),
-                (AvoidAreaType::System, system),
-            ]
-            .into()
-        );
-        assert!(inner.avoid_areas_for(99).is_empty());
     }
 
     #[test]

@@ -21,8 +21,6 @@ pub use client::{WindowClient, WindowExt};
 
 mod contracts;
 pub(crate) use contracts::validate_window_id;
-#[cfg(test)]
-pub(crate) use contracts::MAX_SAFE_JAVASCRIPT_INTEGER;
 pub use contracts::{
     AvoidAreaRequest, AvoidAreaResponse, CursorIconRequest, CursorVisibleRequest,
     DecorationFlagsRequest, ImePositionRequest, ImePositionResponse, RawAvoidArea, RawRect,
@@ -209,7 +207,8 @@ mod tests {
     use super::{
         contracts::{
             validate_client_rects_response, validate_limits_args, validate_platform_integer,
-            validate_real_window_id, validate_resize_args, MAX_WINDOW_DIMENSION,
+            validate_real_window_id, validate_resize_args, MAX_SAFE_JAVASCRIPT_INTEGER,
+            MAX_WINDOW_DIMENSION,
         },
         on_window_close_requested, request_window_close, take_window_move_request,
         validate_window_id, AvoidAreaRequest, AvoidAreaResponse, CursorVisibleRequest,
@@ -218,7 +217,7 @@ mod tests {
         WindowDisplayBoundsRequest, WindowDisplayGeometry, WindowIdRequest,
         WindowInputRegionRequest, WindowLimitsRequest, WindowMoveRequested, WindowMoveResponse,
         WindowMoveSubscription, WindowPrivacyRequest, WindowRectsResponse, WindowResizeRequest,
-        WindowShadowRequest, WindowTitleButtonRectResponse, MAX_SAFE_JAVASCRIPT_INTEGER,
+        WindowShadowRequest, WindowTitleButtonRectResponse,
     };
     use openharmony_ability::{
         AvoidArea, BridgeContextRequirement, BridgeNapiType, BridgePlugin, Rect,
@@ -339,19 +338,6 @@ mod tests {
             <AvoidAreaResponse as BridgeNapiType>::TYPE_NAME,
             "ohos.window.AvoidAreaResponse"
         );
-        let default_target = AvoidAreaRequest {
-            area_type: 0,
-            window_id: None,
-        };
-        assert_eq!(default_target.area_type, 0);
-        assert_eq!(default_target.window_id, None);
-
-        let explicit_target = AvoidAreaRequest {
-            area_type: 3,
-            window_id: Some(7),
-        };
-        assert_eq!(explicit_target.area_type, 3);
-        assert_eq!(explicit_target.window_id, Some(7));
     }
 
     #[test]

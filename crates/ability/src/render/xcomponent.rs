@@ -842,18 +842,24 @@ pub fn render_for_window(
         let raw_phase = None;
         let raw_scale = data.axis_pinch_scale_value();
         #[cfg(feature = "api-22")]
-        let has_pinch = Some(data.axis_has(2));
+        let present = data.axis_has(2);
         #[cfg(not(feature = "api-22"))]
-        let has_pinch = None;
-        let pinch_scale = crate::input::snapshot_axis_pinch_scale(
-            has_pinch,
-            raw_scale,
-            delta_x,
-            delta_y,
-            scroll_step,
-        );
-        let phase =
-            crate::input::snapshot_axis_phase(raw_phase, &pointer, scroll_step, pinch_scale);
+        let present = raw_scale != 1.0 || (delta_x == 0.0 && delta_y == 0.0 && scroll_step == 0);
+        let pinch_scale =
+            (raw_scale.is_finite() && raw_scale > 0.0 && present).then_some(raw_scale);
+        let discrete_mouse_wheel = scroll_step != 0
+            || (pinch_scale.is_none()
+                && (pointer.tool_type == UIInputToolType::Mouse
+                    || (pointer.source_type == UIInputSourceType::Mouse
+                        && !matches!(
+                            pointer.tool_type,
+                            UIInputToolType::Touchpad | UIInputToolType::Finger
+                        ))));
+        let phase = if discrete_mouse_wheel {
+            None
+        } else {
+            raw_phase
+        };
         let event = AxisEventData {
             pointer,
             delta_x,

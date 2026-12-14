@@ -191,7 +191,7 @@ pub fn read_entry(
     })
 }
 
-#[cfg(any(test, feature = "api-18"))]
+#[cfg(feature = "api-18")]
 pub fn revision(count: u32) -> Result<u32> {
     if count == 0 {
         Err(ClipboardError::RevisionUnavailable)
@@ -411,6 +411,7 @@ mod tests {
         .is_none());
     }
 
+    #[cfg(feature = "api-18")]
     #[test]
     fn native_revision_zero_is_unknown_and_counter_may_reset() {
         assert_eq!(revision(0), Err(ClipboardError::RevisionUnavailable));
