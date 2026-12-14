@@ -339,6 +339,19 @@ mod tests {
             <AvoidAreaResponse as BridgeNapiType>::TYPE_NAME,
             "ohos.window.AvoidAreaResponse"
         );
+        let default_target = AvoidAreaRequest {
+            area_type: 0,
+            window_id: None,
+        };
+        assert_eq!(default_target.area_type, 0);
+        assert_eq!(default_target.window_id, None);
+
+        let explicit_target = AvoidAreaRequest {
+            area_type: 3,
+            window_id: Some(7),
+        };
+        assert_eq!(explicit_target.area_type, 3);
+        assert_eq!(explicit_target.window_id, Some(7));
     }
 
     #[test]

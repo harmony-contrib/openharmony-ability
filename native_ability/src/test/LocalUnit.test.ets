@@ -27,6 +27,7 @@ import {
   LazyPlugin,
 } from "../main/ets/ability/type";
 import { BridgeHostRegistry } from "../main/ets/bridge/BridgeHost";
+import { BridgeComponentHost, ComponentHostOwner } from "../main/ets/bridge/BridgeComponentHost";
 import { WINDOW_ID_BASE_STRIDE } from "../main/ets/bridge/BridgeSessionHost";
 import { MAIN_WINDOW_ID } from "../main/ets/helper/constants";
 import {
@@ -34,6 +35,11 @@ import {
   ManagedWindowCreatorHost,
   WindowEntry,
 } from "../main/ets/window/ManagedWindowCreator";
+import { WindowAvoidAreaEventWrap } from "../main/ets/window/WindowEventTypes";
+import {
+  readActiveWindowAvoidAreas,
+  readWindowAvoidAreas,
+} from "../main/ets/window/WindowRectSampler";
 import {
   clearSessionNativeMouseTracked,
   clearWindowNativeMouseTracked,
@@ -289,11 +295,15 @@ function createWindowIntakeProbeLifecycle(
 interface StubSubWindowHost {
   creator: ManagedWindowCreator;
   windows: Map<number, WindowEntry>;
+  stages: Map<number, window.WindowStage>;
+  emittedAvoidAreas: WindowAvoidAreaEventWrap[];
   pendingIntake: Set<number>;
   completedIntake: number[];
 }
 
 class StubFloatWindow {
+  destroyWindowCalls: number = 0;
+
   on(_type: string, _callback: ESObject): void {}
   off(_type: string, _callback?: ESObject): void {}
   async loadContentByName(_route: string, _storage?: LocalStorage): Promise<void> {}
@@ -302,13 +312,134 @@ class StubFloatWindow {
       windowRect: { left: 0, top: 0, width: 800, height: 600 },
     } as window.WindowProperties;
   }
+  getWindowStatus(): window.WindowStatusType {
+    return window.WindowStatusType.UNDEFINED;
+  }
   getUIContext(): UIContext | undefined {
     return undefined;
   }
   async resize(_width: number, _height: number): Promise<void> {}
   async moveWindowTo(_x: number, _y: number): Promise<void> {}
   async showWindow(_options?: ESObject): Promise<void> {}
-  async destroyWindow(): Promise<void> {}
+  async destroyWindow(): Promise<void> {
+    this.destroyWindowCalls += 1;
+  }
+}
+
+class StubNamedUIContext {
+  private readonly windowName: string;
+
+  constructor(windowName: string) {
+    this.windowName = windowName;
+  }
+
+  getWindowName(): string {
+    return this.windowName;
+  }
+}
+
+class StubComponentHostOwner implements ComponentHostOwner {
+  readonly sessionId: string;
+  readonly moduleName: string;
+  private readonly lifecycle: ApplicationLifecycle;
+
+  constructor(sessionId: string, moduleName: string, lifecycle: ApplicationLifecycle) {
+    this.sessionId = sessionId;
+    this.moduleName = moduleName;
+    this.lifecycle = lifecycle;
+  }
+
+  assertActive(): void {}
+
+  isLive(): boolean {
+    return true;
+  }
+
+  getApplicationLifecycle(): ApplicationLifecycle {
+    return this.lifecycle;
+  }
+
+  requestDetachComponent(_owner: string): void {}
+}
+
+interface RecordedChildCreation {
+  name: string;
+  options?: window.SubWindowOptions;
+}
+
+class StubNestedParentFloatWindow extends StubFloatWindow {
+  readonly createdChildren: RecordedChildCreation[] = [];
+  private readonly childFactory: () => window.Window | Promise<window.Window>;
+
+  constructor(childFactory: () => window.Window | Promise<window.Window>) {
+    super();
+    this.childFactory = childFactory;
+  }
+
+  async createSubWindowWithOptions(
+    name: string,
+    options: window.SubWindowOptions,
+  ): Promise<window.Window> {
+    this.createdChildren.push({ name, options });
+    return await this.childFactory();
+  }
+}
+
+class StubTrackedSubWindowStage {
+  readonly createdChildren: RecordedChildCreation[] = [];
+  private readonly childFactory: () => Promise<window.Window>;
+
+  constructor(childFactory: () => Promise<window.Window>) {
+    this.childFactory = childFactory;
+  }
+
+  createSubWindow(name: string): Promise<window.Window> {
+    this.createdChildren.push({ name });
+    return this.childFactory();
+  }
+
+  createSubWindowWithOptions(
+    name: string,
+    options: window.SubWindowOptions,
+  ): Promise<window.Window> {
+    this.createdChildren.push({ name, options });
+    return this.childFactory();
+  }
+}
+
+function emptyAvoidRect(): window.Rect {
+  return { left: 0, top: 0, width: 0, height: 0 };
+}
+
+class StubAvoidAreaFloatWindow extends StubFloatWindow {
+  private readonly areas: Map<window.AvoidAreaType, window.AvoidArea>;
+  private readonly throwingTypes: Set<window.AvoidAreaType>;
+
+  constructor(
+    areas: Map<window.AvoidAreaType, window.AvoidArea>,
+    throwingTypes: Set<window.AvoidAreaType> = new Set(),
+  ) {
+    super();
+    this.areas = areas;
+    this.throwingTypes = throwingTypes;
+  }
+
+  getWindowAvoidArea(type: window.AvoidAreaType): window.AvoidArea {
+    if (this.throwingTypes.has(type)) {
+      throw new Error(`AvoidAreaType ${type} unsupported`);
+    }
+    const found = this.areas.get(type);
+    if (found !== undefined) {
+      return found;
+    }
+    return {
+      visible: false,
+      leftRect: emptyAvoidRect(),
+      topRect: emptyAvoidRect(),
+      rightRect: emptyAvoidRect(),
+      bottomRect: emptyAvoidRect(),
+    };
+  }
 }
 
 interface StubAbilityInfo {
@@ -356,15 +487,20 @@ function createStubSubWindowHost(
   isSessionActiveOverride?: (sessionId: string | undefined, windowId: number) => boolean,
 ): StubSubWindowHost {
   const windows: Map<number, WindowEntry> = new Map();
+  const stages: Map<number, window.WindowStage> = new Map();
+  if (ownerStage !== undefined) {
+    stages.set(0, ownerStage);
+  }
+  const emittedAvoidAreas: WindowAvoidAreaEventWrap[] = [];
   const host: ManagedWindowCreatorHost = {
     getFallbackContext: (): common.UIAbilityContext => ({}) as common.UIAbilityContext,
-    getStage: (windowId: number): window.WindowStage | undefined =>
-      windowId === 0 ? ownerStage : undefined,
+    getStage: (windowId: number): window.WindowStage | undefined => stages.get(windowId),
     getStageContext: (_windowId: number): common.UIAbilityContext | undefined => undefined,
-    hasStage: (_windowId: number): boolean => false,
+    hasStage: (windowId: number): boolean => stages.has(windowId),
     hasWindow: (windowId: number): boolean => windows.has(windowId),
     getWindow: (windowId: number): window.Window | undefined => windows.get(windowId)?.window,
     getWindowEntry: (windowId: number): WindowEntry | undefined => windows.get(windowId),
+    isWindowDestroying: (windowId: number): boolean => windows.get(windowId)?.destroying === true,
     registerWindowEntry: (windowId: number, entry: WindowEntry): void => {
       windows.set(windowId, entry);
     },
@@ -400,7 +536,9 @@ function createStubSubWindowHost(
     onSystemWindowRecover: (_win: window.Window): boolean => false,
     hasRectChangeListeners: (): boolean => false,
     emitRectChange: (): void => {},
-    emitAvoidAreaChange: (): void => {},
+    emitAvoidAreaChange: (event: WindowAvoidAreaEventWrap): void => {
+      emittedAvoidAreas.push(event);
+    },
     isWindowIntakePending: (windowId: number): boolean =>
       isPendingOverride !== undefined ? isPendingOverride(windowId) : pendingIntake.has(windowId),
     markWindowIntakeComplete: (windowId: number): void => {
@@ -414,6 +552,8 @@ function createStubSubWindowHost(
   return {
     creator: new ManagedWindowCreator(host),
     windows,
+    stages,
+    emittedAvoidAreas,
     pendingIntake,
     completedIntake,
   };
@@ -2094,5 +2234,662 @@ export default function localUnitTest() {
       expect(afterIntakeResolved).assertEqual(undefined);
       expect(afterIntakeError).assertContain("creation was canceled");
     });
+
+    it("createSubWindowSupportsParentStageFloatInFlightAndRejectsInvalidParents", 0, async () => {
+      const mainStageTracker = new StubTrackedSubWindowStage((): Promise<window.Window> =>
+        Promise.resolve(new StubFloatWindow() as object as window.Window),
+      );
+      const mainStage = mainStageTracker as object as window.WindowStage;
+      const stubHost = createStubSubWindowHost(new Set(), [], mainStage);
+
+      // (a) Parent targeting an independent Ability stage.
+      const parentStageTracker = new StubTrackedSubWindowStage((): Promise<window.Window> =>
+        Promise.resolve(new StubFloatWindow() as object as window.Window),
+      );
+      stubHost.stages.set(101, parentStageTracker as object as window.WindowStage);
+      const stageChildId = await stubHost.creator.createSubWindow({
+        name: "child_of_ability_stage",
+        windowId: 102,
+        parentWindowId: 101,
+        modal: true,
+      });
+      expect(stageChildId).assertEqual(102);
+      expect(stubHost.windows.has(102)).assertTrue();
+      expect(mainStageTracker.createdChildren.length).assertEqual(0);
+      expect(parentStageTracker.createdChildren.length).assertEqual(1);
+      expect(parentStageTracker.createdChildren[0].name).assertEqual("child_of_ability_stage");
+      if (parentStageTracker.createdChildren[0].options !== undefined) {
+        expect(parentStageTracker.createdChildren[0].options.isModal).assertTrue();
+        expect(parentStageTracker.createdChildren[0].options.zLevelAboveParentLoosened).assertEqual(
+          undefined,
+        );
+      }
+
+      // (b) Parent targeting an existing Float sub-window (must NOT set zLevelAboveParentLoosened).
+      const parentFloat = new StubNestedParentFloatWindow(
+        (): window.Window => new StubFloatWindow() as object as window.Window,
+      );
+      stubHost.windows.set(201, {
+        window: parentFloat as object as window.Window,
+        destroying: false,
+      });
+      const nestedChildId = await stubHost.creator.createSubWindow({
+        name: "nested_under_float",
+        windowId: 202,
+        parentWindowId: 201,
+        modal: false,
+      });
+      expect(nestedChildId).assertEqual(202);
+      expect(stubHost.windows.has(202)).assertTrue();
+      expect(parentFloat.createdChildren.length).assertEqual(1);
+      expect(parentFloat.createdChildren[0].name).assertEqual("nested_under_float");
+      expect(parentFloat.createdChildren[0].options !== undefined).assertTrue();
+      expect(parentFloat.createdChildren[0].options?.isModal).assertFalse();
+      expect(parentFloat.createdChildren[0].options?.zLevelAboveParentLoosened).assertEqual(
+        undefined,
+      );
+
+      // (c) Parent creation still in-flight: child awaits waitForWindowCreation before attaching.
+      let resolveInFlightParent: ((win: window.Window) => void) | undefined;
+      const inFlightStage = new StubTrackedSubWindowStage(
+        (): Promise<window.Window> =>
+          new Promise<window.Window>((resolve) => {
+            resolveInFlightParent = resolve;
+          }),
+      );
+      const inFlightHost = createStubSubWindowHost(
+        new Set(),
+        [],
+        inFlightStage as object as window.WindowStage,
+      );
+      const inFlightParentWin = new StubNestedParentFloatWindow(
+        (): window.Window => new StubFloatWindow() as object as window.Window,
+      );
+      const parentPromise = inFlightHost.creator.createSubWindow({
+        name: "in_flight_parent",
+        windowId: 301,
+      });
+      const childPromise = inFlightHost.creator.createSubWindow({
+        name: "child_waiting_on_parent",
+        windowId: 302,
+        parentWindowId: 301,
+      });
+      await flushMicrotasks();
+      expect(inFlightParentWin.createdChildren.length).assertEqual(0);
+      expect(inFlightHost.windows.has(302)).assertFalse();
+      resolveInFlightParent?.(inFlightParentWin as object as window.Window);
+      expect(await parentPromise).assertEqual(301);
+      expect(await childPromise).assertEqual(302);
+      expect(inFlightHost.windows.has(301)).assertTrue();
+      expect(inFlightHost.windows.has(302)).assertTrue();
+      expect(inFlightParentWin.createdChildren.length).assertEqual(1);
+      expect(inFlightParentWin.createdChildren[0].name).assertEqual("child_waiting_on_parent");
+
+      // (d) Invalid / self / independent / non-existent / destroying parentWindowId rejections.
+      const expectRejected = async (
+        promise: Promise<number>,
+        expectedFragment: string,
+      ): Promise<void> => {
+        let message = "";
+        try {
+          await promise;
+        } catch (err) {
+          message = (err as Error).message;
+        }
+        expect(message).assertContain(expectedFragment);
+      };
+
+      await expectRejected(
+        stubHost.creator.createSubWindow({ name: "neg", windowId: 401, parentWindowId: -1 }),
+        "Invalid parentWindowId",
+      );
+      await expectRejected(
+        stubHost.creator.createSubWindow({ name: "frac", windowId: 402, parentWindowId: 1.5 }),
+        "Invalid parentWindowId",
+      );
+      await expectRejected(
+        stubHost.creator.createSubWindow({ name: "self", windowId: 403, parentWindowId: 403 }),
+        "Invalid parentWindowId",
+      );
+      await expectRejected(
+        stubHost.creator.createSubWindow({
+          name: "cycle_future",
+          windowId: 403,
+          parentWindowId: 404,
+        }),
+        "Invalid parentWindowId",
+      );
+      await expectRejected(
+        stubHost.creator.createSubWindow({
+          name: "indep",
+          windowId: 404,
+          independent: true,
+          parentWindowId: 101,
+        }),
+        "Independent Ability windows cannot specify a parentWindowId",
+      );
+      await expectRejected(
+        stubHost.creator.createSubWindow({ name: "missing", windowId: 405, parentWindowId: 399 }),
+        "Parent window 399 does not exist",
+      );
+
+      stubHost.windows.set(406, {
+        window: new StubFloatWindow() as object as window.Window,
+        destroying: true,
+      });
+      await expectRejected(
+        stubHost.creator.createSubWindow({ name: "dying", windowId: 407, parentWindowId: 406 }),
+        "Parent window 406 is closing",
+      );
+
+      // Closing stage parent (destroying: true on its WindowEntry) must reject before createSubWindow*.
+      const closingStageTracker = new StubTrackedSubWindowStage((): Promise<window.Window> =>
+        Promise.resolve(new StubFloatWindow() as object as window.Window),
+      );
+      stubHost.stages.set(408, closingStageTracker as object as window.WindowStage);
+      stubHost.windows.set(408, {
+        window: new StubFloatWindow() as object as window.Window,
+        destroying: true,
+      });
+      await expectRejected(
+        stubHost.creator.createSubWindow({
+          name: "dying_stage",
+          windowId: 409,
+          parentWindowId: 408,
+        }),
+        "Parent window 408 is closing",
+      );
+      expect(closingStageTracker.createdChildren.length).assertEqual(0);
+    });
+
+    it("createSubWindowRejectsCrossSessionParentAndRollsBackOnPostCreateCancel", 0, async () => {
+      const moduleA = "parent_isolation_module_a";
+      const moduleB = "parent_isolation_module_b";
+      const sessionA = BridgeHostRegistry.prepare([moduleA], {} as common.UIAbilityContext, []);
+      const sessionB = BridgeHostRegistry.prepare([moduleB], {} as common.UIAbilityContext, []);
+      BridgeHostRegistry.configurePlugins(sessionA, moduleA, []);
+      BridgeHostRegistry.configurePlugins(sessionB, moduleB, []);
+
+      try {
+        const baseA = BridgeHostRegistry.getWindowIdBase(sessionA, moduleA);
+        const baseB = BridgeHostRegistry.getWindowIdBase(sessionB, moduleB);
+        const parentA = baseA + 1;
+        const childB = baseB + 2;
+
+        let resolveStageChild: ((win: window.Window) => void) | undefined;
+        const parentStageTracker = new StubTrackedSubWindowStage(
+          (): Promise<window.Window> =>
+            new Promise<window.Window>((resolve) => {
+              resolveStageChild = resolve;
+            }),
+        );
+        const stubHost = createStubSubWindowHost(
+          new Set(),
+          [],
+          undefined,
+          undefined,
+          undefined,
+          (sid: string | undefined, windowId: number): boolean =>
+            sid === undefined ||
+            sid.length === 0 ||
+            BridgeHostRegistry.isSessionWindowActive(sid, windowId),
+        );
+        stubHost.stages.set(parentA, parentStageTracker as object as window.WindowStage);
+
+        // 1. Cross-session parentWindowId must be rejected synchronously before awaiting or creating.
+        let crossSessionErr = "";
+        try {
+          await stubHost.creator.createSubWindow({
+            name: "cross_session_child",
+            windowId: childB,
+            parentWindowId: parentA,
+            bridgeSessionId: sessionB,
+          });
+        } catch (err) {
+          crossSessionErr = (err as Error).message;
+        }
+        expect(crossSessionErr).assertContain("does not belong to this session");
+        expect(parentStageTracker.createdChildren.length).assertEqual(0);
+        expect(stubHost.windows.has(childB)).assertFalse();
+
+        // 2. Post-native-create session cancellation rollback: win.destroyWindow() must run and
+        //    the child must never be left registered in windows.
+        const childA = baseA + 2;
+        const createdChildWin = new StubFloatWindow();
+        const racePromise = stubHost.creator.createSubWindow({
+          name: "post_create_session_cancel",
+          windowId: childA,
+          parentWindowId: parentA,
+          bridgeSessionId: sessionA,
+        });
+        await flushMicrotasks();
+        expect(parentStageTracker.createdChildren.length).assertEqual(1);
+
+        BridgeHostRegistry.beginClosing(sessionA);
+        resolveStageChild?.(createdChildWin as object as window.Window);
+
+        let cancelErr = "";
+        try {
+          await racePromise;
+        } catch (err) {
+          cancelErr = (err as Error).message;
+        }
+        expect(cancelErr).assertContain("creation was canceled");
+        expect(createdChildWin.destroyWindowCalls).assertEqual(1);
+        expect(stubHost.windows.has(childA)).assertFalse();
+
+        // 3. Post-native-create parent-closing rollback on nested float window.
+        let resolveNestedChild: ((win: window.Window) => void) | undefined;
+        const parentFloat = new StubNestedParentFloatWindow(
+          (): Promise<window.Window> =>
+            new Promise<window.Window>((resolve) => {
+              resolveNestedChild = resolve;
+            }),
+        );
+        const parentB = baseB + 1;
+        const parentBEntry: WindowEntry = {
+          window: parentFloat as object as window.Window,
+          destroying: false,
+        };
+        stubHost.windows.set(parentB, parentBEntry);
+
+        const nestedChildWin = new StubFloatWindow();
+        const nestedRacePromise = stubHost.creator.createSubWindow({
+          name: "post_create_parent_closing",
+          windowId: childB,
+          parentWindowId: parentB,
+          bridgeSessionId: sessionB,
+        });
+        await flushMicrotasks();
+        expect(parentFloat.createdChildren.length).assertEqual(1);
+
+        parentBEntry.destroying = true;
+        resolveNestedChild?.(nestedChildWin as object as window.Window);
+
+        let parentClosingErr = "";
+        try {
+          await nestedRacePromise;
+        } catch (err) {
+          parentClosingErr = (err as Error).message;
+        }
+        expect(parentClosingErr).assertContain(`Parent window ${parentB} is closing`);
+        expect(nestedChildWin.destroyWindowCalls).assertEqual(1);
+        expect(stubHost.windows.has(childB)).assertFalse();
+      } finally {
+        BridgeHostRegistry.beginClosing(sessionA);
+        BridgeHostRegistry.beginClosing(sessionB);
+        await BridgeHostRegistry.dispose(sessionA);
+        await BridgeHostRegistry.dispose(sessionB);
+      }
+    });
+
+    it("componentHostRebindClearsStaleMainWindowAvoidAreas", 0, () => {
+      const received: WindowAvoidAreaEventWrap[] = [];
+      const cachedAvoidAreas: Map<number, window.AvoidArea> = new Map();
+      const staleSystemArea: window.AvoidArea = {
+        visible: true,
+        leftRect: emptyAvoidRect(),
+        topRect: { left: 0, top: 0, width: 1200, height: 48 },
+        rightRect: emptyAvoidRect(),
+        bottomRect: emptyAvoidRect(),
+      };
+      // Seed stale main-window (windowId: 0) TYPE_SYSTEM avoid area prior to component rebind.
+      cachedAvoidAreas.set(window.AvoidAreaType.TYPE_SYSTEM, staleSystemArea);
+
+      const isEmptyRect = (r: window.Rect): boolean => r.width <= 0 || r.height <= 0;
+      const isEmptyArea = (type: window.AvoidAreaType, a: window.AvoidArea): boolean =>
+        (type !== window.AvoidAreaType.TYPE_CUTOUT && !a.visible) ||
+        (isEmptyRect(a.leftRect) &&
+          isEmptyRect(a.topRect) &&
+          isEmptyRect(a.rightRect) &&
+          isEmptyRect(a.bottomRect));
+
+      const lifecycle: ApplicationLifecycle = {
+        bridgePlugins: [],
+        environmentCallback: {
+          onConfigurationUpdated: (): void => {},
+          onMemoryLevel: (): void => {},
+        },
+        windowStageEventCallback: {
+          onWindowStageCreate: (): void => {},
+          onWindowStageDestroy: (): void => {},
+          onAbilityCreate: (): void => {},
+          onAbilityCreateWithWant: (): void => {},
+          onAbilityDestroy: (): void => {},
+          onAbilitySaveState: (): string => "",
+          onWindowStageEvent: (): void => {},
+          onWindowSizeChange: (): void => {},
+          onWindowRectChange: (): void => {},
+          onWindowFocusChange: (): void => {},
+          onAvoidAreaChange: (arg: object): void => {
+            const event = arg as WindowAvoidAreaEventWrap;
+            const area = event.area as window.AvoidArea;
+            received.push(event);
+            if (event.windowId === 0) {
+              if (isEmptyArea(event.type as window.AvoidAreaType, area)) {
+                cachedAvoidAreas.delete(event.type);
+              } else {
+                cachedAvoidAreas.set(event.type, area);
+              }
+            }
+          },
+          onNewWant: (): void => {},
+        },
+        keyboardEventCallback: {
+          onKeyboardHeightChange: (): void => {},
+        },
+      };
+
+      const owner = new StubComponentHostOwner(
+        "rebind-avoid-area-session",
+        "rebind_avoid_area_module",
+        lifecycle,
+      );
+
+      // Component window has 0px inactive avoid areas for every seeded type.
+      const subWindow = new StubAvoidAreaFloatWindow(new Map());
+      const host = new BridgeComponentHost(
+        owner,
+        (): window.Window => subWindow as object as window.Window,
+      );
+      const pending = host.beginPendingAttachment(
+        "owner-rebind",
+        new StubNamedUIContext("sub_window_0") as object as UIContext,
+        new StubRootFrameNode() as object as FrameNode,
+      );
+      expect(host.activatePendingAttachment(pending)).assertTrue();
+
+      const systemEvents = received.filter(
+        (ev): boolean => ev.windowId === 0 && ev.type === window.AvoidAreaType.TYPE_SYSTEM,
+      );
+      expect(systemEvents.length).assertEqual(1);
+      const systemArea = systemEvents[0].area as window.AvoidArea;
+      expect(systemArea.visible).assertFalse();
+      expect(systemArea.topRect.height).assertEqual(0);
+      expect(cachedAvoidAreas.has(window.AvoidAreaType.TYPE_SYSTEM)).assertFalse();
+      expect(cachedAvoidAreas.size).assertEqual(0);
+      host.disposeAll();
+    });
+
+    it("createSubWindowSeedsInitialActiveAvoidAreas", 0, async () => {
+      const systemArea: window.AvoidArea = {
+        visible: true,
+        leftRect: emptyAvoidRect(),
+        topRect: { left: 0, top: 0, width: 1200, height: 48 },
+        rightRect: emptyAvoidRect(),
+        bottomRect: emptyAvoidRect(),
+      };
+      const cutoutArea: window.AvoidArea = {
+        visible: false,
+        leftRect: emptyAvoidRect(),
+        topRect: { left: 500, top: 0, width: 120, height: 36 },
+        rightRect: emptyAvoidRect(),
+        bottomRect: emptyAvoidRect(),
+      };
+      const navArea: window.AvoidArea = {
+        visible: true,
+        leftRect: emptyAvoidRect(),
+        topRect: emptyAvoidRect(),
+        rightRect: emptyAvoidRect(),
+        bottomRect: { left: 0, top: 2400, width: 1200, height: 64 },
+      };
+      const areas: Map<window.AvoidAreaType, window.AvoidArea> = new Map([
+        [window.AvoidAreaType.TYPE_SYSTEM, systemArea],
+        [window.AvoidAreaType.TYPE_CUTOUT, cutoutArea],
+        [window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, navArea],
+      ]);
+      const throwingTypes: Set<window.AvoidAreaType> = new Set([
+        window.AvoidAreaType.TYPE_KEYBOARD,
+      ]);
+      const avoidWindow = new StubAvoidAreaFloatWindow(areas, throwingTypes);
+      const stage = new StubSubWindowStage(
+        Promise.resolve(avoidWindow as object as window.Window),
+      ) as object as window.WindowStage;
+      const stubHost = createStubSubWindowHost(new Set(), [], stage);
+
+      const createdId = await stubHost.creator.createSubWindow({
+        name: "seeded_avoid_areas",
+        windowId: 501,
+      });
+      expect(createdId).assertEqual(501);
+      expect(stubHost.emittedAvoidAreas.length).assertEqual(3);
+      expect(stubHost.emittedAvoidAreas[0].windowId).assertEqual(501);
+      expect(stubHost.emittedAvoidAreas[0].type).assertEqual(window.AvoidAreaType.TYPE_SYSTEM);
+      expect(stubHost.emittedAvoidAreas[0].area).assertEqual(systemArea);
+      expect(stubHost.emittedAvoidAreas[1].windowId).assertEqual(501);
+      expect(stubHost.emittedAvoidAreas[1].type).assertEqual(window.AvoidAreaType.TYPE_CUTOUT);
+      expect(stubHost.emittedAvoidAreas[1].area).assertEqual(cutoutArea);
+      expect(stubHost.emittedAvoidAreas[2].windowId).assertEqual(501);
+      expect(stubHost.emittedAvoidAreas[2].type).assertEqual(
+        window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+      );
+      expect(stubHost.emittedAvoidAreas[2].area).assertEqual(navArea);
+    });
+
+    it("readActiveWindowAvoidAreasSkipsVisibleTrueWithAllZeroRects", 0, () => {
+      const visibleZeroArea: window.AvoidArea = {
+        visible: true,
+        leftRect: emptyAvoidRect(),
+        topRect: emptyAvoidRect(),
+        rightRect: emptyAvoidRect(),
+        bottomRect: emptyAvoidRect(),
+      };
+      const hiddenNonEmptySystemArea: window.AvoidArea = {
+        visible: false,
+        leftRect: emptyAvoidRect(),
+        topRect: { left: 0, top: 0, width: 1200, height: 48 },
+        rightRect: emptyAvoidRect(),
+        bottomRect: emptyAvoidRect(),
+      };
+      const activeNavArea: window.AvoidArea = {
+        visible: true,
+        leftRect: emptyAvoidRect(),
+        topRect: emptyAvoidRect(),
+        rightRect: emptyAvoidRect(),
+        bottomRect: { left: 0, top: 2400, width: 1200, height: 64 },
+      };
+      const cutoutArea: window.AvoidArea = {
+        visible: false,
+        leftRect: emptyAvoidRect(),
+        topRect: { left: 500, top: 0, width: 120, height: 36 },
+        rightRect: emptyAvoidRect(),
+        bottomRect: emptyAvoidRect(),
+      };
+      const areas: Map<window.AvoidAreaType, window.AvoidArea> = new Map([
+        [window.AvoidAreaType.TYPE_SYSTEM, hiddenNonEmptySystemArea],
+        [window.AvoidAreaType.TYPE_CUTOUT, cutoutArea],
+        [window.AvoidAreaType.TYPE_SYSTEM_GESTURE, visibleZeroArea],
+        [window.AvoidAreaType.TYPE_KEYBOARD, visibleZeroArea],
+        [window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, activeNavArea],
+      ]);
+      const avoidWindow = new StubAvoidAreaFloatWindow(areas);
+      const snapshots = readActiveWindowAvoidAreas(avoidWindow as object as window.Window);
+
+      expect(snapshots.length).assertEqual(2);
+      expect(snapshots[0].type).assertEqual(window.AvoidAreaType.TYPE_CUTOUT);
+      expect(snapshots[0].area).assertEqual(cutoutArea);
+      expect(snapshots[1].type).assertEqual(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      expect(snapshots[1].area).assertEqual(activeNavArea);
+
+      // Missing getWindowAvoidArea returns empty for active-only reads and full fallbacks when includeInactive=true.
+      const partialWindow = new StubFloatWindow() as object as window.Window;
+      expect(readActiveWindowAvoidAreas(partialWindow).length).assertEqual(0);
+      const partialFallbacks = readWindowAvoidAreas(partialWindow, true);
+      expect(partialFallbacks.length >= 5).assertTrue();
+      for (const snap of partialFallbacks) {
+        expect(snap.area.visible).assertFalse();
+        expect(snap.area.topRect.height).assertEqual(0);
+      }
+    });
+
+    it("componentHostRebindEmitsEmptyFallbacksWhenGetWindowAvoidAreaThrows", 0, () => {
+      const received: WindowAvoidAreaEventWrap[] = [];
+      const cachedAvoidAreas: Map<number, window.AvoidArea> = new Map();
+      const staleSystemArea: window.AvoidArea = {
+        visible: true,
+        leftRect: emptyAvoidRect(),
+        topRect: { left: 0, top: 0, width: 1200, height: 48 },
+        rightRect: emptyAvoidRect(),
+        bottomRect: emptyAvoidRect(),
+      };
+      const staleNavArea: window.AvoidArea = {
+        visible: true,
+        leftRect: emptyAvoidRect(),
+        topRect: emptyAvoidRect(),
+        rightRect: emptyAvoidRect(),
+        bottomRect: { left: 0, top: 2400, width: 1200, height: 64 },
+      };
+      // Seed stale main-window (windowId: 0) avoid areas before component rebind.
+      cachedAvoidAreas.set(window.AvoidAreaType.TYPE_SYSTEM, staleSystemArea);
+      cachedAvoidAreas.set(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, staleNavArea);
+
+      const isEmptyRect = (r: window.Rect): boolean => r.width <= 0 || r.height <= 0;
+      const isEmptyArea = (type: window.AvoidAreaType, a: window.AvoidArea): boolean =>
+        (type !== window.AvoidAreaType.TYPE_CUTOUT && !a.visible) ||
+        (isEmptyRect(a.leftRect) &&
+          isEmptyRect(a.topRect) &&
+          isEmptyRect(a.rightRect) &&
+          isEmptyRect(a.bottomRect));
+
+      const lifecycle: ApplicationLifecycle = {
+        bridgePlugins: [],
+        environmentCallback: {
+          onConfigurationUpdated: (): void => {},
+          onMemoryLevel: (): void => {},
+        },
+        windowStageEventCallback: {
+          onWindowStageCreate: (): void => {},
+          onWindowStageDestroy: (): void => {},
+          onAbilityCreate: (): void => {},
+          onAbilityCreateWithWant: (): void => {},
+          onAbilityDestroy: (): void => {},
+          onAbilitySaveState: (): string => "",
+          onWindowStageEvent: (): void => {},
+          onWindowSizeChange: (): void => {},
+          onWindowRectChange: (): void => {},
+          onWindowFocusChange: (): void => {},
+          onAvoidAreaChange: (arg: object): void => {
+            const event = arg as WindowAvoidAreaEventWrap;
+            const area = event.area as window.AvoidArea;
+            received.push(event);
+            if (event.windowId === 0) {
+              if (isEmptyArea(event.type as window.AvoidAreaType, area)) {
+                cachedAvoidAreas.delete(event.type);
+              } else {
+                cachedAvoidAreas.set(event.type, area);
+              }
+            }
+          },
+          onNewWant: (): void => {},
+        },
+        keyboardEventCallback: {
+          onKeyboardHeightChange: (): void => {},
+        },
+      };
+
+      const owner = new StubComponentHostOwner(
+        "rebind-throwing-avoid-area-session",
+        "rebind_throwing_avoid_area_module",
+        lifecycle,
+      );
+
+      // Component window throws for every seeded AvoidAreaType.
+      const allSeededTypes: window.AvoidAreaType[] = [
+        window.AvoidAreaType.TYPE_SYSTEM,
+        window.AvoidAreaType.TYPE_CUTOUT,
+        window.AvoidAreaType.TYPE_SYSTEM_GESTURE,
+        window.AvoidAreaType.TYPE_KEYBOARD,
+        window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+        5 as window.AvoidAreaType,
+      ];
+      const throwingWindow = new StubAvoidAreaFloatWindow(new Map(), new Set(allSeededTypes));
+      const host = new BridgeComponentHost(
+        owner,
+        (): window.Window => throwingWindow as object as window.Window,
+      );
+      const pending = host.beginPendingAttachment(
+        "owner-rebind-throw",
+        new StubNamedUIContext("sub_window_throw") as object as UIContext,
+        new StubRootFrameNode() as object as FrameNode,
+      );
+      expect(host.activatePendingAttachment(pending)).assertTrue();
+
+      expect(received.length >= 5).assertTrue();
+      for (const expectedType of [
+        window.AvoidAreaType.TYPE_SYSTEM,
+        window.AvoidAreaType.TYPE_CUTOUT,
+        window.AvoidAreaType.TYPE_SYSTEM_GESTURE,
+        window.AvoidAreaType.TYPE_KEYBOARD,
+        window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+      ]) {
+        const matches = received.filter(
+          (ev): boolean => ev.windowId === 0 && ev.type === expectedType,
+        );
+        expect(matches.length).assertEqual(1);
+        const area = matches[0].area as window.AvoidArea;
+        expect(area.visible).assertFalse();
+        expect(area.leftRect.width).assertEqual(0);
+        expect(area.topRect.height).assertEqual(0);
+        expect(area.rightRect.width).assertEqual(0);
+        expect(area.bottomRect.height).assertEqual(0);
+      }
+      expect(cachedAvoidAreas.size).assertEqual(0);
+      host.disposeAll();
+    });
+
+    it(
+      "nestedSubWindowFallsBackToStageWhenPhoneReturnsUndefinedAndRejectsEmptyStageHandle",
+      0,
+      async () => {
+        let returnEmptyHandle = false;
+        const missingHandles: Array<window.Window> = [];
+        const fallbackStage = new StubTrackedSubWindowStage((): Promise<window.Window> => {
+          if (returnEmptyHandle) {
+            return Promise.resolve(missingHandles[0]);
+          }
+          return Promise.resolve(new StubFloatWindow() as object as window.Window);
+        });
+        const stubHost = createStubSubWindowHost(
+          new Set(),
+          [],
+          fallbackStage as object as window.WindowStage,
+        );
+
+        // Simulate HarmonyOS NEXT phone SceneBoard where Window.createSubWindowWithOptions on a
+        // Float sub-window resolves to `undefined` without throwing.
+        const phoneParentFloat = new StubNestedParentFloatWindow((): Promise<window.Window> =>
+          Promise.resolve(missingHandles[0]),
+        );
+        stubHost.windows.set(501, {
+          window: phoneParentFloat as object as window.Window,
+          destroying: false,
+        });
+
+        const createdId = await stubHost.creator.createSubWindow({
+          name: "phone_nested_popup",
+          windowId: 502,
+          parentWindowId: 501,
+        });
+        expect(createdId).assertEqual(502);
+        expect(phoneParentFloat.createdChildren.length).assertEqual(1);
+        expect(fallbackStage.createdChildren.length).assertEqual(1);
+        expect(fallbackStage.createdChildren[0].name).assertEqual("phone_nested_popup");
+        expect(stubHost.windows.has(502)).assertTrue();
+
+        // If WindowStage itself returns an empty handle, reject cleanly before registering an entry.
+        returnEmptyHandle = true;
+        let emptyErr = "";
+        try {
+          await stubHost.creator.createSubWindow({
+            name: "empty_stage_handle",
+            windowId: 503,
+          });
+        } catch (err) {
+          emptyErr = (err as Error).message;
+        }
+        expect(emptyErr).assertContain("empty Window handle");
+        expect(stubHost.windows.has(503)).assertFalse();
+      },
+    );
   });
 }

@@ -54,6 +54,10 @@ pub struct WindowCreateParams {
     pub transparent: bool,
     /// Window background color in `0xAARRGGBB` format (ignored when `transparent` is `true`).
     pub background_color: Option<u32>,
+    /// Optional parent window ID (`None` or `Some(0)` targets the calling module's main
+    /// `WindowStage`; `Some(id)` with `id > 0` targets a managed Ability stage or floating
+    /// sub-window). Cannot be combined with `independent: true`.
+    pub parent_window_id: Option<i64>,
 }
 
 impl Default for WindowCreateParams {
@@ -74,8 +78,25 @@ impl Default for WindowCreateParams {
             modal: false,
             transparent: false,
             background_color: None,
+            parent_window_id: None,
         }
     }
+}
+
+fn validate_window_create_params(params: &WindowCreateParams) -> Result<()> {
+    if let Some(parent_id) = params.parent_window_id {
+        if !(0..=MAX_WINDOW_ID).contains(&parent_id) {
+            return Err(Error::from_reason(
+                "parent_window_id must be in 0..=i32::MAX",
+            ));
+        }
+        if params.independent {
+            return Err(Error::from_reason(
+                "Independent Ability windows cannot specify a parent_window_id",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) type CreateSubWindowParams = (
@@ -94,6 +115,7 @@ pub(crate) type CreateSubWindowParams = (
     bool,
     bool,
     Option<u32>,
+    Option<i64>,
 );
 
 pub(crate) type CreateSubWindowTsfn =
@@ -135,7 +157,7 @@ impl WindowIdRange {
         }
     }
 
-    fn allocate(&mut self) -> Result<i64> {
+    fn allocate_with_parent(&mut self, parent_window_id: Option<i64>) -> Result<i64> {
         if !(0..MAX_WINDOW_ID).contains(&self.base) {
             return Err(Error::from_reason(format!(
                 "Window ID base {} is outside valid range 0..{}",
@@ -149,6 +171,13 @@ impl WindowIdRange {
                 self.base + 1,
                 self.max_id
             )));
+        }
+        if let Some(parent_id) = parent_window_id {
+            if parent_id != 0 && !(parent_id > self.base && parent_id < id) {
+                return Err(Error::from_reason(format!(
+                    "parent_window_id {parent_id} is not an active window in this session"
+                )));
+            }
         }
         self.next_id = id.saturating_add(1);
         Ok(id)
@@ -194,8 +223,9 @@ impl WindowCreationRegistry {
         *slot = tsfn;
     }
 
+    #[cfg(test)]
     pub(crate) fn allocate_window_id(&self) -> Result<i64> {
-        self.id_range_guard().allocate()
+        self.id_range_guard().allocate_with_parent(None)
     }
 
     /// Clears the window-creation TSFN, drains any unsettled pending entries, and wakes
@@ -223,6 +253,7 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn create_os_window(&self, params: WindowCreateParams) -> napi_ohos::Result<i64> {
+        validate_window_create_params(&params)?;
         let tsfn_guard = self
             .tsfn
             .read()
@@ -234,7 +265,9 @@ impl WindowCreationRegistry {
             return Err(Error::from_reason("create_sub_window TSFN not initialized"));
         };
 
-        let id = self.allocate_window_id()?;
+        let id = self
+            .id_range_guard()
+            .allocate_with_parent(params.parent_window_id)?;
         crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
 
         self.register_pending(id);
@@ -256,6 +289,7 @@ impl WindowCreationRegistry {
                 params.modal,
                 params.transparent,
                 params.background_color,
+                params.parent_window_id,
             ),
             ThreadsafeFunctionCallMode::NonBlocking,
         );
@@ -450,6 +484,7 @@ fn build_create_sub_window_args(
         modal,
         transparent,
         bg_color,
+        parent_window_id,
     ) = value;
     let mut config = Object::new(&env)?;
     config.set("name", name)?;
@@ -474,6 +509,11 @@ fn build_create_sub_window_args(
     config.set("transparent", transparent)?;
     if let Some(color) = bg_color {
         config.set("backgroundColor", color)?;
+    }
+    if let Some(parent_id) = parent_window_id {
+        let arkts_parent_id = u32::try_from(parent_id)
+            .map_err(|_| Error::from_reason("parent_window_id must be in 0..=i32::MAX"))?;
+        config.set("parentWindowId", arkts_parent_id)?;
     }
     Ok((config,))
 }
@@ -802,6 +842,88 @@ mod tests {
             set_window_privacy_mode(-1, false),
             Err(WindowPrivacyError::Bridge(_))
         ));
+    }
+
+    #[test]
+    fn parent_window_id_validation_rejects_invalid_params_before_id_allocation() {
+        let reg = WindowCreationRegistry::new();
+        reg.set_tsfn(None, Some(0));
+
+        // Valid parent_window_id passes validation (reaches TSFN-not-initialized error).
+        for valid_parent in [None, Some(0), Some(7), Some(MAX_WINDOW_ID)] {
+            let params = WindowCreateParams {
+                parent_window_id: valid_parent,
+                ..Default::default()
+            };
+            assert!(validate_window_create_params(&params).is_ok());
+            let err = reg.create_os_window(params).unwrap_err();
+            assert!(err.reason.contains("not initialized"));
+            assert_eq!(reg.id_range_guard().next_id, 1);
+            assert!(reg.pending_guard().is_none());
+        }
+
+        // Negative or > MAX_WINDOW_ID fails validation before TSFN / ID allocation.
+        for invalid_parent in [-1, i64::MIN, MAX_WINDOW_ID + 1, i64::MAX] {
+            let err = reg
+                .create_os_window(WindowCreateParams {
+                    parent_window_id: Some(invalid_parent),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(err.reason.contains("parent_window_id"));
+            assert_eq!(reg.id_range_guard().next_id, 1);
+            assert!(reg.pending_guard().is_none());
+        }
+
+        // independent: true + parent_window_id: Some(_) rejected before ID allocation.
+        for parent in [0, 7] {
+            let err = reg
+                .create_os_window(WindowCreateParams {
+                    independent: true,
+                    parent_window_id: Some(parent),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(err.reason.contains("Independent Ability"));
+            assert_eq!(reg.id_range_guard().next_id, 1);
+            assert!(reg.pending_guard().is_none());
+        }
+    }
+
+    #[test]
+    fn allocate_with_parent_enforces_topological_and_session_bounds() {
+        let mut range = WindowIdRange::from_base(WINDOW_ID_STRIDE);
+        let base = WINDOW_ID_STRIDE;
+
+        // Before allocating any managed window, only None and Some(0) are valid.
+        for bad_parent in [-1, 1, base, base + 1, base + 2, base + WINDOW_ID_STRIDE + 1] {
+            let err = range.allocate_with_parent(Some(bad_parent)).unwrap_err();
+            assert!(err.reason.contains("not an active window in this session"));
+            assert_eq!(range.next_id, base + 1);
+        }
+
+        // Main-window parent (0) allocates base + 1.
+        let first = range.allocate_with_parent(Some(0)).unwrap();
+        assert_eq!(first, base + 1);
+        assert_eq!(range.next_id, base + 2);
+
+        // Self (base + 2), future (base + 3), and other-session IDs (1, base, 2*STRIDE + 1) are rejected without advancing next_id.
+        for bad_parent in [1, base, base + 2, base + 3, base + WINDOW_ID_STRIDE + 1] {
+            let err = range.allocate_with_parent(Some(bad_parent)).unwrap_err();
+            assert!(err.reason.contains("not an active window in this session"));
+            assert_eq!(range.next_id, base + 2);
+        }
+
+        // Previously allocated in-session ID (base + 1) succeeds and allocates base + 2.
+        let second = range.allocate_with_parent(Some(first)).unwrap();
+        assert_eq!(second, base + 2);
+        assert_eq!(range.next_id, base + 3);
+
+        // Main-window parent (0) and any previously allocated ID (first or second) remain valid.
+        let third = range.allocate_with_parent(Some(second)).unwrap();
+        assert_eq!(third, base + 3);
+        let fourth = range.allocate_with_parent(Some(0)).unwrap();
+        assert_eq!(fourth, base + 4);
     }
 
     #[cfg(not(feature = "api-15"))]

@@ -234,6 +234,7 @@ export interface SubWindowOptions {
   modal?: boolean;
   transparent?: boolean;
   backgroundColor?: number;
+  parentWindowId?: number;
 }
 
 export type BridgePluginExecution = "async" | "sync-main-thread";

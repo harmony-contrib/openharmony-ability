@@ -16,6 +16,111 @@ export interface WindowPosition {
   y: number;
 }
 
+export interface WindowAvoidAreaSnapshot {
+  type: window.AvoidAreaType;
+  area: window.AvoidArea;
+}
+
+const TYPE_FLOAT_NAVIGATION = 5 as window.AvoidAreaType;
+
+const SEEDED_AVOID_AREA_TYPES: window.AvoidAreaType[] = [
+  window.AvoidAreaType.TYPE_SYSTEM,
+  window.AvoidAreaType.TYPE_CUTOUT,
+  window.AvoidAreaType.TYPE_SYSTEM_GESTURE,
+  window.AvoidAreaType.TYPE_KEYBOARD,
+  window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+];
+
+const SEEDED_AVOID_AREA_TYPES_API26: window.AvoidAreaType[] = [
+  window.AvoidAreaType.TYPE_SYSTEM,
+  window.AvoidAreaType.TYPE_CUTOUT,
+  window.AvoidAreaType.TYPE_SYSTEM_GESTURE,
+  window.AvoidAreaType.TYPE_KEYBOARD,
+  window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+  TYPE_FLOAT_NAVIGATION,
+];
+
+function seededAvoidAreaTypes(): window.AvoidAreaType[] {
+  return deviceInfo.sdkApiVersion >= 26 ? SEEDED_AVOID_AREA_TYPES_API26 : SEEDED_AVOID_AREA_TYPES;
+}
+
+function createEmptyAvoidRect(): window.Rect {
+  return { left: 0, top: 0, width: 0, height: 0 };
+}
+
+function createEmptyAvoidArea(): window.AvoidArea {
+  return {
+    visible: false,
+    leftRect: createEmptyAvoidRect(),
+    topRect: createEmptyAvoidRect(),
+    rightRect: createEmptyAvoidRect(),
+    bottomRect: createEmptyAvoidRect(),
+  };
+}
+
+function hasNonEmptyAvoidRect(rect: window.Rect | undefined): boolean {
+  return rect !== undefined && rect !== null && rect.width > 0 && rect.height > 0;
+}
+
+function isActiveAvoidArea(
+  areaType: window.AvoidAreaType,
+  area: window.AvoidArea | undefined,
+): boolean {
+  if (area === undefined || area === null) {
+    return false;
+  }
+  // OpenHarmony's CreateJsAvoidArea sets visible=false for TYPE_CUTOUT even when
+  // cutout rects are non-empty, and sets visible=true for non-cutout types even
+  // when all four rects are 0x0.
+  if (areaType !== window.AvoidAreaType.TYPE_CUTOUT && area.visible !== true) {
+    return false;
+  }
+  return (
+    hasNonEmptyAvoidRect(area.leftRect) ||
+    hasNonEmptyAvoidRect(area.topRect) ||
+    hasNonEmptyAvoidRect(area.rightRect) ||
+    hasNonEmptyAvoidRect(area.bottomRect)
+  );
+}
+
+export function readWindowAvoidAreas(
+  win: window.Window,
+  includeInactive: boolean = false,
+): Array<WindowAvoidAreaSnapshot> {
+  const areaTypes = seededAvoidAreaTypes();
+  if (typeof win.getWindowAvoidArea !== "function") {
+    if (!includeInactive) {
+      return [];
+    }
+    return areaTypes.map((type: window.AvoidAreaType): WindowAvoidAreaSnapshot => ({
+      type,
+      area: createEmptyAvoidArea(),
+    }));
+  }
+  const snapshots: Array<WindowAvoidAreaSnapshot> = [];
+  for (const areaType of areaTypes) {
+    try {
+      const area = win.getWindowAvoidArea(areaType);
+      if (area !== undefined && area !== null) {
+        if (includeInactive || isActiveAvoidArea(areaType, area)) {
+          snapshots.push({ type: areaType, area });
+        }
+      } else if (includeInactive) {
+        snapshots.push({ type: areaType, area: createEmptyAvoidArea() });
+      }
+    } catch {
+      if (includeInactive) {
+        snapshots.push({ type: areaType, area: createEmptyAvoidArea() });
+      }
+    }
+  }
+  return snapshots;
+}
+
+export function readActiveWindowAvoidAreas(win: window.Window): Array<WindowAvoidAreaSnapshot> {
+  return readWindowAvoidAreas(win, false);
+}
+
 export function copyValidRect(
   rect: window.Rect | undefined,
   requirePositiveSize: boolean,

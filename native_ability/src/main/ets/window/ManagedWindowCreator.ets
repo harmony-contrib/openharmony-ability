@@ -10,6 +10,7 @@ import { SubWindowOptions } from "../ability/type";
 import { WindowAvoidAreaEventWrap, WindowRectEventWrap } from "./WindowEventTypes";
 import {
   buildRectEventWrapFromSnapshot,
+  readActiveWindowAvoidAreas,
   readWindowRectSample,
   readWindowRectSnapshot,
   resolveWindowPosition,
@@ -66,6 +67,7 @@ export interface ManagedWindowCreatorHost {
   hasWindow: (windowId: number) => boolean;
   getWindow: (windowId: number) => window.Window | undefined;
   getWindowEntry: (windowId: number) => WindowEntry | undefined;
+  isWindowDestroying: (windowId: number) => boolean;
   registerWindowEntry: (windowId: number, entry: WindowEntry) => void;
   isUIAbilityMainWindow: (windowId: number) => boolean;
   isUIAbilityWindow: (win: window.Window, hintWindowId?: number) => boolean;
@@ -92,6 +94,24 @@ export interface ManagedWindowCreatorHost {
   markWindowIntakeComplete: (windowId: number) => void;
   isWindowSessionActive?: (sessionId: string | undefined, windowId: number) => boolean;
   supportsIndependentAbilityWindow?: () => boolean;
+}
+
+function buildSubWindowOptions(
+  opts: SubWindowOptions,
+  allowLoosenedZLevel: boolean,
+): window.SubWindowOptions {
+  const windowOptions: window.SubWindowOptions = {
+    title: "",
+    decorEnabled: false,
+    isModal: opts.modal ?? false,
+  };
+  if (deviceInfo.sdkApiVersion >= 19) {
+    windowOptions.maximizeSupported = true;
+  }
+  if (allowLoosenedZLevel && deviceInfo.sdkApiVersion >= 26 && opts.independent === true) {
+    windowOptions.zLevelAboveParentLoosened = true;
+  }
+  return windowOptions;
 }
 
 /**
@@ -585,8 +605,36 @@ export class ManagedWindowCreator {
       throw new Error(`Window ${windowId} already exists`);
     }
 
-    let mainStage: window.WindowStage;
     try {
+      if (
+        opts.bridgeSessionId !== undefined &&
+        opts.bridgeSessionId.length > 0 &&
+        this.host.isWindowSessionActive !== undefined &&
+        !this.host.isWindowSessionActive(opts.bridgeSessionId, windowId)
+      ) {
+        throw new Error(`Window ${windowId} creation was canceled`);
+      }
+      if (opts.parentWindowId !== undefined) {
+        if (
+          !Number.isSafeInteger(opts.parentWindowId) ||
+          opts.parentWindowId < 0 ||
+          opts.parentWindowId >= windowId
+        ) {
+          throw new Error("Invalid parentWindowId");
+        }
+        if (opts.independent === true) {
+          throw new Error("Independent Ability windows cannot specify a parentWindowId");
+        }
+        if (
+          opts.parentWindowId > 0 &&
+          opts.bridgeSessionId !== undefined &&
+          opts.bridgeSessionId.length > 0 &&
+          this.host.isWindowSessionActive !== undefined &&
+          !this.host.isWindowSessionActive(opts.bridgeSessionId, opts.parentWindowId)
+        ) {
+          throw new Error(`Parent window ${opts.parentWindowId} does not belong to this session`);
+        }
+      }
       if (opts.displayId !== undefined && deviceInfo.sdkApiVersion < 15) {
         throw new Error("Moving a sub-window to a display requires API 15");
       }
@@ -596,66 +644,210 @@ export class ManagedWindowCreator {
         }
         display.getDisplayByIdSync(opts.displayId);
       }
-
-      if (owner?.hasModuleOwner === true && owner.ownerStage === undefined) {
-        hilog.error(DOMAIN, "WindowManager", "WindowStage not ready for module");
-        throw new Error("WindowStage not ready for module");
-      }
-      const resolvedStage = owner?.ownerStage ?? this.host.getStage(0);
-      if (!resolvedStage) {
-        hilog.error(DOMAIN, "WindowManager", "WindowStage not set. Call setWindowStage() first.");
-        throw new Error("WindowStage not set");
-      }
-      mainStage = resolvedStage;
     } catch (err) {
       this.host.clearWindowState(windowId);
       throw err as Error;
     }
-
-    const supportsIndependent =
-      this.host.supportsIndependentAbilityWindow !== undefined
-        ? this.host.supportsIndependentAbilityWindow()
-        : deviceInfo.deviceType === "2in1" || deviceInfo.deviceType === "tablet";
-    const independentAbility = owner?.independentWindowAbility?.trim();
-    if (
-      opts.independent &&
-      opts.modal !== true &&
-      opts.nativeModuleName &&
-      independentAbility &&
-      supportsIndependent
-    ) {
-      return this.createAbilityWindow(opts, independentAbility, owner);
-    }
-
-    hilog.info(
-      DOMAIN,
-      "WindowManager",
-      "Creating sub-window via windowStage: %{public}s, id: %{public}d",
-      name,
-      windowId,
-    );
 
     let win: window.Window;
-    try {
-      if (deviceInfo.sdkApiVersion >= 19) {
-        const windowOptions: window.SubWindowOptions = {
-          title: "",
-          decorEnabled: false,
-          maximizeSupported: true,
-          isModal: opts.modal ?? false,
-        };
-        if (deviceInfo.sdkApiVersion >= 26 && opts.independent === true) {
-          windowOptions.zLevelAboveParentLoosened = true;
+    if (opts.parentWindowId !== undefined && opts.parentWindowId > 0) {
+      const parentWindowId = opts.parentWindowId;
+      try {
+        await this.waitForWindowCreation(parentWindowId);
+        if (
+          opts.bridgeSessionId !== undefined &&
+          opts.bridgeSessionId.length > 0 &&
+          this.host.isWindowSessionActive !== undefined
+        ) {
+          if (!this.host.isWindowSessionActive(opts.bridgeSessionId, windowId)) {
+            throw new Error(`Window ${windowId} creation was canceled`);
+          }
+          if (!this.host.isWindowSessionActive(opts.bridgeSessionId, parentWindowId)) {
+            throw new Error(`Parent window ${parentWindowId} does not belong to this session`);
+          }
         }
-        win = await mainStage.createSubWindowWithOptions(name, windowOptions);
-      } else {
-        win = await mainStage.createSubWindow(name);
+        if (this.host.isWindowDestroying(parentWindowId)) {
+          throw new Error(`Parent window ${parentWindowId} is closing`);
+        }
+        const parentStage = this.host.getStage(parentWindowId);
+        if (parentStage !== undefined) {
+          hilog.info(
+            DOMAIN,
+            "WindowManager",
+            "Creating sub-window via parent stage %{public}d: %{public}s, id: %{public}d",
+            parentWindowId,
+            name,
+            windowId,
+          );
+          if (deviceInfo.sdkApiVersion >= 12) {
+            win = await parentStage.createSubWindowWithOptions(
+              name,
+              buildSubWindowOptions(opts, false),
+            );
+          } else {
+            win = await parentStage.createSubWindow(name);
+          }
+        } else {
+          const parentEntry = this.host.getWindowEntry(parentWindowId);
+          if (parentEntry !== undefined && !parentEntry.destroying) {
+            hilog.info(
+              DOMAIN,
+              "WindowManager",
+              "Creating nested sub-window via parent window %{public}d: %{public}s, id: %{public}d",
+              parentWindowId,
+              name,
+              windowId,
+            );
+            let nestedWin: window.Window | undefined = undefined;
+            if (deviceInfo.sdkApiVersion >= 12) {
+              try {
+                nestedWin = await parentEntry.window.createSubWindowWithOptions(
+                  name,
+                  buildSubWindowOptions(opts, false),
+                );
+              } catch (nestedErr) {
+                const code = (nestedErr as BusinessError | undefined)?.code;
+                if (code !== 801) {
+                  throw nestedErr as Error;
+                }
+              }
+            }
+            if (nestedWin !== undefined && nestedWin !== null) {
+              win = nestedWin;
+            } else {
+              if (
+                opts.bridgeSessionId !== undefined &&
+                opts.bridgeSessionId.length > 0 &&
+                this.host.isWindowSessionActive !== undefined
+              ) {
+                if (!this.host.isWindowSessionActive(opts.bridgeSessionId, windowId)) {
+                  throw new Error(`Window ${windowId} creation was canceled`);
+                }
+                if (!this.host.isWindowSessionActive(opts.bridgeSessionId, parentWindowId)) {
+                  throw new Error(
+                    `Parent window ${parentWindowId} does not belong to this session`,
+                  );
+                }
+              }
+              if (
+                this.host.isWindowDestroying(parentWindowId) ||
+                !this.host.hasWindow(parentWindowId)
+              ) {
+                throw new Error(`Parent window ${parentWindowId} is closing`);
+              }
+              if (owner?.hasModuleOwner === true && owner.ownerStage === undefined) {
+                throw new Error("WindowStage not ready for module");
+              }
+              const fallbackStage = owner?.ownerStage ?? this.host.getStage(0);
+              if (!fallbackStage) {
+                throw new Error("WindowStage not set");
+              }
+              hilog.info(
+                DOMAIN,
+                "WindowManager",
+                "Nested sub-window unsupported on device; falling back to WindowStage for window %{public}d (parent %{public}d)",
+                windowId,
+                parentWindowId,
+              );
+              if (deviceInfo.sdkApiVersion >= 12) {
+                win = await fallbackStage.createSubWindowWithOptions(
+                  name,
+                  buildSubWindowOptions(opts, false),
+                );
+              } else {
+                win = await fallbackStage.createSubWindow(name);
+              }
+            }
+          } else {
+            throw new Error(`Parent window ${parentWindowId} does not exist`);
+          }
+        }
+        hilog.info(
+          DOMAIN,
+          "WindowManager",
+          "Parented sub-window created successfully: %{public}d (parent %{public}d)",
+          windowId,
+          parentWindowId,
+        );
+      } catch (err) {
+        hilog.error(
+          DOMAIN,
+          "WindowManager",
+          "Failed to create parented sub-window %{public}d: %{public}s",
+          windowId,
+          String(err),
+        );
+        this.host.clearWindowState(windowId);
+        throw err as Error;
       }
-      hilog.info(DOMAIN, "WindowManager", "Sub-window created successfully: %{public}d", windowId);
-    } catch (err) {
-      hilog.error(DOMAIN, "WindowManager", "Failed to create sub-window: %{public}s", String(err));
+    } else {
+      let mainStage: window.WindowStage;
+      try {
+        if (owner?.hasModuleOwner === true && owner.ownerStage === undefined) {
+          hilog.error(DOMAIN, "WindowManager", "WindowStage not ready for module");
+          throw new Error("WindowStage not ready for module");
+        }
+        const resolvedStage = owner?.ownerStage ?? this.host.getStage(0);
+        if (!resolvedStage) {
+          hilog.error(DOMAIN, "WindowManager", "WindowStage not set. Call setWindowStage() first.");
+          throw new Error("WindowStage not set");
+        }
+        mainStage = resolvedStage;
+      } catch (err) {
+        this.host.clearWindowState(windowId);
+        throw err as Error;
+      }
+
+      const supportsIndependent =
+        this.host.supportsIndependentAbilityWindow !== undefined
+          ? this.host.supportsIndependentAbilityWindow()
+          : deviceInfo.deviceType === "2in1" || deviceInfo.deviceType === "tablet";
+      const independentAbility = owner?.independentWindowAbility?.trim();
+      if (
+        opts.independent &&
+        opts.modal !== true &&
+        opts.nativeModuleName &&
+        independentAbility &&
+        supportsIndependent
+      ) {
+        return this.createAbilityWindow(opts, independentAbility, owner);
+      }
+
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "Creating sub-window via windowStage: %{public}s, id: %{public}d",
+        name,
+        windowId,
+      );
+
+      try {
+        if (deviceInfo.sdkApiVersion >= 12) {
+          win = await mainStage.createSubWindowWithOptions(name, buildSubWindowOptions(opts, true));
+        } else {
+          win = await mainStage.createSubWindow(name);
+        }
+        hilog.info(
+          DOMAIN,
+          "WindowManager",
+          "Sub-window created successfully: %{public}d",
+          windowId,
+        );
+      } catch (err) {
+        hilog.error(
+          DOMAIN,
+          "WindowManager",
+          "Failed to create sub-window: %{public}s",
+          String(err),
+        );
+        this.host.clearWindowState(windowId);
+        throw err as Error;
+      }
+    }
+
+    if (!win) {
       this.host.clearWindowState(windowId);
-      throw err as Error;
+      throw new Error(`OS returned an empty Window handle for sub-window ${windowId}`);
     }
 
     let registeredEntryForWin: WindowEntry | undefined = undefined;
@@ -709,10 +901,36 @@ export class ManagedWindowCreator {
       if (pending && (pending.canceled || !this.host.hasStage(windowId))) {
         throw new Error(`Ability window ${windowId} creation was canceled`);
       }
+      if (
+        opts.bridgeSessionId !== undefined &&
+        opts.bridgeSessionId.length > 0 &&
+        this.host.isWindowSessionActive !== undefined &&
+        !this.host.isWindowSessionActive(opts.bridgeSessionId, windowId)
+      ) {
+        throw new Error(`Window ${windowId} creation was canceled`);
+      }
+      if (opts.parentWindowId !== undefined && opts.parentWindowId > 0) {
+        const parentId = opts.parentWindowId;
+        if (
+          opts.bridgeSessionId !== undefined &&
+          opts.bridgeSessionId.length > 0 &&
+          this.host.isWindowSessionActive !== undefined &&
+          !this.host.isWindowSessionActive(opts.bridgeSessionId, parentId)
+        ) {
+          throw new Error(`Parent window ${parentId} does not belong to this session`);
+        }
+        if (this.host.isWindowDestroying(parentId)) {
+          throw new Error(`Parent window ${parentId} is closing`);
+        }
+        if (!this.host.hasStage(parentId) && !this.host.hasWindow(parentId)) {
+          throw new Error(`Parent window ${parentId} does not exist`);
+        }
+      }
       if (isEntryLive !== undefined && !isEntryLive()) {
         throw new Error(`Window ${windowId} closed during initialization`);
       }
     };
+    ensureCreationActive();
     const width = opts.width ?? 800;
     const height = opts.height ?? 600;
     const x = opts.x ?? 100;
@@ -870,6 +1088,29 @@ export class ManagedWindowCreator {
           DOMAIN,
           "WindowManager",
           "Rect cache seed failed for window %{public}d: %{public}s",
+          windowId,
+          String(e),
+        );
+      }
+
+      try {
+        if (checkEntryLive()) {
+          for (const snap of readActiveWindowAvoidAreas(win)) {
+            if (!checkEntryLive()) {
+              break;
+            }
+            this.host.emitAvoidAreaChange({
+              windowId,
+              type: snap.type,
+              area: snap.area,
+            });
+          }
+        }
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Avoid area cache seed failed for window %{public}d: %{public}s",
           windowId,
           String(e),
         );

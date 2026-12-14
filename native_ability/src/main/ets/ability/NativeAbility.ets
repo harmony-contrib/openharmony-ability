@@ -552,13 +552,11 @@ export class NativeAbility extends UIAbility {
         sessionId,
         MAIN_WINDOW_ID,
         mainNativeWindowId,
-        this.moduleRuntimes.map(
-          (runtime: NativeModuleRuntime): MainWindowStageTarget => ({
-            moduleName: runtime.moduleName,
-            onWindowStageCreate: (nativeWindowId: number): boolean | void =>
-              runtime.lifecycle.windowStageEventCallback.onWindowStageCreate(nativeWindowId),
-          }),
-        ),
+        this.moduleRuntimes.map((runtime: NativeModuleRuntime): MainWindowStageTarget => ({
+          moduleName: runtime.moduleName,
+          onWindowStageCreate: (nativeWindowId: number): boolean | void =>
+            runtime.lifecycle.windowStageEventCallback.onWindowStageCreate(nativeWindowId),
+        })),
         (error: Error): void => this.logLifecycleCallbackError(error),
       );
       this.windowStageActive = true;
@@ -602,6 +600,7 @@ export class NativeAbility extends UIAbility {
         const seedWindow = await windowStage.getMainWindow();
         this.assertWindowStageActive(generation);
         this.windowObserver.seedMainWindowRect(seedWindow);
+        this.windowObserver.seedMainWindowAvoidAreas(seedWindow);
       } catch (e) {
         hilog.warn(DOMAIN, "NativeAbility", "rect cache seed failed: %{public}s", String(e));
       }

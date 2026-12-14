@@ -133,11 +133,15 @@ impl OpenHarmonyAppInner {
         self.avoid_areas.get(&(window_id, area_type)).copied()
     }
 
-    pub fn avoid_areas(&self) -> HashMap<AvoidAreaType, AvoidArea> {
+    pub fn avoid_areas_for(&self, window_id: i64) -> HashMap<AvoidAreaType, AvoidArea> {
         self.avoid_areas
             .iter()
-            .filter_map(|(&(window_id, kind), &area)| (window_id == 0).then_some((kind, area)))
+            .filter_map(|(&(id, kind), &area)| (id == window_id).then_some((kind, area)))
             .collect()
+    }
+
+    pub fn avoid_areas(&self) -> HashMap<AvoidAreaType, AvoidArea> {
+        self.avoid_areas_for(0)
     }
 
     pub fn content_rect_for(&self, window_id: i64) -> Rect {
@@ -302,8 +306,12 @@ impl OpenHarmonyApp {
             .avoid_area_for(window_id, area_type)
     }
 
+    pub fn avoid_areas_for(&self, window_id: i64) -> HashMap<AvoidAreaType, AvoidArea> {
+        self.inner.read().unwrap().avoid_areas_for(window_id)
+    }
+
     pub fn avoid_areas(&self) -> HashMap<AvoidAreaType, AvoidArea> {
-        self.inner.read().unwrap().avoid_areas()
+        self.avoid_areas_for(0)
     }
 
     pub fn content_rect_for(&self, window_id: i64) -> Rect {
@@ -359,10 +367,32 @@ mod tests {
             inner.avoid_area_for(7, AvoidAreaType::Keyboard),
             Some(child)
         );
+        let system = AvoidArea {
+            visible: true,
+            top_rect: Rect {
+                top: 0,
+                left: 0,
+                width: 1200,
+                height: 48,
+            },
+            ..Default::default()
+        };
+        inner.avoid_areas.insert((7, AvoidAreaType::System), system);
+
+        assert_eq!(inner.avoid_areas(), inner.avoid_areas_for(0));
         assert_eq!(
-            inner.avoid_areas(),
+            inner.avoid_areas_for(0),
             [(AvoidAreaType::Keyboard, main)].into()
         );
+        assert_eq!(
+            inner.avoid_areas_for(7),
+            [
+                (AvoidAreaType::Keyboard, child),
+                (AvoidAreaType::System, system),
+            ]
+            .into()
+        );
+        assert!(inner.avoid_areas_for(99).is_empty());
     }
 
     #[test]

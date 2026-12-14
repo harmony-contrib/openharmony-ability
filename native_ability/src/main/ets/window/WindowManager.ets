@@ -18,11 +18,14 @@ import {
 } from "./WindowEventTypes";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
 import {
+  WindowAvoidAreaSnapshot,
   WindowPosition,
   WindowRectSample,
   buildRectEventWrap,
   buildRectEventWrapFromSnapshot,
   measureFloatTitleBarHeightPx,
+  readActiveWindowAvoidAreas,
+  readWindowAvoidAreas,
   readWindowRectSample,
   readWindowRectSnapshot,
   resolveWindowPosition,
@@ -44,7 +47,7 @@ export {
   WindowRectSnapshot,
   WindowSizeEventWrap,
 } from "./WindowEventTypes";
-export { WindowPosition, WindowRectSample } from "./WindowRectSampler";
+export { WindowAvoidAreaSnapshot, WindowPosition, WindowRectSample } from "./WindowRectSampler";
 export { WindowKind } from "./AbilityStageRegistry";
 export { INDEPENDENT_WINDOW_ID_PARAMETER, WindowOwner } from "./ManagedWindowCreator";
 
@@ -105,6 +108,7 @@ export class WindowManager {
       hasWindow: (windowId: number): boolean => this.windows.has(windowId),
       getWindow: (windowId: number): window.Window | undefined => this.getWindow(windowId),
       getWindowEntry: (windowId: number): WindowEntry | undefined => this.windows.get(windowId),
+      isWindowDestroying: (windowId: number): boolean => this.isWindowDestroying(windowId),
       registerWindowEntry: (windowId: number, entry: WindowEntry): void => {
         this.windows.set(windowId, entry);
         if (!this.windowKinds.has(windowId)) {
@@ -151,9 +155,7 @@ export class WindowManager {
       markWindowIntakeComplete: (windowId: number): void =>
         BridgeHostRegistry.markWindowIntakeComplete(windowId),
       isWindowSessionActive: (sessionId: string | undefined, windowId: number): boolean =>
-        sessionId === undefined ||
-        sessionId.length === 0 ||
-        BridgeHostRegistry.isSessionWindowActive(sessionId, windowId),
+        sessionId === undefined || this.isSessionWindowActive(sessionId, windowId),
     });
     BridgeHostRegistry.onSessionWindowRangeClosing(
       (minWindowId: number, maxWindowId: number): void => {
@@ -425,6 +427,10 @@ export class WindowManager {
 
   isWindowDestroying(windowId: number): boolean {
     return this.windows.get(Number(windowId))?.destroying === true;
+  }
+
+  isSessionWindowActive(sessionId: string, windowId: number): boolean {
+    return !sessionId || BridgeHostRegistry.isSessionWindowActive(sessionId, windowId);
   }
 
   isWindowObjDestroying(win: window.Window, hintWindowId?: number): boolean {
@@ -1373,6 +1379,17 @@ export class WindowManager {
 
   static readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
     return readWindowRectSnapshot(win);
+  }
+
+  static readWindowAvoidAreas(
+    win: window.Window,
+    includeInactive: boolean = false,
+  ): Array<WindowAvoidAreaSnapshot> {
+    return readWindowAvoidAreas(win, includeInactive);
+  }
+
+  static readActiveWindowAvoidAreas(win: window.Window): Array<WindowAvoidAreaSnapshot> {
+    return readActiveWindowAvoidAreas(win);
   }
 
   static buildRectEventWrapFromSnapshot(

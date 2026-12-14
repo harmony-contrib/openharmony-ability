@@ -88,13 +88,19 @@ export interface ComponentHostOwner {
  */
 export class BridgeComponentHost implements NodeSurfaceOperations {
   private readonly owner: ComponentHostOwner;
+  private readonly findWindow: (name: string) => window.Window;
   private nextNodeHandle: number = 1;
   private component?: HostComponentState;
   private invalidatedComponent?: HostComponentState;
   private pendingComponent?: PendingComponentAttachment;
 
-  constructor(owner: ComponentHostOwner) {
+  constructor(
+    owner: ComponentHostOwner,
+    findWindow: (name: string) => window.Window = (name: string): window.Window =>
+      window.findWindow(name),
+  ) {
     this.owner = owner;
+    this.findWindow = findWindow;
   }
 
   hasActiveOrPendingComponent(): boolean {
@@ -142,6 +148,7 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     this.attachComponentWindow(pending.state);
     this.component = pending.state;
     this.seedInitialWindowRect(pending.state);
+    this.seedInitialWindowAvoidAreas(pending.state);
     this.seedInitialWindowStatus(pending.state);
     return this.component === pending.state && this.owner.isLive();
   }
@@ -471,7 +478,7 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
       throw new Error(`Native module '${this.owner.moduleName}' has no component Window`);
     }
     try {
-      return window.findWindow(windowName);
+      return this.findWindow(windowName);
     } catch (error) {
       throw new Error(
         `Unable to resolve Window '${windowName}' for native module '${this.owner.moduleName}': ${String(error)}`,
@@ -716,6 +723,33 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
           drawable: snapshot.drawable,
         };
         lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
+      }
+    } catch {}
+  }
+
+  private seedInitialWindowAvoidAreas(state: HostComponentState): void {
+    const binding = state.windowBinding;
+    const lifecycle = this.owner.getApplicationLifecycle();
+    if (
+      binding === undefined ||
+      lifecycle === undefined ||
+      this.component !== state ||
+      !this.owner.isLive()
+    ) {
+      return;
+    }
+    try {
+      const snapshots = WindowManager.readWindowAvoidAreas(binding.componentWindow, true);
+      for (const snap of snapshots) {
+        if (this.component !== state || state.windowBinding !== binding || !this.owner.isLive()) {
+          return;
+        }
+        const wrapped: WindowAvoidAreaEventWrap = {
+          windowId: 0,
+          type: snap.type,
+          area: snap.area,
+        };
+        lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped);
       }
     } catch {}
   }

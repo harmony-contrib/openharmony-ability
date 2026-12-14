@@ -66,6 +66,26 @@ impl WindowClient {
                 "get-avoid-area",
                 AvoidAreaRequest {
                     area_type: area_type.into(),
+                    window_id: None,
+                },
+            )
+            .await?;
+        Ok(response.area.into())
+    }
+
+    /// Queries the avoid area of a specific window (`0` = component window, `> 0` = managed window).
+    pub async fn query_window_avoid_area(
+        &self,
+        window_id: i64,
+        area_type: AvoidAreaType,
+    ) -> Result<AvoidArea> {
+        validate_window_id(window_id)?;
+        let response = self
+            .call::<AvoidAreaRequest, AvoidAreaResponse>(
+                "get-avoid-area",
+                AvoidAreaRequest {
+                    area_type: area_type.into(),
+                    window_id: Some(window_id),
                 },
             )
             .await?;

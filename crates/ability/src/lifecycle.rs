@@ -96,6 +96,34 @@ fn window_id_arg(ctx: &FunctionCallContext<'_>, index: usize) -> i64 {
     ctx.get::<Option<i64>>(index).ok().flatten().unwrap_or(0)
 }
 
+fn is_empty_rect(rect: Rect) -> bool {
+    rect.width <= 0 || rect.height <= 0
+}
+
+fn is_empty_avoid_area(area_type: AvoidAreaType, area: &AvoidArea) -> bool {
+    // OpenHarmony's CreateJsAvoidArea reports TYPE_CUTOUT with visible=false even when a cutout
+    // rect is non-empty, and reports non-cutout types with visible=true even when all four rects
+    // are 0x0.
+    (area_type != AvoidAreaType::Cutout && !area.visible)
+        || (is_empty_rect(area.left_rect)
+            && is_empty_rect(area.top_rect)
+            && is_empty_rect(area.right_rect)
+            && is_empty_rect(area.bottom_rect))
+}
+
+fn apply_avoid_area_change(
+    avoid_areas: &mut std::collections::HashMap<(i64, AvoidAreaType), AvoidArea>,
+    window_id: i64,
+    area_type: AvoidAreaType,
+    avoid_area: AvoidArea,
+) -> bool {
+    if is_empty_avoid_area(area_type, &avoid_area) {
+        avoid_areas.remove(&(window_id, area_type)).is_some()
+    } else {
+        avoid_areas.insert((window_id, area_type), avoid_area) != Some(avoid_area)
+    }
+}
+
 /// Creates the per-session lifecycle callback object returned to ArkTS.
 pub fn create_lifecycle_handle<'a>(
     env: &'a Env,
@@ -251,16 +279,18 @@ pub fn create_lifecycle_handle<'a>(
             bottom_rect: parse_rect(area.get_named_property::<Object>("bottomRect")?)?,
         };
 
-        {
+        let changed = {
             let mut inner = avoid_area_change_app.inner.write().unwrap();
-            inner.avoid_areas.insert((window_id, area_type), avoid_area);
-        }
+            apply_avoid_area_change(&mut inner.avoid_areas, window_id, area_type, avoid_area)
+        };
 
-        avoid_area_change_app.emit_event(Event::AvoidAreaChange(AvoidAreaInfo {
-            window_id,
-            area_type,
-            area: avoid_area,
-        }));
+        if changed {
+            avoid_area_change_app.emit_event(Event::AvoidAreaChange(AvoidAreaInfo {
+                window_id,
+                area_type,
+                area: avoid_area,
+            }));
+        }
         Ok(())
     })?;
 
@@ -548,4 +578,164 @@ pub fn create_lifecycle_handle<'a>(
             on_key_event: key_event,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn apply_avoid_area_change_clears_stale_entries_and_suppresses_absent_empty_updates() {
+        let mut avoid_areas: HashMap<(i64, AvoidAreaType), AvoidArea> = HashMap::new();
+        let system_bar = AvoidArea {
+            visible: true,
+            top_rect: Rect {
+                top: 0,
+                left: 0,
+                width: 1200,
+                height: 48,
+            },
+            ..Default::default()
+        };
+        let cutout = AvoidArea {
+            visible: false,
+            top_rect: Rect {
+                top: 0,
+                left: 500,
+                width: 120,
+                height: 36,
+            },
+            ..Default::default()
+        };
+        let empty = AvoidArea::default();
+
+        // Seeding active main-window avoid area emits once; identical repeat is a no-op.
+        assert!(apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::System,
+            system_bar
+        ));
+        assert!(!apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::System,
+            system_bar
+        ));
+        // Non-empty rect with visible=false (e.g. cutout) is preserved.
+        assert!(apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::Cutout,
+            cutout
+        ));
+
+        // Empty update for an inactive type never present does not insert or emit.
+        assert!(!apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::Keyboard,
+            empty
+        ));
+        assert!(!avoid_areas.contains_key(&(0, AvoidAreaType::Keyboard)));
+
+        // Component rebind to a sub-window with empty System area clears the stale main entry once.
+        assert!(apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::System,
+            empty
+        ));
+        assert!(!avoid_areas.contains_key(&(0, AvoidAreaType::System)));
+        assert!(!apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::System,
+            empty
+        ));
+        // Cutout entry remains untouched until cleared.
+        assert_eq!(avoid_areas.get(&(0, AvoidAreaType::Cutout)), Some(&cutout));
+    }
+
+    #[test]
+    fn apply_avoid_area_change_treats_visible_true_with_zero_rects_as_empty() {
+        let mut avoid_areas: HashMap<(i64, AvoidAreaType), AvoidArea> = HashMap::new();
+        let visible_empty = AvoidArea {
+            visible: true,
+            ..Default::default()
+        };
+        let active_keyboard = AvoidArea {
+            visible: true,
+            bottom_rect: Rect {
+                top: 1800,
+                left: 0,
+                width: 1200,
+                height: 600,
+            },
+            ..Default::default()
+        };
+        let hidden_system_with_stale_rect = AvoidArea {
+            visible: false,
+            top_rect: Rect {
+                top: 0,
+                left: 0,
+                width: 1200,
+                height: 48,
+            },
+            ..Default::default()
+        };
+
+        // OHOS 6.0 CreateJsAvoidArea sets visible=true with four 0x0 rects for closed
+        // keyboards and empty system bars: must not insert when absent.
+        for area_type in [
+            AvoidAreaType::System,
+            AvoidAreaType::Keyboard,
+            AvoidAreaType::NavigationIndicator,
+            AvoidAreaType::Cutout,
+        ] {
+            assert!(!apply_avoid_area_change(
+                &mut avoid_areas,
+                0,
+                area_type,
+                visible_empty
+            ));
+            assert!(!avoid_areas.contains_key(&(0, area_type)));
+        }
+
+        // Seed an active keyboard inset, then close it with visible=true and four 0x0 rects:
+        // removes the cached entry once, and a repeat is a no-op.
+        assert!(apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::Keyboard,
+            active_keyboard
+        ));
+        assert_eq!(
+            avoid_areas.get(&(0, AvoidAreaType::Keyboard)),
+            Some(&active_keyboard)
+        );
+        assert!(apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::Keyboard,
+            visible_empty
+        ));
+        assert!(!avoid_areas.contains_key(&(0, AvoidAreaType::Keyboard)));
+        assert!(!apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::Keyboard,
+            visible_empty
+        ));
+
+        // Non-cutout visible=false is treated as empty even if a rect is non-zero.
+        assert!(!apply_avoid_area_change(
+            &mut avoid_areas,
+            0,
+            AvoidAreaType::System,
+            hidden_system_with_stale_rect
+        ));
+        assert!(!avoid_areas.contains_key(&(0, AvoidAreaType::System)));
+    }
 }

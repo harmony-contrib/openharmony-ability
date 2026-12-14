@@ -260,6 +260,7 @@ export class WindowEventObserver {
     try {
       win.on("avoidAreaChange", avoidAreaListener);
       this.mainAvoidAreaListener = avoidAreaListener;
+      this.seedMainWindowAvoidAreas(win);
     } catch (e) {
       hilog.warn(
         DOMAIN,
@@ -346,6 +347,31 @@ export class WindowEventObserver {
         lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
       } catch (e) {
         this.host.logCallbackError(e);
+      }
+    }
+  }
+
+  seedMainWindowAvoidAreas(seedWindow: window.Window): void {
+    const recipients = this.host.collectMainWindowRecipients(seedWindow, "avoid-area", false);
+    if (recipients.length === 0) {
+      return;
+    }
+    const snapshots = WindowManager.readActiveWindowAvoidAreas(seedWindow);
+    if (snapshots.length === 0) {
+      return;
+    }
+    for (const snap of snapshots) {
+      for (const lifecycle of recipients) {
+        try {
+          const wrapped: WindowAvoidAreaEventWrap = {
+            windowId: 0,
+            type: snap.type,
+            area: snap.area,
+          };
+          lifecycle.windowStageEventCallback.onAvoidAreaChange(wrapped);
+        } catch (e) {
+          this.host.logCallbackError(e);
+        }
       }
     }
   }

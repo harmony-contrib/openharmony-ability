@@ -87,6 +87,12 @@ export interface WindowStackRequest {
 
 export interface AvoidAreaRequest {
   areaType: number;
+  windowId?: number | null;
+}
+
+export interface ParsedAvoidAreaRequest {
+  areaType: number;
+  windowId: number;
 }
 
 export interface WindowIdRequest {
@@ -376,7 +382,7 @@ export function parseDisplayBounds(payload: BridgeTypedValue): WindowDisplayBoun
   return request;
 }
 
-export function parseAvoidAreaRequest(payload: BridgeTypedValue): AvoidAreaRequest {
+export function parseAvoidAreaRequest(payload: BridgeTypedValue): ParsedAvoidAreaRequest {
   if (payload.typeName !== AVOID_AREA_REQUEST_TYPE || typeof payload.value !== "object") {
     throw new Error(`ohos.window.get-avoid-area requires bridge type ${AVOID_AREA_REQUEST_TYPE}`);
   }
@@ -384,7 +390,15 @@ export function parseAvoidAreaRequest(payload: BridgeTypedValue): AvoidAreaReque
   if (!Number.isInteger(request?.areaType)) {
     throw new Error("get-avoid-area.areaType must be an integer");
   }
-  return request;
+  const rawWindowId = request.windowId;
+  let windowId = 0;
+  if (rawWindowId !== undefined && rawWindowId !== null) {
+    if (!isWindowId(rawWindowId)) {
+      throw new Error("get-avoid-area.windowId must be a non-negative integer");
+    }
+    windowId = rawWindowId;
+  }
+  return { areaType: request.areaType, windowId };
 }
 
 export function parseStatusBarRequest(payload: BridgeTypedValue): WindowStatusBarRequest {

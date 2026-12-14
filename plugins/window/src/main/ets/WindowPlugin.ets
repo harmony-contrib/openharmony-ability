@@ -300,7 +300,7 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "get-avoid-area") {
       const request = parseAvoidAreaRequest(payload);
-      const target = await this.resolveTargetWindow(0, context);
+      const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
       try {
         const areaType = request.areaType as window.AvoidAreaType;
@@ -995,6 +995,9 @@ export class WindowPlugin extends AsyncPluginBase {
       if (request.windowId === 0) {
         throw new Error("Cannot destroy the main Ability window (id 0)");
       }
+      if (!manager.isSessionWindowActive(context.sessionId, request.windowId)) {
+        throw new Error(`Unknown OS window '${request.windowId}' for this plugin instance`);
+      }
       const canceledDeferred = await manager.cancelDeferredOrWaitForCreation(
         request.windowId,
         (): void => this.assertCallActive(context),
@@ -1116,6 +1119,9 @@ export class WindowPlugin extends AsyncPluginBase {
         throw new Error(`Window '${managedId}' is closing`);
       }
       return { window: win, managedId, targetWindowId: managedId ?? 0 };
+    }
+    if (!manager.isSessionWindowActive(context.sessionId, windowId)) {
+      throw new Error(`Unknown OS window '${windowId}' for this plugin instance`);
     }
     if (manager.isWindowDestroying(windowId)) {
       throw new Error(`Window '${windowId}' is closing`);

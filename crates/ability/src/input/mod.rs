@@ -15,8 +15,8 @@ mod ime;
 pub(crate) mod queue;
 #[cfg(feature = "drag")]
 pub use drag::{
-    DragInputData, DragOperation, DragPhase, DragPreview, DragResponse, NativeDragResult,
-    NativeFileDrag,
+    DragEntry, DragInputData, DragOperation, DragPhase, DragPreview, DragRecord, DragResponse,
+    NativeDrag, NativeDragResult, NativeFileDrag,
 };
 mod keyboard;
 mod text_input;
@@ -77,7 +77,7 @@ pub enum TouchInputDelivery {
     /// Deliver only raw XComponent touch events.
     #[default]
     RawXComponent,
-    /// Deliver only system-recognized ArkUI tap, pan, and swipe gestures.
+    /// Deliver only system-recognized ArkUI tap, double-tap, long-press, pan, pinch, rotation, and swipe gestures.
     ArkUiGestures,
     /// Deliver both representations of the same physical touch stream.
     Both,
@@ -271,7 +271,45 @@ impl From<GestureInputData> for PointerInputData {
     }
 }
 
-/// Owned mouse-wheel, touchpad, or rotary-axis scroll data.
+pub(crate) fn snapshot_axis_pinch_scale(
+    has_pinch_axis: Option<bool>,
+    raw_scale: f64,
+    delta_x: f64,
+    delta_y: f64,
+    scroll_step: i32,
+) -> Option<f64> {
+    if !raw_scale.is_finite() || raw_scale <= 0.0 {
+        return None;
+    }
+    let present = match has_pinch_axis {
+        Some(has) => has,
+        None => raw_scale != 1.0 || (delta_x == 0.0 && delta_y == 0.0 && scroll_step == 0),
+    };
+    present.then_some(raw_scale)
+}
+
+pub(crate) fn snapshot_axis_phase(
+    raw_phase: Option<GesturePhase>,
+    pointer: &PointerInputData,
+    scroll_step: i32,
+    pinch_scale: Option<f64>,
+) -> Option<GesturePhase> {
+    let discrete_mouse_wheel = scroll_step != 0
+        || (pinch_scale.is_none()
+            && (pointer.tool_type == UIInputToolType::Mouse
+                || (pointer.source_type == UIInputSourceType::Mouse
+                    && !matches!(
+                        pointer.tool_type,
+                        UIInputToolType::Touchpad | UIInputToolType::Finger
+                    ))));
+    if discrete_mouse_wheel {
+        None
+    } else {
+        raw_phase
+    }
+}
+
+/// Owned mouse-wheel, touchpad, or rotary-axis scroll and pinch data.
 ///
 /// The underlying ArkUI input object is only valid during the native callback, so the framework
 /// snapshots its useful values before delivering the event to the application.
@@ -283,21 +321,28 @@ pub struct AxisEventData {
     pub delta_y: f64,
     /// Native wheel step. Zero means unavailable or not a discrete wheel.
     pub scroll_step: i32,
+    /// Continuous axis lifecycle phase (API 15+); absent on lower APIs or discrete wheels.
+    pub phase: Option<GesturePhase>,
+    /// Touchpad two-finger pinch scale factor when a pinch axis is present.
+    pub pinch_scale: Option<f64>,
 }
 
 /// System-recognized gestures emitted according to [`TouchInputDelivery`].
 ///
-/// Consumers can use [`GestureEvent::Tap`] as a semantic click, [`GestureEvent::Pan`] as a
-/// scroll-ready stream, and [`GestureEvent::Swipe`] to seed fling or momentum behavior. ArkUI,
-/// rather than each rendering framework, owns gesture recognition and threshold handling.
+/// ArkUI, rather than each rendering framework, owns gesture recognition and threshold handling.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum GestureEvent {
     Tap(TapGestureEvent),
+    DoubleTap(TapGestureEvent),
+    LongPress(LongPressGestureEvent),
     Pan(PanGestureEvent),
+    Pinch(PinchGestureEvent),
+    Rotation(RotationGestureEvent),
     Swipe(SwipeGestureEvent),
 }
 
-/// System-recognized single tap with its originating pointer data.
+/// System-recognized single or multi-tap with its originating pointer data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TapGestureEvent {
     pub pointer: PointerInputData,
@@ -310,6 +355,40 @@ pub enum GesturePhase {
     Update,
     End,
     Cancel,
+}
+
+/// Long-press gesture data supplied by ArkUI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LongPressGestureEvent {
+    pub pointer: PointerInputData,
+    pub phase: GesturePhase,
+    pub repeat: bool,
+}
+
+/// Two-finger pinch gesture data supplied by ArkUI.
+///
+/// `scale` is the cumulative scale factor and `delta_scale` is the change since the previous
+/// callback (`scale - 1.0` on [`GesturePhase::Start`]). `center_x` and `center_y` are in
+/// physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinchGestureEvent {
+    pub pointer: PointerInputData,
+    pub phase: GesturePhase,
+    pub scale: f32,
+    pub delta_scale: f32,
+    pub center_x: f32,
+    pub center_y: f32,
+}
+
+/// Two-finger rotation gesture data supplied by ArkUI.
+///
+/// `angle` and `delta_angle` are in degrees, matching ArkUI NDK and [`SwipeGestureEvent`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationGestureEvent {
+    pub pointer: PointerInputData,
+    pub phase: GesturePhase,
+    pub angle: f32,
+    pub delta_angle: f32,
 }
 
 /// Scroll-ready data produced by ArkUI's pan recognizer.
@@ -518,5 +597,137 @@ mod tests {
         assert!(TouchInputDelivery::ArkUiGestures.delivers_arkui_gestures());
         assert!(TouchInputDelivery::Both.delivers_raw_touch());
         assert!(TouchInputDelivery::Both.delivers_arkui_gestures());
+    }
+
+    #[test]
+    fn axis_pinch_scale_snapshot_rules() {
+        // Explicit API 22+ axis presence flag takes precedence.
+        assert_eq!(
+            snapshot_axis_pinch_scale(Some(true), 1.0, 0.0, 12.0, 1),
+            Some(1.0)
+        );
+        assert_eq!(
+            snapshot_axis_pinch_scale(Some(true), 1.25, 0.0, 0.0, 0),
+            Some(1.25)
+        );
+        assert_eq!(
+            snapshot_axis_pinch_scale(Some(false), 1.25, 0.0, 0.0, 0),
+            None
+        );
+        assert_eq!(
+            snapshot_axis_pinch_scale(Some(false), 1.0, 0.0, 0.0, 0),
+            None
+        );
+
+        // Heuristic fallback when API 22 presence flag is unavailable.
+        // Pure scroll with default raw_scale == 1.0 is not reported as pinch.
+        assert_eq!(snapshot_axis_pinch_scale(None, 1.0, 0.0, -15.0, 0), None);
+        assert_eq!(snapshot_axis_pinch_scale(None, 1.0, 4.0, 0.0, 0), None);
+        assert_eq!(snapshot_axis_pinch_scale(None, 1.0, 0.0, 0.0, 1), None);
+        // Pure pinch with zero scroll deltas and initial scale == 1.0 or changed scale.
+        assert_eq!(snapshot_axis_pinch_scale(None, 1.0, 0.0, 0.0, 0), Some(1.0));
+        assert_eq!(
+            snapshot_axis_pinch_scale(None, 0.85, 0.0, 0.0, 0),
+            Some(0.85)
+        );
+        assert_eq!(
+            snapshot_axis_pinch_scale(None, 1.5, 2.0, -3.0, 0),
+            Some(1.5)
+        );
+
+        // Non-finite or non-positive scales are always rejected.
+        for invalid in [0.0, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                snapshot_axis_pinch_scale(Some(true), invalid, 0.0, 0.0, 0),
+                None
+            );
+            assert_eq!(snapshot_axis_pinch_scale(None, invalid, 0.0, 0.0, 0), None);
+        }
+    }
+
+    #[test]
+    fn axis_phase_excludes_discrete_mouse_wheels_and_preserves_touchpad_gestures() {
+        let mut mouse_pointer = pointer_input();
+        mouse_pointer.source_type = UIInputSourceType::Mouse;
+        mouse_pointer.tool_type = UIInputToolType::Mouse;
+
+        let mut mouse_unknown_tool = pointer_input();
+        mouse_unknown_tool.source_type = UIInputSourceType::Mouse;
+        mouse_unknown_tool.tool_type = UIInputToolType::Unknown;
+
+        let mut mouse_tool_non_mouse_source = pointer_input();
+        mouse_tool_non_mouse_source.source_type = UIInputSourceType::TouchScreen;
+        mouse_tool_non_mouse_source.tool_type = UIInputToolType::Mouse;
+
+        let mut touchpad_over_mouse_source = pointer_input();
+        touchpad_over_mouse_source.source_type = UIInputSourceType::Mouse;
+        touchpad_over_mouse_source.tool_type = UIInputToolType::Touchpad;
+
+        let mut finger_over_mouse_source = pointer_input();
+        finger_over_mouse_source.source_type = UIInputSourceType::Mouse;
+        finger_over_mouse_source.tool_type = UIInputToolType::Finger;
+
+        let touchscreen_finger = pointer_input();
+
+        for phase in [
+            GesturePhase::Start,
+            GesturePhase::Update,
+            GesturePhase::End,
+            GesturePhase::Cancel,
+        ] {
+            // Discrete scroll wheel step always clears phase.
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &mouse_pointer, 1, None),
+                None
+            );
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &touchpad_over_mouse_source, -2, None),
+                None
+            );
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &touchscreen_finger, 1, Some(1.2)),
+                None
+            );
+            // Mouse axis without pinch reports no continuous phase even when scroll_step == 0.
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &mouse_pointer, 0, None),
+                None
+            );
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &mouse_unknown_tool, 0, None),
+                None
+            );
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &mouse_tool_non_mouse_source, 0, None),
+                None
+            );
+            // OpenHarmony multimodalinput reports touchpad scrolling with source_type=Mouse
+            // and tool_type=Touchpad (or Finger); continuous scroll phases must be preserved.
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &touchpad_over_mouse_source, 0, None),
+                Some(phase)
+            );
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &finger_over_mouse_source, 0, None),
+                Some(phase)
+            );
+            // Non-mouse continuous scroll and pinch preserve raw phase.
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &touchscreen_finger, 0, None),
+                Some(phase)
+            );
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &touchpad_over_mouse_source, 0, Some(1.15)),
+                Some(phase)
+            );
+            assert_eq!(
+                snapshot_axis_phase(Some(phase), &mouse_pointer, 0, Some(1.15)),
+                Some(phase)
+            );
+        }
+        assert_eq!(
+            snapshot_axis_phase(None, &touchpad_over_mouse_source, 0, None),
+            None
+        );
     }
 }

@@ -40,8 +40,14 @@ api-20 = [
     "ohos-window-manager-binding/api-20",
     "ohos-display-binding/api-20",
 ]
-# Pointer style / visibility (OH_Input_SetPointerStyle/SetPointerVisible, @since 22).
-api-22 = ["api-20", "ohos-window-manager-binding/api-22", "ohos-multi-modal-input-binding/api-22"]
+# Pointer style / visibility (OH_Input_SetPointerStyle/SetPointerVisible, @since 22)
+# and ArkUI axis presence queries (OH_ArkUI_AxisEvent_HasAxis, @since 22).
+api-22 = [
+    "api-20",
+    "ohos-window-manager-binding/api-22",
+    "ohos-multi-modal-input-binding/api-22",
+    "ohos-arkui-binding/api-22",
+]
 # IME queries (@since 26), cumulative over the api-22 ladder.
 api-26 = ["api-22", "ohos-ime-binding/api-26"]
 # API-18 mouse cancellation is opt-in; basic XComponent mouse input remains available.

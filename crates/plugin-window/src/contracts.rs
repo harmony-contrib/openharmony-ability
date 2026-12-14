@@ -8,6 +8,7 @@ use openharmony_ability::{impl_bridge_napi_type, AvoidArea, Rect};
 #[derive(Clone, Debug)]
 pub struct AvoidAreaRequest {
     pub area_type: i32,
+    pub window_id: Option<i64>,
 }
 
 impl_bridge_napi_type!(AvoidAreaRequest, "ohos.window.AvoidAreaRequest");
