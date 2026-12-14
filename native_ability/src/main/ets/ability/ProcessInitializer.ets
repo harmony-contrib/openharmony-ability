@@ -111,7 +111,9 @@ export class ProcessInitializer {
     const configuration = ProcessInitializer.normalizeConfiguration(context?.config);
     return {
       basePath: context?.filesDir ?? "",
-      prefPath: context?.filesDir ?? "",
+      cachePath: context?.cacheDir ?? "",
+      tempPath: context?.tempDir ?? "",
+      prefPath: context?.preferencesDir ?? "",
       preferredLocales: configuration.language,
       moduleName,
       hapModuleName: context?.currentHapModuleInfo?.name ?? "",

@@ -56,7 +56,13 @@ impl RenderGestures {
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
 pub struct AbilityInitContext {
+    /// Ability `filesDir`: application data root.
     pub base_path: Option<String>,
+    /// Ability `cacheDir`: application cache directory.
+    pub cache_path: Option<String>,
+    /// Ability `tempDir`: directory for temporary files.
+    pub temp_path: Option<String>,
+    /// Ability `preferencesDir`: directory for the preferences database.
     pub pref_path: Option<String>,
     pub preferred_locales: Option<String>,
     pub module_name: Option<String>,
@@ -93,6 +99,8 @@ impl AbilityInitContext {
 
         Ok(Self {
             base_path: context.get("basePath")?,
+            cache_path: context.get("cachePath")?,
+            temp_path: context.get("tempPath")?,
             pref_path: context.get("prefPath")?,
             preferred_locales: context.get("preferredLocales")?,
             module_name: context.get("moduleName")?,
@@ -819,6 +827,17 @@ impl OpenHarmonyApp {
         self.init_context().base_path
     }
 
+    /// Ability `cacheDir`: application cache directory.
+    pub fn cache_path(&self) -> Option<String> {
+        self.init_context().cache_path
+    }
+
+    /// Ability `tempDir`: directory for temporary files.
+    pub fn temp_path(&self) -> Option<String> {
+        self.init_context().temp_path
+    }
+
+    /// Ability `preferencesDir`: directory for the preferences database.
     pub fn pref_path(&self) -> Option<String> {
         self.init_context().pref_path
     }
@@ -2442,6 +2461,35 @@ mod tests {
         assert_eq!(
             *observed.lock().unwrap(),
             vec![("status", 2, 4), ("close", 2, 0), ("closed", 2, 0)]
+        );
+    }
+
+    #[test]
+    fn init_context_exposes_ability_sandbox_directories() {
+        let app = OpenHarmonyApp::new();
+        app.set_init_context(super::AbilityInitContext {
+            base_path: Some("/data/storage/el2/base/files".to_string()),
+            cache_path: Some("/data/storage/el2/base/cache".to_string()),
+            temp_path: Some("/data/storage/el2/base/temp".to_string()),
+            pref_path: Some("/data/storage/el2/base/preferences".to_string()),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            app.base_path().as_deref(),
+            Some("/data/storage/el2/base/files")
+        );
+        assert_eq!(
+            app.cache_path().as_deref(),
+            Some("/data/storage/el2/base/cache")
+        );
+        assert_eq!(
+            app.temp_path().as_deref(),
+            Some("/data/storage/el2/base/temp")
+        );
+        assert_eq!(
+            app.pref_path().as_deref(),
+            Some("/data/storage/el2/base/preferences")
         );
     }
 

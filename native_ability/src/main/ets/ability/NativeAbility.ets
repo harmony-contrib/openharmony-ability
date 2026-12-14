@@ -408,7 +408,7 @@ export class NativeAbility extends UIAbility {
     return AbilityStateCodec.encode(stateMap);
   }
 
-  // Delegates to ProcessInitializer so the base main-line context (basePath/prefPath/
+  // Delegates to ProcessInitializer so the base main-line context (sandbox paths/
   // locales/resourceManager/configuration) has a single construction site.
   protected createInitContext(moduleName: string): AbilityInitContext {
     return ProcessInitializer.createInitContext(

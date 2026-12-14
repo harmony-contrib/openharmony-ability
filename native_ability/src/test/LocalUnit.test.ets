@@ -758,10 +758,17 @@ export default function localUnitTest() {
       const initContext = ProcessInitializer.createInitContext(
         {
           filesDir: "/data/storage/el2/base/files",
+          cacheDir: "/data/storage/el2/base/cache",
+          tempDir: "/data/storage/el2/base/temp",
+          preferencesDir: "/data/storage/el2/base/preferences",
           config: fallback,
         } as common.UIAbilityContext,
         "entry",
       );
+      expect(initContext.basePath).assertEqual("/data/storage/el2/base/files");
+      expect(initContext.cachePath).assertEqual("/data/storage/el2/base/cache");
+      expect(initContext.tempPath).assertEqual("/data/storage/el2/base/temp");
+      expect(initContext.prefPath).assertEqual("/data/storage/el2/base/preferences");
       expect(initContext.preferredLocales).assertEqual("zh-Hans");
       expect(initContext.configuration?.colorMode).assertEqual(
         ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,

@@ -161,7 +161,13 @@ export interface NormalizedConfiguration {
 }
 
 export interface AbilityInitContext {
+  /** Ability `filesDir`: application data root. */
   basePath?: string;
+  /** Ability `cacheDir`: application cache directory. */
+  cachePath?: string;
+  /** Ability `tempDir`: directory for temporary files. */
+  tempPath?: string;
+  /** Ability `preferencesDir`: directory for the preferences database. */
   prefPath?: string;
   preferredLocales?: string;
   moduleName?: string;
