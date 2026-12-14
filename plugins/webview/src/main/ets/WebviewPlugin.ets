@@ -400,6 +400,8 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   nativeNotify: (phase: string, message?: string, code?: number) => void;
   nativePageFinished: () => void;
   controller: WebviewController;
+  /** UIContext that owns this view's window; system dialogs are presented through it. */
+  uiContext: UIContext;
   /** Process-unique ArkWeb controller tag; distinct from the module-local public ID. */
   nativeTag: string;
   /** Owning bridge session; scopes the live-controller index for `ohos.webview-sync`. */
@@ -1941,6 +1943,64 @@ function setupDownloadDelegate(data: ManagedWebview): void {
   }
 }
 
+/** Origin of the page that opened a JavaScript dialog, used as its title. */
+function webDialogTitle(url: string): string {
+  const origin = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+/.exec(url);
+  if (origin !== null) {
+    return origin[0];
+  }
+  return url.length > 0 ? url : "WebView";
+}
+
+/**
+ * Presents `window.alert()` / `window.confirm()` through the system dialog of the
+ * view's window and reports the choice back to the page. ArkWeb blocks the renderer
+ * until one of `handleConfirm` / `handleCancel` runs, so every exit path (button,
+ * back gesture, outside touch, dialog failure) settles exactly once.
+ */
+function answerJavaScriptDialog(
+  data: ManagedWebview,
+  url: string,
+  message: string,
+  confirmable: boolean,
+  result: JsResult,
+): boolean {
+  let settled = false;
+  const settle = (confirmed: boolean): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    if (confirmed) {
+      result.handleConfirm();
+    } else {
+      result.handleCancel();
+    }
+  };
+  const buttons: AlertDialogButtonOptions[] = [];
+  if (confirmable) {
+    buttons.push({ value: "Cancel", action: (): void => settle(false) });
+  }
+  buttons.push({ value: "OK", action: (): void => settle(true) });
+  try {
+    data.uiContext.showAlertDialog({
+      title: webDialogTitle(url),
+      message,
+      autoCancel: true,
+      buttons,
+      onWillDismiss: (action: DismissDialogAction): void => {
+        settle(false);
+        action.dismiss();
+      },
+      cancel: (): void => settle(false),
+    });
+  } catch (error) {
+    settle(false);
+    console.error(`WebView JavaScript dialog failed: ${String(error)}`);
+  }
+  return true;
+}
+
 /** Shared declaration-time attributes; the controller callback starts the first navigation. */
 @Extend(Web)
 function managedWebviewAttributes(data: ManagedWebview) {
@@ -2011,6 +2071,8 @@ function managedWebviewAttributes(data: ManagedWebview) {
     data.onTitleChange(event.title);
     data.nativeNotify("title");
   })
+  .onAlert((event) => answerJavaScriptDialog(data, event.url, event.message, false, event.result))
+  .onConfirm((event) => answerJavaScriptDialog(data, event.url, event.message, true, event.result))
   .onMouse((event: MouseEvent) => data.pointerEvents.mouse(event))
   .onTouch((event: TouchEvent) => data.pointerEvents.touch(event))
   .onScaleChange((event) => data.onScaleChange(event.oldScale, event.newScale))
@@ -2965,6 +3027,7 @@ class WebviewSurface {
       dragDropOverlay: payload.dragDropOverlay,
       eventOptions,
       controller: new webview.WebviewController(nativeTag) as WebviewController,
+      uiContext: this.pluginContext.getUIContext(),
       sessionId: this.pluginContext.sessionId,
       surfaceRetired: false,
       style,
@@ -3377,6 +3440,8 @@ class WebviewSurface {
       subRoot !== undefined ? "found" : "undefined",
     );
     const builderUiCtx = isSubWindow && subUiCtx ? subUiCtx : this.pluginContext.getUIContext();
+    // System dialogs opened by the page belong to the window that hosts this view.
+    data.uiContext = builderUiCtx;
     const node = new BuilderNode<[ManagedWebview]>(builderUiCtx);
     const entry = new WebviewEntry(data, node, builderUiCtx);
     // Wire up close-window callback: when the webview navigates to close-window.invalid,
