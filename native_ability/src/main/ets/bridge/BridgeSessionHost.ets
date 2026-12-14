@@ -58,6 +58,9 @@ interface ActiveBridgeCall {
   scope: CancellableTaskScope;
 }
 
+export const WINDOW_ID_BASE_STRIDE = 1_000_000;
+export const MAX_WINDOW_ID = 0x7fffffff;
+
 const SYNC_SIGNAL: TaskCancellationSignal = {
   isCancelled: (): boolean => false,
   onCancel:
@@ -181,6 +184,44 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
 
   isClosingOrDisposed(): boolean {
     return this.closing || this.disposed;
+  }
+
+  windowIdRangeStart(): number {
+    return this.windowIdBase + 1;
+  }
+
+  windowIdRangeEnd(): number {
+    return Math.min(this.windowIdBase + WINDOW_ID_BASE_STRIDE, MAX_WINDOW_ID);
+  }
+
+  ownsManagedWindowId(windowId: number): boolean {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > MAX_WINDOW_ID) {
+      return false;
+    }
+    return windowId >= this.windowIdRangeStart() && windowId <= this.windowIdRangeEnd();
+  }
+
+  isWindowIntakePending(windowId: number): boolean {
+    if (!this.isLive() || !this.ownsManagedWindowId(windowId)) {
+      return false;
+    }
+    try {
+      return (
+        this.applicationLifecycle?.windowStageEventCallback.onIsWindowIntakePending?.(windowId) ===
+        true
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  markWindowIntakeComplete(windowId: number): void {
+    if (!this.ownsManagedWindowId(windowId)) {
+      return;
+    }
+    try {
+      this.applicationLifecycle?.windowStageEventCallback.onWindowIntakeComplete?.(windowId);
+    } catch {}
   }
 
   requestDetachComponent(owner: string): void {

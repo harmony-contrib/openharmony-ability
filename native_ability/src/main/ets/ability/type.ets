@@ -90,6 +90,8 @@ export interface WindowStageEventCallback {
     registered: boolean,
     nativeWindowId?: number,
   ) => boolean | void;
+  onIsWindowIntakePending?: (windowId: number) => boolean;
+  onWindowIntakeComplete?: (windowId: number) => void;
   onSubWindowClosed?: (windowId: number) => void;
   onWindowCloseRequested?: (windowId: number) => void;
   onWindowStatusChange?: (windowId: number, status: number) => void;

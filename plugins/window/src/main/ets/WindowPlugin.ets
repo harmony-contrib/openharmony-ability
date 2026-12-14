@@ -235,11 +235,13 @@ export class WindowPlugin extends AsyncPluginBase {
       const manager = WindowManager.getInstance();
       const aliases: Map<number, number> = new Map();
       for (const id of request.windowIds) {
-        if (manager.isWindowCreationDeferred(id)) {
-          continue;
-        }
         try {
-          const target = await this.resolveTargetWindow(id, context);
+          const target = await this.resolveTargetWindowAfterIntake(id, context, (): boolean =>
+            manager.isWindowCreationDeferred(id),
+          );
+          if (target === undefined) {
+            continue;
+          }
           this.assertCallActive(context);
           aliases.set(target.window.getWindowProperties().id, id);
         } catch (error) {
@@ -416,15 +418,19 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "move-to") {
       const request = parseMoveRequest(payload);
-      if (
-        WindowManager.getInstance().configureDeferredWindow(request.windowId, (options): void => {
-          options.x = request.x;
-          options.y = request.y;
-        })
-      ) {
+      const manager = WindowManager.getInstance();
+      const target = await this.resolveTargetWindowAfterIntake(
+        request.windowId,
+        context,
+        (): boolean =>
+          manager.configureDeferredWindow(request.windowId, (options): void => {
+            options.x = request.x;
+            options.y = request.y;
+          }),
+      );
+      if (target === undefined) {
         return this.ack(true);
       }
-      const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
       try {
         await target.window.moveWindowTo(request.x, request.y);
@@ -437,15 +443,19 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "resize") {
       const request = parseResizeRequest(payload);
-      if (
-        WindowManager.getInstance().configureDeferredWindow(request.windowId, (options): void => {
-          options.width = request.width;
-          options.height = request.height;
-        })
-      ) {
+      const manager = WindowManager.getInstance();
+      const target = await this.resolveTargetWindowAfterIntake(
+        request.windowId,
+        context,
+        (): boolean =>
+          manager.configureDeferredWindow(request.windowId, (options): void => {
+            options.width = request.width;
+            options.height = request.height;
+          }),
+      );
+      if (target === undefined) {
         return this.ack(true);
       }
-      const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
       try {
         await target.window.resize(request.width, request.height);
@@ -791,15 +801,18 @@ export class WindowPlugin extends AsyncPluginBase {
   ): Promise<BridgeTypedValue> {
     const request = parseColorRequest(payload);
     const manager = WindowManager.getInstance();
-    if (
-      manager.configureDeferredWindow(request.windowId, (options): void => {
-        options.transparent = false;
-        options.backgroundColor = request.color;
-      })
-    ) {
+    const target = await this.resolveTargetWindowAfterIntake(
+      request.windowId,
+      context,
+      (): boolean =>
+        manager.configureDeferredWindow(request.windowId, (options): void => {
+          options.transparent = false;
+          options.backgroundColor = request.color;
+        }),
+    );
+    if (target === undefined) {
       return this.ack(true);
     }
-    const target = await this.resolveTargetWindow(request.windowId, context);
     this.assertCallActive(context);
     const win = target.window;
     try {
@@ -832,11 +845,20 @@ export class WindowPlugin extends AsyncPluginBase {
   ): Promise<BridgeTypedValue> {
     const request = parseWindowIdRequest(payload);
     const manager = WindowManager.getInstance();
-    manager.configureDeferredWindow(request.windowId, (options): void => {
-      options.focus = true;
-    });
-    manager.startDeferredWindowCreation(request.windowId);
-    const target = await this.resolveTargetWindow(request.windowId, context);
+    const target = await this.resolveTargetWindowAfterIntake(
+      request.windowId,
+      context,
+      (): boolean => {
+        manager.configureDeferredWindow(request.windowId, (options): void => {
+          options.focus = true;
+        });
+        manager.startDeferredWindowCreation(request.windowId);
+        return false;
+      },
+    );
+    if (target === undefined) {
+      throw new Error(`Unknown OS window '${request.windowId}' for this plugin instance`);
+    }
     this.assertCallActive(context);
     const win = target.window;
     try {
@@ -889,18 +911,21 @@ export class WindowPlugin extends AsyncPluginBase {
     }
     display.getDisplayByIdSync(request.displayId);
     const manager = WindowManager.getInstance();
-    if (
-      manager.configureDeferredWindow(request.windowId, (options): void => {
-        options.displayId = request.displayId;
-        options.x = request.x;
-        options.y = request.y;
-        options.width = request.width;
-        options.height = request.height;
-      })
-    ) {
+    const target = await this.resolveTargetWindowAfterIntake(
+      request.windowId,
+      context,
+      (): boolean =>
+        manager.configureDeferredWindow(request.windowId, (options): void => {
+          options.displayId = request.displayId;
+          options.x = request.x;
+          options.y = request.y;
+          options.width = request.width;
+          options.height = request.height;
+        }),
+    );
+    if (target === undefined) {
       return this.ack(true);
     }
-    const target = await this.resolveTargetWindow(request.windowId, context);
     this.assertCallActive(context);
     const win = target.window;
     await manager.serializeOp(
@@ -970,8 +995,10 @@ export class WindowPlugin extends AsyncPluginBase {
       if (request.windowId === 0) {
         throw new Error("Cannot destroy the main Ability window (id 0)");
       }
-      const canceledDeferred = manager.cancelDeferredWindowCreation(request.windowId);
-      await manager.waitForWindowCreation(request.windowId);
+      const canceledDeferred = await manager.cancelDeferredOrWaitForCreation(
+        request.windowId,
+        (): void => this.assertCallActive(context),
+      );
       this.assertCallActive(context);
       if (!canceledDeferred) {
         await manager.destroyWindow(request.windowId);
@@ -980,10 +1007,16 @@ export class WindowPlugin extends AsyncPluginBase {
       return this.ack(true);
     }
 
-    if (action === "show" || action === "restore") {
-      manager.startDeferredWindowCreation(request.windowId);
+    const target =
+      action === "show" || action === "restore"
+        ? await this.resolveTargetWindowAfterIntake(request.windowId, context, (): boolean => {
+            manager.startDeferredWindowCreation(request.windowId);
+            return false;
+          })
+        : await this.resolveTargetWindow(request.windowId, context);
+    if (target === undefined) {
+      throw new Error(`Unknown OS window '${request.windowId}' for this plugin instance`);
     }
-    const target = await this.resolveTargetWindow(request.windowId, context);
     this.assertCallActive(context);
     const win = target.window;
     try {
@@ -1062,6 +1095,18 @@ export class WindowPlugin extends AsyncPluginBase {
     windowId: number,
     context: BridgeCallContext,
   ): Promise<ResolvedWindowTarget> {
+    const target = await this.resolveTargetWindowAfterIntake(windowId, context);
+    if (target === undefined) {
+      throw new Error(`Unknown OS window '${windowId}' for this plugin instance`);
+    }
+    return target;
+  }
+
+  private async resolveTargetWindowAfterIntake(
+    windowId: number,
+    context: BridgeCallContext,
+    afterIntake?: () => boolean,
+  ): Promise<ResolvedWindowTarget | undefined> {
     this.assertCallActive(context);
     const manager = WindowManager.getInstance();
     if (windowId === 0) {
@@ -1075,8 +1120,19 @@ export class WindowPlugin extends AsyncPluginBase {
     if (manager.isWindowDestroying(windowId)) {
       throw new Error(`Window '${windowId}' is closing`);
     }
-    await manager.waitForWindowCreation(windowId);
-    this.assertCallActive(context);
+    if (afterIntake !== undefined) {
+      const handled = await manager.waitForWindowCreationAfterIntake(windowId, (): boolean => {
+        this.assertCallActive(context);
+        return afterIntake();
+      });
+      this.assertCallActive(context);
+      if (handled) {
+        return undefined;
+      }
+    } else {
+      await manager.waitForWindowCreation(windowId);
+      this.assertCallActive(context);
+    }
     if (manager.isWindowDestroying(windowId)) {
       throw new Error(`Window '${windowId}' is closing`);
     }

@@ -146,7 +146,20 @@ export class WindowManager {
         this.events.emit(this.events.rectChange, event),
       emitAvoidAreaChange: (event: WindowAvoidAreaEventWrap): void =>
         this.events.emit(this.events.avoidAreaChange, event),
+      isWindowIntakePending: (windowId: number): boolean =>
+        BridgeHostRegistry.isWindowIntakePending(windowId),
+      markWindowIntakeComplete: (windowId: number): void =>
+        BridgeHostRegistry.markWindowIntakeComplete(windowId),
+      isWindowSessionActive: (sessionId: string | undefined, windowId: number): boolean =>
+        sessionId === undefined ||
+        sessionId.length === 0 ||
+        BridgeHostRegistry.isSessionWindowActive(sessionId, windowId),
     });
+    BridgeHostRegistry.onSessionWindowRangeClosing(
+      (minWindowId: number, maxWindowId: number): void => {
+        this.creator.releaseWindowIntakeRange(minWindowId, maxWindowId);
+      },
+    );
   }
 
   static init(context: common.UIAbilityContext): void {
@@ -1181,8 +1194,24 @@ export class WindowManager {
 
   // ─── Sub-Window & Independent Ability Window Creation (delegated to ManagedWindowCreator) ───
 
+  waitForWindowIntake(windowId: number): Promise<void> {
+    return this.creator.waitForWindowIntake(windowId);
+  }
+
+  notifyWindowIntake(windowId: number): void {
+    this.creator.notifyWindowIntake(windowId);
+  }
+
   waitForWindowCreation(windowId: number): Promise<void> {
     return this.creator.waitForWindowCreation(windowId);
+  }
+
+  waitForWindowCreationAfterIntake(windowId: number, afterIntake: () => boolean): Promise<boolean> {
+    return this.creator.waitForWindowCreationAfterIntake(windowId, afterIntake);
+  }
+
+  cancelDeferredOrWaitForCreation(windowId: number, beforeCancel?: () => void): Promise<boolean> {
+    return this.creator.cancelDeferredOrWaitForCreation(windowId, beforeCancel);
   }
 
   createSubWindow(opts: SubWindowOptions, owner?: WindowOwner): Promise<number> {

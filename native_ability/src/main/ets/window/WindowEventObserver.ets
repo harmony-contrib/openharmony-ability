@@ -301,8 +301,10 @@ export class WindowEventObserver {
       win.on("windowStatusChange", statusListener);
       this.mainStatusListener = statusListener;
       const initialStatus = win.getWindowStatus();
-      for (const lifecycle of this.host.collectMainWindowRecipients(win, "status", false)) {
-        this.deliverStatus(lifecycle, MAIN_WINDOW_ID, initialStatus);
+      if (initialStatus !== window.WindowStatusType.UNDEFINED) {
+        for (const lifecycle of this.host.collectMainWindowRecipients(win, "status", false)) {
+          this.deliverStatus(lifecycle, MAIN_WINDOW_ID, initialStatus);
+        }
       }
     } catch (e) {
       hilog.warn(

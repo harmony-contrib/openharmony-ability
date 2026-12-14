@@ -4,6 +4,31 @@ import { DisplayPosition } from "../ability/type";
 import { ProcessInitializer } from "../ability/ProcessInitializer";
 import { DOMAIN } from "../helper/constants";
 
+function sameNumber(a: number, b: number): boolean {
+  return a === b || (Number.isNaN(a) && Number.isNaN(b));
+}
+
+function areDisplayLayoutsEqual(
+  a: Array<DisplayPosition> | undefined,
+  b: Array<DisplayPosition>,
+): boolean {
+  if (a === undefined || a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      !sameNumber(left.id, right.id) ||
+      !sameNumber(left.x, right.x) ||
+      !sameNumber(left.y, right.y)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Process-wide ref-counted monitor for `display` topology changes (`add`/`remove`/`change`).
  * Pushes updated `DisplayPosition[]` snapshots to every active native module lifecycle.
@@ -13,41 +38,45 @@ export class DisplayLayoutMonitor {
   private static removeListener?: (displayId: number) => void;
   private static changeListener?: (displayId: number) => void;
   private static instanceCount: number = 0;
+  private static refreshSeq: number = 0;
+  private static latestHandledSeq: number = 0;
+  private static lastLayout?: Array<DisplayPosition>;
+  private static forceNextPush: boolean = false;
 
   private registered: boolean = false;
 
   register(): void {
-    DisplayLayoutMonitor.pushDisplayLayout();
     if (DisplayLayoutMonitor.instanceCount > 0 && DisplayLayoutMonitor.addListener) {
       if (!this.registered) {
         DisplayLayoutMonitor.instanceCount += 1;
         this.registered = true;
       }
-      return;
-    }
-    try {
-      DisplayLayoutMonitor.addListener = (displayId: number): void =>
-        DisplayLayoutMonitor.onDisplayLayoutEvent("add", displayId);
-      DisplayLayoutMonitor.removeListener = (displayId: number): void =>
-        DisplayLayoutMonitor.onDisplayLayoutEvent("remove", displayId);
-      DisplayLayoutMonitor.changeListener = (displayId: number): void =>
-        DisplayLayoutMonitor.onDisplayLayoutEvent("change", displayId);
-      display.on("add", DisplayLayoutMonitor.addListener);
-      display.on("remove", DisplayLayoutMonitor.removeListener);
-      display.on("change", DisplayLayoutMonitor.changeListener);
-      if (!this.registered) {
-        DisplayLayoutMonitor.instanceCount += 1;
-        this.registered = true;
+    } else {
+      try {
+        DisplayLayoutMonitor.addListener = (displayId: number): void =>
+          DisplayLayoutMonitor.onDisplayLayoutEvent("add", displayId);
+        DisplayLayoutMonitor.removeListener = (displayId: number): void =>
+          DisplayLayoutMonitor.onDisplayLayoutEvent("remove", displayId);
+        DisplayLayoutMonitor.changeListener = (displayId: number): void =>
+          DisplayLayoutMonitor.onDisplayLayoutEvent("change", displayId);
+        display.on("add", DisplayLayoutMonitor.addListener);
+        display.on("remove", DisplayLayoutMonitor.removeListener);
+        display.on("change", DisplayLayoutMonitor.changeListener);
+        if (!this.registered) {
+          DisplayLayoutMonitor.instanceCount += 1;
+          this.registered = true;
+        }
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "DisplayLayoutMonitor",
+          "display.on(add/remove/change) registration failed: %{public}s",
+          String(e),
+        );
+        DisplayLayoutMonitor.detachAllListeners();
       }
-    } catch (e) {
-      hilog.warn(
-        DOMAIN,
-        "DisplayLayoutMonitor",
-        "display.on(add/remove/change) registration failed: %{public}s",
-        String(e),
-      );
-      DisplayLayoutMonitor.detachAllListeners();
     }
+    DisplayLayoutMonitor.pushDisplayLayout(true);
   }
 
   unregister(): void {
@@ -63,6 +92,9 @@ export class DisplayLayoutMonitor {
   }
 
   private static detachAllListeners(): void {
+    DisplayLayoutMonitor.latestHandledSeq = ++DisplayLayoutMonitor.refreshSeq;
+    DisplayLayoutMonitor.lastLayout = undefined;
+    DisplayLayoutMonitor.forceNextPush = false;
     if (DisplayLayoutMonitor.addListener) {
       try {
         display.off("add", DisplayLayoutMonitor.addListener);
@@ -84,31 +116,84 @@ export class DisplayLayoutMonitor {
   }
 
   private static onDisplayLayoutEvent(type: string, displayId: number): void {
-    hilog.info(
-      DOMAIN,
-      "DisplayLayoutMonitor",
-      "display on(%s) id=%{public}d — refresh layout",
-      type,
-      displayId,
-    );
-    DisplayLayoutMonitor.pushDisplayLayout();
+    DisplayLayoutMonitor.pushDisplayLayout(false, type, displayId);
   }
 
-  static pushDisplayLayout(): void {
+  static pushDisplayLayout(
+    force: boolean = true,
+    eventType?: string,
+    eventDisplayId?: number,
+  ): void {
+    if (force) {
+      DisplayLayoutMonitor.forceNextPush = true;
+    }
+    const seq = ++DisplayLayoutMonitor.refreshSeq;
     try {
       display
         .getAllDisplays()
         .then((displays: Array<display.Display>) => {
+          if (seq <= DisplayLayoutMonitor.latestHandledSeq) {
+            return;
+          }
+          DisplayLayoutMonitor.latestHandledSeq = seq;
+          const shouldForce = force || DisplayLayoutMonitor.forceNextPush;
           const layout: Array<DisplayPosition> = [];
           for (const d of displays) {
+            if (d.alive === false) {
+              continue;
+            }
             layout.push({ id: d.id, x: d.x ?? 0, y: d.y ?? 0 });
           }
-          for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
+          layout.sort((a: DisplayPosition, b: DisplayPosition): number => a.id - b.id);
+          const changed = !areDisplayLayoutsEqual(DisplayLayoutMonitor.lastLayout, layout);
+          if (!shouldForce && !changed) {
+            if (eventType !== undefined && eventDisplayId !== undefined) {
+              if (eventType === "change") {
+                hilog.debug(
+                  DOMAIN,
+                  "DisplayLayoutMonitor",
+                  "display on(%{public}s) id=%{public}d — layout unchanged, skipping push",
+                  eventType,
+                  eventDisplayId,
+                );
+              } else {
+                hilog.info(
+                  DOMAIN,
+                  "DisplayLayoutMonitor",
+                  "display on(%{public}s) id=%{public}d — layout unchanged",
+                  eventType,
+                  eventDisplayId,
+                );
+              }
+            }
+            return;
+          }
+          if (eventType !== undefined && eventDisplayId !== undefined) {
+            hilog.info(
+              DOMAIN,
+              "DisplayLayoutMonitor",
+              "display on(%{public}s) id=%{public}d — refresh layout",
+              eventType,
+              eventDisplayId,
+            );
+          }
+          const lifecycles = ProcessInitializer.getLifecycles();
+          const seqBeforeCallbacks = DisplayLayoutMonitor.refreshSeq;
+          let allDelivered = lifecycles.size > 0;
+          for (const lifecycle of lifecycles.values()) {
             const callback = lifecycle.environmentCallback.onDisplayLayoutChange;
             if (typeof callback === "function") {
+              const snapshot: Array<DisplayPosition> = layout.map(
+                (item: DisplayPosition): DisplayPosition => ({
+                  id: item.id,
+                  x: item.x,
+                  y: item.y,
+                }),
+              );
               try {
-                callback(layout);
+                callback(snapshot);
               } catch (e) {
+                allDelivered = false;
                 const error = e as Error;
                 hilog.error(
                   DOMAIN,
@@ -119,8 +204,21 @@ export class DisplayLayoutMonitor {
               }
             }
           }
+          if (DisplayLayoutMonitor.latestHandledSeq === seq) {
+            if (allDelivered) {
+              DisplayLayoutMonitor.lastLayout = layout;
+              if (DisplayLayoutMonitor.refreshSeq === seqBeforeCallbacks) {
+                DisplayLayoutMonitor.forceNextPush = false;
+              }
+            } else {
+              DisplayLayoutMonitor.lastLayout = undefined;
+            }
+          }
         })
         .catch((err: ESObject) => {
+          if (seq <= DisplayLayoutMonitor.latestHandledSeq) {
+            return;
+          }
           hilog.warn(
             DOMAIN,
             "DisplayLayoutMonitor",

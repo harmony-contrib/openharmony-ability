@@ -266,10 +266,10 @@ impl OpenHarmonyApp {
         self.window_creation.set_waker(id, waker);
     }
 
-    /// Clears a pending window creation entry on this app.
+    /// Clears any waker attached to a pending window creation entry without settling it.
     #[cfg(feature = "window")]
     pub fn clear_window_waker(&self, id: i64) {
-        self.window_creation.unregister_pending(id);
+        self.window_creation.clear_waker(id);
     }
 
     // ─── Bridge runtime & plugin registry ────────────────────────────────────

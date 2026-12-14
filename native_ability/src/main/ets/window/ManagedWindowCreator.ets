@@ -50,6 +50,10 @@ interface PendingAbilityWindow {
   canceled: boolean;
 }
 
+interface WindowIntakeResult {
+  creation?: Promise<number>;
+}
+
 /**
  * Narrow host interface connecting `ManagedWindowCreator` to `WindowManager` without
  * creating a circular class dependency.
@@ -84,6 +88,10 @@ export interface ManagedWindowCreatorHost {
   hasRectChangeListeners: () => boolean;
   emitRectChange: (event: WindowRectEventWrap) => void;
   emitAvoidAreaChange: (event: WindowAvoidAreaEventWrap) => void;
+  isWindowIntakePending: (windowId: number) => boolean;
+  markWindowIntakeComplete: (windowId: number) => void;
+  isWindowSessionActive?: (sessionId: string | undefined, windowId: number) => boolean;
+  supportsIndependentAbilityWindow?: () => boolean;
 }
 
 /**
@@ -95,31 +103,164 @@ export class ManagedWindowCreator {
   private readonly creatingWindows: Map<number, Promise<number>> = new Map();
   private readonly pendingAbilityWindows: Map<number, PendingAbilityWindow> = new Map();
   private readonly deferredAbilityWindows: Map<number, DeferredAbilityWindow> = new Map();
+  private readonly intakeWaiters: Map<number, Array<(creation?: Promise<number>) => void>> =
+    new Map();
 
   constructor(host: ManagedWindowCreatorHost) {
     this.host = host;
   }
 
-  async waitForWindowCreation(windowId: number): Promise<void> {
-    if (this.isWindowCreationDeferred(windowId)) {
-      throw new Error(`Window ${windowId} is not ready: show the deferred window first`);
+  private async waitForWindowIntakeInternal(windowId: number): Promise<WindowIntakeResult> {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0) {
+      return {};
     }
-    const creation = this.creatingWindows.get(windowId);
-    if (creation) {
-      await creation;
+    const existingCreation = this.creatingWindows.get(windowId);
+    if (existingCreation !== undefined) {
+      existingCreation.catch((): void => {});
+      return { creation: existingCreation };
+    }
+    if (
+      this.deferredAbilityWindows.has(windowId) ||
+      this.pendingAbilityWindows.has(windowId) ||
+      this.host.hasWindow(windowId) ||
+      this.host.hasStage(windowId) ||
+      !this.host.isWindowIntakePending(windowId)
+    ) {
+      return {};
+    }
+    return await new Promise<WindowIntakeResult>((resolve) => {
+      const waiter = (creation?: Promise<number>): void => {
+        resolve({ creation });
+      };
+      const waiters = this.intakeWaiters.get(windowId);
+      if (waiters !== undefined) {
+        waiters.push(waiter);
+      } else {
+        this.intakeWaiters.set(windowId, [waiter]);
+      }
+    });
+  }
+
+  async waitForWindowIntake(windowId: number): Promise<void> {
+    await this.waitForWindowIntakeInternal(windowId);
+  }
+
+  notifyWindowIntake(windowId: number, creation?: Promise<number>): void {
+    this.host.markWindowIntakeComplete(windowId);
+    const waiters = this.intakeWaiters.get(windowId);
+    if (waiters === undefined) {
+      return;
+    }
+    this.intakeWaiters.delete(windowId);
+    if (creation !== undefined) {
+      creation.catch((): void => {});
+    }
+    for (const resolve of waiters) {
+      resolve(creation);
     }
   }
 
+  releaseWindowIntakeRange(minWindowId: number, maxWindowId: number): void {
+    for (const windowId of Array.from(this.intakeWaiters.keys())) {
+      if (windowId >= minWindowId && windowId <= maxWindowId) {
+        const waiters = this.intakeWaiters.get(windowId);
+        this.intakeWaiters.delete(windowId);
+        if (waiters !== undefined) {
+          for (const resolve of waiters) {
+            resolve(undefined);
+          }
+        }
+      }
+    }
+    for (const windowId of Array.from(this.deferredAbilityWindows.keys())) {
+      if (windowId >= minWindowId && windowId <= maxWindowId) {
+        this.cancelDeferredWindowCreation(windowId);
+      }
+    }
+    for (const windowId of Array.from(this.pendingAbilityWindows.keys())) {
+      if (windowId >= minWindowId && windowId <= maxWindowId) {
+        this.cancelPendingWindow(windowId);
+      }
+    }
+  }
+
+  async waitForWindowCreation(windowId: number): Promise<void> {
+    const intake = await this.waitForWindowIntakeInternal(windowId);
+    if (this.isWindowCreationDeferred(windowId)) {
+      throw new Error(`Window ${windowId} is not ready: show the deferred window first`);
+    }
+    const creation = this.creatingWindows.get(windowId) ?? intake.creation;
+    if (creation !== undefined) {
+      await creation;
+      if (!this.host.hasWindow(windowId) && !this.host.hasStage(windowId)) {
+        throw new Error(`Window ${windowId} creation was canceled`);
+      }
+    }
+  }
+
+  async waitForWindowCreationAfterIntake(
+    windowId: number,
+    afterIntake: () => boolean,
+  ): Promise<boolean> {
+    const intake = await this.waitForWindowIntakeInternal(windowId);
+    if (afterIntake()) {
+      return true;
+    }
+    if (this.isWindowCreationDeferred(windowId)) {
+      throw new Error(`Window ${windowId} is not ready: show the deferred window first`);
+    }
+    const creation = this.creatingWindows.get(windowId) ?? intake.creation;
+    if (creation !== undefined) {
+      await creation;
+      if (!this.host.hasWindow(windowId) && !this.host.hasStage(windowId)) {
+        throw new Error(`Window ${windowId} creation was canceled`);
+      }
+    }
+    return false;
+  }
+
+  async cancelDeferredOrWaitForCreation(
+    windowId: number,
+    beforeCancel?: () => void,
+  ): Promise<boolean> {
+    const intake = await this.waitForWindowIntakeInternal(windowId);
+    beforeCancel?.();
+    if (this.cancelDeferredWindowCreation(windowId)) {
+      const creation = this.creatingWindows.get(windowId) ?? intake.creation;
+      if (creation) {
+        await creation;
+      }
+      return true;
+    }
+    if (this.isWindowCreationDeferred(windowId)) {
+      throw new Error(`Window ${windowId} is not ready: show the deferred window first`);
+    }
+    const creation = this.creatingWindows.get(windowId) ?? intake.creation;
+    if (creation) {
+      await creation;
+    }
+    return false;
+  }
+
   async createSubWindow(opts: SubWindowOptions, owner?: WindowOwner): Promise<number> {
-    if (this.creatingWindows.has(opts.windowId)) {
+    const existingCreation = this.creatingWindows.get(opts.windowId);
+    if (existingCreation !== undefined) {
+      this.notifyWindowIntake(opts.windowId, existingCreation);
       throw new Error(`Window ${opts.windowId} is already being created`);
     }
-    const creation = this.createSubWindowImpl(opts, owner);
-    this.creatingWindows.set(opts.windowId, creation);
+    let creation: Promise<number> | undefined = undefined;
+    try {
+      creation = this.createSubWindowImpl(opts, owner);
+      this.creatingWindows.set(opts.windowId, creation);
+    } finally {
+      this.notifyWindowIntake(opts.windowId, creation);
+    }
     try {
       return await creation;
     } finally {
-      this.creatingWindows.delete(opts.windowId);
+      if (this.creatingWindows.get(opts.windowId) === creation) {
+        this.creatingWindows.delete(opts.windowId);
+      }
     }
   }
 
@@ -236,6 +377,15 @@ export class ManagedWindowCreator {
         return opts.windowId;
       }
     }
+    if (
+      opts.bridgeSessionId !== undefined &&
+      opts.bridgeSessionId.length > 0 &&
+      this.host.isWindowSessionActive !== undefined &&
+      !this.host.isWindowSessionActive(opts.bridgeSessionId, opts.windowId)
+    ) {
+      this.host.clearWindowState(opts.windowId);
+      throw new Error(`Ability window ${opts.windowId} creation was canceled`);
+    }
     let contentReady = false;
     let launchComplete = false;
     const ready = new Promise<void>((resolve, reject) => {
@@ -307,7 +457,13 @@ export class ManagedWindowCreator {
             }
           }),
       ]);
-      if (pending.canceled) {
+      const isCreationCanceled = (): boolean =>
+        pending.canceled ||
+        (opts.bridgeSessionId !== undefined &&
+          opts.bridgeSessionId.length > 0 &&
+          this.host.isWindowSessionActive !== undefined &&
+          !this.host.isWindowSessionActive(opts.bridgeSessionId, opts.windowId));
+      if (isCreationCanceled()) {
         throw new Error(`Ability window ${opts.windowId} creation was canceled`);
       }
       const launchedWindow = this.host.getWindow(opts.windowId);
@@ -328,6 +484,9 @@ export class ManagedWindowCreator {
           previousWindow,
           previousFocusedWindowId,
         );
+        if (isCreationCanceled()) {
+          throw new Error(`Ability window ${opts.windowId} creation was canceled`);
+        }
       }
       return opts.windowId;
     } catch (error) {
@@ -453,13 +612,17 @@ export class ManagedWindowCreator {
       throw err as Error;
     }
 
+    const supportsIndependent =
+      this.host.supportsIndependentAbilityWindow !== undefined
+        ? this.host.supportsIndependentAbilityWindow()
+        : deviceInfo.deviceType === "2in1" || deviceInfo.deviceType === "tablet";
     const independentAbility = owner?.independentWindowAbility?.trim();
     if (
       opts.independent &&
       opts.modal !== true &&
       opts.nativeModuleName &&
       independentAbility &&
-      (deviceInfo.deviceType === "2in1" || deviceInfo.deviceType === "tablet")
+      supportsIndependent
     ) {
       return this.createAbilityWindow(opts, independentAbility, owner);
     }

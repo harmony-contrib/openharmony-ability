@@ -27,7 +27,13 @@ import {
   LazyPlugin,
 } from "../main/ets/ability/type";
 import { BridgeHostRegistry } from "../main/ets/bridge/BridgeHost";
+import { WINDOW_ID_BASE_STRIDE } from "../main/ets/bridge/BridgeSessionHost";
 import { MAIN_WINDOW_ID } from "../main/ets/helper/constants";
+import {
+  ManagedWindowCreator,
+  ManagedWindowCreatorHost,
+  WindowEntry,
+} from "../main/ets/window/ManagedWindowCreator";
 import {
   clearSessionNativeMouseTracked,
   clearWindowNativeMouseTracked,
@@ -246,6 +252,177 @@ class BroadcastProbePlugin extends AsyncPluginBase {
   ): Promise<BridgeTypedValue> {
     return request;
   }
+}
+
+function createWindowIntakeProbeLifecycle(
+  onIsWindowIntakePending: (windowId: number) => boolean,
+  onWindowIntakeComplete: (windowId: number) => void,
+): ApplicationLifecycle {
+  return {
+    bridgePlugins: [],
+    environmentCallback: {
+      onConfigurationUpdated: (): void => {},
+      onMemoryLevel: (): void => {},
+    },
+    windowStageEventCallback: {
+      onWindowStageCreate: (): void => {},
+      onWindowStageDestroy: (): void => {},
+      onAbilityCreate: (): void => {},
+      onAbilityCreateWithWant: (): void => {},
+      onAbilityDestroy: (): void => {},
+      onAbilitySaveState: (): string => "",
+      onWindowStageEvent: (): void => {},
+      onWindowSizeChange: (): void => {},
+      onWindowRectChange: (): void => {},
+      onWindowFocusChange: (): void => {},
+      onAvoidAreaChange: (): void => {},
+      onIsWindowIntakePending,
+      onWindowIntakeComplete,
+      onNewWant: (): void => {},
+    },
+    keyboardEventCallback: {
+      onKeyboardHeightChange: (): void => {},
+    },
+  };
+}
+
+interface StubSubWindowHost {
+  creator: ManagedWindowCreator;
+  windows: Map<number, WindowEntry>;
+  pendingIntake: Set<number>;
+  completedIntake: number[];
+}
+
+class StubFloatWindow {
+  on(_type: string, _callback: ESObject): void {}
+  off(_type: string, _callback?: ESObject): void {}
+  async loadContentByName(_route: string, _storage?: LocalStorage): Promise<void> {}
+  getWindowProperties(): window.WindowProperties {
+    return {
+      windowRect: { left: 0, top: 0, width: 800, height: 600 },
+    } as window.WindowProperties;
+  }
+  getUIContext(): UIContext | undefined {
+    return undefined;
+  }
+  async resize(_width: number, _height: number): Promise<void> {}
+  async moveWindowTo(_x: number, _y: number): Promise<void> {}
+  async showWindow(_options?: ESObject): Promise<void> {}
+  async destroyWindow(): Promise<void> {}
+}
+
+interface StubAbilityInfo {
+  bundleName: string;
+  moduleName: string;
+}
+
+class StubLaunchAbilityContext {
+  readonly abilityInfo: StubAbilityInfo = {
+    bundleName: "com.example.test",
+    moduleName: "entry",
+  };
+  startAbilityCalls: number = 0;
+
+  async startAbility(_want: ESObject, _options?: ESObject): Promise<void> {
+    this.startAbilityCalls += 1;
+  }
+}
+
+class StubSubWindowStage {
+  private readonly subWindowPromise: Promise<window.Window>;
+
+  constructor(subWindowPromise: Promise<window.Window>) {
+    this.subWindowPromise = subWindowPromise;
+  }
+
+  createSubWindow(_name: string): Promise<window.Window> {
+    return this.subWindowPromise;
+  }
+
+  createSubWindowWithOptions(
+    _name: string,
+    _options: window.SubWindowOptions,
+  ): Promise<window.Window> {
+    return this.subWindowPromise;
+  }
+}
+
+function createStubSubWindowHost(
+  pendingIntake: Set<number>,
+  completedIntake: number[],
+  ownerStage?: window.WindowStage,
+  isPendingOverride?: (windowId: number) => boolean,
+  markCompleteOverride?: (windowId: number) => void,
+  isSessionActiveOverride?: (sessionId: string | undefined, windowId: number) => boolean,
+): StubSubWindowHost {
+  const windows: Map<number, WindowEntry> = new Map();
+  const host: ManagedWindowCreatorHost = {
+    getFallbackContext: (): common.UIAbilityContext => ({}) as common.UIAbilityContext,
+    getStage: (windowId: number): window.WindowStage | undefined =>
+      windowId === 0 ? ownerStage : undefined,
+    getStageContext: (_windowId: number): common.UIAbilityContext | undefined => undefined,
+    hasStage: (_windowId: number): boolean => false,
+    hasWindow: (windowId: number): boolean => windows.has(windowId),
+    getWindow: (windowId: number): window.Window | undefined => windows.get(windowId)?.window,
+    getWindowEntry: (windowId: number): WindowEntry | undefined => windows.get(windowId),
+    registerWindowEntry: (windowId: number, entry: WindowEntry): void => {
+      windows.set(windowId, entry);
+    },
+    isUIAbilityMainWindow: (_windowId: number): boolean => false,
+    isUIAbilityWindow: (_win: window.Window, _hintWindowId?: number): boolean => false,
+    getFocusedWindow: (): window.Window | null => null,
+    getLastFocusedWindowId: (): number => -1,
+    registerUIAbilityStage: (
+      _windowId: number,
+      _stage: window.WindowStage,
+      _context: common.UIAbilityContext,
+      _transparent: boolean,
+      _trackWindow: boolean,
+    ): void => {},
+    clearWindowState: (windowId: number): void => {
+      windows.delete(windowId);
+    },
+    terminateAbilityWindow: async (_windowId: number, _cleanupAfter: boolean): Promise<void> => {},
+    destroyFloatingWindow: async (windowId: number): Promise<void> => {
+      windows.delete(windowId);
+    },
+    registerUIContext: (_windowId: number, _ctx: UIContext): void => {},
+    registerEntryFocusTracking: (
+      _win: window.Window,
+      _windowId: number,
+      _entry: WindowEntry,
+    ): void => {},
+    registerEntryCloseListener: (
+      _win: window.Window,
+      _windowId: number,
+      _entry: WindowEntry,
+    ): void => {},
+    onSystemWindowRecover: (_win: window.Window): boolean => false,
+    hasRectChangeListeners: (): boolean => false,
+    emitRectChange: (): void => {},
+    emitAvoidAreaChange: (): void => {},
+    isWindowIntakePending: (windowId: number): boolean =>
+      isPendingOverride !== undefined ? isPendingOverride(windowId) : pendingIntake.has(windowId),
+    markWindowIntakeComplete: (windowId: number): void => {
+      completedIntake.push(windowId);
+      pendingIntake.delete(windowId);
+      markCompleteOverride?.(windowId);
+    },
+    isWindowSessionActive: isSessionActiveOverride,
+    supportsIndependentAbilityWindow: (): boolean => true,
+  };
+  return {
+    creator: new ManagedWindowCreator(host),
+    windows,
+    pendingIntake,
+    completedIntake,
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 function createCursorProbeLifecycle(
@@ -778,11 +955,11 @@ export default function localUnitTest() {
         });
       }
 
-      const context = broadcastProbeContext;
+      const context = broadcastProbeContext as BridgePluginContext | undefined;
       if (context === undefined) {
         throw new Error("broadcast probe was not installed");
       }
-      const responses = context.invokeNativeSyncProcessWide(
+      const responses: ESObject[] = context.invokeNativeSyncProcessWide(
         "engine-event",
         "test.InstallRequest",
         "test.InstallResponse",
@@ -1274,6 +1451,648 @@ export default function localUnitTest() {
       clearSessionNativeMouseTracked(sessionId);
       BridgeHostRegistry.beginClosing(sessionId);
       await BridgeHostRegistry.dispose(sessionId);
+    });
+    it("bridgeHostRegistryRoutesWindowIntakeStateAcrossModuleStridesAndClosing", 0, async () => {
+      const modules = ["intake_stride_module_a", "intake_stride_module_b"];
+      const sessionId = BridgeHostRegistry.prepare(modules, {} as common.UIAbilityContext, []);
+      const baseA = BridgeHostRegistry.getWindowIdBase(sessionId, modules[0]);
+      const baseB = BridgeHostRegistry.getWindowIdBase(sessionId, modules[1]);
+      expect(baseB - baseA).assertEqual(WINDOW_ID_BASE_STRIDE);
+
+      const idA = baseA + 1;
+      const idB = baseB + 2;
+      const pendingA: Set<number> = new Set([idA]);
+      const pendingB: Set<number> = new Set([idB]);
+      const completedA: number[] = [];
+      const completedB: number[] = [];
+
+      BridgeHostRegistry.configurePlugins(sessionId, modules[0], []);
+      BridgeHostRegistry.configurePlugins(sessionId, modules[1], []);
+      BridgeHostRegistry.attachApplicationLifecycle(
+        sessionId,
+        modules[0],
+        createWindowIntakeProbeLifecycle(
+          (windowId: number): boolean => pendingA.has(windowId),
+          (windowId: number): void => {
+            completedA.push(windowId);
+            pendingA.delete(windowId);
+          },
+        ),
+      );
+      BridgeHostRegistry.attachApplicationLifecycle(
+        sessionId,
+        modules[1],
+        createWindowIntakeProbeLifecycle(
+          (windowId: number): boolean => pendingB.has(windowId),
+          (windowId: number): void => {
+            completedB.push(windowId);
+            pendingB.delete(windowId);
+          },
+        ),
+      );
+
+      expect(BridgeHostRegistry.ownsManagedWindowId(sessionId, idA)).assertTrue();
+      expect(BridgeHostRegistry.ownsManagedWindowId(sessionId, idB)).assertTrue();
+      expect(BridgeHostRegistry.ownsManagedWindowId(sessionId, 0)).assertFalse();
+
+      expect(BridgeHostRegistry.isWindowIntakePending(idA)).assertTrue();
+      expect(BridgeHostRegistry.isWindowIntakePending(idB)).assertTrue();
+      expect(BridgeHostRegistry.isWindowIntakePending(baseA + 99)).assertFalse();
+      expect(BridgeHostRegistry.isWindowIntakePending(0)).assertFalse();
+
+      BridgeHostRegistry.markWindowIntakeComplete(idA);
+      expect(completedA.join(",")).assertEqual(String(idA));
+      expect(completedB.length).assertEqual(0);
+      expect(BridgeHostRegistry.isWindowIntakePending(idA)).assertFalse();
+      expect(BridgeHostRegistry.isWindowIntakePending(idB)).assertTrue();
+
+      const closingRanges: string[] = [];
+      const unsubscribe = BridgeHostRegistry.onSessionWindowRangeClosing(
+        (minWindowId: number, maxWindowId: number): void => {
+          closingRanges.push(`${minWindowId}-${maxWindowId}`);
+        },
+      );
+      try {
+        BridgeHostRegistry.beginClosing(sessionId);
+        // Closing sessions must immediately report intake as not pending and notify range listeners.
+        expect(BridgeHostRegistry.isWindowIntakePending(idB)).assertFalse();
+        expect(
+          closingRanges.includes(`${baseA + 1}-${baseA + WINDOW_ID_BASE_STRIDE}`),
+        ).assertTrue();
+        expect(
+          closingRanges.includes(`${baseB + 1}-${baseB + WINDOW_ID_BASE_STRIDE}`),
+        ).assertTrue();
+      } finally {
+        unsubscribe();
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+      expect(BridgeHostRegistry.isWindowIntakePending(idB)).assertFalse();
+    });
+    it("managedWindowCreatorSynchronizesImmediateAndDeferredWindowIntake", 0, async () => {
+      // 1. Unknown window IDs return immediately without hanging.
+      const unknownHost = createStubSubWindowHost(new Set(), []);
+      let unknownDone = false;
+      await unknownHost.creator.waitForWindowIntake(999).then((): void => {
+        unknownDone = true;
+      });
+      expect(unknownDone).assertTrue();
+      await unknownHost.creator.waitForWindowCreation(999);
+
+      // 2. Immediate sub-window creation: waitForWindowIntake resolves on createSubWindow entry,
+      // while waitForWindowCreation keeps waiting until the sub-window finishes initializing.
+      let resolveStageWindow: ((win: window.Window) => void) | undefined;
+      const stageWindowPromise = new Promise<window.Window>((resolve): void => {
+        resolveStageWindow = resolve;
+      });
+      const stubStage = new StubSubWindowStage(stageWindowPromise) as object as window.WindowStage;
+      const immediateId = 41;
+      const immediatePending: Set<number> = new Set([immediateId]);
+      const immediateCompleted: number[] = [];
+      const immediateHost = createStubSubWindowHost(
+        immediatePending,
+        immediateCompleted,
+        stubStage,
+      );
+
+      let intakeResolved = false;
+      let creationResolved = false;
+      const intakePromise = immediateHost.creator
+        .waitForWindowIntake(immediateId)
+        .then((): void => {
+          intakeResolved = true;
+        });
+      const creationWaitPromise = immediateHost.creator
+        .waitForWindowCreation(immediateId)
+        .then((): void => {
+          creationResolved = true;
+        });
+      await flushMicrotasks();
+      expect(intakeResolved).assertFalse();
+      expect(creationResolved).assertFalse();
+
+      const createPromise = immediateHost.creator.createSubWindow(
+        { name: "sub_immediate", windowId: immediateId, show: true },
+        { ownerStage: stubStage },
+      );
+      await intakePromise;
+      await flushMicrotasks();
+      expect(intakeResolved).assertTrue();
+      expect(immediateCompleted.join(",")).assertEqual(String(immediateId));
+      expect(creationResolved).assertFalse();
+
+      resolveStageWindow!(new StubFloatWindow() as object as window.Window);
+      await createPromise;
+      await creationWaitPromise;
+      expect(creationResolved).assertTrue();
+      expect(immediateHost.windows.has(immediateId)).assertTrue();
+
+      // 3. Deferred independent window (independent: true, show: false): waitForWindowIntake
+      // resolves without deadlocking as soon as deferredAbilityWindows is populated, allowing
+      // deferred options mutation and clean cancellation while waitForWindowCreation rejects
+      // with the deferred-window error rather than hanging.
+      const deferredId = 42;
+      const deferredPending: Set<number> = new Set([deferredId]);
+      const deferredCompleted: number[] = [];
+      const deferredHost = createStubSubWindowHost(deferredPending, deferredCompleted, stubStage);
+
+      let deferredIntakeResolved = false;
+      const deferredIntakePromise = deferredHost.creator
+        .waitForWindowIntake(deferredId)
+        .then((): void => {
+          deferredIntakeResolved = true;
+        });
+      let deferredWaitError = "";
+      const deferredCreationWaitPromise = deferredHost.creator
+        .waitForWindowCreation(deferredId)
+        .catch((err: Error): void => {
+          deferredWaitError = err.message;
+        });
+      await flushMicrotasks();
+      expect(deferredIntakeResolved).assertFalse();
+
+      const deferredCreatePromise = deferredHost.creator.createSubWindow(
+        {
+          name: "sub_deferred",
+          nativeModuleName: "entry_deferred",
+          windowId: deferredId,
+          independent: true,
+          show: false,
+        },
+        { ownerStage: stubStage, independentWindowAbility: "IndependentWindowAbility" },
+      );
+      await deferredIntakePromise;
+      expect(deferredIntakeResolved).assertTrue();
+      expect(deferredHost.creator.isWindowCreationDeferred(deferredId)).assertTrue();
+      expect(deferredCompleted.join(",")).assertEqual(String(deferredId));
+
+      const configured = deferredHost.creator.configureDeferredWindow(
+        deferredId,
+        (options): void => {
+          options.x = 320;
+          options.y = 180;
+        },
+      );
+      expect(configured).assertTrue();
+
+      await deferredCreationWaitPromise;
+      expect(deferredWaitError).assertContain("show the deferred window first");
+
+      expect(deferredHost.creator.cancelDeferredWindowCreation(deferredId)).assertTrue();
+      expect(deferredHost.creator.isWindowCreationDeferred(deferredId)).assertFalse();
+      const canceledId = await deferredCreatePromise;
+      expect(canceledId).assertEqual(deferredId);
+    });
+    it("sessionBeginClosingReleasesPendingWindowIntakeWaiters", 0, async () => {
+      const moduleName = "intake_closing_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, []);
+      const base = BridgeHostRegistry.getWindowIdBase(sessionId, moduleName);
+      const pendingId = base + 7;
+      const pendingIds: Set<number> = new Set([pendingId]);
+
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+      BridgeHostRegistry.attachApplicationLifecycle(
+        sessionId,
+        moduleName,
+        createWindowIntakeProbeLifecycle(
+          (windowId: number): boolean => pendingIds.has(windowId),
+          (windowId: number): void => {
+            pendingIds.delete(windowId);
+          },
+        ),
+      );
+
+      const stubHost = createStubSubWindowHost(
+        new Set(),
+        [],
+        undefined,
+        (windowId: number): boolean => BridgeHostRegistry.isWindowIntakePending(windowId),
+        (windowId: number): void => BridgeHostRegistry.markWindowIntakeComplete(windowId),
+      );
+      const unsubscribe = BridgeHostRegistry.onSessionWindowRangeClosing(
+        (minWindowId: number, maxWindowId: number): void => {
+          stubHost.creator.releaseWindowIntakeRange(minWindowId, maxWindowId);
+        },
+      );
+      try {
+        let waiterReleased = false;
+        const waiterPromise = stubHost.creator.waitForWindowIntake(pendingId).then((): void => {
+          waiterReleased = true;
+        });
+        await flushMicrotasks();
+        expect(waiterReleased).assertFalse();
+
+        BridgeHostRegistry.beginClosing(sessionId);
+        await waiterPromise;
+        expect(waiterReleased).assertTrue();
+      } finally {
+        unsubscribe();
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+    it("waitForWindowCreationPropagatesSynchronousRejectionAcrossIntake", 0, async () => {
+      const syncRejectId = 43;
+      const pendingIntake: Set<number> = new Set([syncRejectId]);
+      const completedIntake: number[] = [];
+      const stubHost = createStubSubWindowHost(pendingIntake, completedIntake);
+
+      let intakeResolved = false;
+      const intakePromise = stubHost.creator.waitForWindowIntake(syncRejectId).then((): void => {
+        intakeResolved = true;
+      });
+      let waitResolved = false;
+      let waitError = "";
+      const creationWaitPromise = stubHost.creator.waitForWindowCreation(syncRejectId).then(
+        (): void => {
+          waitResolved = true;
+        },
+        (err: Error): void => {
+          waitError = err.message;
+        },
+      );
+      await flushMicrotasks();
+      expect(intakeResolved).assertFalse();
+      expect(waitResolved).assertFalse();
+      expect(waitError).assertEqual("");
+
+      let createError = "";
+      const createPromise = stubHost.creator
+        .createSubWindow(
+          { name: "sub_sync_reject", windowId: syncRejectId, show: true },
+          { hasModuleOwner: true },
+        )
+        .then(
+          (): number => syncRejectId,
+          (err: Error): number => {
+            createError = err.message;
+            return -1;
+          },
+        );
+
+      await Promise.all([intakePromise, creationWaitPromise, createPromise]);
+      expect(intakeResolved).assertTrue();
+      expect(completedIntake.join(",")).assertEqual(String(syncRejectId));
+      expect(createError).assertContain("WindowStage not ready for module");
+      expect(waitResolved).assertFalse();
+      expect(waitError).assertContain("WindowStage not ready for module");
+    });
+    it("sessionBeginClosingCancelsDeferredAndPendingAbilityWindowsInRange", 0, async () => {
+      const moduleName = "closing_ability_windows_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, []);
+      const base = BridgeHostRegistry.getWindowIdBase(sessionId, moduleName);
+      const deferredId = base + 10;
+      const pendingAbilityId = base + 11;
+      const outsideRangeDeferredId = base + WINDOW_ID_BASE_STRIDE + 10;
+
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+
+      const stubStage = new StubSubWindowStage(
+        new Promise<window.Window>(() => {}),
+      ) as object as window.WindowStage;
+      const launchCtx = new StubLaunchAbilityContext();
+      const ownerContext = launchCtx as object as common.UIAbilityContext;
+      const stubHost = createStubSubWindowHost(
+        new Set(),
+        [],
+        stubStage,
+        (windowId: number): boolean => BridgeHostRegistry.isWindowIntakePending(windowId),
+        (windowId: number): void => BridgeHostRegistry.markWindowIntakeComplete(windowId),
+      );
+      const unsubscribe = BridgeHostRegistry.onSessionWindowRangeClosing(
+        (minWindowId: number, maxWindowId: number): void => {
+          stubHost.creator.releaseWindowIntakeRange(minWindowId, maxWindowId);
+        },
+      );
+
+      let outsideDeferredPromise: Promise<number> | undefined;
+      try {
+        const deferredPromise = stubHost.creator.createSubWindow(
+          {
+            name: "deferred_child",
+            nativeModuleName: moduleName,
+            windowId: deferredId,
+            independent: true,
+            show: false,
+          },
+          {
+            ownerStage: stubStage,
+            ownerContext,
+            independentWindowAbility: "IndependentWindowAbility",
+          },
+        );
+        const pendingPromise = stubHost.creator.createSubWindow(
+          {
+            name: "pending_child",
+            nativeModuleName: moduleName,
+            windowId: pendingAbilityId,
+            independent: true,
+            show: true,
+          },
+          {
+            ownerStage: stubStage,
+            ownerContext,
+            independentWindowAbility: "IndependentWindowAbility",
+          },
+        );
+        outsideDeferredPromise = stubHost.creator.createSubWindow(
+          {
+            name: "outside_deferred",
+            nativeModuleName: "other_module",
+            windowId: outsideRangeDeferredId,
+            independent: true,
+            show: false,
+          },
+          {
+            ownerStage: stubStage,
+            ownerContext,
+            independentWindowAbility: "IndependentWindowAbility",
+          },
+        );
+
+        await flushMicrotasks();
+        expect(launchCtx.startAbilityCalls).assertEqual(1);
+        expect(stubHost.creator.isWindowCreationDeferred(deferredId)).assertTrue();
+        expect(stubHost.creator.hasPendingAbilityWindow(pendingAbilityId)).assertTrue();
+        expect(stubHost.creator.isWindowCreationDeferred(outsideRangeDeferredId)).assertTrue();
+
+        let pendingError = "";
+        const pendingHandled = pendingPromise.then(
+          (): number => pendingAbilityId,
+          (err: Error): number => {
+            pendingError = err.message;
+            return -1;
+          },
+        );
+
+        BridgeHostRegistry.beginClosing(sessionId);
+        expect(stubHost.creator.isWindowCreationDeferred(deferredId)).assertFalse();
+        expect(stubHost.creator.hasPendingAbilityWindow(pendingAbilityId)).assertFalse();
+        expect(stubHost.creator.isWindowCreationDeferred(outsideRangeDeferredId)).assertTrue();
+
+        const canceledDeferredId = await deferredPromise;
+        expect(canceledDeferredId).assertEqual(deferredId);
+        await pendingHandled;
+        expect(pendingError).assertContain("creation was canceled");
+        expect(launchCtx.startAbilityCalls).assertEqual(1);
+
+        let attachError = "";
+        try {
+          await stubHost.creator.attachAbilityWindow(pendingAbilityId, stubStage, ownerContext);
+        } catch (err) {
+          attachError = String(err);
+        }
+        expect(attachError).assertContain("No pending creation for Ability window");
+      } finally {
+        stubHost.creator.cancelDeferredWindowCreation(outsideRangeDeferredId);
+        if (outsideDeferredPromise !== undefined) {
+          await outsideDeferredPromise;
+        }
+        unsubscribe();
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+    it("atomicWindowIntakeHelpersPropagateSynchronousRejectionAndHandleDeferred", 0, async () => {
+      // 1. Synchronous creation rejection must propagate through both atomic helpers
+      //    (destroy-window's cancelDeferredOrWaitForCreation and configure/show's
+      //    waitForWindowCreationAfterIntake) without losing the rejected creation promise.
+      const syncRejectId = 44;
+      const pendingIntake: Set<number> = new Set([syncRejectId]);
+      const completedIntake: number[] = [];
+      const rejectHost = createStubSubWindowHost(pendingIntake, completedIntake);
+
+      let destroyError = "";
+      let destroySettledValue: boolean | undefined;
+      const destroyPromise = rejectHost.creator.cancelDeferredOrWaitForCreation(syncRejectId).then(
+        (canceled: boolean): void => {
+          destroySettledValue = canceled;
+        },
+        (err: Error): void => {
+          destroyError = err.message;
+        },
+      );
+
+      let afterIntakeCalled = false;
+      let moveError = "";
+      let moveHandled: boolean | undefined;
+      const movePromise = rejectHost.creator
+        .waitForWindowCreationAfterIntake(syncRejectId, (): boolean => {
+          afterIntakeCalled = true;
+          return rejectHost.creator.configureDeferredWindow(syncRejectId, (options): void => {
+            options.x = 120;
+            options.y = 240;
+          });
+        })
+        .then(
+          (handled: boolean): void => {
+            moveHandled = handled;
+          },
+          (err: Error): void => {
+            moveError = err.message;
+          },
+        );
+
+      await flushMicrotasks();
+      expect(afterIntakeCalled).assertFalse();
+      expect(destroyError).assertEqual("");
+      expect(moveError).assertEqual("");
+
+      let createError = "";
+      const createPromise = rejectHost.creator
+        .createSubWindow(
+          { name: "sub_atomic_sync_reject", windowId: syncRejectId, show: true },
+          { hasModuleOwner: true },
+        )
+        .then(
+          (): number => syncRejectId,
+          (err: Error): number => {
+            createError = err.message;
+            return -1;
+          },
+        );
+
+      await Promise.all([destroyPromise, movePromise, createPromise]);
+      expect(afterIntakeCalled).assertTrue();
+      expect(destroySettledValue).assertEqual(undefined);
+      expect(moveHandled).assertEqual(undefined);
+      expect(createError).assertContain("WindowStage not ready for module");
+      expect(destroyError).assertContain("WindowStage not ready for module");
+      expect(moveError).assertContain("WindowStage not ready for module");
+
+      // 2. Deferred independent window: waitForWindowCreationAfterIntake configures without
+      //    throwing, and cancelDeferredOrWaitForCreation cancels and awaits completion cleanly.
+      const deferredId = 45;
+      const stubStage = new StubSubWindowStage(
+        new Promise<window.Window>(() => {}),
+      ) as object as window.WindowStage;
+      const deferredHost = createStubSubWindowHost(new Set([deferredId]), [], stubStage);
+      const deferredCreatePromise = deferredHost.creator.createSubWindow(
+        {
+          name: "sub_atomic_deferred",
+          nativeModuleName: "entry_atomic_deferred",
+          windowId: deferredId,
+          independent: true,
+          show: false,
+        },
+        { ownerStage: stubStage, independentWindowAbility: "IndependentWindowAbility" },
+      );
+
+      let configuredX = 0;
+      const handledDeferred = await deferredHost.creator.waitForWindowCreationAfterIntake(
+        deferredId,
+        (): boolean =>
+          deferredHost.creator.configureDeferredWindow(deferredId, (options): void => {
+            options.x = 480;
+            configuredX = options.x;
+          }),
+      );
+      expect(handledDeferred).assertTrue();
+      expect(configuredX).assertEqual(480);
+      expect(deferredHost.creator.isWindowCreationDeferred(deferredId)).assertTrue();
+
+      const canceledDeferred =
+        await deferredHost.creator.cancelDeferredOrWaitForCreation(deferredId);
+      expect(canceledDeferred).assertTrue();
+      expect(deferredHost.creator.isWindowCreationDeferred(deferredId)).assertFalse();
+      expect(await deferredCreatePromise).assertEqual(deferredId);
+    });
+    it("resumedDeferredAbilityWindowAbortsWhenSessionClosesInSameTurn", 0, async () => {
+      const moduleName = "resumed_deferred_closing_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, []);
+      const base = BridgeHostRegistry.getWindowIdBase(sessionId, moduleName);
+      const deferredId = base + 12;
+
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+      expect(BridgeHostRegistry.isSessionWindowActive(sessionId, deferredId)).assertTrue();
+
+      const stubStage = new StubSubWindowStage(
+        new Promise<window.Window>(() => {}),
+      ) as object as window.WindowStage;
+      const launchCtx = new StubLaunchAbilityContext();
+      const ownerContext = launchCtx as object as common.UIAbilityContext;
+      const stubHost = createStubSubWindowHost(
+        new Set(),
+        [],
+        stubStage,
+        (windowId: number): boolean => BridgeHostRegistry.isWindowIntakePending(windowId),
+        (windowId: number): void => BridgeHostRegistry.markWindowIntakeComplete(windowId),
+        (sid: string | undefined, windowId: number): boolean =>
+          sid === undefined ||
+          sid.length === 0 ||
+          BridgeHostRegistry.isSessionWindowActive(sid, windowId),
+      );
+      const unsubscribe = BridgeHostRegistry.onSessionWindowRangeClosing(
+        (minWindowId: number, maxWindowId: number): void => {
+          stubHost.creator.releaseWindowIntakeRange(minWindowId, maxWindowId);
+        },
+      );
+
+      try {
+        const deferredPromise = stubHost.creator.createSubWindow(
+          {
+            name: "deferred_resume_race",
+            nativeModuleName: moduleName,
+            bridgeSessionId: sessionId,
+            windowId: deferredId,
+            independent: true,
+            show: false,
+          },
+          {
+            ownerStage: stubStage,
+            ownerContext,
+            independentWindowAbility: "IndependentWindowAbility",
+          },
+        );
+        await flushMicrotasks();
+        expect(stubHost.creator.isWindowCreationDeferred(deferredId)).assertTrue();
+        expect(launchCtx.startAbilityCalls).assertEqual(0);
+
+        let createError = "";
+        const createHandled = deferredPromise.then(
+          (): number => deferredId,
+          (err: Error): number => {
+            createError = err.message;
+            return -1;
+          },
+        );
+
+        // Resume deferred creation and close the owning session in the same turn, before the
+        // resumed continuation can register pendingAbilityWindows or invoke startAbility.
+        stubHost.creator.startDeferredWindowCreation(deferredId);
+        expect(stubHost.creator.isWindowCreationDeferred(deferredId)).assertFalse();
+        expect(stubHost.creator.hasPendingAbilityWindow(deferredId)).assertFalse();
+
+        let waitError = "";
+        const waitHandled = stubHost.creator.waitForWindowCreation(deferredId).then(
+          (): void => {},
+          (err: Error): void => {
+            waitError = err.message;
+          },
+        );
+
+        BridgeHostRegistry.beginClosing(sessionId);
+        expect(BridgeHostRegistry.isSessionWindowActive(sessionId, deferredId)).assertFalse();
+
+        await Promise.all([createHandled, waitHandled]);
+        expect(createError).assertContain("creation was canceled");
+        expect(waitError).assertContain("creation was canceled");
+        expect(stubHost.creator.hasPendingAbilityWindow(deferredId)).assertFalse();
+        expect(launchCtx.startAbilityCalls).assertEqual(0);
+      } finally {
+        unsubscribe();
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+    it("waitForWindowCreationRejectsWhenDeferredCreationIsCanceled", 0, async () => {
+      const deferredId = 46;
+      const stubStage = new StubSubWindowStage(
+        new Promise<window.Window>(() => {}),
+      ) as object as window.WindowStage;
+      const deferredHost = createStubSubWindowHost(new Set([deferredId]), [], stubStage);
+      const deferredCreatePromise = deferredHost.creator.createSubWindow(
+        {
+          name: "sub_canceled_deferred_waiter",
+          nativeModuleName: "entry_canceled_deferred_waiter",
+          windowId: deferredId,
+          independent: true,
+          show: false,
+        },
+        { ownerStage: stubStage, independentWindowAbility: "IndependentWindowAbility" },
+      );
+      await flushMicrotasks();
+      expect(deferredHost.creator.isWindowCreationDeferred(deferredId)).assertTrue();
+
+      const cancelPromise = deferredHost.creator.cancelDeferredOrWaitForCreation(deferredId);
+      let waitResolved = false;
+      let waitError = "";
+      const waitPromise = deferredHost.creator.waitForWindowCreation(deferredId).then(
+        (): void => {
+          waitResolved = true;
+        },
+        (err: Error): void => {
+          waitError = err.message;
+        },
+      );
+      let afterIntakeResolved: boolean | undefined;
+      let afterIntakeError = "";
+      const afterIntakePromise = deferredHost.creator
+        .waitForWindowCreationAfterIntake(deferredId, (): boolean => false)
+        .then(
+          (handled: boolean): void => {
+            afterIntakeResolved = handled;
+          },
+          (err: Error): void => {
+            afterIntakeError = err.message;
+          },
+        );
+
+      const canceledDeferred = await cancelPromise;
+      await Promise.all([waitPromise, afterIntakePromise]);
+      expect(canceledDeferred).assertTrue();
+      expect(deferredHost.creator.isWindowCreationDeferred(deferredId)).assertFalse();
+      expect(await deferredCreatePromise).assertEqual(deferredId);
+      expect(waitResolved).assertFalse();
+      expect(waitError).assertContain("creation was canceled");
+      expect(afterIntakeResolved).assertEqual(undefined);
+      expect(afterIntakeError).assertContain("creation was canceled");
     });
   });
 }

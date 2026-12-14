@@ -285,20 +285,37 @@ export class MenuPlugin extends AsyncPluginBase {
     }
   }
 
-  private resolveWindow(windowId: string, context: BridgePluginContext): window.Window {
+  private assertCallActive(context: BridgeCallContext): void {
+    if (!context.isActive() || context.isCancelled()) {
+      throw new Error("Menu action was cancelled");
+    }
+  }
+
+  private async resolveWindow(
+    windowId: string,
+    context: BridgeCallContext,
+  ): Promise<window.Window> {
+    this.assertCallActive(context);
     if (windowId === "main" || windowId === "0") return context.getWindow();
     const id = Number(windowId);
-    const win =
-      Number.isSafeInteger(id) && id > 0 ? WindowManager.getInstance().getWindow(id) : undefined;
-    if (!win) throw new Error(`No menu window '${windowId}'`);
-    return win;
+    if (Number.isSafeInteger(id) && id > 0) {
+      const manager = WindowManager.getInstance();
+      await manager.waitForWindowCreation(id);
+      if (!context.isActive() || context.isCancelled()) {
+        throw new Error("Menu attachment was cancelled");
+      }
+      const win = manager.getWindow(id);
+      if (win) return win;
+    }
+    throw new Error(`No menu window '${windowId}'`);
   }
 
   private async menuCallback(
     windowId: string,
     context: BridgeCallContext,
   ): Promise<MenuDataCallback> {
-    const win = this.resolveWindow(windowId, context);
+    const win = await this.resolveWindow(windowId, context);
+    this.assertCallActive(context);
     const binding = this.bindWindow(
       windowId === "main" ? 0 : Number(windowId),
       win,
@@ -473,6 +490,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("set-menubar-items.windowId must be a string");
       }
       const cb = await this.menuCallback(request.windowId, context);
+      this.assertCallActive(context);
       cb.onMenubarItems?.(request.items);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -499,6 +517,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("popup-menubar requires a window, optional menu name and finite position");
       }
       const callback = (await this.menuCallback(request.windowId, context)).onApplicationMenu;
+      this.assertCallActive(context);
       if (!callback) {
         throw new Error(
           `popup-menubar: no menu callback registered for window '${request.windowId}'`,
@@ -551,6 +570,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("Invalid command menu window, items or position");
       }
       const callback = (await this.menuCallback(request.windowId, context)).onMenuCommands;
+      this.assertCallActive(context);
       if (!callback) {
         throw new Error(
           `popup-commands: no menu callback registered for window '${request.windowId}'`,
@@ -588,6 +608,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("Menu coordinates must be finite");
       }
       const cb = await this.menuCallback(request.windowId, context);
+      this.assertCallActive(context);
       cb.onMenuPopupItems?.(request.items, x, y);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -606,6 +627,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("set-menubar-visible.windowId must be a string");
       }
       const cb = await this.menuCallback(request.windowId, context);
+      this.assertCallActive(context);
       cb.onMenubarVisible?.(request.visible);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -621,9 +643,11 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("execute-predefined.action must be a non-empty string");
       }
       const windowId = request.windowId ?? "main";
+      const win = await this.resolveWindow(windowId, context);
+      this.assertCallActive(context);
       const executor = this.bindWindow(
         windowId === "main" ? 0 : Number(windowId),
-        this.resolveWindow(windowId, context),
+        win,
         this.ownerContext ?? context,
       ).executor;
       const actionType = request.action as PredefinedType;

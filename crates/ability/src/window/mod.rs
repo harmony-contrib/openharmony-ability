@@ -101,6 +101,7 @@ pub(crate) type CreateSubWindowTsfn =
 
 struct PendingFloat {
     waker: Option<crate::OpenHarmonyWaker>,
+    intake_pending: bool,
 }
 
 struct WindowIdRange {
@@ -277,11 +278,30 @@ impl WindowCreationRegistry {
     pub(crate) fn register_pending(&self, id: i64) {
         self.pending_guard()
             .get_or_insert_with(HashMap::new)
-            .insert(id, PendingFloat { waker: None });
+            .insert(
+                id,
+                PendingFloat {
+                    waker: None,
+                    intake_pending: true,
+                },
+            );
         crate::info!(
             "register_pending_float: id={} (createSubWindow dispatched, awaiting ArkTS settlement)",
             id
         );
+    }
+
+    pub(crate) fn is_intake_pending(&self, id: i64) -> bool {
+        self.pending_guard()
+            .as_ref()
+            .and_then(|m| m.get(&id))
+            .is_some_and(|pending| pending.intake_pending)
+    }
+
+    pub(crate) fn mark_intake_complete(&self, id: i64) {
+        if let Some(pending) = self.pending_guard().as_mut().and_then(|m| m.get_mut(&id)) {
+            pending.intake_pending = false;
+        }
     }
 
     pub(crate) fn is_ready(&self, id: i64) -> bool {
@@ -306,6 +326,16 @@ impl WindowCreationRegistry {
         if let (true, Some(waker)) = (wake_now, waker) {
             waker.wake();
         }
+    }
+
+    pub(crate) fn clear_waker(&self, id: i64) {
+        let _old_waker = {
+            let mut guard = self.pending_guard();
+            guard
+                .as_mut()
+                .and_then(|m| m.get_mut(&id))
+                .and_then(|pending| pending.waker.take())
+        };
     }
 
     pub(crate) fn settle(&self, window_id: i64, registered: bool) {
@@ -639,6 +669,127 @@ mod tests {
             assert!(reg.create_os_window(WindowCreateParams::default()).is_err());
             assert!(reg.pending_guard().is_none());
         }
+    }
+
+    #[test]
+    fn intake_pending_tracks_intake_separately_from_settlement_and_clears_on_teardown() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let reg = WindowCreationRegistry::new();
+        assert!(!reg.is_intake_pending(0));
+        assert!(!reg.is_intake_pending(A));
+        // Marking an unknown ID complete is a safe no-op.
+        reg.mark_intake_complete(A);
+        assert!(!reg.is_intake_pending(A));
+
+        // register_pending sets both pending readiness and intake_pending.
+        reg.register_pending(A);
+        assert!(!reg.is_ready(A));
+        assert!(reg.is_intake_pending(A));
+
+        // Attach a waker and confirm mark_intake_complete clears intake_pending WITHOUT
+        // settling readiness or firing the creation waker.
+        let app = crate::OpenHarmonyApp::new();
+        app.waker
+            .write()
+            .unwrap()
+            .replace(Arc::new(crate::waker::InputWake {
+                queue: app.input_queue.clone(),
+                callback: None,
+                scheduled: AtomicBool::new(false),
+            }));
+        reg.set_waker(A, app.create_waker());
+        reg.mark_intake_complete(A);
+        assert!(!reg.is_intake_pending(A));
+        assert!(!reg.is_ready(A));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        // Settling later marks readiness true and wakes the creation waker.
+        reg.settle(A, true);
+        assert!(reg.is_ready(A));
+        assert!(!reg.is_intake_pending(A));
+        assert!(matches!(
+            app.input_queue.pop().unwrap(),
+            Some(crate::input::queue::Delivery::Wake)
+        ));
+
+        // Direct settle without prior mark_intake_complete also clears intake_pending.
+        reg.register_pending(B);
+        assert!(reg.is_intake_pending(B));
+        reg.settle(B, false);
+        assert!(!reg.is_intake_pending(B));
+        assert!(reg.is_ready(B));
+
+        // unregister_pending clears intake_pending.
+        reg.register_pending(C);
+        assert!(reg.is_intake_pending(C));
+        reg.unregister_pending(C);
+        assert!(!reg.is_intake_pending(C));
+        assert!(reg.is_ready(C));
+
+        // reset drains all pending entries and clears intake_pending.
+        reg.register_pending(A);
+        reg.register_pending(B);
+        assert!(reg.is_intake_pending(A));
+        assert!(reg.is_intake_pending(B));
+        reg.reset();
+        assert!(!reg.is_intake_pending(A));
+        assert!(!reg.is_intake_pending(B));
+        assert!(reg.is_ready(A));
+        assert!(reg.is_ready(B));
+    }
+
+    #[test]
+    fn clear_waker_removes_waker_without_clearing_intake_or_settling() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let reg = WindowCreationRegistry::new();
+        let app = crate::OpenHarmonyApp::new();
+        app.waker
+            .write()
+            .unwrap()
+            .replace(Arc::new(crate::waker::InputWake {
+                queue: app.input_queue.clone(),
+                callback: None,
+                scheduled: AtomicBool::new(false),
+            }));
+
+        // Clearing an unknown ID is a safe no-op.
+        reg.clear_waker(9_999_999);
+
+        reg.register_pending(A);
+        reg.set_waker(A, app.create_waker());
+        assert!(!reg.is_ready(A));
+        assert!(reg.is_intake_pending(A));
+
+        // clear_waker detaches the waker without settling readiness or clearing intake_pending.
+        reg.clear_waker(A);
+        assert!(!reg.is_ready(A));
+        assert!(reg.is_intake_pending(A));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        // Settling afterward does not wake the cleared waker.
+        reg.settle(A, true);
+        assert!(reg.is_ready(A));
+        assert!(!reg.is_intake_pending(A));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        // OpenHarmonyApp::clear_window_waker delegates to clear_waker and allows re-attaching a waker.
+        app.window_creation.register_pending(B);
+        app.set_window_waker(B, app.create_waker());
+        app.clear_window_waker(B);
+        assert!(!app.is_window_ready(B));
+        assert!(app.window_creation.is_intake_pending(B));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        app.set_window_waker(B, app.create_waker());
+        app.window_creation.settle(B, true);
+        assert!(app.is_window_ready(B));
+        assert!(!app.window_creation.is_intake_pending(B));
+        assert!(matches!(
+            app.input_queue.pop().unwrap(),
+            Some(crate::input::queue::Delivery::Wake)
+        ));
     }
 
     #[test]

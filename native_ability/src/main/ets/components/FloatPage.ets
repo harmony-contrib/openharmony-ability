@@ -320,7 +320,10 @@ struct FloatPage {
           }
           try {
             this.windowClass.on("windowStatusChange", this.onWindowStatusChange);
-            this.onWindowStatusChange(this.windowClass.getWindowStatus());
+            const initialStatus = this.windowClass.getWindowStatus();
+            if (initialStatus !== arkWindow.WindowStatusType.UNDEFINED) {
+              this.onWindowStatusChange(initialStatus);
+            }
           } catch (e) {
             hilog.warn(
               DOMAIN,

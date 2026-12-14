@@ -736,9 +736,14 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
       return;
     }
     try {
-      const status = binding.componentWindow.getWindowStatus();
-      if (this.component === state && state.windowBinding === binding && this.owner.isLive()) {
-        cb(0, status);
+      const initialStatus = binding.componentWindow.getWindowStatus();
+      if (
+        initialStatus !== window.WindowStatusType.UNDEFINED &&
+        this.component === state &&
+        state.windowBinding === binding &&
+        this.owner.isLive()
+      ) {
+        cb(0, initialStatus);
       }
     } catch {}
   }

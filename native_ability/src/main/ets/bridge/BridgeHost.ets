@@ -17,12 +17,11 @@ import {
   BridgeLifecycleSink,
   BridgeMainThreadEventSink,
   BridgeSessionHost,
+  MAX_WINDOW_ID,
+  WINDOW_ID_BASE_STRIDE,
 } from "./BridgeSessionHost";
 
 export type { ComponentWindowBindingInfo, ComponentWindowChannel };
-
-const WINDOW_ID_BASE_STRIDE = 1_000_000;
-const MAX_WINDOW_ID = 0x7fffffff;
 const MAX_WINDOW_ID_MODULE_INDEX = Math.floor(
   (MAX_WINDOW_ID - WINDOW_ID_BASE_STRIDE) / WINDOW_ID_BASE_STRIDE,
 );
@@ -34,6 +33,9 @@ const MAX_WINDOW_ID_MODULE_INDEX = Math.floor(
 export class BridgeHostRegistry {
   private static readonly sessions: Map<string, Map<string, BridgeSessionHost>> = new Map();
   private static readonly moduleOwners: Map<string, string> = new Map();
+  private static readonly sessionWindowRangeClosingListeners: Set<
+    (minWindowId: number, maxWindowId: number) => void
+  > = new Set();
   private static nextSession: number = 1;
   private static nextModuleIndex: number = 0;
 
@@ -116,12 +118,7 @@ export class BridgeHostRegistry {
   }
 
   static ownsManagedWindowId(sessionId: string, windowId: number): boolean {
-    if (
-      !sessionId ||
-      !Number.isSafeInteger(windowId) ||
-      windowId <= 0 ||
-      windowId > MAX_WINDOW_ID
-    ) {
+    if (!sessionId) {
       return false;
     }
     const hosts = BridgeHostRegistry.sessions.get(sessionId);
@@ -129,13 +126,64 @@ export class BridgeHostRegistry {
       return false;
     }
     for (const host of hosts.values()) {
-      const start = host.windowIdBase + 1;
-      const end = Math.min(host.windowIdBase + WINDOW_ID_BASE_STRIDE, MAX_WINDOW_ID);
-      if (windowId >= start && windowId <= end) {
+      if (host.ownsManagedWindowId(windowId)) {
         return true;
       }
     }
     return false;
+  }
+
+  static isSessionWindowActive(sessionId: string, windowId: number): boolean {
+    if (!sessionId) {
+      return false;
+    }
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (!hosts) {
+      return false;
+    }
+    for (const host of hosts.values()) {
+      if (host.isLive() && host.ownsManagedWindowId(windowId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static isWindowIntakePending(windowId: number): boolean {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > MAX_WINDOW_ID) {
+      return false;
+    }
+    for (const hosts of BridgeHostRegistry.sessions.values()) {
+      for (const host of hosts.values()) {
+        if (host.ownsManagedWindowId(windowId)) {
+          return host.isWindowIntakePending(windowId);
+        }
+      }
+    }
+    return false;
+  }
+
+  static markWindowIntakeComplete(windowId: number): void {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > MAX_WINDOW_ID) {
+      return;
+    }
+    for (const hosts of BridgeHostRegistry.sessions.values()) {
+      for (const host of hosts.values()) {
+        if (host.ownsManagedWindowId(windowId)) {
+          host.markWindowIntakeComplete(windowId);
+          return;
+        }
+      }
+    }
+  }
+
+  static onSessionWindowRangeClosing(
+    listener: (minWindowId: number, maxWindowId: number) => void,
+  ): () => void {
+    BridgeHostRegistry.sessionWindowRangeClosingListeners.add(listener);
+    return (): void => {
+      BridgeHostRegistry.sessionWindowRangeClosingListeners.delete(listener);
+    };
   }
 
   static findActiveSessionIdForModule(moduleName: string): string {
@@ -173,6 +221,13 @@ export class BridgeHostRegistry {
     lifecycle: ApplicationLifecycle,
   ): void {
     BridgeHostRegistry.host(sessionId, moduleName).attachApplicationLifecycle(lifecycle);
+  }
+
+  static getApplicationLifecycle(
+    sessionId: string,
+    moduleName: string,
+  ): ApplicationLifecycle | undefined {
+    return BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.getApplicationLifecycle();
   }
 
   static dispatchComponentTouch(
@@ -364,6 +419,7 @@ export class BridgeHostRegistry {
     const hosts = BridgeHostRegistry.sessions.get(sessionId);
     if (hosts === undefined) return;
     for (const host of hosts.values()) host.beginClosing();
+    BridgeHostRegistry.notifySessionWindowRangeClosing(hosts);
   }
 
   static async dispose(sessionId: string): Promise<void> {
@@ -372,6 +428,10 @@ export class BridgeHostRegistry {
     BridgeHostRegistry.sessions.delete(sessionId);
     try {
       const values = Array.from(hosts.values());
+      for (const host of values) {
+        host.beginClosing();
+      }
+      BridgeHostRegistry.notifySessionWindowRangeClosing(hosts);
       await Promise.all(
         values.map(async (host: BridgeSessionHost): Promise<void> => await host.dispose()),
       );
@@ -382,6 +442,22 @@ export class BridgeHostRegistry {
         }
       }
       hosts.clear();
+    }
+  }
+
+  private static notifySessionWindowRangeClosing(hosts: Map<string, BridgeSessionHost>): void {
+    if (BridgeHostRegistry.sessionWindowRangeClosingListeners.size === 0) {
+      return;
+    }
+    const listeners = Array.from(BridgeHostRegistry.sessionWindowRangeClosingListeners.values());
+    for (const host of hosts.values()) {
+      const minWindowId = host.windowIdRangeStart();
+      const maxWindowId = host.windowIdRangeEnd();
+      for (const listener of listeners) {
+        try {
+          listener(minWindowId, maxWindowId);
+        } catch {}
+      }
     }
   }
 

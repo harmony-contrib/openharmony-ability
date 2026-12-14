@@ -94,8 +94,34 @@ export class ProcessInitializer {
     setWindowNativeMouseTracked(sessionId, moduleName, windowId, nativeMouseTracked);
   }
 
+  static settleRejectedWindowCreation(
+    moduleName: string,
+    sessionId: string,
+    windowId: number,
+  ): void {
+    const target = BridgeHostRegistry.getApplicationLifecycle(sessionId, moduleName);
+    if (target === undefined) {
+      setWindowNativeMouseTracked(sessionId, moduleName, windowId, false);
+      return;
+    }
+    const callback = target.windowStageEventCallback.onFloatWindowRegistered;
+    if (typeof callback === "function") {
+      try {
+        callback(windowId, false, 0);
+      } catch (e) {
+        const error = e as Error;
+        hilog.error(
+          DOMAIN,
+          "ProcessInitializer",
+          "onFloatWindowRegistered callback error: %{public}s",
+          `${String(e)}\n${error.stack ?? ""}`,
+        );
+      }
+    }
+    setWindowNativeMouseTracked(sessionId, moduleName, windowId, false);
+  }
+
   static createSubWindowForModule(moduleName: string, config: SubWindowOptions): Promise<number> {
-    const wm = WindowManager.getInstance();
     const windowId: number = config.windowId;
     const sessionId =
       config.bridgeSessionId || BridgeHostRegistry.findActiveSessionIdForModule(moduleName);
@@ -106,13 +132,33 @@ export class ProcessInitializer {
     const ownerStage = ProcessInitializer.stageByModule.get(moduleName);
     const ownerContext = ProcessInitializer.contextByModule.get(moduleName);
     const independentWindowAbility = ProcessInitializer.independentAbilityByModule.get(moduleName);
-    return wm
-      .createSubWindow(config, {
+    let wm: WindowManager;
+    let createPromise: Promise<number>;
+    try {
+      wm = WindowManager.getInstance();
+      createPromise = wm.createSubWindow(config, {
         ownerStage,
         ownerContext,
         hasModuleOwner: true,
         independentWindowAbility,
-      })
+      });
+    } catch (err) {
+      try {
+        WindowManager.getInstance().notifyWindowIntake(windowId);
+      } catch {
+        BridgeHostRegistry.markWindowIntakeComplete(windowId);
+      }
+      ProcessInitializer.settleWindowCreation(
+        moduleName,
+        sessionId,
+        pinnedLifecycle,
+        windowId,
+        false,
+        0,
+      );
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+    return createPromise
       .then((id: number): number => {
         const liveWindow = wm.getWindow(id);
         const registered = liveWindow !== undefined;
@@ -133,6 +179,7 @@ export class ProcessInitializer {
         return id;
       })
       .catch((err: Error): never => {
+        wm.notifyWindowIntake(windowId);
         ProcessInitializer.settleWindowCreation(
           moduleName,
           sessionId,

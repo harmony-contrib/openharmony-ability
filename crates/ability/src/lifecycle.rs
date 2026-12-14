@@ -38,6 +38,12 @@ pub struct WindowStageEventCallback<'a> {
     /// (`(windowId, registered, nativeWindowId?)`). Returns `true` when passive
     /// `api-15` native mouse observation is active for `windowId`.
     pub on_float_window_registered: Function<'a, FnArgs<(i64, bool, Option<i32>)>, bool>,
+    /// Whether a pre-allocated [`OpenHarmonyApp::create_os_window`] entry is still
+    /// awaiting ArkTS `ManagedWindowCreator.createSubWindow` intake.
+    pub on_is_window_intake_pending: Function<'a, i64, bool>,
+    /// Marks ArkTS `ManagedWindowCreator.createSubWindow` intake complete for `windowId`
+    /// without settling full window creation readiness.
+    pub on_window_intake_complete: Function<'a, i64, ()>,
     /// Prunes per-window caches and emits [`Event::SubWindowClosed`] when a
     /// non-main window (`windowId > 0`) closes.
     pub on_sub_window_closed: Function<'a, i64, ()>,
@@ -284,6 +290,38 @@ pub fn create_lifecycle_handle<'a>(
             Ok(native_mouse_tracked)
         })?;
 
+    #[cfg(feature = "window")]
+    let is_window_intake_pending_app = app.clone();
+    let on_is_window_intake_pending: Function<'_, i64, bool> =
+        env.create_function_from_closure("is_window_intake_pending", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            #[cfg(feature = "window")]
+            {
+                Ok(is_window_intake_pending_app
+                    .window_creation
+                    .is_intake_pending(window_id))
+            }
+            #[cfg(not(feature = "window"))]
+            {
+                let _ = window_id;
+                Ok(false)
+            }
+        })?;
+
+    #[cfg(feature = "window")]
+    let window_intake_complete_app = app.clone();
+    let on_window_intake_complete: Function<'_, i64, ()> =
+        env.create_function_from_closure("window_intake_complete", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            #[cfg(feature = "window")]
+            window_intake_complete_app
+                .window_creation
+                .mark_intake_complete(window_id);
+            #[cfg(not(feature = "window"))]
+            let _ = window_id;
+            Ok(())
+        })?;
+
     let sub_window_closed_app = app.clone();
     let on_sub_window_closed: Function<'_, i64, ()> =
         env.create_function_from_closure("sub_window_closed", move |ctx| {
@@ -493,6 +531,8 @@ pub fn create_lifecycle_handle<'a>(
             on_window_size_change: window_resize,
             on_avoid_area_change: avoid_area_change,
             on_float_window_registered: float_registered,
+            on_is_window_intake_pending,
+            on_window_intake_complete,
             on_sub_window_closed,
             on_window_close_requested,
             on_window_status_change,

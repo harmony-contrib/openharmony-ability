@@ -454,9 +454,6 @@ function waitForParentWindow(
   windowId: number,
   context: BridgeCallContext,
 ): Promise<void> {
-  if (manager.getWindow(windowId) !== undefined) {
-    return Promise.resolve();
-  }
   return new Promise<void>((resolve, reject): void => {
     let settled = false;
     let removeCancel: () => void = (): void => {};

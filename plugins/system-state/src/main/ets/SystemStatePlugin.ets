@@ -155,9 +155,64 @@ class DisplaySnapshot {
     this.height = info.height;
     this.densityPixels = info.densityPixels;
     this.refreshRate = info.refreshRate;
-    this.availableArea = availableArea;
+    this.availableArea =
+      availableArea !== undefined
+        ? {
+            left: availableArea.left,
+            top: availableArea.top,
+            width: availableArea.width,
+            height: availableArea.height,
+          }
+        : undefined;
     this.isDefault = isDefault;
   }
+}
+
+function sameOptionalNumber(a: number | undefined, b: number | undefined): boolean {
+  if (a === b) {
+    return true;
+  }
+  return a !== undefined && b !== undefined && Number.isNaN(a) && Number.isNaN(b);
+}
+
+function areDisplayRectsEqual(a: display.Rect | undefined, b: display.Rect | undefined): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+  return (
+    sameOptionalNumber(a.left, b.left) &&
+    sameOptionalNumber(a.top, b.top) &&
+    sameOptionalNumber(a.width, b.width) &&
+    sameOptionalNumber(a.height, b.height)
+  );
+}
+
+function areDisplaySnapshotsEqual(
+  prev: DisplaySnapshot[] | undefined,
+  next: DisplaySnapshot[],
+): boolean {
+  if (prev === undefined || prev.length !== next.length) {
+    return false;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.width !== b.width ||
+      a.height !== b.height ||
+      !sameOptionalNumber(a.densityPixels, b.densityPixels) ||
+      !sameOptionalNumber(a.refreshRate, b.refreshRate) ||
+      a.isDefault !== b.isDefault ||
+      !areDisplayRectsEqual(a.availableArea, b.availableArea)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class GetDisplaysResponse {
@@ -256,6 +311,9 @@ export class SystemStatePlugin extends AsyncPluginBase {
   private currentDisplay: display.Display | null = null;
   private availableAreaCallback: (area: display.Rect) => void = (): void => {};
   private displayChangeCallback: (id: number) => void = (): void => {};
+  private displayRefreshSeq: number = 0;
+  private latestHandledDisplaySeq: number = 0;
+  private lastEmittedDisplays?: DisplaySnapshot[];
   private netConn: connection.NetConnection | null = null;
   private suspendDelays: Map<string, number> = new Map();
   private readonly nowPlaying = new NowPlayingController();
@@ -266,6 +324,8 @@ export class SystemStatePlugin extends AsyncPluginBase {
     }
     this.active = true;
     this.disposed = false;
+    this.latestHandledDisplaySeq = ++this.displayRefreshSeq;
+    this.lastEmittedDisplays = undefined;
     this.nowPlaying.reset();
     try {
       this.unsubscribeThermal = ThermalSubscriptions.subscribe(
@@ -305,10 +365,18 @@ export class SystemStatePlugin extends AsyncPluginBase {
 
     try {
       const netConn = connection.createNetConnection();
-      netConn.on("netAvailable", (): void => this.emit("network"));
-      netConn.on("netCapabilitiesChange", (): void => this.emit("network"));
-      netConn.on("netLost", (): void => this.emit("network"));
-      netConn.on("netUnavailable", (): void => this.emit("network"));
+      netConn.on("netAvailable", (): void => {
+        this.emit("network");
+      });
+      netConn.on("netCapabilitiesChange", (): void => {
+        this.emit("network");
+      });
+      netConn.on("netLost", (): void => {
+        this.emit("network");
+      });
+      netConn.on("netUnavailable", (): void => {
+        this.emit("network");
+      });
       netConn.register((err): void => {
         if (err) {
           hilog.warn(
@@ -447,6 +515,8 @@ export class SystemStatePlugin extends AsyncPluginBase {
   async onDispose(): Promise<void> {
     this.active = false;
     this.disposed = true;
+    this.latestHandledDisplaySeq = ++this.displayRefreshSeq;
+    this.lastEmittedDisplays = undefined;
     this.subscriberPromise = null;
     this.releaseAllSleep();
     for (const reqId of Array.from(this.suspendDelays.values())) {
@@ -885,36 +955,52 @@ export class SystemStatePlugin extends AsyncPluginBase {
   private async loadDisplays(): Promise<DisplaySnapshot[]> {
     const defaultId = display.getDefaultDisplaySync().id;
     const all = await display.getAllDisplays();
+    const alive = all
+      .filter((item: display.Display): boolean => item.alive)
+      .sort((a: display.Display, b: display.Display): number => a.id - b.id);
     return Promise.all(
-      all
-        .filter((item: display.Display): boolean => item.alive)
-        .map(async (item: display.Display): Promise<DisplaySnapshot> => {
-          let area: display.Rect | undefined;
-          try {
-            area = await item.getAvailableArea();
-          } catch (error) {
-            hilog.warn(
-              DOMAIN,
-              "SystemState",
-              "available area for display %{public}d failed: %{public}s",
-              item.id,
-              String(error),
-            );
-          }
-          return new DisplaySnapshot(item, item.id === defaultId, area);
-        }),
+      alive.map(async (item: display.Display): Promise<DisplaySnapshot> => {
+        let area: display.Rect | undefined;
+        try {
+          area = await item.getAvailableArea();
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            "SystemState",
+            "available area for display %{public}d failed: %{public}s",
+            item.id,
+            String(error),
+          );
+        }
+        return new DisplaySnapshot(item, item.id === defaultId, area);
+      }),
     );
   }
 
   private refreshDisplays(): void {
+    const seq = ++this.displayRefreshSeq;
     this.loadDisplays()
       .then((displays: DisplaySnapshot[]): void => {
-        if (this.disposed || !this.active) {
+        if (this.disposed || !this.active || seq <= this.latestHandledDisplaySeq) {
           return;
         }
-        this.emit("displays", undefined, undefined, displays);
+        this.latestHandledDisplaySeq = seq;
+        if (areDisplaySnapshotsEqual(this.lastEmittedDisplays, displays)) {
+          return;
+        }
+        if (
+          this.emit("displays", undefined, undefined, displays) &&
+          !this.disposed &&
+          this.active &&
+          this.latestHandledDisplaySeq === seq
+        ) {
+          this.lastEmittedDisplays = displays;
+        }
       })
       .catch((error: Error): void => {
+        if (this.disposed || !this.active || seq <= this.latestHandledDisplaySeq) {
+          return;
+        }
         hilog.warn(DOMAIN, "SystemState", "display enumeration failed: %{public}s", String(error));
       });
   }
@@ -924,14 +1010,14 @@ export class SystemStatePlugin extends AsyncPluginBase {
     thermalLevel?: number,
     availableArea?: display.Rect,
     displays?: DisplaySnapshot[],
-  ): void {
+  ): boolean {
     if (this.disposed || !this.active) {
-      return;
+      return false;
     }
     try {
       const ctx = this.getContext();
       if (!ctx.isActive()) {
-        return;
+        return false;
       }
       ctx.invokeNativeSync("state-changed", CHANGED_EVENT_TYPE, "std.bool", {
         kind,
@@ -939,8 +1025,10 @@ export class SystemStatePlugin extends AsyncPluginBase {
         availableArea,
         displays,
       });
+      return true;
     } catch (error) {
       hilog.warn(DOMAIN, "SystemState", "state dispatch failed: %{public}s", String(error));
+      return false;
     }
   }
 }

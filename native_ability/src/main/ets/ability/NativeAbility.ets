@@ -464,6 +464,12 @@ export class NativeAbility extends UIAbility {
             moduleName,
             sessionId,
           );
+          try {
+            WindowManager.getInstance().notifyWindowIntake(config.windowId);
+          } catch {
+            BridgeHostRegistry.markWindowIntakeComplete(config.windowId);
+          }
+          ProcessInitializer.settleRejectedWindowCreation(moduleName, sessionId, config.windowId);
           return Promise.resolve(0);
         }
         config.bridgeSessionId = sessionId;

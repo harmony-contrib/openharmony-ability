@@ -6,6 +6,7 @@ import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BridgeSurfaceRegion, Module } from "../ability/type";
 import { BridgeHostRegistry } from "../bridge/BridgeHost";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
+import { DOMAIN } from "../helper/constants";
 import { WindowManager } from "../window/WindowManager";
 
 export const RouteName = "NativeAbility";
@@ -65,7 +66,7 @@ export struct DefaultXComponent {
     }
     const moduleName = this.moduleName.trim();
     hilog.info(
-      0xa01999,
+      DOMAIN,
       "DefaultXComponent",
       'aboutToAppear: moduleName="%{public}s" windowId=%{public}d',
       moduleName,
@@ -84,7 +85,7 @@ export struct DefaultXComponent {
       wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
       wm.registerComponentRoot(this.windowId, root);
       hilog.info(
-        0xa01999,
+        DOMAIN,
         "DefaultXComponent",
         "sub-window mode: root registered for windowId=%{public}d",
         this.windowId,
@@ -178,7 +179,7 @@ export struct DefaultXComponent {
     // backdrop blur on transparent windows has no visible effect because
     // the container remains opaque.
     hilog.debug(
-      0xa01999,
+      DOMAIN,
       "DefaultXComponent",
       "aboutToAppear: calling applyTransparentBackground(windowId=%{public}d)",
       this.windowId,
@@ -364,7 +365,7 @@ export struct DefaultXComponent {
         touch: event,
       });
     } catch (error) {
-      hilog.error(0xa01999, "DefaultXComponent", "Input hook failed: %{public}s", String(error));
+      hilog.error(DOMAIN, "DefaultXComponent", "Input hook failed: %{public}s", String(error));
     }
   }
 
