@@ -5,7 +5,7 @@ import webview from "@ohos.web.webview";
 import { RectShape } from "@ohos.arkui.shape";
 import { image } from "@kit.ImageKit";
 import { buffer } from "@kit.ArkTS";
-import { fileIo, fileUri } from "@kit.CoreFileKit";
+import { fileIo, fileUri, picker } from "@kit.CoreFileKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo, print } from "@kit.BasicServicesKit";
 import { abilityAccessCtrl, common } from "@kit.AbilityKit";
@@ -400,6 +400,8 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   nativeNotify: (phase: string, message?: string, code?: number) => void;
   nativePageFinished: () => void;
   controller: WebviewController;
+  /** Ability context handed to platform pickers (only a UIAbilityContext is accepted). */
+  abilityContext: common.UIAbilityContext;
   /** Process-unique ArkWeb controller tag; distinct from the module-local public ID. */
   nativeTag: string;
   /** Owning bridge session; scopes the live-controller index for `ohos.webview-sync`. */
@@ -1941,6 +1943,90 @@ function setupDownloadDelegate(data: ManagedWebview): void {
   }
 }
 
+/** Converts HTML `accept` extensions into a picker filter; `null` when the request needs the default picker. */
+function fileSelectorSuffixFilters(acceptTypes: string[]): string[] | null {
+  const suffixes: string[] = [];
+  for (const acceptType of acceptTypes) {
+    const value = acceptType.trim();
+    if (value.length === 0) {
+      continue;
+    }
+    if (!value.startsWith(".")) {
+      // MIME types and wildcards cannot be expressed as document picker suffixes.
+      return null;
+    }
+    suffixes.push(value);
+  }
+  if (suffixes.length === 0) {
+    return [];
+  }
+  const joined = suffixes.join(",");
+  // DocumentSelectOptions.fileSuffixFilters rejects entries longer than 100 characters.
+  return joined.length > 100 ? null : [joined];
+}
+
+/** Returns the selected URIs to the page; a view that went away meanwhile is ignored. */
+function deliverFileList(result: FileSelectorResult, uris: string[]): void {
+  try {
+    result.handleFileList(uris);
+  } catch (error) {
+    console.error(`WebView file selector result failed: ${String(error)}`);
+  }
+}
+
+/**
+ * Translates `<input type="file">` requests into the system document picker.
+ *
+ * Returns `false` for requests this handler cannot honor (camera capture, MIME or
+ * wildcard `accept` filters, filter lists beyond the picker limit, unsupported
+ * modes) so ArkWeb's built-in picker handles them unchanged.
+ */
+function handleFileSelector(data: ManagedWebview, event: OnShowFileSelectorEvent): boolean {
+  const param = event.fileSelector;
+  if (param.isCapture()) {
+    return false;
+  }
+  const mode = param.getMode();
+  if (
+    mode !== FileSelectorMode.FileOpenMode &&
+    mode !== FileSelectorMode.FileOpenMultipleMode &&
+    mode !== FileSelectorMode.FileOpenFolderMode
+  ) {
+    return false;
+  }
+  const suffixes = fileSelectorSuffixFilters(param.getAcceptType());
+  if (suffixes === null) {
+    return false;
+  }
+  const options = new picker.DocumentSelectOptions();
+  if (mode === FileSelectorMode.FileOpenFolderMode) {
+    options.selectMode = picker.DocumentSelectMode.FOLDER;
+  } else {
+    options.selectMode = picker.DocumentSelectMode.FILE;
+    if (mode === FileSelectorMode.FileOpenMode) {
+      options.maxSelectNumber = 1;
+    }
+    if (suffixes.length > 0) {
+      options.fileSuffixFilters = suffixes;
+    }
+  }
+  try {
+    new picker.DocumentViewPicker(data.abilityContext)
+      .select(options)
+      .then((uris: string[]): void => {
+        deliverFileList(event.result, uris);
+      })
+      .catch((error: BusinessError): void => {
+        console.error(`WebView file selector failed: ${String(error)}`);
+        deliverFileList(event.result, []);
+      });
+  } catch (error) {
+    console.error(`WebView file selector failed: ${String(error)}`);
+    deliverFileList(event.result, []);
+  }
+  return true;
+}
+
 /** Shared declaration-time attributes; the controller callback starts the first navigation. */
 @Extend(Web)
 function managedWebviewAttributes(data: ManagedWebview) {
@@ -2007,6 +2093,7 @@ function managedWebviewAttributes(data: ManagedWebview) {
     handleControllerAttached(data);
   })
   .onLoadIntercept((event) => handleLoadIntercept(data, event.data.getRequestUrl()))
+  .onShowFileSelector((event) => handleFileSelector(data, event))
   .onTitleReceive((event) => {
     data.onTitleChange(event.title);
     data.nativeNotify("title");
@@ -2965,6 +3052,7 @@ class WebviewSurface {
       dragDropOverlay: payload.dragDropOverlay,
       eventOptions,
       controller: new webview.WebviewController(nativeTag) as WebviewController,
+      abilityContext: this.pluginContext.abilityContext,
       sessionId: this.pluginContext.sessionId,
       surfaceRetired: false,
       style,
