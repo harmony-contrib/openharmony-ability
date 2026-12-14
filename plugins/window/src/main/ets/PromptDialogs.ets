@@ -1,4 +1,4 @@
-import type { UIContext, window } from "@kit.ArkUI";
+import { ComponentContent, UIContext, window } from "@kit.ArkUI";
 import type { BridgeCallContext } from "@ohos-rs/ability";
 
 export interface WindowPromptRequest {
@@ -8,6 +8,78 @@ export interface WindowPromptRequest {
   buttons: string[];
   cancelIndex?: number;
   cancelOnTouchOutside: boolean;
+  x?: number;
+  y?: number;
+}
+
+interface ContextMenuItem {
+  label: string;
+  index: number;
+}
+
+class ContextMenuModel {
+  readonly items: ContextMenuItem[];
+  readonly select: (index: number) => void;
+
+  constructor(items: ContextMenuItem[], select: (index: number) => void) {
+    this.items = items;
+    this.select = select;
+  }
+}
+
+const EMPTY_CONTEXT_MENU_MODEL: ContextMenuModel = new ContextMenuModel([], (): void => {});
+
+@Component
+struct ContextMenuDialogView {
+  model: ContextMenuModel = EMPTY_CONTEXT_MENU_MODEL;
+
+  build() {
+    Column() {
+      Scroll() {
+        Column({ space: 2 }) {
+          ForEach(
+            this.model.items,
+            (item: ContextMenuItem) => {
+              Button({
+                type: ButtonType.Normal,
+                buttonStyle: ButtonStyleMode.TEXTUAL,
+              }) {
+                Text(item.label)
+                  .width("100%")
+                  .fontSize($r("sys.float.Body_M"))
+                  .fontColor($r("sys.color.font_primary"))
+                  .textAlign(TextAlign.Start)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width("100%")
+              .constraintSize({ minHeight: 36 })
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .borderRadius($r("sys.float.corner_radius_level4"))
+              .onClick((): void => this.model.select(item.index));
+            },
+            (item: ContextMenuItem): string => `${item.index}:${item.label}`,
+          )
+        }
+        .width("100%")
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width("100%")
+      .constraintSize({ maxHeight: 360 })
+      .scrollBar(BarState.Auto)
+    }
+    .width(220)
+    .padding(6)
+    .backgroundColor($r("sys.color.comp_background_primary"))
+    .borderRadius($r("sys.float.corner_radius_level8"))
+    .border({ width: "1px", color: $r("sys.color.comp_divider") })
+    .shadow(ShadowStyle.OUTER_FLOATING_MD);
+  }
+}
+
+@Builder
+function contextMenuDialog(model: ContextMenuModel) {
+  ContextMenuDialogView({ model });
 }
 
 /** ArkUI owns the content and its lifetime; this session owns only the pending reply. */
@@ -152,7 +224,7 @@ class PromptSession {
 }
 
 export class PromptDialogs {
-  private readonly sessions: Set<PromptSession> = new Set();
+  private readonly sessions: Set<() => void> = new Set();
 
   async show(
     targetWindow: window.Window,
@@ -160,6 +232,8 @@ export class PromptDialogs {
     context: BridgeCallContext,
     subscribeTargetClose?: (cancel: () => void) => () => void,
   ): Promise<number> {
+    const missingX = request.x === undefined || request.x === null;
+    const missingY = request.y === undefined || request.y === null;
     if (
       typeof request.message !== "string" ||
       (request.detail !== undefined &&
@@ -178,24 +252,227 @@ export class PromptDialogs {
         request.cancelIndex !== null &&
         (!Number.isInteger(request.cancelIndex) ||
           request.cancelIndex < 0 ||
-          request.cancelIndex >= request.buttons.length))
+          request.cancelIndex >= request.buttons.length)) ||
+      missingX !== missingY ||
+      (!missingX &&
+        (typeof request.x !== "number" ||
+          !Number.isFinite(request.x) ||
+          typeof request.y !== "number" ||
+          !Number.isFinite(request.y)))
     ) {
       throw new Error("Invalid native prompt request");
     }
+    if (!missingX && !missingY) {
+      return await this.showContextMenu(
+        targetWindow,
+        request,
+        request.x!,
+        request.y!,
+        context,
+        subscribeTargetClose,
+      );
+    }
     const session = new PromptSession(request, context, subscribeTargetClose);
-    this.sessions.add(session);
+    const cancel = (): void => session.cancel();
+    this.sessions.add(cancel);
     try {
       return await session.run(targetWindow.getUIContext());
     } finally {
-      this.sessions.delete(session);
+      this.sessions.delete(cancel);
+    }
+  }
+
+  private async showContextMenu(
+    targetWindow: window.Window,
+    request: WindowPromptRequest,
+    x: number,
+    y: number,
+    context: BridgeCallContext,
+    subscribeTargetClose?: (cancel: () => void) => () => void,
+  ): Promise<number> {
+    const ui: UIContext = targetWindow.getUIContext();
+    const prompt = ui.getPromptAction();
+    const items: ContextMenuItem[] = [];
+    request.buttons.forEach((label: string, index: number): void => {
+      if (index !== request.cancelIndex) {
+        items.push({ label, index });
+      }
+    });
+    if (items.length === 0) {
+      request.buttons.forEach((label: string, index: number): void => {
+        items.push({ label, index });
+      });
+    }
+    const estMenuHeight = Math.min(372, items.length * 38 + 16);
+    let dx = Math.max(0, x);
+    let dy = Math.max(0, y);
+    try {
+      const rect = targetWindow.getWindowProperties().windowRect;
+      const winW = ui.px2vp(rect.width);
+      const winH = ui.px2vp(rect.height);
+      if (winW > 0) {
+        dx = Math.min(dx, Math.max(0, winW - 228));
+      }
+      if (winH > 0) {
+        dy = Math.min(dy, Math.max(0, winH - estMenuHeight - 8));
+      }
+    } catch {
+      // Fall back to unclamped non-negative coordinates if window properties are unavailable.
+    }
+    let openStarted = false;
+    let opened = false;
+    let disappeared = false;
+    let completed = false;
+    let cancelled = false;
+    let closeSettled = false;
+    let disposed = false;
+    let selected: number | undefined;
+    let closeTask: Promise<void> | undefined;
+    let resolveResult: ((index: number) => void) | undefined;
+    let rejectResult: ((error: Error) => void) | undefined;
+    const result = new Promise<number>((resolve, reject) => {
+      resolveResult = resolve;
+      rejectResult = reject;
+    });
+    // Observe immediately so early cancel() before `await result` never causes an
+    // unhandled Promise rejection.
+    result.catch((): void => {});
+    const disposeContent = (): void => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      try {
+        content.dispose();
+      } catch {
+        // Content may already be torn down with its UIContext.
+      }
+    };
+    const finish = (): void => {
+      if (completed) {
+        return;
+      }
+      completed = true;
+      if (cancelled || !context.isActive() || selected === undefined) {
+        rejectResult?.(new Error("Context menu prompt cancelled"));
+      } else {
+        resolveResult?.(selected);
+      }
+    };
+    const onDidDisappear = (): void => {
+      disappeared = true;
+      finish();
+      disposeContent();
+    };
+    const close = (): void => {
+      if (!opened || disappeared || closeTask !== undefined) {
+        return;
+      }
+      closeTask = prompt
+        .closeCustomDialog(content)
+        .then((): void => {
+          closeSettled = true;
+          if (cancelled) {
+            disposeContent();
+          }
+        })
+        .catch((): void => {
+          closeSettled = true;
+          cancelled = true;
+          finish();
+          disposeContent();
+        });
+    };
+    const model = new ContextMenuModel(items, (index: number): void => {
+      if (completed || cancelled || !context.isActive() || selected !== undefined) {
+        return;
+      }
+      selected = index;
+      close();
+    });
+    const content = new ComponentContent(ui, wrapBuilder(contextMenuDialog), model);
+    const cancel = (): void => {
+      cancelled = true;
+      finish();
+      if (closeSettled) {
+        disposeContent();
+      } else if (opened) {
+        close();
+      }
+    };
+    this.sessions.add(cancel);
+    const unsubscribe = context.onCancel(cancel);
+    const unsubscribeTargetClose = subscribeTargetClose?.(cancel);
+    try {
+      if (!context.isActive() || cancelled) {
+        cancelled = true;
+        throw new Error("Context menu prompt cancelled before opening");
+      }
+      const openTask = prompt.openCustomDialog(content, {
+        alignment: DialogAlignment.TopStart,
+        offset: { dx, dy },
+        maskColor: Color.Transparent,
+        autoCancel: request.cancelOnTouchOutside,
+        onWillDismiss: (action: DismissDialogAction): void => {
+          if (cancelled || selected !== undefined || !context.isActive()) {
+            action.dismiss();
+            return;
+          }
+          if (action.reason === DismissReason.TOUCH_OUTSIDE && !request.cancelOnTouchOutside) {
+            return;
+          }
+          if (request.cancelIndex !== undefined && request.cancelIndex !== null) {
+            selected = request.cancelIndex;
+            action.dismiss();
+          }
+        },
+        onDidDisappear,
+      });
+      openStarted = true;
+      openTask.then(
+        (): void => {
+          opened = true;
+          if (cancelled || selected !== undefined || !context.isActive()) {
+            if (!context.isActive()) {
+              cancelled = true;
+              finish();
+            }
+            close();
+          }
+        },
+        (): void => {
+          if (!opened) {
+            disposeContent();
+          }
+        },
+      );
+      await Promise.race([
+        openTask,
+        result.then(
+          (): void => {},
+          (): void => {},
+        ),
+      ]);
+      return await result;
+    } finally {
+      if (opened && !disappeared && closeTask === undefined && !completed) {
+        close();
+      }
+      completed = true;
+      unsubscribe();
+      unsubscribeTargetClose?.();
+      this.sessions.delete(cancel);
+      if (!openStarted) {
+        disposeContent();
+      }
     }
   }
 
   async dispose(): Promise<void> {
     const sessions = Array.from(this.sessions);
     this.sessions.clear();
-    for (const session of sessions) {
-      session.cancel();
+    for (const cancel of sessions) {
+      cancel();
     }
   }
 }

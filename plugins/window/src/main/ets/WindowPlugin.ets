@@ -17,7 +17,7 @@ import {
   WindowManager,
 } from "@ohos-rs/ability";
 import { WindowDisplayGeometry } from "./DisplayGeometry";
-import { setWindowIcon } from "./WindowIcon";
+import { applyWindowIcon, parseWindowIconRequest } from "./WindowIcon";
 import { applyCustomCursor, parseCustomCursor } from "./CustomCursor";
 import { PromptDialogs } from "./PromptDialogs";
 import { PromptChoices } from "./PromptChoices";
@@ -177,12 +177,33 @@ export class WindowPlugin extends AsyncPluginBase {
     if (typeof response?.startMoving !== "boolean") {
       throw new Error("Invalid window move response");
     }
-    if (response.startMoving) {
-      // The platform needs the current pointer callback to capture subsequent movement.
-      event.window.startMoving().catch((error: Error) => {
-        hilog.error(DOMAIN, TAG, "Window move failed: %{public}s", String(error));
-      });
+    if (!response.startMoving || deviceInfo.sdkApiVersion < 14) {
+      return;
     }
+    try {
+      const status = event.window.getWindowStatus();
+      if (
+        WindowManager.getInstance().isWindowMaximized(event.window) ||
+        event.window.getWindowProperties().isFullScreen ||
+        status === window.WindowStatusType.FULL_SCREEN
+      ) {
+        return;
+      }
+      if (
+        event.windowId === 0 &&
+        deviceInfo.deviceType !== "2in1" &&
+        deviceInfo.deviceType !== "pc" &&
+        status !== window.WindowStatusType.FLOATING
+      ) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    // The platform needs the current pointer callback to capture subsequent movement.
+    event.window.startMoving().catch((error: Error) => {
+      hilog.error(DOMAIN, TAG, "Window move failed: %{public}s", String(error));
+    });
   }
 
   override onLifecycle(
@@ -688,7 +709,19 @@ export class WindowPlugin extends AsyncPluginBase {
     }
 
     if (action === "set-window-icon") {
-      await setWindowIcon(payload, context);
+      const request = parseWindowIconRequest(payload);
+      const target = await this.resolveTargetWindow(request.windowId, context);
+      this.assertCallActive(context);
+      const manager = WindowManager.getInstance();
+      const ability = this.isAbilityMainWindow(target, context, manager)
+        ? target.targetWindowId === 0
+          ? context.abilityContext
+          : manager.getAbilityContext(target.targetWindowId)
+        : undefined;
+      if (!ability) {
+        throw new Error("Window icons require a UIAbility window");
+      }
+      await applyWindowIcon(request, ability, context);
       return this.ack(true);
     }
 

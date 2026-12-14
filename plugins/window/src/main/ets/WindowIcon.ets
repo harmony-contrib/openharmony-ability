@@ -1,17 +1,15 @@
+import type { common } from "@kit.AbilityKit";
 import { image } from "@kit.ImageKit";
 import { deviceInfo } from "@kit.BasicServicesKit";
 import { BridgeCallContext, BridgeTypedValue } from "@ohos-rs/ability";
 
-interface WindowIconRequest {
+export interface WindowIconRequest {
   windowId: number;
   rgba: number[];
   size: number;
 }
 
-export async function setWindowIcon(
-  payload: BridgeTypedValue,
-  context: BridgeCallContext,
-): Promise<void> {
+export function parseWindowIconRequest(payload: BridgeTypedValue): WindowIconRequest {
   if (
     payload.typeName !== "ohos.window.WindowIconRequest" ||
     typeof payload.value !== "object" ||
@@ -21,7 +19,8 @@ export async function setWindowIcon(
   }
   const request = payload.value as WindowIconRequest;
   if (
-    request.windowId !== 0 ||
+    !Number.isInteger(request.windowId) ||
+    request.windowId < 0 ||
     !Number.isInteger(request.size) ||
     request.size < 0 ||
     request.size > 1024 ||
@@ -29,15 +28,22 @@ export async function setWindowIcon(
     request.rgba.length !== request.size * request.size * 4 ||
     request.rgba.some((v: number): boolean => !Number.isInteger(v) || v < 0 || v > 255)
   ) {
-    throw new Error("Invalid main-window RGBA icon");
+    throw new Error("Invalid window RGBA icon");
   }
+  return request;
+}
+
+export async function applyWindowIcon(
+  request: WindowIconRequest,
+  ability: common.UIAbilityContext,
+  context: BridgeCallContext,
+): Promise<void> {
   if (
     deviceInfo.sdkApiVersion < 22 ||
     (deviceInfo.deviceType !== "2in1" && deviceInfo.deviceType !== "pc")
   ) {
     throw new Error("Runtime window icons require API 22+ on PC/2in1");
   }
-  const ability = context.abilityContext;
   let pixels: image.PixelMap;
   if (request.size === 0) {
     const resourceId = ability.abilityInfo.iconId || ability.applicationInfo.iconId;

@@ -4,16 +4,20 @@
 //! decorations, focus, move/resize/minimize/maximize, background color, blur and destruction).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::HashMap,
     rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex, MutexGuard,
+    },
 };
 
 use napi_derive_ohos::napi;
 use napi_ohos::{bindgen_prelude::Unknown, Error, Result};
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeContextRequirement, BridgeMainThreadEvent,
-    BridgePlugin,
+    BridgePlugin, PluginLifecycleEvent,
 };
 
 mod client;
@@ -83,6 +87,17 @@ impl BridgePlugin for WindowBridgePlugin {
             ))),
         }
     }
+
+    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
+        if matches!(event, PluginLifecycleEvent::AbilityDestroyed) {
+            let mut requests = lock_move_requests();
+            for pending in requests.values() {
+                pending.store(false, Ordering::Release);
+            }
+            requests.clear();
+        }
+        Ok(())
+    }
 }
 
 #[napi(object)]
@@ -99,53 +114,58 @@ pub struct WindowMoveResponse {
 }
 impl_bridge_napi_type!(WindowMoveResponse, "ohos.window.MoveResponse");
 
-thread_local! {
-    static MOVE_REQUESTS: RefCell<HashMap<i64, Rc<Cell<bool>>>> = RefCell::new(HashMap::new());
+static MOVE_REQUESTS: LazyLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn lock_move_requests() -> MutexGuard<'static, HashMap<i64, Arc<AtomicBool>>> {
+    MOVE_REQUESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Defers a move decision only until the enclosing ArkUI touch callback.
+#[derive(Debug)]
 pub struct WindowMoveSubscription {
     window_id: i64,
-    pending: Rc<Cell<bool>>,
+    pending: Arc<AtomicBool>,
 }
 
 impl WindowMoveSubscription {
     pub fn new(window_id: i64) -> Self {
-        let pending = Rc::new(Cell::new(false));
-        MOVE_REQUESTS.with(|requests| requests.borrow_mut().insert(window_id, pending.clone()));
+        let pending = Arc::new(AtomicBool::new(false));
+        lock_move_requests().insert(window_id, pending.clone());
         Self { window_id, pending }
     }
 
     pub fn request(&self) {
-        self.pending.set(true);
+        self.pending.store(true, Ordering::Release);
     }
 
     pub fn cancel(&self) {
-        self.pending.set(false);
+        self.pending.store(false, Ordering::Release);
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
     }
 }
 
 impl Drop for WindowMoveSubscription {
     fn drop(&mut self) {
-        MOVE_REQUESTS.with(|requests| {
-            let mut requests = requests.borrow_mut();
-            if requests
-                .get(&self.window_id)
-                .is_some_and(|pending| Rc::ptr_eq(pending, &self.pending))
-            {
-                requests.remove(&self.window_id);
-            }
-        });
+        let mut requests = lock_move_requests();
+        if requests
+            .get(&self.window_id)
+            .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+        {
+            requests.remove(&self.window_id);
+        }
     }
 }
 
 fn take_window_move_request(window_id: i64) -> bool {
-    MOVE_REQUESTS.with(|requests| {
-        requests
-            .borrow()
-            .get(&window_id)
-            .is_some_and(|pending| pending.replace(false))
-    })
+    lock_move_requests()
+        .get(&window_id)
+        .is_some_and(|pending| pending.swap(false, Ordering::AcqRel))
 }
 
 #[napi(object)]
@@ -220,9 +240,12 @@ mod tests {
         WindowShadowRequest, WindowTitleButtonRectResponse,
     };
     use openharmony_ability::{
-        AvoidArea, BridgeContextRequirement, BridgeNapiType, BridgePlugin, Rect,
+        AvoidArea, BridgeContextRequirement, BridgeNapiType, BridgePlugin, PluginLifecycleEvent,
+        Rect,
     };
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc, sync::Mutex};
+
+    static MOVE_REQUEST_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn display_geometry_contracts_and_bounds() {
@@ -267,21 +290,55 @@ mod tests {
 
     #[test]
     fn move_requests_are_one_shot_and_preserve_replacements() {
+        let _guard = MOVE_REQUEST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let old = WindowMoveSubscription::new(987);
+        assert!(!old.is_pending());
         old.request();
+        assert!(old.is_pending());
         assert!(!take_window_move_request(988));
         assert!(take_window_move_request(987));
+        assert!(!old.is_pending());
         assert!(!take_window_move_request(987));
         old.request();
+        assert!(old.is_pending());
         old.cancel();
+        assert!(!old.is_pending());
         assert!(!take_window_move_request(987));
         let current = WindowMoveSubscription::new(987);
         current.request();
         drop(old);
+        assert!(current.is_pending());
         assert!(take_window_move_request(987));
+        assert!(!current.is_pending());
         current.request();
         drop(current);
         assert!(!take_window_move_request(987));
+    }
+
+    #[test]
+    fn ability_destroyed_clears_pending_move_requests() {
+        let _guard = MOVE_REQUEST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let retained = WindowMoveSubscription::new(989);
+        retained.request();
+        assert!(retained.is_pending());
+
+        WindowBridgePlugin
+            .on_lifecycle(&PluginLifecycleEvent::UiContextDestroyed)
+            .expect("UiContextDestroyed should succeed");
+        assert!(retained.is_pending());
+
+        WindowBridgePlugin
+            .on_lifecycle(&PluginLifecycleEvent::AbilityDestroyed)
+            .expect("AbilityDestroyed should succeed");
+        assert!(!retained.is_pending());
+        assert!(!take_window_move_request(989));
+
+        retained.request();
+        assert!(!take_window_move_request(989));
     }
 
     #[test]
@@ -697,6 +754,8 @@ mod tests {
     #[test]
     fn window_client_remains_worker_safe_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
+        fn assert_send_sync_debug<T: Send + Sync + std::fmt::Debug>() {}
         assert_send_sync::<WindowClient>();
+        assert_send_sync_debug::<WindowMoveSubscription>();
     }
 }

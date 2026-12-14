@@ -185,6 +185,15 @@ export class WindowManager {
     return this.context;
   }
 
+  getAbilityContext(windowId: number): common.UIAbilityContext | undefined {
+    const wid = Number(windowId);
+    return wid === 0
+      ? (this.stages.getContext(0) ?? this.context)
+      : this.isUIAbilityMainWindow(wid)
+        ? this.stages.getContext(wid)
+        : undefined;
+  }
+
   // ─── Close Interception ───
 
   registerCloseRequestInterceptor(

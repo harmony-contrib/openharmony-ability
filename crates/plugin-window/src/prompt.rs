@@ -16,6 +16,10 @@ pub struct WindowPromptRequest {
     pub cancel_index: Option<u32>,
     /// Also allow mask taps to select `cancel_index`. Requires a cancel index.
     pub cancel_on_touch_outside: bool,
+    /// Optional window-local `vp` X anchor coordinate for a compact context menu.
+    pub x: Option<f64>,
+    /// Optional window-local `vp` Y anchor coordinate for a compact context menu.
+    pub y: Option<f64>,
 }
 impl_bridge_napi_type!(WindowPromptRequest, "ohos.window.PromptRequest");
 
@@ -62,6 +66,8 @@ impl WindowPromptChoiceRequest {
             buttons: self.buttons.clone(),
             cancel_index: self.cancel_index,
             cancel_on_touch_outside: self.cancel_on_touch_outside,
+            x: None,
+            y: None,
         }
         .validate()
     }
@@ -80,6 +86,14 @@ impl WindowPromptRequest {
         {
             return Err(Error::from_reason(
                 "invalid window prompt buttons or cancellation policy",
+            ));
+        }
+        if self.x.is_some() != self.y.is_some()
+            || self.x.is_some_and(|x| !x.is_finite())
+            || self.y.is_some_and(|y| !y.is_finite())
+        {
+            return Err(Error::from_reason(
+                "window prompt anchor coordinates must both be finite numbers",
             ));
         }
         Ok(())
@@ -166,8 +180,21 @@ mod tests {
             buttons: vec!["Save".into(), "Cancel".into()],
             cancel_index: Some(1),
             cancel_on_touch_outside: false,
+            x: None,
+            y: None,
         };
         assert!(request.validate().is_ok());
+        request.x = Some(120.0);
+        assert!(request.validate().is_err());
+        request.y = Some(80.0);
+        assert!(request.validate().is_ok());
+        request.x = Some(f64::NAN);
+        assert!(request.validate().is_err());
+        request.x = Some(120.0);
+        request.y = Some(f64::INFINITY);
+        assert!(request.validate().is_err());
+        request.x = None;
+        request.y = None;
         request.cancel_index = Some(2);
         assert!(request.validate().is_err());
         request.cancel_index = None;

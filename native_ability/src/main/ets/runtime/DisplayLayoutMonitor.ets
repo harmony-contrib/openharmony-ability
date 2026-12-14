@@ -8,6 +8,63 @@ function sameNumber(a: number, b: number): boolean {
   return a === b || (Number.isNaN(a) && Number.isNaN(b));
 }
 
+function sameNumberArray(a: Array<number> | undefined, b: Array<number> | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let i = 0; i < left.length; i += 1) {
+    if (!sameNumber(left[i], right[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractSupportedRefreshRates(d: display.Display): Array<number> {
+  const rates: Set<number> = new Set();
+  const raw = d.supportedRefreshRates;
+  if (Array.isArray(raw)) {
+    for (const rate of raw) {
+      if (typeof rate === "number" && Number.isFinite(rate) && Number.isInteger(rate) && rate > 0) {
+        rates.add(rate);
+      }
+    }
+  }
+  const current = d.refreshRate;
+  if (
+    typeof current === "number" &&
+    Number.isFinite(current) &&
+    Number.isInteger(current) &&
+    current > 0
+  ) {
+    rates.add(current);
+  }
+  return Array.from(rates).sort((a: number, b: number): number => a - b);
+}
+
+function displayToPosition(d: display.Display): DisplayPosition {
+  return {
+    id: d.id,
+    x: d.x ?? 0,
+    y: d.y ?? 0,
+    supportedRefreshRates: extractSupportedRefreshRates(d),
+  };
+}
+
+function cloneDisplayLayout(layout: Array<DisplayPosition>): Array<DisplayPosition> {
+  return layout.map(
+    (item: DisplayPosition): DisplayPosition => ({
+      id: item.id,
+      x: item.x,
+      y: item.y,
+      supportedRefreshRates:
+        item.supportedRefreshRates !== undefined ? [...item.supportedRefreshRates] : undefined,
+    }),
+  );
+}
+
 function areDisplayLayoutsEqual(
   a: Array<DisplayPosition> | undefined,
   b: Array<DisplayPosition>,
@@ -21,7 +78,8 @@ function areDisplayLayoutsEqual(
     if (
       !sameNumber(left.id, right.id) ||
       !sameNumber(left.x, right.x) ||
-      !sameNumber(left.y, right.y)
+      !sameNumber(left.y, right.y) ||
+      !sameNumberArray(left.supportedRefreshRates, right.supportedRefreshRates)
     ) {
       return false;
     }
@@ -75,6 +133,31 @@ export class DisplayLayoutMonitor {
         );
         DisplayLayoutMonitor.detachAllListeners();
       }
+    }
+    if (DisplayLayoutMonitor.lastLayout === undefined) {
+      try {
+        const d = display.getDefaultDisplaySync();
+        if (d.alive !== false) {
+          const initial: Array<DisplayPosition> = [displayToPosition(d)];
+          for (const lifecycle of ProcessInitializer.getLifecycles().values()) {
+            const callback = lifecycle.environmentCallback.onDisplayLayoutChange;
+            if (typeof callback === "function") {
+              try {
+                callback(cloneDisplayLayout(initial));
+              } catch (e) {
+                const error = e as Error;
+                hilog.error(
+                  DOMAIN,
+                  "DisplayLayoutMonitor",
+                  "onDisplayLayoutChange callback error: %{public}s",
+                  `${String(e)}
+${error.stack ?? ""}`,
+                );
+              }
+            }
+          }
+        }
+      } catch {}
     }
     DisplayLayoutMonitor.pushDisplayLayout(true);
   }
@@ -142,7 +225,7 @@ export class DisplayLayoutMonitor {
             if (d.alive === false) {
               continue;
             }
-            layout.push({ id: d.id, x: d.x ?? 0, y: d.y ?? 0 });
+            layout.push(displayToPosition(d));
           }
           layout.sort((a: DisplayPosition, b: DisplayPosition): number => a.id - b.id);
           const changed = !areDisplayLayoutsEqual(DisplayLayoutMonitor.lastLayout, layout);
@@ -183,13 +266,7 @@ export class DisplayLayoutMonitor {
           for (const lifecycle of lifecycles.values()) {
             const callback = lifecycle.environmentCallback.onDisplayLayoutChange;
             if (typeof callback === "function") {
-              const snapshot: Array<DisplayPosition> = layout.map(
-                (item: DisplayPosition): DisplayPosition => ({
-                  id: item.id,
-                  x: item.x,
-                  y: item.y,
-                }),
-              );
+              const snapshot: Array<DisplayPosition> = cloneDisplayLayout(layout);
               try {
                 callback(snapshot);
               } catch (e) {

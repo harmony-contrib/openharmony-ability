@@ -10,6 +10,7 @@ export interface DisplayPosition {
   id: number;
   x: number;
   y: number;
+  supportedRefreshRates?: Array<number>;
 }
 
 export interface ApplicationLifecycle {
