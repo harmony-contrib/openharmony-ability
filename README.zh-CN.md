@@ -2,29 +2,65 @@
 
 [English](README.md) | 简体中文
 
-> 本项目仍在开发中，API 尚未稳定。
+> 本项目仍在快速演进中，Beta 版本间 API 可能会继续调整。
 
-`openharmony-ability` 为 OpenHarmony 应用提供 native 集成：Rust 生命周期管理，以及可由 Rust 和 C/SDL native module 共用的 ArkTS 入口。
+`openharmony-ability` 是面向 OpenHarmony（HarmonyOS）应用的 Rust + ArkTS 原生集成框架。ArkTS 侧（`@ohos-rs/ability` + `plugins/*`）唯一持有平台对象并执行系统调用；Rust 侧（`crates/ability` + `crates/plugin-*`）负责生命周期、渲染/输入抽象以及线程安全的插件门面。两侧通过具名 N-API 二进制桥接（`napi-ohos`）通信——**严禁 JSON 或 Base64**。
 
-发布说明和各包变更见 [changelog](CHANGELOG.md)。
+发布说明见 [changelog](CHANGELOG.md)，内置插件契约规范见 [docs/plugin-development-standard.md](docs/plugin-development-standard.md)。
 
 ## 架构
 
-OpenHarmony 应用由回调驱动，需要遵守两项约束：
+![架构图](fixtures/openharmony-ability.png)
 
-1. 不要阻塞主线程。
-2. `run_loop` 不会替业务保留资源；需要跨初始化阶段存活的资源必须具有稳定的所有权。
+- **ArkTS 宿主层（`native_ability` / `@ohos-rs/ability`）** —— 持有 `UIAbilityContext`、`WindowStage`、`UIContext`、`FrameNode` 与多窗口管理（`WindowManager`）；`BridgeHost` 串行化生命周期并分发插件调用，核心层对插件包零反向依赖。
+- **具名 N-API 桥接层（`napi-ohos`）** —— 所有请求、响应与平台回调均采用 `#[napi(object)]` 具名结构（`impl_bridge_napi_type!`）与 `Uint8Array` 二进制直传，跨边界双向校验 `typeName`。
+- **Rust 核心层（`crates/ability` + `crates/derive`）** —— `#[ability]` 导出模块会话入口；`OpenHarmonyApp` 保证 UI 线程亲和性、归一化 XComponent/ArkUI 原生输入，并由单一 FIFO 队列驱动 `run_loop`。
+- **1:1 成对插件层（`crates/plugin-*` ↔ `plugins/*`）** —— 20 组 Rust 门面与 ArkTS HAR 严格配对，共享一致的 `{ id, Mode, requires }` 声明与会话级隔离状态。
 
-![架构](/fixtures/openharmony-ability.png)
+## 事件循环执行模型
+
+![事件循环执行模型](fixtures/openharmony-ability-execution.png)
+
+OpenHarmony 应用以中央 `app.run_loop(|event| ...)` 事件循环为核心驱动：
+
+1. **平台事件统一汇入单一 FIFO 队列** —— Ability 生命周期（`onCreate` .. `onDestroy`）、渲染表面与多窗口事件（`SurfaceCreate`、`WindowRedraw`、尺寸变化）以及原生输入（真实触屏、过滤后鼠标与原始位移增量、键盘/IME）统一入队并唤醒循环。
+2. **绝不阻塞 UI 主线程** —— 渲染帧与主线程同步桥接（`call_sync`，无 `await`）在 `run_loop` 单轮 tick 内直接完成；耗时 I/O 与异步插件调用（`BridgeRuntime::call_async`）卸载至 Rust Worker 线程，经 TSFN ↔ ArkTS `Promise` 执行，结果或平台回调返回时重新唤醒事件循环。
+3. **显式持有跨阶段资源** —— `run_loop` 仅负责消费事件，不会替业务托管初始化时的临时对象；跨 `Event::Create` 存活的状态需由业务闭包或会话结构显式持有。
 
 ## 仓库结构
 
-- `crates/ability` — Rust 生命周期与运行时支持
-- `crates/derive` — `#[ability]` 宏
-- `native_ability` — Rust 和 C/SDL native module 共用的 ArkTS 包
-- `plugins/*` — 独立 ArkTS 能力包
-- `demo` — 统一 Harmony demo 工程
-- `rust_example/demo_native` — 统一 native demo 实现
+- `crates/ability` — Rust 生命周期、输入、多窗口与具名 N-API 桥接运行时
+- `crates/derive` — `#[ability]` 入口宏
+- `crates/plugin-*` — 20 个强类型 Rust 插件门面 crate
+- `native_ability` — `@ohos-rs/ability` 核心 ArkTS 宿主包
+- `plugins/*` — 与 `crates/plugin-*` 1:1 成对的 20 个 `@ohos-rs/ability-plugin-*` ArkTS HAR 包
+- `demo` — 统一 HarmonyOS 示例与真机回归工程
+- `rust_example/demo_native` 与 `rust_example/demo_sub_native` — 主窗口与子窗口 native 示例模块
+
+### 内置成对插件
+
+| Rust Crate | ArkTS HAR | 插件 ID | 能力简介 |
+| :--- | :--- | :--- | :--- |
+| `crates/plugin-accessibility` | `plugins/accessibility` | `ohos.accessibility` | 无障碍播报、Live Region、字体缩放与读屏状态 |
+| `crates/plugin-account` | `plugins/account` | `ohos.account` | 华为账号一键登录、静默登录与登出 |
+| `crates/plugin-app-control` | `plugins/app-control` | `ohos.app-control` | 主线程同步 `terminate`、`restart`、`set-color-mode`、`hide/show-ability` |
+| `crates/plugin-audio` | `plugins/audio` | `ohos.audio` | 可复用 `AVPlayer` 播放与借用 FD 复制 |
+| `crates/plugin-autostart` | `plugins/autostart` | `ohos.autostart` | PC/2in1 开机自启动查询与设置页跳转（API 21+） |
+| `crates/plugin-clipboard` | `plugins/clipboard` | `ohos.clipboard` | 原生 `OH_Pasteboard` + UDMF 剪贴板读写 |
+| `crates/plugin-deep-link` | `plugins/deep-link` | `ohos.deep-link` | 会话级初始与最新 `want.uri` 查询 |
+| `crates/plugin-fault-injection` | `plugins/fault-injection` | `ohos.fault-injection` | 基于 `registerDispatchHook` 的故障注入测试 |
+| `crates/plugin-files` | `plugins/files` | `ohos.files` | 文件对话框、回收站、PNG `Uint8Array` 图标、打开与定位 |
+| `crates/plugin-menu` | `plugins/menu` | `ohos.menu` | 桌面顶部菜单栏、上下文弹窗菜单与 PNG 图标 |
+| `crates/plugin-navigation` | `plugins/navigation` | `ohos.navigation` | 移动端顶部导航栈与底部 Tab 栏 |
+| `crates/plugin-notification` | `plugins/notification` | `ohos.notification` | 系统通知、`Uint8Array` 图像、角标与点击响应 |
+| `crates/plugin-permission` | `plugins/permission` | `ohos.permission` | 异步运行时权限申请 |
+| `crates/plugin-resource` | `plugins/resource` | `ohos.resource` | 由 `initContext` 预注入的 `NativeResourceManager` |
+| `crates/plugin-statusbar` | `plugins/statusbar` | `ohos.statusbar` | 桌面状态栏托盘图标与菜单（依赖 `plugin-menu`） |
+| `crates/plugin-system-state` | `plugins/system-state` | `ohos.system-state` | 温控、休眠、网络、电源、显示器、语言与媒体状态 |
+| `crates/plugin-updater` | `plugins/updater` | `ohos.updater` | 应用市场更新检查与安装 |
+| `crates/plugin-url` | `plugins/url` | `ohos.url` | 外部链接 `open-url` 与 `check-scheme` |
+| `crates/plugin-webview` | `plugins/webview` | `ohos.webview` / `ohos.webview-sync` | ArkWeb 管理、自定义协议、JS Proxy、Cookie 与同步 URL 查询 |
+| `crates/plugin-window` | `plugins/window` | `ohos.window` | 统一 `windowId` 多窗口管理、客户区几何采样、弹窗与光标 |
 
 ## 开发环境
 
@@ -32,84 +68,69 @@ OpenHarmony 应用由回调驱动，需要遵守两项约束：
 pnpm install
 ```
 
-这会从 `ohpm-cli` 0.5.0 安装 `ohpm-rs`，再安装 workspace 包和 demo 的 ArkTS 依赖。
-内部 ArkTS 依赖使用 `workspace:*`，解析到 `ohpm-workspace.yaml` 中的源码包。
-修改清单后运行 `pnpm run install:ohpm` 重新安装 ArkTS 依赖。
+安装 `ohpm-rs`（`ohpm-cli` 0.5.0）并链接 `ohpm-workspace.yaml` 中的所有 `workspace:*` 源码包。修改 `oh-package.json5` 后可运行 `pnpm run install:ohpm` 重新同步依赖。
 
-仓库命令使用 Node 和 Rust 工具，支持 Linux 与 macOS。原生 Windows 尚未在本仓库验证，
-请使用 WSL 下的 Linux 工具和 SDK。
-
-运行 `npm run pack`，为每个 workspace 包生成 HAR 到 `dist/`。
-
-运行 `npm run format` 格式化 Rust 与 ArkTS。Git hooks 通过 prek 执行格式和 lint 检查；
-CI 对所有文件运行 prek，并对支持的 OpenHarmony target 执行 Rust clippy。
+```bash
+cargo check --workspace     # 检查所有 Rust crate
+pnpm run lint               # ArkTS oxlint + OHOS 多架构 Rust clippy
+npm run format              # 格式化 Rust 与 ArkTS/JSON5
+pnpm run prek --all-files   # 运行全量 pre-commit 检查（与 CI 一致）
+npm run pack                # 构建所有 HAR 包至 dist/
+```
 
 ## 使用
 
 1. 添加 Rust 依赖：
 
 ```bash
-cargo add openharmony-ability
-cargo add openharmony-ability-derive
-cargo add napi-ohos
-cargo add napi-derive-ohos
-cargo add napi-build-ohos
+cargo add openharmony-ability openharmony-ability-derive
+cargo add napi-ohos napi-derive-ohos napi-build-ohos
 ```
 
-2. 实现 native 入口（Rust 示例）：
+2. 在 Rust 中注册插件并启动 `run_loop`：
 
 ```rust
 use ohos_hilog_binding::hilog_info;
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_derive::ability;
+use openharmony_ability_plugin_clipboard::ClipboardBridgePlugin;
+use openharmony_ability_plugin_window::WindowBridgePlugin;
 
 #[ability]
 fn openharmony_app(app: OpenHarmonyApp) {
+    let _ = app.register_plugin(ClipboardBridgePlugin);
+    let _ = app.register_plugin(WindowBridgePlugin);
+
     app.run_loop(|event| {
-        hilog_info!(format!("event: {:?}", event.as_str()).as_str());
+        hilog_info!(format!("event: {}", event.as_str()).as_str());
     });
 }
 ```
 
-3. 在 ArkTS 中使用 `NativeAbility`：
+3. 在 ArkTS 中继承 `NativeAbility` 并配置成对的 `LazyPlugin`：
 
 ```ts
-import { NativeAbility } from "@ohos-rs/ability";
-import Want from "@ohos.app.ability.Want";
-import { AbilityConstant } from "@kit.AbilityKit";
+import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
+import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
+import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
+import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
 
 export default class EntryAbility extends NativeAbility {
-  public moduleName: string = "demo_native";
+  public moduleName: string | string[] = "demo_native";
 
-  onCreate(
-    want: Want,
-    launchParam: AbilityConstant.LaunchParam
-  ): void {
-    super.onCreate(want, launchParam);
-  }
+  public bridgePlugins = [
+    new LazyPlugin(() => new ClipboardPlugin()),
+    new LazyPlugin(() => new WindowPlugin()),
+    new LazyPlugin(() => new NotificationPlugin({ scheme: "my-app-notification" })),
+  ];
 }
 ```
 
-4. 构建 native module：
+4. 构建 native 模块：
 
 ```bash
 cd rust_example/demo_native
 ohrs build --arch arm64
-```
-
-## Demo
-
-- Harmony demo 工程：`demo`
-- Native demo（Rust）：`rust_example/demo_native/src/lib.rs`
-- ArkTS 包源码：`native_ability`
-
-## 插件配置
-
-将独立插件的 factory 注册到 Ability 的 `bridgePlugins` 数组（可选的业务配置如自定义通知响应 scheme 在构造时传入）：
-
-```ts
-new LazyPlugin(() => new ClipboardPlugin());
-new LazyPlugin(() => new NotificationPlugin({ scheme: "my-app-notification" }));
 ```
 
 ## License
