@@ -703,12 +703,15 @@ pub struct WebviewCreateRequest {
     /// `zoom_hotkeys_enabled` attribute) always sends an explicit value,
     /// defaulting to FALSE — the ArkTS accelerator matcher then consumes the
     /// shortcuts before the page. `true` only makes the matcher stop blocking:
-    /// Ctrl+=/- page zoom is ArkWeb-engine-native (Chromium ships those
-    /// accelerators inside the web engine, which ArkWeb includes), so unblocked
-    /// keys zoom the engine directly; Ctrl+0 has no native engine binding and
-    /// reaches the page as a plain key event. This flag does NOT control
-    /// gesture (pinch) or programmatic zoom: ArkWeb `zoomAccess` is pinned
-    /// `true` when the webview is built, so those are always enabled.
+    /// the key events reach the page and the host layer executes the zoom (in
+    /// tauri, the injected `zoom-hotkey.js` calls `set_webview_zoom`). ArkWeb's
+    /// own keyboard/mouse-wheel combo zoom is pinned OFF on the Web component
+    /// (`zoomControlAccess(false)`) because the engine applies those combos as
+    /// delayed relative steps that stack on top of the host's absolute targets
+    /// (observed 144% / bounce-back on device); with the engine path off,
+    /// Ctrl+0 is handled by the host polyfill as well. This flag does NOT
+    /// control gesture (pinch) or programmatic zoom: ArkWeb `zoomAccess` is
+    /// pinned `true` when the webview is built, so those are always enabled.
     /// See the ETS side (`isZoomHotkeysEnabled`) for the absent-field
     /// (map-miss) default.
     pub zoom_hotkeys: Option<bool>,
@@ -1052,11 +1055,11 @@ pub struct WebviewTitleChangeEvent {
 /// Page-zoom notification delivered directly through a named N-API callback.
 ///
 /// ArkWeb's `Web` component fires `onScaleChange` for every real zoom change
-/// source (programmatic `zoom()`, pinch, engine-native Ctrl+=/- when the
-/// `zoom_hotkeys` policy lets the keys through, and Ctrl+mouse-wheel — a
-/// default ArkWeb zoom source; whether the wheel path fires this event on
-/// the reference device is unverified) and exposes no getter, so this
-/// event is the only way to observe the actual zoom level.
+/// source (programmatic `zoom()` — including host polyfill calls such as
+/// tauri's `set_webview_zoom` — and pinch gesture) and exposes no getter, so
+/// this event is the only way to observe the actual zoom level. The engine's
+/// own keyboard (Ctrl+=/-/0) and mouse-wheel combo zoom are pinned off via
+/// `zoomControlAccess(false)`, so they no longer appear as sources.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewScaleChangeEvent {
