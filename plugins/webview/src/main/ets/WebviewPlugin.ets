@@ -2858,6 +2858,14 @@ class WebviewSurface {
     // the page, where the host's polyfill (tauri's zoom-hotkey.js) performs the zoom
     // (the engine's own Ctrl combo zoom is pinned off, see the Web build below).
     // See ohos-webview-flag-clipboard / ohos-webview-flag-zoom-hotkeys specs.
+    // Flags are recorded only for window-managed mounts (`nativeTarget === null`).
+    // A foreign-tree mount (`create-native` with a native targetId) has no reliable
+    // target window to key the per-window policy on, so it keeps the map-miss
+    // defaults (zoom keys are let through). That is acceptable: the engine's own
+    // Ctrl combo zoom is pinned off, so the combos do not zoom there unless the host
+    // injected its own polyfill; wry/tauri create through the plain `create` path,
+    // so their payload flag is always recorded. See the spec's "foreign-tree /
+    // native-target mounts" note.
     if (nativeTarget === null) {
       WindowManager.getInstance().setWebviewFlags(
         windowId,
