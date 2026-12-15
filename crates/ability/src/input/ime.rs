@@ -75,10 +75,10 @@ impl InputCallback {
         input: &ArkUIInputEvent,
     ) {
         let timestamp = input.event_time();
-        let is_mouse = super::is_mouse_pointer_event(input);
+        let meta = super::ArkUiTouchMeta::from_arkui_event(input);
         match self
             .queue
-            .reconcile_touch(&self.owner, timestamp, is_mouse, |touch| {
+            .reconcile_touch(&self.owner, timestamp, meta, |touch| {
                 touch.apply_arkui_touch(input);
             }) {
             Ok(true) => {

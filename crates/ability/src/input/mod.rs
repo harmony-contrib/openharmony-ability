@@ -175,8 +175,80 @@ fn snapshot_mouse_raw_delta(is_move: bool, raw_dx: f32, raw_dy: f32) -> (Option<
     }
 }
 
-pub(crate) fn is_mouse_pointer_event(event: &ArkUIInputEvent) -> bool {
-    event.source_type == UIInputSourceType::Mouse || event.tool_type == UIInputToolType::Mouse
+/// Classifies ArkUI `(source_type, tool_type)` pairs as physical-mouse input vs touch/touchpad/stylus.
+///
+/// ArkUI's `UI_INPUT_EVENT_SOURCE_TYPE` has no dedicated `Touchpad` variant: 2-in-1 touchpads
+/// report `UIInputSourceType::Mouse` paired with `UIInputToolType::Touchpad` (or `Finger`), while
+/// physical mice report `UIInputToolType::Mouse` or `UIInputSourceType::Mouse` with a non-touch
+/// tool (such as `Unknown`).
+pub(crate) fn is_mouse_source_and_tool(
+    source_type: UIInputSourceType,
+    tool_type: UIInputToolType,
+) -> bool {
+    tool_type == UIInputToolType::Mouse
+        || (source_type == UIInputSourceType::Mouse
+            && !matches!(
+                tool_type,
+                UIInputToolType::Touchpad | UIInputToolType::Finger | UIInputToolType::Pen
+            ))
+}
+
+/// Classifies an ArkUI pointer input tuple as mouse/cursor-button input vs touch/touchpad/stylus.
+///
+/// On 2-in-1 devices, 1-finger touchpad cursor clicks and click-drags are already delivered as
+/// `XComponentInputEvent::Mouse` and arrive in ArkUI callbacks with
+/// `event_type == UIInputEvent::Mouse` (even when `tool_type == UIInputToolType::Touchpad`),
+/// whereas 2-finger touchpad pan/pinch/rotation/swipe gestures arrive as `UIInputEvent::Axis`
+/// and touchscreen/stylus contacts arrive as `UIInputEvent::Touch`.
+pub(crate) fn is_mouse_input(
+    event_type: UIInputEvent,
+    source_type: UIInputSourceType,
+    tool_type: UIInputToolType,
+) -> bool {
+    event_type == UIInputEvent::Mouse || is_mouse_source_and_tool(source_type, tool_type)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ArkUiTouchMeta {
+    pub(crate) event_type: UIInputEvent,
+    pub(crate) source_type: UIInputSourceType,
+    pub(crate) tool_type: UIInputToolType,
+    pub(crate) device_id: Option<i32>,
+}
+
+impl ArkUiTouchMeta {
+    pub(crate) fn from_arkui_event(event: &ArkUIInputEvent) -> Self {
+        #[cfg(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        ))]
+        let device_id = Some(event.device_id());
+        #[cfg(not(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        )))]
+        let device_id = None;
+        Self {
+            event_type: event.event_type,
+            source_type: event.source_type,
+            tool_type: event.tool_type,
+            device_id,
+        }
+    }
+
+    pub(crate) fn is_mouse(self) -> bool {
+        is_mouse_input(self.event_type, self.source_type, self.tool_type)
+    }
+
+    pub(crate) fn is_degraded_mouse_source_unknown_tool(self) -> bool {
+        self.event_type != UIInputEvent::Mouse
+            && self.source_type == UIInputSourceType::Mouse
+            && self.tool_type == UIInputToolType::Unknown
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -454,6 +526,12 @@ impl TouchInputData {
 }
 
 impl PointerInputData {
+    /// Returns `true` when this pointer represents mouse/cursor-button input rather than
+    /// a touchscreen, stylus, or multi-finger touchpad gesture.
+    pub(crate) fn is_mouse_pointer(&self) -> bool {
+        is_mouse_input(self.event_type, self.source_type, self.tool_type)
+    }
+
     pub(crate) fn from_arkui_event(event: &ArkUIInputEvent) -> Self {
         let pointer_count = event.pointer_count();
         #[cfg(any(
@@ -959,5 +1037,115 @@ mod tests {
         assert!(TouchInputDelivery::ArkUiGestures.delivers_arkui_gestures());
         assert!(TouchInputDelivery::Both.delivers_raw_touch());
         assert!(TouchInputDelivery::Both.delivers_arkui_gestures());
+    }
+
+    #[test]
+    fn mouse_source_and_tool_classification_preserves_2in1_touchpad_and_pen() {
+        let cases = [
+            // Physical mouse and non-touch mouse-source tools -> true.
+            (UIInputSourceType::Mouse, UIInputToolType::Mouse, true),
+            (UIInputSourceType::Mouse, UIInputToolType::Unknown, true),
+            (UIInputSourceType::Mouse, UIInputToolType::Joystick, true),
+            (UIInputSourceType::TouchScreen, UIInputToolType::Mouse, true),
+            (UIInputSourceType::Unknown, UIInputToolType::Mouse, true),
+            // 2-in-1 touchpad gestures report Mouse source with Touchpad or Finger tool -> false.
+            (UIInputSourceType::Mouse, UIInputToolType::Touchpad, false),
+            (UIInputSourceType::Mouse, UIInputToolType::Finger, false),
+            // Stylus/pen on any source -> false.
+            (UIInputSourceType::Mouse, UIInputToolType::Pen, false),
+            (UIInputSourceType::TouchScreen, UIInputToolType::Pen, false),
+            (UIInputSourceType::Unknown, UIInputToolType::Pen, false),
+            // Touchscreen and unknown non-mouse tools -> false.
+            (
+                UIInputSourceType::TouchScreen,
+                UIInputToolType::Finger,
+                false,
+            ),
+            (
+                UIInputSourceType::TouchScreen,
+                UIInputToolType::Touchpad,
+                false,
+            ),
+            (
+                UIInputSourceType::TouchScreen,
+                UIInputToolType::Unknown,
+                false,
+            ),
+            (
+                UIInputSourceType::TouchScreen,
+                UIInputToolType::Joystick,
+                false,
+            ),
+            (UIInputSourceType::Unknown, UIInputToolType::Finger, false),
+            (UIInputSourceType::Unknown, UIInputToolType::Touchpad, false),
+            (UIInputSourceType::Unknown, UIInputToolType::Unknown, false),
+            (UIInputSourceType::Unknown, UIInputToolType::Joystick, false),
+        ];
+
+        for (source_type, tool_type, expected) in cases {
+            assert_eq!(
+                is_mouse_source_and_tool(source_type, tool_type),
+                expected,
+                "source={source_type:?}, tool={tool_type:?}"
+            );
+            for event_type in [UIInputEvent::Touch, UIInputEvent::Axis] {
+                assert_eq!(
+                    is_mouse_input(event_type, source_type, tool_type),
+                    expected,
+                    "is_mouse_input mismatch for event={event_type:?}, source={source_type:?}, tool={tool_type:?}"
+                );
+                let mut pointer = pointer_input();
+                pointer.event_type = event_type;
+                pointer.source_type = source_type;
+                pointer.tool_type = tool_type;
+                assert_eq!(
+                    pointer.is_mouse_pointer(),
+                    expected,
+                    "PointerInputData::is_mouse_pointer mismatch for event={event_type:?}, source={source_type:?}, tool={tool_type:?}"
+                );
+            }
+        }
+
+        // Mouse-event cursor clicks/drags (including 1-finger touchpad clickpad press/drag)
+        // are already delivered as XComponentInputEvent::Mouse and must always classify as mouse.
+        for tool_type in [
+            UIInputToolType::Mouse,
+            UIInputToolType::Unknown,
+            UIInputToolType::Touchpad,
+            UIInputToolType::Finger,
+        ] {
+            assert!(
+                is_mouse_input(UIInputEvent::Mouse, UIInputSourceType::Mouse, tool_type),
+                "is_mouse_input must classify UIInputEvent::Mouse as mouse for tool={tool_type:?}"
+            );
+            let mut pointer = pointer_input();
+            pointer.event_type = UIInputEvent::Mouse;
+            pointer.source_type = UIInputSourceType::Mouse;
+            pointer.tool_type = tool_type;
+            assert!(
+                pointer.is_mouse_pointer(),
+                "UIInputEvent::Mouse must classify as mouse pointer for tool={tool_type:?}"
+            );
+        }
+
+        #[cfg(feature = "api-22")]
+        {
+            assert!(is_mouse_source_and_tool(
+                UIInputSourceType::Key,
+                UIInputToolType::Mouse
+            ));
+            assert!(is_mouse_source_and_tool(
+                UIInputSourceType::Joystick,
+                UIInputToolType::Mouse
+            ));
+            assert!(!is_mouse_source_and_tool(
+                UIInputSourceType::Key,
+                UIInputToolType::Unknown
+            ));
+            assert!(!is_mouse_source_and_tool(
+                UIInputSourceType::Joystick,
+                UIInputToolType::Joystick
+            ));
+        }
     }
 }
