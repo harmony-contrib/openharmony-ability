@@ -34,6 +34,7 @@ enum Entry<T> {
         owner: InputOwner,
         value: T,
         kind: InputKind,
+        enriched: bool,
     },
     Wake,
 }
@@ -135,6 +136,7 @@ impl<T> InputQueue<T> {
             owner: owner.clone(),
             value,
             kind,
+            enriched: false,
         });
         Ok(true)
     }
@@ -209,7 +211,9 @@ impl<T> InputQueue<T> {
             .and_then(|index| state.events.remove(index))
             .map(|entry| match entry {
                 Entry::Wake => Delivery::Wake,
-                Entry::Input { owner, value, kind } => Delivery::Input {
+                Entry::Input {
+                    owner, value, kind, ..
+                } => Delivery::Input {
                     owner: owner.name,
                     value,
                     ime_consumed: match kind {
@@ -221,6 +225,99 @@ impl<T> InputQueue<T> {
                     },
                 },
             }))
+    }
+}
+
+impl InputQueue<crate::InputEvent> {
+    pub(crate) fn enrich_mouse(
+        &self,
+        owner: &InputOwner,
+        timestamp: i64,
+        apply: impl FnOnce(&mut crate::MouseInputData),
+    ) -> Result<bool, &'static str> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Native input queue poisoned")?;
+        if !state
+            .owners
+            .get(&owner.name)
+            .is_some_and(|active| Arc::ptr_eq(active, &owner.lifetime))
+        {
+            return Ok(false);
+        }
+        let Some(entry) = state.events.iter_mut().rev().find(|entry| {
+            matches!(
+                entry,
+                Entry::Input {
+                    owner: entry_owner,
+                    value: crate::InputEvent::XComponent(crate::XComponentInputEvent::Mouse(mouse)),
+                    enriched: false,
+                    ..
+                } if entry_owner.name == owner.name
+                    && Arc::ptr_eq(&entry_owner.lifetime, &owner.lifetime)
+                    && mouse.timestamp == timestamp
+            )
+        }) else {
+            return Ok(false);
+        };
+        if let Entry::Input {
+            value: crate::InputEvent::XComponent(crate::XComponentInputEvent::Mouse(mouse)),
+            enriched,
+            ..
+        } = entry
+        {
+            apply(mouse);
+            *enriched = true;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn reconcile_touch(
+        &self,
+        owner: &InputOwner,
+        timestamp: i64,
+        is_mouse: bool,
+        apply: impl FnOnce(&mut crate::TouchInputData),
+    ) -> Result<bool, &'static str> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Native input queue poisoned")?;
+        if !state
+            .owners
+            .get(&owner.name)
+            .is_some_and(|active| Arc::ptr_eq(active, &owner.lifetime))
+        {
+            return Ok(false);
+        }
+        let Some(index) = state.events.iter().rposition(|entry| {
+            matches!(
+                entry,
+                Entry::Input {
+                    owner: entry_owner,
+                    value: crate::InputEvent::XComponent(crate::XComponentInputEvent::Touch(touch)),
+                    enriched: false,
+                    ..
+                } if entry_owner.name == owner.name
+                    && Arc::ptr_eq(&entry_owner.lifetime, &owner.lifetime)
+                    && touch.timestamp == timestamp
+            )
+        }) else {
+            return Ok(false);
+        };
+        if is_mouse {
+            state.events.remove(index);
+        } else if let Some(Entry::Input {
+            value: crate::InputEvent::XComponent(crate::XComponentInputEvent::Touch(touch)),
+            enriched,
+            ..
+        }) = state.events.get_mut(index)
+        {
+            apply(touch);
+            *enriched = true;
+        }
+        Ok(true)
     }
 }
 
@@ -411,5 +508,137 @@ mod tests {
         assert!(matches!(queue.pop().unwrap(), Some(Delivery::Wake)));
         assert_eq!(input(queue.pop().unwrap()).1, "replacement edit");
         assert!(queue.pop().unwrap().is_none());
+    }
+
+    #[test]
+    fn mouse_enrichment_matches_owner_once_and_rejects_retired_owners() {
+        use ohos_xcomponent_binding::{MouseAction, MouseButton};
+
+        let queue = InputQueue::<crate::InputEvent>::default();
+        let main = queue.activate("main").unwrap();
+        let child = queue.activate("child").unwrap();
+        let base_mouse = crate::MouseInputData {
+            x: 1.0,
+            y: 2.0,
+            window_x: None,
+            window_y: None,
+            screen_x: 1.0,
+            screen_y: 2.0,
+            timestamp: 77,
+            action: MouseAction::Move,
+            button: MouseButton::NoneButton,
+            pointer_id: None,
+            device_id: None,
+            buttons_pressed: None,
+            raw_delta_x: None,
+            raw_delta_y: None,
+        };
+        queue
+            .push(
+                &main,
+                crate::InputEvent::XComponent(crate::XComponentInputEvent::Mouse(base_mouse)),
+            )
+            .unwrap();
+        // Wrong owner does not match.
+        assert!(!queue
+            .enrich_mouse(&child, 77, |mouse| mouse.device_id = Some(9))
+            .unwrap());
+        // Matching owner enriches once.
+        assert!(queue
+            .enrich_mouse(&main, 77, |mouse| {
+                mouse.device_id = Some(5);
+                mouse.raw_delta_x = Some(2.0);
+            })
+            .unwrap());
+        // Second call does not re-enrich the same entry.
+        assert!(!queue
+            .enrich_mouse(&main, 77, |mouse| mouse.device_id = Some(99))
+            .unwrap());
+
+        let (_, event, _) = input(queue.pop().unwrap());
+        let crate::InputEvent::XComponent(crate::XComponentInputEvent::Mouse(mouse)) = event else {
+            panic!("expected mouse event");
+        };
+        assert_eq!(mouse.device_id, Some(5));
+        assert_eq!(mouse.raw_delta_x, Some(2.0));
+
+        // Retired owner cannot enrich replacement's queued event.
+        let replacement = queue.activate("main").unwrap();
+        queue
+            .push(
+                &replacement,
+                crate::InputEvent::XComponent(crate::XComponentInputEvent::Mouse(base_mouse)),
+            )
+            .unwrap();
+        assert!(!queue
+            .enrich_mouse(&main, 77, |mouse| mouse.device_id = Some(123))
+            .unwrap());
+    }
+
+    #[test]
+    fn touch_reconciliation_purges_mouse_synthesized_touch_and_enriches_stylus() {
+        use ohos_xcomponent_binding::{EventSource, TouchEvent, TouchPointData, TouchPointTool};
+
+        let queue = InputQueue::<crate::InputEvent>::default();
+        let owner = queue.activate("main").unwrap();
+
+        let unknown_touch = crate::TouchInputData {
+            source: EventSource::Unknown,
+            id: 1,
+            screen_x: 10.0,
+            screen_y: 20.0,
+            x: 10.0,
+            y: 20.0,
+            event_type: TouchEvent::Down,
+            size: 1.0,
+            force: 0.0,
+            device_id: 0,
+            timestamp: 100,
+            touch_points: vec![TouchPointData {
+                id: 1,
+                event_tool_type: TouchPointTool::Unknown,
+                ..Default::default()
+            }],
+            num_points: 1,
+            stylus: None,
+        };
+        queue
+            .push(
+                &owner,
+                crate::InputEvent::XComponent(crate::XComponentInputEvent::Touch(
+                    unknown_touch.clone(),
+                )),
+            )
+            .unwrap();
+        assert!(queue
+            .reconcile_touch(&owner, 100, true, |_| panic!("mouse touch must be removed"))
+            .unwrap());
+        assert!(queue.pop().unwrap().is_none());
+
+        queue
+            .push(
+                &owner,
+                crate::InputEvent::XComponent(crate::XComponentInputEvent::Touch(unknown_touch)),
+            )
+            .unwrap();
+        assert!(queue
+            .reconcile_touch(&owner, 100, false, |touch| {
+                touch.device_id = 42;
+                touch.stylus = Some(crate::StylusInputData {
+                    pressure: 0.75,
+                    tilt_x: 5.0,
+                    tilt_y: -5.0,
+                    rotation: Some(12.0),
+                });
+            })
+            .unwrap());
+        assert!(!queue.reconcile_touch(&owner, 100, true, |_| {}).unwrap());
+
+        let (_, event, _) = input(queue.pop().unwrap());
+        let crate::InputEvent::XComponent(crate::XComponentInputEvent::Touch(touch)) = event else {
+            panic!("expected touch event");
+        };
+        assert_eq!(touch.device_id, 42);
+        assert!(touch.stylus.is_some());
     }
 }

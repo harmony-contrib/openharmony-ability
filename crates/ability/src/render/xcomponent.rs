@@ -1,4 +1,8 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use super::pan::GestureTrackers;
 
@@ -33,9 +37,11 @@ use ohos_xcomponent_binding::{
 use crate::KeyboardEventData;
 use crate::{
     app::{emit_queued_event, QueuedEvent},
+    input::ArkUiMouseMeta,
     ArkUiInputEvent, AxisEventData, Event, GestureEvent, GesturePhase, InputEvent,
-    KeyboardInputDelivery, OpenHarmonyApp, PanGestureEvent, PinchGestureEvent, PointerInputData,
-    Rect, RotationGestureEvent, Size, SwipeGestureEvent, TapGestureEvent, XComponentInputEvent,
+    KeyboardInputDelivery, MouseInputData, OpenHarmonyApp, PanGestureEvent, PinchGestureEvent,
+    PointerInputData, Rect, RotationGestureEvent, Size, SwipeGestureEvent, TapGestureEvent,
+    TouchInputData, XComponentInputEvent,
 };
 
 const PAN_GESTURE_DISTANCE: f64 = 8.0;
@@ -154,19 +160,11 @@ fn dispatch_focus(app: &OpenHarmonyApp, owner: &str, focused: bool) {
     dispatch_input(app, owner, event);
 }
 
-fn pointer_snapshot(
-    input: &ohos_arkui_binding::arkui_input_binding::ArkUIInputEvent,
-    node: *mut std::ffi::c_void,
-) -> PointerInputData {
-    let mut pointer = PointerInputData::from_arkui_event(input);
+fn screen_origin(node: *mut std::ffi::c_void) -> Option<IntOffset> {
     // SAFETY: `node` is the non-owning `ArkUI_NodeHandle` borrowed for the duration of this native callback.
-    if let Some(node) = unsafe { ArkUINode::from_raw_handle(node.cast()) } {
-        if let Ok(origin) = node.layout_position_in_screen() {
-            pointer.display_x = origin.x as f32 + pointer.x;
-            pointer.display_y = origin.y as f32 + pointer.y;
-        }
-    }
-    pointer
+    unsafe { ArkUINode::from_raw_handle(node.cast()) }?
+        .layout_position_in_screen()
+        .ok()
 }
 
 fn content_offset_in_window(node: *mut std::ffi::c_void) -> Option<IntOffset> {
@@ -191,11 +189,20 @@ fn filter_mouse_generated_touch(mut data: TouchEventData) -> Option<TouchEventDa
     if data.source == EventSource::Mouse {
         return None;
     }
-    if !data.touch_points.is_empty() && data.source == EventSource::Unknown {
+    let trigger_is_mouse = data
+        .touch_points
+        .iter()
+        .find(|point| point.id == data.id)
+        .map(|point| point.event_tool_type == TouchPointTool::Mouse);
+    if trigger_is_mouse == Some(true) {
+        return None;
+    }
+    if !data.touch_points.is_empty() {
+        let trigger_in_points = trigger_is_mouse.is_some();
         data.touch_points
             .retain(|point| point.event_tool_type != TouchPointTool::Mouse);
         data.num_points = data.touch_points.len() as u32;
-        if data.touch_points.is_empty() {
+        if data.touch_points.is_empty() && trigger_in_points {
             return None;
         }
     }
@@ -598,6 +605,8 @@ pub fn render_for_window(
     let xc = xcomponent.clone();
     let gesture_trackers = Rc::new(RefCell::new(GestureTrackers::default()));
     let created_trackers = gesture_trackers.clone();
+    let known_mouse_device_id = Rc::new(Cell::new(None));
+    let created_mouse_device_id = known_mouse_device_id.clone();
 
     let on_surface_created_app = app.clone();
     let on_surface_created_owner = render_owner.clone();
@@ -633,6 +642,7 @@ pub fn render_for_window(
         }
 
         created_trackers.borrow_mut().reset();
+        created_mouse_device_id.set(None);
         on_surface_created_app
             .initialize_render_input(&on_surface_created_owner, native_window_id)?;
 
@@ -658,8 +668,10 @@ pub fn render_for_window(
     let on_surface_destroyed_app = app.clone();
     let on_surface_destroyed_owner = render_owner.clone();
     let destroyed_trackers = gesture_trackers.clone();
+    let destroyed_mouse_device_id = known_mouse_device_id.clone();
     xcomponent.on_surface_destroyed(move |_, _| {
         destroyed_trackers.borrow_mut().reset();
+        destroyed_mouse_device_id.set(None);
         if on_surface_destroyed_app.deactivate_render_surface(&on_surface_destroyed_owner) {
             if window_id == 0 {
                 on_surface_destroyed_app.emit_event(Event::SurfaceDestroy);
@@ -716,15 +728,34 @@ pub fn render_for_window(
         let on_touch_event_app = app.clone();
         let on_touch_event_owner = render_owner.clone();
         xcomponent.on_touch_event(move |_, _, data| {
+            if !on_touch_event_app.is_render_surface_active(&on_touch_event_owner) {
+                return Ok(());
+            }
             let Some(data) = filter_mouse_generated_touch(data) else {
                 return Ok(());
             };
-            dispatch_input(
-                &on_touch_event_app,
-                &on_touch_event_owner,
-                InputEvent::XComponent(XComponentInputEvent::Touch(data)),
+            let touch = TouchInputData::from_xcomponent(
+                data,
+                screen_origin(content_node.cast()).map(|o| (o.x as f32, o.y as f32)),
             );
+            if let Some(callback) = on_touch_event_app.input_callback(&on_touch_event_owner) {
+                callback
+                    .defer_on_ui_thread(InputEvent::XComponent(XComponentInputEvent::Touch(touch)));
+            }
             Ok(())
+        });
+
+        let touch_meta_app = app.clone();
+        let touch_meta_owner = render_owner.clone();
+        xcomponent_native.on_touch_event(move |event| {
+            if !touch_meta_app.is_render_surface_active(&touch_meta_owner) {
+                return;
+            }
+            if let Some(input) = event.input_event() {
+                if let Some(callback) = touch_meta_app.input_callback(&touch_meta_owner) {
+                    callback.complete_touch_on_ui_thread(&touch_meta_app, &input);
+                }
+            }
         });
     }
 
@@ -790,12 +821,19 @@ pub fn render_for_window(
 
     let on_mouse_event_app = app.clone();
     let on_mouse_event_owner = render_owner.clone();
+    let mouse_device_id = known_mouse_device_id.clone();
     xcomponent.on_mouse_event(move |_, _, data| {
-        dispatch_input(
-            &on_mouse_event_app,
-            &on_mouse_event_owner,
-            InputEvent::XComponent(XComponentInputEvent::Mouse(data)),
+        if !on_mouse_event_app.is_render_surface_active(&on_mouse_event_owner) {
+            return Ok(());
+        }
+        let mouse = MouseInputData::from_xcomponent(
+            data,
+            screen_origin(content_node.cast()).map(|o| (o.x as f32, o.y as f32)),
+            mouse_device_id.get(),
         );
+        if let Some(callback) = on_mouse_event_app.input_callback(&on_mouse_event_owner) {
+            callback.defer_on_ui_thread(InputEvent::XComponent(XComponentInputEvent::Mouse(mouse)));
+        }
         Ok(())
     })?;
     let on_hover_event_app = app.clone();
@@ -876,38 +914,25 @@ pub fn render_for_window(
         Ok(())
     })?;
 
-    // Capture native pointer identity without duplicating the existing mouse/touch stream.
-    let pointer_node = xcomponent_native
-        .raw()
-        .raw_handle()
-        .cast::<std::ffi::c_void>();
-    let pointer_app = app.clone();
-    let pointer_owner = render_owner.clone();
+    // Enrich XComponent mouse events with ArkUI pointer identity, device ID, button state, and raw deltas.
+    let mouse_meta_app = app.clone();
+    let mouse_meta_owner = render_owner.clone();
+    let mouse_meta_device_id = known_mouse_device_id;
     xcomponent_native.on_mouse(move |event| {
-        if let Some(input) = event.input_event() {
-            dispatch_input(
-                &pointer_app,
-                &pointer_owner,
-                InputEvent::ArkUi(ArkUiInputEvent::Pointer(pointer_snapshot(
-                    &input,
-                    pointer_node,
-                ))),
-            );
+        if !mouse_meta_app.is_render_surface_active(&mouse_meta_owner) {
+            return;
         }
-    });
-    let pointer_app = app.clone();
-    let pointer_owner = render_owner.clone();
-    xcomponent_native.on_touch_event(move |event| {
         if let Some(input) = event.input_event() {
-            let pointer = pointer_snapshot(&input, pointer_node);
-            if is_mouse_pointer(&pointer) {
-                return;
-            }
-            dispatch_input(
-                &pointer_app,
-                &pointer_owner,
-                InputEvent::ArkUi(ArkUiInputEvent::Pointer(pointer)),
+            let meta = ArkUiMouseMeta::from_arkui_event(
+                &input,
+                screen_origin(content_node.cast()).map(|o| (o.x as f32, o.y as f32)),
             );
+            if meta.device_id.is_some() {
+                mouse_meta_device_id.set(meta.device_id);
+            }
+            if let Some(callback) = mouse_meta_app.input_callback(&mouse_meta_owner) {
+                callback.complete_mouse_on_ui_thread(&mouse_meta_app, meta);
+            }
         }
     });
 
@@ -1048,7 +1073,7 @@ impl OpenHarmonyApp {
 
 #[cfg(test)]
 mod tests {
-    use ohos_xcomponent_binding::TouchPointData;
+    use ohos_xcomponent_binding::{TouchEvent, TouchPointData};
 
     use super::*;
 
@@ -1142,5 +1167,81 @@ mod tests {
             filtered.touch_points[1].event_tool_type,
             TouchPointTool::Pen
         );
+    }
+
+    #[test]
+    fn mouse_triggering_contact_drops_entire_event_even_with_resting_finger() {
+        let data = TouchEventData {
+            source: EventSource::Touchscreen,
+            id: 0,
+            touch_points: vec![
+                touch_point(0, TouchPointTool::Mouse),
+                touch_point(1, TouchPointTool::Finger),
+            ],
+            num_points: 2,
+            ..Default::default()
+        };
+        assert!(filter_mouse_generated_touch(data).is_none());
+    }
+
+    #[test]
+    fn touchscreen_source_strips_secondary_mouse_points() {
+        let data = TouchEventData {
+            source: EventSource::Touchscreen,
+            id: 1,
+            touch_points: vec![
+                touch_point(0, TouchPointTool::Mouse),
+                touch_point(1, TouchPointTool::Finger),
+            ],
+            num_points: 2,
+            ..Default::default()
+        };
+        let filtered = filter_mouse_generated_touch(data).expect("finger contact preserved");
+        assert_eq!(filtered.num_points, 1);
+        assert_eq!(filtered.touch_points.len(), 1);
+        assert_eq!(filtered.touch_points[0].id, 1);
+    }
+
+    #[test]
+    fn lifted_finger_omitted_from_touch_points_is_preserved_while_mouse_remains() {
+        let data = TouchEventData {
+            source: EventSource::Touchscreen,
+            id: 3,
+            event_type: TouchEvent::Up,
+            touch_points: vec![touch_point(0, TouchPointTool::Mouse)],
+            num_points: 1,
+            ..Default::default()
+        };
+        let filtered = filter_mouse_generated_touch(data).expect("lifted finger preserved");
+        assert_eq!(filtered.id, 3);
+        assert!(filtered.touch_points.is_empty());
+        assert_eq!(filtered.num_points, 0);
+    }
+
+    #[test]
+    fn lifted_contact_omitted_from_touch_points_is_preserved_with_unknown_source() {
+        let omitted_trigger = TouchEventData {
+            source: EventSource::Unknown,
+            id: 3,
+            event_type: TouchEvent::Up,
+            touch_points: vec![touch_point(0, TouchPointTool::Mouse)],
+            num_points: 1,
+            ..Default::default()
+        };
+        let filtered =
+            filter_mouse_generated_touch(omitted_trigger).expect("lifted contact preserved");
+        assert_eq!(filtered.id, 3);
+        assert!(filtered.touch_points.is_empty());
+        assert_eq!(filtered.num_points, 0);
+
+        let present_mouse_trigger = TouchEventData {
+            source: EventSource::Unknown,
+            id: 0,
+            event_type: TouchEvent::Up,
+            touch_points: vec![touch_point(0, TouchPointTool::Mouse)],
+            num_points: 1,
+            ..Default::default()
+        };
+        assert!(filter_mouse_generated_touch(present_mouse_trigger).is_none());
     }
 }

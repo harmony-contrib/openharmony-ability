@@ -1,6 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use napi_ohos::{Error, Result};
+use ohos_arkui_binding::arkui_input_binding::ArkUIInputEvent;
 use ohos_ime_binding::{AttachOptions, IME};
 
 use crate::{waker::InputWake, Event, OpenHarmonyApp};
@@ -32,6 +33,54 @@ impl InputCallback {
 
     pub(crate) fn send_on_ui_thread(&self, app: &OpenHarmonyApp, event: InputEvent) {
         match self.queue.push(&self.owner, event) {
+            Ok(true) => {
+                app.drain_input();
+                if self.queue.has_pending() {
+                    crate::waker::schedule_input(&self.waker, &self.queue);
+                }
+            }
+            Ok(false) => {}
+            Err(error) => crate::warn!("{error}"),
+        }
+    }
+
+    pub(crate) fn defer_on_ui_thread(&self, event: InputEvent) {
+        self.send(event);
+    }
+
+    pub(crate) fn complete_mouse_on_ui_thread(
+        &self,
+        app: &OpenHarmonyApp,
+        meta: super::ArkUiMouseMeta,
+    ) {
+        match self
+            .queue
+            .enrich_mouse(&self.owner, meta.timestamp, |mouse| {
+                mouse.apply_arkui_meta(meta);
+            }) {
+            Ok(true) => {
+                app.drain_input();
+                if self.queue.has_pending() {
+                    crate::waker::schedule_input(&self.waker, &self.queue);
+                }
+            }
+            Ok(false) => {}
+            Err(error) => crate::warn!("{error}"),
+        }
+    }
+
+    pub(crate) fn complete_touch_on_ui_thread(
+        &self,
+        app: &OpenHarmonyApp,
+        input: &ArkUIInputEvent,
+    ) {
+        let timestamp = input.event_time();
+        let is_mouse = super::is_mouse_pointer_event(input);
+        match self
+            .queue
+            .reconcile_touch(&self.owner, timestamp, is_mouse, |touch| {
+                touch.apply_arkui_touch(input);
+            }) {
             Ok(true) => {
                 app.drain_input();
                 if self.queue.has_pending() {

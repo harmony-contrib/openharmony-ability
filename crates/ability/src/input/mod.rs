@@ -7,7 +7,10 @@ use ohos_arkui_binding::{
     gesture::gesture_data::GestureInputData,
 };
 use ohos_ime_binding::{Action, Direction, KeyboardStatus};
-use ohos_xcomponent_binding::{KeyEventData, MouseEventData, TouchEventData};
+use ohos_xcomponent_binding::{
+    EventSource, KeyEventData, MouseAction, MouseButton, MouseEventData, TouchEvent,
+    TouchEventData, TouchPointData, TouchPointTool,
+};
 
 #[cfg(feature = "drag")]
 pub(crate) mod drag;
@@ -47,9 +50,9 @@ impl Debug for InputEvent {
 #[derive(Clone, Debug)]
 pub enum XComponentInputEvent {
     Key(KeyEventData),
-    Mouse(MouseEventData),
+    Mouse(MouseInputData),
     Hover(bool),
-    Touch(TouchEventData),
+    Touch(TouchInputData),
 }
 
 /// Owned ArkUI input and gesture semantics attached to the XComponent node.
@@ -57,8 +60,6 @@ pub enum XComponentInputEvent {
 pub enum ArkUiInputEvent {
     /// Keyboard focus of the render node, independent of the containing window.
     FocusChanged(bool),
-    /// Pointer identity only; the existing XComponent callback delivers the input itself.
-    Pointer(PointerInputData),
     #[cfg(feature = "drag")]
     Drag(DragInputData),
     /// One physical transition, including keys consumed by the IME.
@@ -93,6 +94,50 @@ impl TouchInputDelivery {
     }
 }
 
+/// Owned mouse input combining XComponent delivery with ArkUI pointer metadata.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MouseInputData {
+    pub x: f32,
+    pub y: f32,
+    pub window_x: Option<f32>,
+    pub window_y: Option<f32>,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub timestamp: i64,
+    pub action: MouseAction,
+    pub button: MouseButton,
+    /// Native pointer identifier when reported by ArkUI (used by native drag initiation).
+    pub pointer_id: Option<i32>,
+    /// Native input device identifier (API 14+ when enabled).
+    pub device_id: Option<i32>,
+    /// Current native mouse button press state (API 15+ when enabled).
+    pub buttons_pressed: Option<bool>,
+    /// Unaccelerated horizontal mouse motion in physical units on `MouseAction::Move` (API 15+ when enabled).
+    pub raw_delta_x: Option<f32>,
+    /// Unaccelerated vertical mouse motion in physical units on `MouseAction::Move` (API 15+ when enabled).
+    pub raw_delta_y: Option<f32>,
+}
+
+/// Owned touch and stylus input combining XComponent contacts with ArkUI stylus metadata.
+#[derive(Clone, Debug)]
+pub struct TouchInputData {
+    pub source: EventSource,
+    pub id: i32,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub x: f32,
+    pub y: f32,
+    pub event_type: TouchEvent,
+    pub size: f64,
+    pub force: f32,
+    pub device_id: i64,
+    pub timestamp: i64,
+    pub touch_points: Vec<TouchPointData>,
+    pub num_points: u32,
+    /// Native pen pose captured from ArkUI when a stylus drives this touch event.
+    pub stylus: Option<StylusInputData>,
+}
+
 /// Owned pointer metadata captured while an ArkUI callback's raw input is valid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerInputData {
@@ -109,16 +154,8 @@ pub struct PointerInputData {
     pub timestamp: i64,
     pub pointer_count: u32,
     pub pointer_id: Option<i32>,
-    /// Current native mouse button state; absent for non-mouse or unavailable snapshots.
-    pub mouse_buttons_pressed: Option<bool>,
     /// Native input device identifier (API 14+); absent for gesture conversions or lower API builds.
     pub device_id: Option<i32>,
-    /// Unaccelerated horizontal mouse motion in physical units; populated only for `Mouse` `Move` (API 15+).
-    pub mouse_raw_delta_x: Option<f32>,
-    /// Unaccelerated vertical mouse motion in physical units; populated only for `Mouse` `Move` (API 15+).
-    pub mouse_raw_delta_y: Option<f32>,
-    /// Pen pose copied while the native input event is alive.
-    pub stylus: Option<StylusInputData>,
 }
 
 /// Native pen pose in degrees, with normalized pressure. Missing values stay unknown.
@@ -130,51 +167,44 @@ pub struct StylusInputData {
     pub rotation: Option<f64>,
 }
 
-#[cfg(any(
-    test,
-    feature = "api-15",
-    feature = "keyboard",
-    feature = "mouse",
-    feature = "stylus"
-))]
-fn snapshot_pointer_motion(
-    event_type: UIInputEvent,
-    action: UIInputAction,
-    raw_dx: f32,
-    raw_dy: f32,
-) -> (Option<f32>, Option<f32>) {
-    if event_type == UIInputEvent::Mouse
-        && action == UIInputAction::Move
-        && raw_dx.is_finite()
-        && raw_dy.is_finite()
-    {
+fn snapshot_mouse_raw_delta(is_move: bool, raw_dx: f32, raw_dy: f32) -> (Option<f32>, Option<f32>) {
+    if is_move && raw_dx.is_finite() && raw_dy.is_finite() {
         (Some(raw_dx), Some(raw_dy))
     } else {
         (None, None)
     }
 }
 
-impl PointerInputData {
-    pub(crate) fn from_arkui_event(event: &ArkUIInputEvent) -> Self {
+pub(crate) fn is_mouse_pointer_event(event: &ArkUIInputEvent) -> bool {
+    event.source_type == UIInputSourceType::Mouse || event.tool_type == UIInputToolType::Mouse
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ArkUiMouseMeta {
+    pub(crate) timestamp: i64,
+    pub(crate) window_x: Option<f32>,
+    pub(crate) window_y: Option<f32>,
+    pub(crate) screen_x: Option<f32>,
+    pub(crate) screen_y: Option<f32>,
+    pub(crate) pointer_id: Option<i32>,
+    pub(crate) device_id: Option<i32>,
+    pub(crate) buttons_pressed: Option<bool>,
+    pub(crate) raw_delta_x: Option<f32>,
+    pub(crate) raw_delta_y: Option<f32>,
+}
+
+impl ArkUiMouseMeta {
+    pub(crate) fn from_arkui_event(
+        event: &ArkUIInputEvent,
+        screen_origin: Option<(f32, f32)>,
+    ) -> Self {
         let pointer_count = event.pointer_count();
-        #[cfg(feature = "mouse")]
-        let mouse_buttons_pressed = if event.event_type == UIInputEvent::Mouse {
-            let mut buttons = [0; 8];
-            match event.mouse_pressed_buttons(&mut buttons) {
-                Ok(count) => Some(count > 0),
-                Err(error) => {
-                    #[cfg(feature = "log")]
-                    crate::warn!("Failed to snapshot pressed mouse buttons: {error:?}");
-                    #[cfg(not(feature = "log"))]
-                    eprintln!("Failed to snapshot pressed mouse buttons: {error:?}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        #[cfg(not(feature = "mouse"))]
-        let mouse_buttons_pressed = None;
+        let window_x = event.pointer_window_x();
+        let window_y = event.pointer_window_y();
+        let (display_x, display_y) = screen_origin.map_or_else(
+            || (event.pointer_display_x(), event.pointer_display_y()),
+            |(ox, oy)| (ox + event.pointer_x(), oy + event.pointer_y()),
+        );
         #[cfg(any(
             feature = "api-14",
             feature = "keyboard",
@@ -195,24 +225,251 @@ impl PointerInputData {
             feature = "mouse",
             feature = "stylus"
         ))]
-        let (mouse_raw_delta_x, mouse_raw_delta_y) =
-            if event.event_type == UIInputEvent::Mouse && event.action == UIInputAction::Move {
-                snapshot_pointer_motion(
-                    event.event_type,
-                    event.action,
-                    event.mouse_raw_delta_x(),
-                    event.mouse_raw_delta_y(),
-                )
-            } else {
-                (None, None)
-            };
+        let buttons_pressed = if event.event_type == UIInputEvent::Mouse {
+            let mut buttons = [0; 8];
+            match event.mouse_pressed_buttons(&mut buttons) {
+                Ok(count) => Some(count > 0),
+                Err(error) => {
+                    crate::warn!("Failed to snapshot pressed mouse buttons: {error:?}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         #[cfg(not(any(
             feature = "api-15",
             feature = "keyboard",
             feature = "mouse",
             feature = "stylus"
         )))]
-        let (mouse_raw_delta_x, mouse_raw_delta_y) = (None, None);
+        let buttons_pressed = None;
+        let is_mouse_move =
+            event.event_type == UIInputEvent::Mouse && event.action == UIInputAction::Move;
+        #[cfg(any(
+            feature = "api-15",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        ))]
+        let raw_delta =
+            is_mouse_move.then(|| (event.mouse_raw_delta_x(), event.mouse_raw_delta_y()));
+        #[cfg(not(any(
+            feature = "api-15",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        )))]
+        let raw_delta: Option<(f32, f32)> = None;
+        let (raw_delta_x, raw_delta_y) = raw_delta.map_or((None, None), |(dx, dy)| {
+            snapshot_mouse_raw_delta(is_mouse_move, dx, dy)
+        });
+        Self {
+            timestamp: event.event_time(),
+            window_x: window_x.is_finite().then_some(window_x),
+            window_y: window_y.is_finite().then_some(window_y),
+            screen_x: display_x.is_finite().then_some(display_x),
+            screen_y: display_y.is_finite().then_some(display_y),
+            pointer_id: (pointer_count > 0).then(|| event.pointer_id(0)),
+            device_id,
+            buttons_pressed,
+            raw_delta_x,
+            raw_delta_y,
+        }
+    }
+}
+
+fn resolve_stylus_input(
+    xc_point: Option<&TouchPointData>,
+    fallback_force: f32,
+    arkui_sample: Option<(f32, f32, f32)>,
+    rotation: Option<f64>,
+) -> StylusInputData {
+    let pressure = arkui_sample
+        .map(|(pressure, _, _)| pressure)
+        .filter(|pressure| pressure.is_finite())
+        .or_else(|| {
+            xc_point
+                .map(|point| point.force)
+                .filter(|force| force.is_finite())
+        })
+        .unwrap_or(fallback_force);
+    let (tilt_x, tilt_y) = xc_point
+        .and_then(|point| point.tilt_x.zip(point.tilt_y))
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .or_else(|| {
+            arkui_sample
+                .map(|(_, tilt_x, tilt_y)| (tilt_x, tilt_y))
+                .filter(|(x, y)| x.is_finite() && y.is_finite())
+        })
+        .unwrap_or((f32::NAN, f32::NAN));
+    StylusInputData {
+        pressure,
+        tilt_x,
+        tilt_y,
+        rotation,
+    }
+}
+
+impl MouseInputData {
+    pub(crate) fn from_xcomponent(
+        data: MouseEventData,
+        screen_origin: Option<(f32, f32)>,
+        known_device_id: Option<i32>,
+    ) -> Self {
+        let (screen_x, screen_y) = screen_origin
+            .map_or((data.screen_x, data.screen_y), |(ox, oy)| {
+                (ox + data.x, oy + data.y)
+            });
+        Self {
+            x: data.x,
+            y: data.y,
+            window_x: None,
+            window_y: None,
+            screen_x,
+            screen_y,
+            timestamp: data.timestamp,
+            action: data.action,
+            button: data.button,
+            pointer_id: None,
+            device_id: known_device_id,
+            buttons_pressed: None,
+            raw_delta_x: None,
+            raw_delta_y: None,
+        }
+    }
+
+    pub(crate) fn apply_arkui_meta(&mut self, meta: ArkUiMouseMeta) {
+        self.window_x = meta.window_x;
+        self.window_y = meta.window_y;
+        if let (Some(screen_x), Some(screen_y)) = (meta.screen_x, meta.screen_y) {
+            self.screen_x = screen_x;
+            self.screen_y = screen_y;
+        }
+        if meta.pointer_id.is_some() {
+            self.pointer_id = meta.pointer_id;
+        }
+        if meta.device_id.is_some() {
+            self.device_id = meta.device_id;
+        }
+        self.buttons_pressed = meta.buttons_pressed;
+        if self.action == MouseAction::Move {
+            self.raw_delta_x = meta.raw_delta_x;
+            self.raw_delta_y = meta.raw_delta_y;
+        } else {
+            self.raw_delta_x = None;
+            self.raw_delta_y = None;
+        }
+    }
+}
+
+impl TouchInputData {
+    pub(crate) fn from_xcomponent(data: TouchEventData, screen_origin: Option<(f32, f32)>) -> Self {
+        let (screen_x, screen_y, touch_points) = match screen_origin {
+            Some((ox, oy)) => {
+                let mut touch_points = data.touch_points;
+                for point in &mut touch_points {
+                    point.screen_x = ox + point.x;
+                    point.screen_y = oy + point.y;
+                }
+                (ox + data.x, oy + data.y, touch_points)
+            }
+            None => (data.screen_x, data.screen_y, data.touch_points),
+        };
+        Self {
+            source: data.source,
+            id: data.id,
+            screen_x,
+            screen_y,
+            x: data.x,
+            y: data.y,
+            event_type: data.event_type,
+            size: data.size,
+            force: data.force,
+            device_id: data.device_id,
+            timestamp: data.timestamp,
+            touch_points,
+            num_points: data.num_points,
+            stylus: None,
+        }
+    }
+
+    pub(crate) fn apply_arkui_touch(&mut self, event: &ArkUIInputEvent) {
+        #[cfg(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        ))]
+        let device_id = Some(event.device_id());
+        #[cfg(not(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        )))]
+        let device_id = None;
+
+        let matched_stylus = (event.tool_type == UIInputToolType::Pen).then(|| {
+            let arkui_sample = (0..event.pointer_count())
+                .find(|&idx| event.pointer_id(idx) == self.id)
+                .map(|idx| {
+                    (
+                        event.pointer_pressure(idx),
+                        event.pointer_tilt_x(idx),
+                        event.pointer_tilt_y(idx),
+                    )
+                });
+            let xc_point = self.touch_points.iter().find(|point| point.id == self.id);
+            #[cfg(feature = "stylus")]
+            let rotation = event.pointer_roll_angle().ok();
+            #[cfg(not(feature = "stylus"))]
+            let rotation = None;
+            resolve_stylus_input(xc_point, self.force, arkui_sample, rotation)
+        });
+
+        self.apply_touch_enrichment(device_id, event.tool_type, matched_stylus);
+    }
+
+    pub(crate) fn apply_touch_enrichment(
+        &mut self,
+        device_id: Option<i32>,
+        tool_type: UIInputToolType,
+        matched_stylus: Option<StylusInputData>,
+    ) {
+        if let Some(id) = device_id {
+            self.device_id = i64::from(id);
+        }
+        if tool_type == UIInputToolType::Pen {
+            for point in &mut self.touch_points {
+                if point.event_tool_type == TouchPointTool::Unknown && point.id == self.id {
+                    point.event_tool_type = TouchPointTool::Pen;
+                }
+            }
+            self.stylus = matched_stylus;
+        } else {
+            self.stylus = None;
+        }
+    }
+}
+
+impl PointerInputData {
+    pub(crate) fn from_arkui_event(event: &ArkUIInputEvent) -> Self {
+        let pointer_count = event.pointer_count();
+        #[cfg(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        ))]
+        let device_id = Some(event.device_id());
+        #[cfg(not(any(
+            feature = "api-14",
+            feature = "keyboard",
+            feature = "mouse",
+            feature = "stylus"
+        )))]
+        let device_id = None;
         Self {
             event_type: event.event_type,
             action: event.action,
@@ -227,21 +484,7 @@ impl PointerInputData {
             timestamp: event.event_time(),
             pointer_count,
             pointer_id: (pointer_count > 0).then(|| event.pointer_id(0)),
-            mouse_buttons_pressed,
             device_id,
-            mouse_raw_delta_x,
-            mouse_raw_delta_y,
-            stylus: (event.tool_type == UIInputToolType::Pen && pointer_count > 0).then(|| {
-                StylusInputData {
-                    pressure: event.pointer_pressure(0),
-                    tilt_x: event.pointer_tilt_x(0),
-                    tilt_y: event.pointer_tilt_y(0),
-                    #[cfg(feature = "stylus")]
-                    rotation: event.pointer_roll_angle().ok(),
-                    #[cfg(not(feature = "stylus"))]
-                    rotation: None,
-                }
-            }),
         }
     }
 }
@@ -262,11 +505,7 @@ impl From<GestureInputData> for PointerInputData {
             timestamp: event.timestamp,
             pointer_count: event.pointer_count,
             pointer_id: event.pointer_id,
-            mouse_buttons_pressed: None,
             device_id: None,
-            mouse_raw_delta_x: None,
-            mouse_raw_delta_y: None,
-            stylus: None,
         }
     }
 }
@@ -415,24 +654,29 @@ impl Debug for ImeEvent {
 
 #[cfg(test)]
 mod tests {
-    use ohos_xcomponent_binding::{MouseAction, MouseButton};
-
     use super::*;
 
     #[test]
     fn mouse_event_debug_output_includes_event_data() {
-        let event = InputEvent::XComponent(XComponentInputEvent::Mouse(MouseEventData {
+        let event = InputEvent::XComponent(XComponentInputEvent::Mouse(MouseInputData {
             x: 12.5,
             y: 24.0,
+            window_x: Some(12.5),
+            window_y: Some(24.0),
             screen_x: 112.5,
             screen_y: 224.0,
             timestamp: 42,
             action: MouseAction::Move,
             button: MouseButton::NoneButton,
+            pointer_id: Some(0),
+            device_id: Some(7),
+            buttons_pressed: Some(false),
+            raw_delta_x: Some(1.0),
+            raw_delta_y: Some(-2.0),
         }));
 
         let output = format!("{event:?}");
-        assert!(output.starts_with("XComponent: Mouse(MouseEventData"));
+        assert!(output.starts_with("XComponent: Mouse(MouseInputData"));
         assert!(output.contains("action: Move"));
         assert!(output.contains("button: NoneButton"));
     }
@@ -474,63 +718,221 @@ mod tests {
             timestamp: 42,
             pointer_count: 1,
             pointer_id: Some(0),
-            mouse_buttons_pressed: None,
             device_id: None,
-            mouse_raw_delta_x: None,
-            mouse_raw_delta_y: None,
-            stylus: None,
         }
     }
 
     #[test]
-    fn pointer_motion_and_device_metadata_rules() {
-        let mut mouse_pointer = pointer_input();
-        mouse_pointer.event_type = UIInputEvent::Mouse;
-        mouse_pointer.source_type = UIInputSourceType::Mouse;
-        mouse_pointer.tool_type = UIInputToolType::Mouse;
-        mouse_pointer.device_id = Some(84);
-        let (dx, dy) =
-            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Move, 3.25, -5.5);
-        mouse_pointer.mouse_raw_delta_x = dx;
-        mouse_pointer.mouse_raw_delta_y = dy;
-        assert_eq!(mouse_pointer.device_id, Some(84));
+    fn mouse_raw_delta_and_metadata_enrichment_rules() {
         assert_eq!(
-            (
-                mouse_pointer.mouse_raw_delta_x,
-                mouse_pointer.mouse_raw_delta_y
-            ),
+            snapshot_mouse_raw_delta(true, 3.25, -5.5),
+            (Some(3.25), Some(-5.5))
+        );
+        assert_eq!(snapshot_mouse_raw_delta(false, 3.25, -5.5), (None, None));
+        assert_eq!(snapshot_mouse_raw_delta(true, f32::NAN, -5.5), (None, None));
+        assert_eq!(
+            snapshot_mouse_raw_delta(true, 3.25, f32::INFINITY),
+            (None, None)
+        );
+
+        let mut mouse = MouseInputData::from_xcomponent(
+            MouseEventData {
+                x: 10.0,
+                y: 20.0,
+                screen_x: 10.0,
+                screen_y: 20.0,
+                timestamp: 100,
+                action: MouseAction::Move,
+                button: MouseButton::NoneButton,
+            },
+            Some((100.0, 200.0)),
+            Some(42),
+        );
+        assert_eq!((mouse.screen_x, mouse.screen_y), (110.0, 220.0));
+        assert_eq!(mouse.device_id, Some(42));
+
+        mouse.apply_arkui_meta(ArkUiMouseMeta {
+            timestamp: 100,
+            window_x: Some(15.0),
+            window_y: Some(25.0),
+            screen_x: Some(115.0),
+            screen_y: Some(225.0),
+            pointer_id: Some(0),
+            device_id: Some(84),
+            buttons_pressed: Some(true),
+            raw_delta_x: Some(3.25),
+            raw_delta_y: Some(-5.5),
+        });
+        assert_eq!(mouse.window_x, Some(15.0));
+        assert_eq!(mouse.window_y, Some(25.0));
+        assert_eq!((mouse.screen_x, mouse.screen_y), (115.0, 225.0));
+        assert_eq!(mouse.pointer_id, Some(0));
+        assert_eq!(mouse.device_id, Some(84));
+        assert_eq!(mouse.buttons_pressed, Some(true));
+        assert_eq!(
+            (mouse.raw_delta_x, mouse.raw_delta_y),
             (Some(3.25), Some(-5.5))
         );
 
-        assert_eq!(
-            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Down, 3.25, -5.5),
-            (None, None)
+        let mut press = MouseInputData::from_xcomponent(
+            MouseEventData {
+                x: 10.0,
+                y: 20.0,
+                screen_x: 10.0,
+                screen_y: 20.0,
+                timestamp: 101,
+                action: MouseAction::Press,
+                button: MouseButton::LeftButton,
+            },
+            None,
+            None,
         );
-        assert_eq!(
-            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Up, 3.25, -5.5),
-            (None, None)
-        );
-        assert_eq!(
-            snapshot_pointer_motion(UIInputEvent::Touch, UIInputAction::Move, 3.25, -5.5),
-            (None, None)
-        );
-        assert_eq!(
-            snapshot_pointer_motion(UIInputEvent::Mouse, UIInputAction::Move, f32::NAN, -5.5),
-            (None, None)
-        );
-        assert_eq!(
-            snapshot_pointer_motion(
-                UIInputEvent::Mouse,
-                UIInputAction::Move,
-                3.25,
-                f32::INFINITY
-            ),
-            (None, None)
-        );
+        press.apply_arkui_meta(ArkUiMouseMeta {
+            timestamp: 101,
+            window_x: Some(10.0),
+            window_y: Some(20.0),
+            screen_x: Some(10.0),
+            screen_y: Some(20.0),
+            pointer_id: Some(0),
+            device_id: Some(84),
+            buttons_pressed: Some(true),
+            raw_delta_x: Some(1.0),
+            raw_delta_y: Some(2.0),
+        });
+        assert_eq!((press.raw_delta_x, press.raw_delta_y), (None, None));
     }
 
     #[test]
-    fn gesture_input_conversion_clears_device_and_raw_mouse_motion() {
+    fn touch_metadata_enrichment_upgrades_unknown_pen_contact() {
+        let mut touch = TouchInputData::from_xcomponent(
+            TouchEventData {
+                source: EventSource::Touchscreen,
+                id: 3,
+                x: 12.0,
+                y: 34.0,
+                screen_x: 12.0,
+                screen_y: 34.0,
+                event_type: TouchEvent::Down,
+                device_id: 1,
+                timestamp: 55,
+                touch_points: vec![
+                    TouchPointData {
+                        id: 2,
+                        x: 5.0,
+                        y: 6.0,
+                        event_tool_type: TouchPointTool::Finger,
+                        ..Default::default()
+                    },
+                    TouchPointData {
+                        id: 3,
+                        x: 12.0,
+                        y: 34.0,
+                        event_tool_type: TouchPointTool::Unknown,
+                        ..Default::default()
+                    },
+                ],
+                num_points: 2,
+                ..Default::default()
+            },
+            Some((50.0, 60.0)),
+        );
+        assert_eq!((touch.screen_x, touch.screen_y), (62.0, 94.0));
+        assert_eq!(
+            (
+                touch.touch_points[0].screen_x,
+                touch.touch_points[0].screen_y
+            ),
+            (55.0, 66.0)
+        );
+        let stylus = StylusInputData {
+            pressure: 0.5,
+            tilt_x: 10.0,
+            tilt_y: -15.0,
+            rotation: Some(30.0),
+        };
+        touch.apply_touch_enrichment(Some(99), UIInputToolType::Pen, Some(stylus));
+        assert_eq!(touch.device_id, 99);
+        assert_eq!(touch.stylus, Some(stylus));
+        assert_eq!(
+            touch.touch_points[0].event_tool_type,
+            TouchPointTool::Finger
+        );
+        assert_eq!(touch.touch_points[1].event_tool_type, TouchPointTool::Pen);
+    }
+
+    #[test]
+    fn touch_enrichment_does_not_upgrade_unrelated_single_contact_when_pen_lifts() {
+        let mut touch = TouchInputData::from_xcomponent(
+            TouchEventData {
+                source: EventSource::Touchscreen,
+                id: 3,
+                event_type: TouchEvent::Up,
+                force: 0.25,
+                device_id: 1,
+                timestamp: 88,
+                touch_points: vec![TouchPointData {
+                    id: 1,
+                    event_tool_type: TouchPointTool::Unknown,
+                    ..Default::default()
+                }],
+                num_points: 1,
+                ..Default::default()
+            },
+            None,
+        );
+        let stylus = resolve_stylus_input(None, touch.force, None, Some(15.0));
+        touch.apply_touch_enrichment(Some(77), UIInputToolType::Pen, Some(stylus));
+        assert_eq!(touch.device_id, 77);
+        assert_eq!(
+            touch.touch_points[0].event_tool_type,
+            TouchPointTool::Unknown
+        );
+        let pen = touch.stylus.expect("stylus metadata attached");
+        assert_eq!(pen.pressure, 0.25);
+        assert!(pen.tilt_x.is_nan());
+        assert!(pen.tilt_y.is_nan());
+        assert_eq!(pen.rotation, Some(15.0));
+    }
+
+    #[test]
+    fn stylus_resolution_prefers_triggering_contact_samples() {
+        let point_with_tilt = TouchPointData {
+            id: 3,
+            force: 0.4,
+            tilt_x: Some(12.0),
+            tilt_y: Some(-6.0),
+            ..Default::default()
+        };
+        let from_xc_tilt = resolve_stylus_input(
+            Some(&point_with_tilt),
+            0.1,
+            Some((0.75, 1.0, 2.0)),
+            Some(45.0),
+        );
+        assert_eq!(from_xc_tilt.pressure, 0.75);
+        assert_eq!(from_xc_tilt.tilt_x, 12.0);
+        assert_eq!(from_xc_tilt.tilt_y, -6.0);
+        assert_eq!(from_xc_tilt.rotation, Some(45.0));
+
+        let point_without_tilt = TouchPointData {
+            id: 3,
+            force: 0.6,
+            ..Default::default()
+        };
+        let from_arkui_tilt = resolve_stylus_input(
+            Some(&point_without_tilt),
+            0.1,
+            Some((f32::NAN, 8.0, -9.0)),
+            None,
+        );
+        assert_eq!(from_arkui_tilt.pressure, 0.6);
+        assert_eq!(from_arkui_tilt.tilt_x, 8.0);
+        assert_eq!(from_arkui_tilt.tilt_y, -9.0);
+        assert_eq!(from_arkui_tilt.rotation, None);
+    }
+
+    #[test]
+    fn gesture_input_conversion_clears_device_id() {
         let pointer = PointerInputData::from(GestureInputData {
             event_type: UIInputEvent::Touch,
             action: UIInputAction::Move,
@@ -547,8 +949,6 @@ mod tests {
             pointer_id: Some(1),
         });
         assert_eq!(pointer.device_id, None);
-        assert_eq!(pointer.mouse_raw_delta_x, None);
-        assert_eq!(pointer.mouse_raw_delta_y, None);
     }
 
     #[test]
