@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-url-v1.0.0-beta.6...openharmony-ability-plugin-url-v1.0.0-beta.7) - 2026-12-15
+
+### Other
+- [**breaking**] unify core/plugin architecture, enforce binary named N-API contracts, and preserve raw mouse/touch input ([#149](https://github.com/harmony-contrib/openharmony-ability/pull/149)) ([#150](https://github.com/harmony-contrib/openharmony-ability/pull/150))
+
 ## [1.0.0-beta.6](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-url-v1.0.0-beta.5...openharmony-ability-plugin-url-v1.0.0-beta.6) - 2026-12-08
 
 ### Other

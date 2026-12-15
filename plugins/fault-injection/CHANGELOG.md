@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [1.0.0-beta.9] - 2026-12-15
+
+- refactor!: unify core/plugin architecture, enforce binary named N-API contracts, and preserve raw mouse/touch input (#149) (#150)
+
 ## [1.0.0-beta.8] - 2026-12-02
 
 - Align the package version to `1.0.0-beta.8` and resolve internal HAR dependencies through `workspace:*`.
