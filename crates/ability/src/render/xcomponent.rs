@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use super::pan::GestureTrackers;
+use super::pan::{route_swipe_gesture, route_tap_gesture, GestureTrackers};
 
 use napi_ohos::{Env, Error, Result};
 #[cfg(any(
@@ -14,14 +14,10 @@ use napi_ohos::{Env, Error, Result};
     feature = "stylus"
 ))]
 use ohos_arkui_binding::arkui_input_binding::UIAxisEventAction;
-use ohos_arkui_binding::arkui_input_binding::{UIInputSourceType, UIInputToolType};
 use ohos_arkui_binding::component::attribute::{
     ArkUIAttributeBasic, ArkUICommonAttribute, ArkUIEvent, ArkUIGesture,
 };
-use ohos_arkui_binding::gesture::{
-    gesture_data::{GestureData, GestureEventData},
-    inner_gesture::Gesture,
-};
+use ohos_arkui_binding::gesture::{gesture_data::GestureEventData, inner_gesture::Gesture};
 use ohos_arkui_binding::types::{
     gesture_direction::GestureDirection, gesture_event::GestureEventAction,
 };
@@ -33,15 +29,20 @@ use ohos_xcomponent_binding::{
     EventSource, KeyEventData, TouchEventData, TouchPointTool, XComponentOffset, XComponentSize,
 };
 
+#[cfg(any(
+    feature = "api-15",
+    feature = "keyboard",
+    feature = "mouse",
+    feature = "stylus"
+))]
+use crate::GesturePhase;
 #[cfg(feature = "keyboard")]
 use crate::KeyboardEventData;
 use crate::{
     app::{emit_queued_event, QueuedEvent},
     input::ArkUiMouseMeta,
-    ArkUiInputEvent, AxisEventData, Event, GestureEvent, GesturePhase, InputEvent,
-    KeyboardInputDelivery, MouseInputData, OpenHarmonyApp, PanGestureEvent, PinchGestureEvent,
-    PointerInputData, Rect, RotationGestureEvent, Size, SwipeGestureEvent, TapGestureEvent,
-    TouchInputData, XComponentInputEvent,
+    ArkUiInputEvent, AxisEventData, Event, InputEvent, KeyboardInputDelivery, MouseInputData,
+    OpenHarmonyApp, PointerInputData, Rect, Size, TouchInputData, XComponentInputEvent,
 };
 
 const PAN_GESTURE_DISTANCE: f64 = 8.0;
@@ -86,20 +87,6 @@ impl Drop for RenderOwnerGuard {
         if self.armed {
             self.app.release_render(&self.owner);
         }
-    }
-}
-
-fn gesture_phase(action: &GestureEventAction) -> Option<GesturePhase> {
-    if action.contains(GestureEventAction::Accept) {
-        Some(GesturePhase::Start)
-    } else if action.contains(GestureEventAction::Update) {
-        Some(GesturePhase::Update)
-    } else if action.contains(GestureEventAction::End) {
-        Some(GesturePhase::End)
-    } else if action.contains(GestureEventAction::Cancel) {
-        Some(GesturePhase::Cancel)
-    } else {
-        None
     }
 }
 
@@ -181,8 +168,12 @@ fn release_gestures(xcomponent: &XComponent, gestures: &mut Vec<Gesture>) {
     }
 }
 
-fn is_mouse_pointer(pointer: &PointerInputData) -> bool {
-    pointer.source_type == UIInputSourceType::Mouse || pointer.tool_type == UIInputToolType::Mouse
+fn is_discrete_mouse_wheel_axis(
+    pointer: &PointerInputData,
+    scroll_step: i32,
+    pinch_scale: Option<f64>,
+) -> bool {
+    scroll_step != 0 || (pinch_scale.is_none() && pointer.is_mouse_pointer())
 }
 
 fn filter_mouse_generated_touch(mut data: TouchEventData) -> Option<TouchEventData> {
@@ -263,19 +254,13 @@ fn register_gestures(
         tap,
         GestureEventAction::Accept,
         move |event| {
-            let Some(pointer) = event.input.map(PointerInputData::from) else {
-                return;
-            };
-            if is_mouse_pointer(&pointer) {
-                return;
+            if let Some(gesture) = route_tap_gesture(&event, false) {
+                dispatch_input(
+                    &tap_app,
+                    &tap_owner,
+                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)),
+                );
             }
-            dispatch_input(
-                &tap_app,
-                &tap_owner,
-                InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Tap(
-                    TapGestureEvent { pointer },
-                ))),
-            );
         },
     )?;
 
@@ -290,19 +275,13 @@ fn register_gestures(
         double_tap,
         GestureEventAction::Accept,
         move |event| {
-            let Some(pointer) = event.input.map(PointerInputData::from) else {
-                return;
-            };
-            if is_mouse_pointer(&pointer) {
-                return;
+            if let Some(gesture) = route_tap_gesture(&event, true) {
+                dispatch_input(
+                    &double_tap_app,
+                    &double_tap_owner,
+                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)),
+                );
             }
-            dispatch_input(
-                &double_tap_app,
-                &double_tap_owner,
-                InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::DoubleTap(
-                    TapGestureEvent { pointer },
-                ))),
-            );
         },
     )?;
 
@@ -319,36 +298,12 @@ fn register_gestures(
                 long_press_trackers.borrow_mut().reset();
                 return;
             }
-            let Some(phase) = gesture_phase(&event.event_action_type) else {
-                return;
-            };
-            let pointer = event.input.map(PointerInputData::from);
-            if pointer.as_ref().is_some_and(is_mouse_pointer) {
-                return;
-            }
-            let long_press_event = match phase {
-                GesturePhase::Cancel => long_press_trackers.borrow_mut().long_press.cancel(pointer),
-                GesturePhase::End => long_press_trackers
-                    .borrow_mut()
-                    .long_press
-                    .update(phase, pointer, false),
-                GesturePhase::Start => {
-                    let GestureData::LongPress(data) = event.event_action_data else {
-                        return;
-                    };
-                    long_press_trackers.borrow_mut().long_press.update(
-                        phase,
-                        pointer,
-                        data.repeat != 0,
-                    )
-                }
-                GesturePhase::Update => None,
-            };
-            if let Some(event) = long_press_event {
+            let gesture = long_press_trackers.borrow_mut().route_long_press(&event);
+            if let Some(gesture) = gesture {
                 dispatch_input(
                     &long_press_app,
                     &long_press_owner,
-                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::LongPress(event))),
+                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)),
                 );
             }
         },
@@ -367,37 +322,12 @@ fn register_gestures(
                 pan_trackers.borrow_mut().reset();
                 return;
             }
-            let Some(phase) = gesture_phase(&event.event_action_type) else {
-                return;
-            };
-            let pointer = event.input.map(PointerInputData::from);
-            if pointer.as_ref().is_some_and(is_mouse_pointer) {
-                return;
-            }
-            let pan_event = if phase == GesturePhase::Cancel {
-                pan_trackers.borrow_mut().pan.cancel(pointer)
-            } else {
-                let Some(pointer) = pointer else { return };
-                let GestureData::Pan(data) = event.event_action_data else {
-                    return;
-                };
-                pan_trackers.borrow_mut().pan.update(PanGestureEvent {
-                    pointer,
-                    phase,
-                    delta_x: 0.0,
-                    delta_y: 0.0,
-                    offset_x: data.offset_x,
-                    offset_y: data.offset_y,
-                    velocity: data.velocity,
-                    velocity_x: data.velocity_x,
-                    velocity_y: data.velocity_y,
-                })
-            };
-            if let Some(event) = pan_event {
+            let gesture = pan_trackers.borrow_mut().route_pan(&event);
+            if let Some(gesture) = gesture {
                 dispatch_input(
                     &pan_app,
                     &pan_owner,
-                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Pan(event))),
+                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)),
                 );
             }
         },
@@ -416,34 +346,12 @@ fn register_gestures(
                 pinch_trackers.borrow_mut().reset();
                 return;
             }
-            let Some(phase) = gesture_phase(&event.event_action_type) else {
-                return;
-            };
-            let pointer = event.input.map(PointerInputData::from);
-            if pointer.as_ref().is_some_and(is_mouse_pointer) {
-                return;
-            }
-            let pinch_event = if phase == GesturePhase::Cancel {
-                pinch_trackers.borrow_mut().pinch.cancel(pointer)
-            } else {
-                let Some(pointer) = pointer else { return };
-                let GestureData::Pinch(data) = event.event_action_data else {
-                    return;
-                };
-                pinch_trackers.borrow_mut().pinch.update(PinchGestureEvent {
-                    pointer,
-                    phase,
-                    scale: data.scale,
-                    delta_scale: 0.0,
-                    center_x: data.center_x,
-                    center_y: data.center_y,
-                })
-            };
-            if let Some(event) = pinch_event {
+            let gesture = pinch_trackers.borrow_mut().route_pinch(&event);
+            if let Some(gesture) = gesture {
                 dispatch_input(
                     &pinch_app,
                     &pinch_owner,
-                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Pinch(event))),
+                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)),
                 );
             }
         },
@@ -462,35 +370,12 @@ fn register_gestures(
                 rotation_trackers.borrow_mut().reset();
                 return;
             }
-            let Some(phase) = gesture_phase(&event.event_action_type) else {
-                return;
-            };
-            let pointer = event.input.map(PointerInputData::from);
-            if pointer.as_ref().is_some_and(is_mouse_pointer) {
-                return;
-            }
-            let rotation_event = if phase == GesturePhase::Cancel {
-                rotation_trackers.borrow_mut().rotation.cancel(pointer)
-            } else {
-                let Some(pointer) = pointer else { return };
-                let GestureData::Rotation(data) = event.event_action_data else {
-                    return;
-                };
-                rotation_trackers
-                    .borrow_mut()
-                    .rotation
-                    .update(RotationGestureEvent {
-                        pointer,
-                        phase,
-                        angle: data.angle,
-                        delta_angle: 0.0,
-                    })
-            };
-            if let Some(event) = rotation_event {
+            let gesture = rotation_trackers.borrow_mut().route_rotation(&event);
+            if let Some(gesture) = gesture {
                 dispatch_input(
                     &rotation_app,
                     &rotation_owner,
-                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Rotation(event))),
+                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)),
                 );
             }
         },
@@ -504,30 +389,13 @@ fn register_gestures(
         Gesture::create_swipe_gesture(1, GestureDirection::All, SWIPE_GESTURE_MIN_SPEED),
         continuous_actions,
         move |event| {
-            let Some(phase) = gesture_phase(&event.event_action_type) else {
-                return;
-            };
-            let Some(pointer) = event.input.map(PointerInputData::from) else {
-                return;
-            };
-            if is_mouse_pointer(&pointer) {
-                return;
+            if let Some(gesture) = route_swipe_gesture(&event) {
+                dispatch_input(
+                    &swipe_app,
+                    &swipe_owner,
+                    InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)),
+                );
             }
-            let GestureData::Swipe(data) = event.event_action_data else {
-                return;
-            };
-            dispatch_input(
-                &swipe_app,
-                &swipe_owner,
-                InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Swipe(
-                    SwipeGestureEvent {
-                        pointer,
-                        phase,
-                        angle: data.angle,
-                        velocity: data.velocity,
-                    },
-                ))),
-            );
         },
     )?;
 
@@ -885,14 +753,7 @@ pub fn render_for_window(
         let present = raw_scale != 1.0 || (delta_x == 0.0 && delta_y == 0.0 && scroll_step == 0);
         let pinch_scale =
             (raw_scale.is_finite() && raw_scale > 0.0 && present).then_some(raw_scale);
-        let discrete_mouse_wheel = scroll_step != 0
-            || (pinch_scale.is_none()
-                && (pointer.tool_type == UIInputToolType::Mouse
-                    || (pointer.source_type == UIInputSourceType::Mouse
-                        && !matches!(
-                            pointer.tool_type,
-                            UIInputToolType::Touchpad | UIInputToolType::Finger
-                        ))));
+        let discrete_mouse_wheel = is_discrete_mouse_wheel_axis(&pointer, scroll_step, pinch_scale);
         let phase = if discrete_mouse_wheel {
             None
         } else {
@@ -1243,5 +1104,77 @@ mod tests {
             ..Default::default()
         };
         assert!(filter_mouse_generated_touch(present_mouse_trigger).is_none());
+    }
+
+    #[test]
+    fn discrete_mouse_wheel_axis_distinguishes_mouse_wheel_from_2in1_touchpad() {
+        use ohos_arkui_binding::arkui_input_binding::{
+            UIInputAction, UIInputEvent, UIInputSourceType, UIInputToolType,
+        };
+
+        let axis_pointer = |source_type, tool_type| PointerInputData {
+            event_type: UIInputEvent::Axis,
+            action: UIInputAction::Move,
+            source_type,
+            tool_type,
+            x: 100.0,
+            y: 120.0,
+            window_x: 100.0,
+            window_y: 120.0,
+            display_x: 100.0,
+            display_y: 120.0,
+            timestamp: 500,
+            pointer_count: 1,
+            pointer_id: Some(0),
+            device_id: None,
+        };
+
+        // Physical mouse wheel (Mouse or Unknown tool) is discrete.
+        assert!(is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Mouse),
+            0,
+            None,
+        ));
+        assert!(is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Unknown),
+            0,
+            None,
+        ));
+
+        // 2-in-1 touchpad two-finger continuous scroll (Touchpad or Finger tool) is not discrete.
+        assert!(!is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Touchpad),
+            0,
+            None,
+        ));
+        assert!(!is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Finger),
+            0,
+            None,
+        ));
+
+        // Non-zero scroll_step always forces discrete classification.
+        assert!(is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Touchpad),
+            3,
+            None,
+        ));
+        assert!(is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Touchpad),
+            -3,
+            Some(1.2),
+        ));
+
+        // Pinch axis without scroll_step is continuous even if source/tool is Mouse.
+        assert!(!is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Mouse),
+            0,
+            Some(1.25),
+        ));
+        assert!(!is_discrete_mouse_wheel_axis(
+            &axis_pointer(UIInputSourceType::Mouse, UIInputToolType::Touchpad),
+            0,
+            Some(1.25),
+        ));
     }
 }
