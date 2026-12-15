@@ -66,13 +66,13 @@ async fn latest_uri(app: &OpenHarmonyApp) -> Result<Option<String>> {
 | --- | --- | --- |
 | `get_initial_uri` | `get-initial-uri` | Read the cold-start URI without consuming it. |
 | `get_latest_uri` | `get-latest-uri` | Read the latest Want URI. |
-| `take_initial_uri` | — (Rust-side accessor) | Take and clear the initial URI in Rust. |
-| `take_want_parameters` | — (Rust-side accessor) | Take and clear the latest Want parameter data. |
+| `take_initial_uri` | — (Rust-side accessor) | Take and clear the initial URI (`Result<Option<String>>`) for the client's active session. |
+| `take_want_parameters` | — (Rust-side accessor) | Take and clear the latest typed scalar `Want.parameters` entries (`Result<Vec<WantParameterEntry>>`). |
 
 ## Behavior and lifecycle
 
-- Async URI queries read the initial/latest URI in `AppStorage`, maintained by `NativeAbility`. Missing URIs return `None`.
-- `take_*` reads Rust app lifecycle state without an ArkTS round trip. A second read returns an empty string; these accessors differ from the non-consuming async queries.
+- Async URI queries read the session-scoped initial/latest `want.uri` captured by `NativeAbility` on the active `BridgeHost` (zero `AppStorage` globals). Missing URIs return `None`.
+- `take_*` reads Rust app lifecycle state without an ArkTS round trip while validating that the client's bridge session is still active. A second read returns `Ok(None)` / `Ok(vec![])`; a stale client from a closed or replaced session returns `Err`.
 - Launch data becomes available after the corresponding lifecycle callback. Preserve the `NativeAbility.onCreate` and `onNewWant` call chain.
 - Declare URI schemes in the application manifest. This plugin reads delivered data and does not register schemes at runtime.
 

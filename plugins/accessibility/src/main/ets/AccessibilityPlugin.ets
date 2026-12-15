@@ -1,12 +1,14 @@
 import { accessibility } from "@kit.AccessibilityKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
+import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
   AsyncPluginBase,
+  BridgeAcknowledgement,
   BridgeCallContext,
   BridgeTypedValue,
   BridgeContextRequirement,
-  BridgeLifecycleEvent,
   BridgePluginHookContext,
+  DOMAIN,
   expectBridgeRequestType,
 } from "@ohos-rs/ability";
 
@@ -36,16 +38,6 @@ interface AccessibilitySubscriptions {
   screenReader: boolean;
   motionIds: string[];
 }
-
-interface GetFontScaleRequest {}
-
-interface IsOpenAccessibilityRequest {}
-
-interface IsTouchExploreRequest {}
-
-interface SubscribeRequest {}
-
-interface UnsubscribeRequest {}
 
 interface SendEventRequest {
   announcement?: string | null;
@@ -92,22 +84,6 @@ class IsTouchExploreResponse {
   }
 }
 
-class SubscribeResponse {
-  readonly accepted: boolean;
-
-  constructor(accepted: boolean) {
-    this.accepted = accepted;
-  }
-}
-
-class UnsubscribeResponse {
-  readonly accepted: boolean;
-
-  constructor(accepted: boolean) {
-    this.accepted = accepted;
-  }
-}
-
 /** Payload of the `accessibility-state-changed` main-thread event. */
 class AccessibilityStateChangedEvent {
   readonly enabled: boolean;
@@ -133,12 +109,6 @@ export class AccessibilityPlugin extends AsyncPluginBase {
 
   onInstall(_context: BridgePluginHookContext): void {
     this.syncSubscriptions();
-  }
-
-  onLifecycle(event: BridgeLifecycleEvent, _context: BridgePluginHookContext): void {
-    if (event.kind === "configuration-updated") {
-      this.syncSubscriptions();
-    }
   }
 
   async invokeAsync(
@@ -170,7 +140,7 @@ export class AccessibilityPlugin extends AsyncPluginBase {
           this.subscribeMotion([request.id]);
         }
       }
-      return { typeName: EVENT_ACKNOWLEDGEMENT_TYPE, value: { accepted: true } };
+      return { typeName: EVENT_ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "announce-live") {
@@ -193,7 +163,7 @@ export class AccessibilityPlugin extends AsyncPluginBase {
       if (!context.isActive()) {
         throw new Error("Live announcement session was closed");
       }
-      return { typeName: EVENT_ACKNOWLEDGEMENT_TYPE, value: { accepted: true } };
+      return { typeName: EVENT_ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "send-event") {
@@ -231,7 +201,7 @@ export class AccessibilityPlugin extends AsyncPluginBase {
       if (!context.isActive()) {
         throw new Error("Bridge session closed during accessibility event");
       }
-      return { typeName: EVENT_ACKNOWLEDGEMENT_TYPE, value: { accepted: true } };
+      return { typeName: EVENT_ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "get-font-scale") {
@@ -299,7 +269,7 @@ export class AccessibilityPlugin extends AsyncPluginBase {
       this.subscribeScreenReader();
       return {
         typeName: SUBSCRIBE_RESPONSE_TYPE,
-        value: new SubscribeResponse(true),
+        value: new BridgeAcknowledgement(true),
       };
     }
 
@@ -308,7 +278,7 @@ export class AccessibilityPlugin extends AsyncPluginBase {
       this.removeScreenReaderHandler();
       return {
         typeName: UNSUBSCRIBE_RESPONSE_TYPE,
-        value: new UnsubscribeResponse(true),
+        value: new BridgeAcknowledgement(true),
       };
     }
 
@@ -316,12 +286,43 @@ export class AccessibilityPlugin extends AsyncPluginBase {
   }
 
   onDispose(): void {
+    if (this.disposed) {
+      return;
+    }
     this.disposed = true;
     this.motionIds.clear();
     try {
-      this.removeMotionHandler();
+      const motion = this.motionHandler;
+      if (motion !== null) {
+        try {
+          accessibility.offAnimationReduceStateChange(motion);
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            "Accessibility",
+            "onDispose offAnimationReduceStateChange failed: %{public}s",
+            String(error),
+          );
+        } finally {
+          this.motionHandler = null;
+        }
+      }
     } finally {
-      this.removeScreenReaderHandler();
+      const sr = this.screenReaderHandler;
+      if (sr !== null) {
+        try {
+          accessibility.off("screenReaderStateChange", sr);
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            "Accessibility",
+            "onDispose off(screenReaderStateChange) failed: %{public}s",
+            String(error),
+          );
+        } finally {
+          this.screenReaderHandler = null;
+        }
+      }
     }
   }
 

@@ -30,7 +30,7 @@ use openharmony_ability_plugin_system_state::SystemStateBridgePlugin;
 
 #[ability]
 fn configure_ability(app: OpenHarmonyApp) {
-    app.register_plugin(SystemStateBridgePlugin)
+    app.register_plugin(SystemStateBridgePlugin::new())
         .expect("register the plugin once");
 }
 ```
@@ -71,9 +71,9 @@ async fn displays(app: &OpenHarmonyApp) -> Result<Vec<DisplaySnapshot>> {
 
 ## 行为与生命周期
 
-- 通过 `SystemStateClient::new(app)?` 创建 client；当前没有 `SystemStateExt` 扩展 trait。
-- 热状态等级对应平台 `ThermalLevel`（0–7）。显示器尺寸和区域保留平台数值，密度由 `density_pixels` 单独提供。
-- 用 `register_system_state_event_sender` 注入业务的 crossbeam sender；第一次注册生效。事件 `kind` 为 `thermal`、`sleep`、`wake`、`available-area` 或 `displays`，读取相应的可选字段。
+- 通过 `app.system_state()?`（`SystemStateExt`）或 `SystemStateClient::new(app)?` 创建 client。
+- 热状态等级对应平台 `ThermalLevel`（0–7）。显示器尺寸和区域保留平台数值，密度由 `density_pixels` 单独提供。`SetNowPlayingRequest.artwork` 直接传输原始图片字节（`Option<Uint8Array>`）。
+- 通过 `SystemStateClient::set_event_sender` / `set_media_command_sender` 注册实例级回调 sender（归属 `SystemStateBridgePlugin` 实例并在 `AbilityDestroyed` 时清空）。事件 `kind` 为 `thermal`、`sleep`、`wake`、`lock-screen`、`unlock-screen`、`locale`、`power-source`、`network`、`available-area`、`displays` 或 `suspend-delay-expired`。
 - ArkTS 在插件安装时订阅热状态、显示器和屏幕/睡眠事件，销毁时释放监听。部分订阅失败会记录日志，不能假定每类事件都可用。
 
 client 绑定创建时的 bridge session；session 关闭后重新从当前 app 获取。完整契约见 [Rust 源码](src/lib.rs) 及 [插件开发规范](../../docs/plugin-development-standard.md)。

@@ -30,7 +30,7 @@ use openharmony_ability_plugin_app_control::AppControlBridgePlugin;
 
 #[ability]
 fn configure_ability(app: OpenHarmonyApp) {
-    app.register_plugin(AppControlBridgePlugin)
+    app.register_plugin(AppControlBridgePlugin::new())
         .expect("app-control facade must be registered once");
 }
 ```

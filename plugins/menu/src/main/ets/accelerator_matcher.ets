@@ -1,11 +1,9 @@
 import { MenuItemData } from "./menu_types";
 import { KeyCode } from "@kit.InputKit";
 
-// NOTE: the per-window clipboard / zoom-hotkey flags that used to live here moved
-// to the core window layer (native_ability/src/main/ets/helper/window_flags.ets):
-// they are window-builder configuration set only by WindowManager.setWebviewFlags,
-// so they must not live in (nor be imported from) the menu package. The menu
-// plugin's key port reads them through the "@ohos-rs/ability" barrel.
+// NOTE: per-window clipboard / zoom-hotkey policy is provided by each window's registered
+// WindowEditTarget (native_ability/src/main/ets/window/WindowEditTargetRegistry.ets) rather
+// than stored in the menu package. The menu plugin's key port reads it through "@ohos-rs/ability".
 
 // Per-window matcher registry. Each window's MenuBarComponent owns one matcher
 // (rebuilt in place when that window's menubar data changes) and the key port

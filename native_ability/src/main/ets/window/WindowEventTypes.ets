@@ -30,3 +30,64 @@ export interface WindowRectSnapshot {
   rect: window.Rect;
   drawable: window.Rect;
 }
+
+export interface WindowFocusEventWrap {
+  windowId: number;
+  focused: boolean;
+  sourceWindow?: window.Window;
+}
+
+export interface WindowAvoidAreaEventWrap {
+  windowId: number;
+  type: number;
+  area: object;
+}
+
+/**
+ * Cohesive pub/sub hub for `WindowManager` lifecycle, focus, geometry, and avoid-area events.
+ */
+export class WindowEventHub {
+  readonly rectChange: Set<(options: WindowRectEventWrap) => void> = new Set();
+  readonly focusChange: Set<(options: WindowFocusEventWrap) => void> = new Set();
+  readonly avoidAreaChange: Set<(options: WindowAvoidAreaEventWrap) => void> = new Set();
+  readonly windowClosed: Set<(windowId: number) => void> = new Set();
+  readonly windowCloseRequested: Set<(windowId: number) => void> = new Set();
+  readonly windowStatusChange: Set<(windowId: number, status: number) => void> = new Set();
+  readonly closeSubscribers: Set<(windowId: number) => void> = new Set();
+
+  remove<T>(set: Set<T>, cb?: T): void {
+    if (cb !== undefined) {
+      set.delete(cb);
+    } else {
+      set.clear();
+    }
+  }
+
+  emit<T>(set: Set<(value: T) => void>, value: T): void {
+    for (const cb of Array.from(set)) {
+      try {
+        cb(value);
+      } catch {}
+    }
+  }
+
+  emitStatusChange(windowId: number, status: number): void {
+    for (const cb of Array.from(this.windowStatusChange)) {
+      try {
+        cb(windowId, status);
+      } catch {}
+    }
+  }
+
+  subscribeWindowClosed(listener: (windowId: number) => void): () => void {
+    this.closeSubscribers.add(listener);
+    return (): void => {
+      this.closeSubscribers.delete(listener);
+    };
+  }
+
+  emitWindowClosed(windowId: number): void {
+    this.emit(this.windowClosed, windowId);
+    this.emit(this.closeSubscribers, windowId);
+  }
+}

@@ -1,95 +1,43 @@
-import { UIContext } from "@kit.ArkUI";
+import { UIContext, window } from "@kit.ArkUI";
 import { FrameNode } from "@ohos.arkui.node";
-import web_webview from "@ohos.web.webview";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BridgeSurfaceRegion } from "../ability/type";
 import { DOMAIN } from "../helper/constants";
+
+interface PendingComponentRootWaiter {
+  resolve: (root: FrameNode) => void;
+  reject: (reason: Error) => void;
+}
 
 /**
  * Per-window attachment registry, extracted from WindowManager (issue #87 major-5).
  * Owns everything that attaches to a window AFTER creation and must be dropped when
  * the window goes away:
- * - raw attached WebviewControllers (WebviewPlugin.handleControllerAttached)
  * - UIContexts / component root FrameNodes
  * - vibrancy state (persistent blur radius + runtime refresh callbacks)
- * - deferred componentRoot callbacks (webview create racing FloatPage.aboutToAppear)
- *
- * WindowManager keeps facade methods for all of these; nothing outside the window/
- * module imports this class.
+ * - deferred componentRoot waiters/callbacks
  */
 export class WindowAttachmentRegistry {
-  // Per-window *attached* raw WebviewController (keyed by windowId, sub-windows only).
-  // Filled by WebviewPlugin.handleControllerAttached when onControllerAttached fires —
-  // at that point data.controller is the live attached controller (runJavaScript works).
-  // menu.getTargetController reads this map so Tray Copy/Cut resolve the sub-window's
-  // controller instead of falling back to the one-shot main executor.controller.
-  private webviewControllers: Map<number, web_webview.WebviewController> = new Map();
   private uiContexts: Map<number, UIContext> = new Map();
-  // Per-window component root FrameNode (sub-window mode only). DefaultXComponent in
-  // sub-window mode (no moduleName, windowId > 0) creates a root FrameNode and registers
-  // it here so WebviewSurface.create can mount webviews into the correct window.
   private componentRoots: Map<number, FrameNode> = new Map();
-  // Per-window underlay component root FrameNode (rendered behind native XComponent ContentSlot).
   private underlayComponentRoots: Map<number, FrameNode> = new Map();
-  // Per-window surface hit-test exclusion rectangles keyed by mountKey.
   private surfaceHitExclusions: Map<number, Map<string, BridgeSurfaceRegion[]>> = new Map();
   private surfaceHitExclusionCallbacks: Map<number, Set<(regions: BridgeSurfaceRegion[]) => void>> =
     new Map();
-  // Persistent per-window blur radius (set by applyWindowBlur, read by WebviewPlugin BuildWebview).
   private windowBlurRadii: Map<number, number> = new Map();
-  // Runtime blur refresh callbacks registered by WebviewPlugin (one per windowId). When
-  // applyWindowBlur is called AFTER a WebviewPlugin webview already exists, this fires
-  // so the live Web component's backdropBlur is refreshed via node.update().
   private blurRefreshCallbacks: Map<number, (radius: number) => void> = new Map();
-  // The native XComponent is independent of WebView and needs its own listener.
   private surfaceBlurCallbacks: Map<number, Set<(radius: number) => void>> = new Map();
-  // Callback registry for plugins that need to react to componentRoot registration.
-  // Used by WebviewPlugin to replay deferred webview creates (timing race: webview
-  // bridge create arrives ~3ms after TSFN dispatch, but FloatPage.aboutToAppear
-  // which registers the componentRoot takes ~69ms).
-  // Static: callable before the WindowManager singleton exists (the registry itself
-  // needs no instance state for registration).
+  private windowSurfaceBlurRadii: WeakMap<window.Window, number> = new WeakMap();
+  private windowSurfaceBlurCallbacks: WeakMap<window.Window, Set<(radius: number) => void>> =
+    new WeakMap();
+  private componentRootWaiters: Map<number, PendingComponentRootWaiter[]> = new Map();
+  private windowCleanupCallbacks: Map<number, Set<() => void>> = new Map();
   private static pendingComponentRootCallbacks: Map<number, Array<() => void>> = new Map();
 
   static onComponentRootRegistered(windowId: number, callback: () => void): void {
     const list = WindowAttachmentRegistry.pendingComponentRootCallbacks.get(windowId) ?? [];
     list.push(callback);
     WindowAttachmentRegistry.pendingComponentRootCallbacks.set(windowId, list);
-  }
-
-  // ─── WebviewController (raw, attached) ───
-
-  // Register the per-window *attached* raw WebviewController. Called from
-  // WebviewPlugin.handleControllerAttached (onControllerAttached callback) — by then
-  // the controller is attached to a live Web component and runJavaScript is usable.
-  // Only sub-windows (windowId > 0) are registered: the main window (id=0) keeps the
-  // one-shot primaryWebviewControllerCallback path unchanged (captured first-attach main
-  // controller into executor.controller), so this map never diverges from main behavior.
-  registerWebviewController(windowId: number, controller: web_webview.WebviewController): void {
-    this.webviewControllers.set(windowId, controller);
-    hilog.info(
-      DOMAIN,
-      "WindowManager",
-      "WebviewController registered for window: %{public}d",
-      windowId,
-    );
-  }
-
-  // Lookup for menu.getTargetController. Returns undefined for main window (id=0) and
-  // any not-yet-attached sub-window — caller falls back to executor.controller.
-  getWebviewController(windowId: number): web_webview.WebviewController | undefined {
-    return this.webviewControllers.get(windowId);
-  }
-
-  // Owner-checked removal counterpart of registerWebviewController: a webview
-  // remove/dispose clears the window entry it registered, but a sibling in the same
-  // window may have re-registered after it — only delete when the registered
-  // controller IS the caller's. No-op when the entry is absent or held by a newer
-  // sibling (window teardown still clears everything through clearWindow).
-  unregisterWebviewController(windowId: number, controller: web_webview.WebviewController): void {
-    if (this.webviewControllers.get(Number(windowId)) === controller) {
-      this.webviewControllers.delete(Number(windowId));
-    }
   }
 
   // ─── UIContext / component root ───
@@ -107,16 +55,79 @@ export class WindowAttachmentRegistry {
 
   // Register component root for a sub-window (called by DefaultXComponent sub-window mode)
   registerComponentRoot(windowId: number, root: FrameNode): void {
-    hilog.info(
-      DOMAIN,
-      "WindowManager",
-      `Component root registered for window: %{public}d`,
-      windowId,
-    );
-    this.componentRoots.set(windowId, root);
-    // Flush any pending callbacks registered by plugins (e.g. webview create deferred
-    // due to timing race — webview bridge create arriving before FloatPage.aboutToAppear).
-    this.flushPendingComponentRootCallbacks(windowId);
+    const wid = Number(windowId);
+    hilog.info(DOMAIN, "WindowManager", `Component root registered for window: %{public}d`, wid);
+    this.componentRoots.set(wid, root);
+    const waiters = this.componentRootWaiters.get(wid);
+    if (waiters !== undefined) {
+      this.componentRootWaiters.delete(wid);
+      for (const waiter of waiters) {
+        waiter.resolve(root);
+      }
+    }
+    this.flushPendingComponentRootCallbacks(wid);
+  }
+
+  /**
+   * Resolves immediately when the component root for `windowId` is already mounted; otherwise
+   * waits until `registerComponentRoot(windowId, root)` runs, rejecting if cancelled or if
+   * `clearWindow(windowId)` destroys the window first.
+   */
+  waitForComponentRoot(
+    windowId: number,
+    onCancel?: (cb: () => void) => (() => void) | void,
+  ): Promise<FrameNode> {
+    const wid = Number(windowId);
+    const existing = this.componentRoots.get(wid);
+    if (existing !== undefined) {
+      return Promise.resolve(existing);
+    }
+    return new Promise<FrameNode>((resolve, reject) => {
+      let settled = false;
+      let unsubscribe: () => void = (): void => {};
+      const waiter: PendingComponentRootWaiter = {
+        resolve: (root: FrameNode): void => {
+          if (settled) return;
+          settled = true;
+          unsubscribe();
+          resolve(root);
+        },
+        reject: (reason: Error): void => {
+          if (settled) return;
+          settled = true;
+          unsubscribe();
+          reject(reason);
+        },
+      };
+      let list = this.componentRootWaiters.get(wid);
+      if (!list) {
+        list = [];
+        this.componentRootWaiters.set(wid, list);
+      }
+      list.push(waiter);
+      if (onCancel !== undefined) {
+        const unsub = onCancel((): void => {
+          if (settled) return;
+          this.removeComponentRootWaiter(wid, waiter);
+          waiter.reject(new Error(`Waiting for component root of window ${wid} was cancelled`));
+        });
+        if (typeof unsub === "function") {
+          unsubscribe = unsub;
+        }
+      }
+    });
+  }
+
+  private removeComponentRootWaiter(wid: number, waiter: PendingComponentRootWaiter): void {
+    const list = this.componentRootWaiters.get(wid);
+    if (!list) return;
+    const index = list.indexOf(waiter);
+    if (index >= 0) {
+      list.splice(index, 1);
+    }
+    if (list.length === 0) {
+      this.componentRootWaiters.delete(wid);
+    }
   }
 
   unregisterComponentRoot(windowId: number): void {
@@ -340,6 +351,72 @@ export class WindowAttachmentRegistry {
     }
   }
 
+  private fireWindowSurfaceBlurCallbacks(win: window.Window, radius: number): void {
+    const callbacks = this.windowSurfaceBlurCallbacks.get(win);
+    if (callbacks === undefined) {
+      return;
+    }
+    for (const cb of Array.from(callbacks)) {
+      try {
+        cb(radius);
+      } catch {}
+    }
+  }
+
+  getPendingSurfaceBlur(windowId: number, hostWindow?: window.Window): number {
+    if (hostWindow !== undefined) {
+      return this.windowSurfaceBlurRadii.get(hostWindow) ?? 0;
+    }
+    return this.getBlurRadius(windowId);
+  }
+
+  registerWindowSurfaceBlurCallback(
+    windowId: number,
+    hostWindow: window.Window | undefined,
+    cb: (radius: number) => void,
+  ): () => void {
+    if (hostWindow === undefined) {
+      return this.registerSurfaceBlurCallback(windowId, cb);
+    }
+    let callbacks = this.windowSurfaceBlurCallbacks.get(hostWindow);
+    if (callbacks === undefined) {
+      callbacks = new Set();
+      this.windowSurfaceBlurCallbacks.set(hostWindow, callbacks);
+    }
+    callbacks.add(cb);
+    return (): void => {
+      const current = this.windowSurfaceBlurCallbacks.get(hostWindow);
+      if (current === undefined) {
+        return;
+      }
+      current.delete(cb);
+      if (current.size === 0) {
+        this.windowSurfaceBlurCallbacks.delete(hostWindow);
+      }
+    };
+  }
+
+  applyWindowBlurForWindow(
+    win: window.Window,
+    hintWindowId: number,
+    radius: number,
+    matchesWindow: boolean,
+  ): void {
+    const id = Number(hintWindowId);
+    this.windowSurfaceBlurRadii.set(win, radius);
+    this.fireWindowSurfaceBlurCallbacks(win, radius);
+    if (id >= 0 && matchesWindow) {
+      this.setBlurRadius(id, radius);
+      this.fireBlurRefresh(id, radius);
+      this.fireSurfaceBlurRefresh(id, radius);
+    }
+  }
+
+  clearWindowSurfaceBlur(win: window.Window): void {
+    this.windowSurfaceBlurRadii.delete(win);
+    this.windowSurfaceBlurCallbacks.delete(win);
+  }
+
   // ─── Cleanup ───
 
   // Clean up controller and UIContext only (used by DefaultXComponent aboutToDisappear).
@@ -347,17 +424,49 @@ export class WindowAttachmentRegistry {
   // componentRoot callbacks (the window itself still exists).
   removeControllerAndUIContext(windowId: number): void {
     const wid = Number(windowId);
-    this.webviewControllers.delete(wid);
     this.uiContexts.delete(wid);
     this.componentRoots.delete(wid);
     this.underlayComponentRoots.delete(wid);
+  }
+
+  registerWindowCleanupCallback(windowId: number, cb: () => void): () => void {
+    const wid = Number(windowId);
+    let callbacks = this.windowCleanupCallbacks.get(wid);
+    if (!callbacks) {
+      callbacks = new Set();
+      this.windowCleanupCallbacks.set(wid, callbacks);
+    }
+    const owned = callbacks;
+    owned.add(cb);
+    return (): void => {
+      owned.delete(cb);
+      if (owned.size === 0 && this.windowCleanupCallbacks.get(wid) === owned) {
+        this.windowCleanupCallbacks.delete(wid);
+      }
+    };
   }
 
   // Drop ALL per-window attachment state. Called from WindowManager.clearWindowState
   // (single source of truth for both unregisterUIAbilityStage and removeWindow).
   clearWindow(windowId: number): void {
     const wid = Number(windowId);
-    this.webviewControllers.delete(wid);
+    const cleanupCallbacks = this.windowCleanupCallbacks.get(wid);
+    if (cleanupCallbacks !== undefined) {
+      this.windowCleanupCallbacks.delete(wid);
+      for (const cb of Array.from(cleanupCallbacks)) {
+        try {
+          cb();
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "Window cleanup callback failed for %{public}d: %{public}s",
+            wid,
+            String(error),
+          );
+        }
+      }
+    }
     this.uiContexts.delete(wid);
     this.componentRoots.delete(wid);
     this.underlayComponentRoots.delete(wid);
@@ -367,6 +476,14 @@ export class WindowAttachmentRegistry {
     this.blurRefreshCallbacks.delete(wid);
     this.surfaceBlurCallbacks.delete(wid);
     WindowAttachmentRegistry.pendingComponentRootCallbacks.delete(wid);
+    const waiters = this.componentRootWaiters.get(wid);
+    if (waiters !== undefined) {
+      this.componentRootWaiters.delete(wid);
+      const reason = new Error(`Window ${wid} was destroyed before its component root mounted`);
+      for (const waiter of waiters) {
+        waiter.reject(reason);
+      }
+    }
   }
 
   get blurRefreshCallbackCount(): number {

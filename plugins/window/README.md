@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-This HAR pairs with `openharmony-ability-plugin-window`. It queries avoid areas for the actual window bound to the host's `DefaultXComponent` and creates/manages OS sub-windows through async platform APIs. It does not select by native-module name.
+This HAR pairs with `openharmony-ability-plugin-window`. It queries avoid areas for the actual window bound to the host's `DefaultXComponent` and controls managed OS windows (`windowId = 0` for the component's window, `windowId > 0` for `WindowManager`-managed windows) through async platform APIs. It does not select by native-module name.
 
 ## Install
 
@@ -43,15 +43,14 @@ Register `WindowBridgePlugin` in Rust and use the matching window facade. See th
 | `requires` | `["ui-context"]` |
 | Queries | `get-avoid-area`, `is-maximized`, `is-minimized`, `get-geometry-on-display`, `get-title-button-rect` |
 | Status bar | `set-status-bar` → `ohos.window.Acknowledgement`; API12, targeted status-bar presentation |
-| Window actions | `create-os-window`, decorations/background/privacy/`set-shadow`/`set-input-region`, focus, move/resize/`set-bounds-on-display`, minimize/maximize/restore/show/destroy |
+| Window actions | decorations/background/privacy/`set-shadow`/`set-input-region`, focus, move/resize/`set-bounds-on-display`, minimize/maximize/restore/recover/show/destroy |
 
-`get-avoid-area` returns the complete `{ visible, leftRect, topRect, rightRect, bottomRect }`. Creation returns a platform `windowId`; later operations route by that handle, not native-module configuration.
+`get-avoid-area` returns the complete `{ visible, leftRect, topRect, rightRect, bottomRect }`. Window creation goes through `openharmony_ability::window::create_os_window`; `windowId === 0` targets the component's actual window and `windowId > 0` routes to `WindowManager`.
 
 ## Runtime constraints
 
 - The plugin meets its requirements after the host's `DefaultXComponent` injects UIContext. The host waits for context or cancellation.
-- One instance can hold multiple sub-windows. IDs are resolved within that instance; `onDispose` destroys its windows.
-- Creation awaits move, resize, background/decorations and show before returning. A failed step releases the newly created window.
+- Single window identity model: `windowId === 0` resolves `context.getWindow()` and `windowId > 0` resolves a `WindowManager`-managed window (`FloatPage` or `NativeWindowAbility`).
 - `context.getWindow()` resolves the component's actual window; main-window geometry is not broadcast to sub-window components.
 - Request/response type names must match exactly, without JSON or dynamic compatibility layers.
 

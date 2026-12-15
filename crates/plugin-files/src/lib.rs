@@ -1,17 +1,17 @@
-//! File dialog capability plugin facade.
+//! File dialog and filesystem capability plugin facade (`ohos.files`).
 //!
-//! Ports the `showFileDialog` half of PR #65 into the pluginized bridge model. The request
-//! travels as a structured named N-API object (`FileDialogOptions`); **no string-encoded
-//! filter/accept grammar crosses the bridge**. The ArkTS side owns the picker-specific
-//! string formats (`name|*.ext` choices, `;`-separated patterns) and converts internally.
+//! Provides system file pickers (`file-dialog`), trash (`trash-item`),
+//! native binary file icons (`get-file-icon` returning raw PNG `Uint8Array`),
+//! file open (`open-file`), and desktop file-manager reveal (`reveal-in-dir`).
 
-use std::{future::Future, pin::Pin};
+use std::{fmt, future::Future, pin::Pin};
 
 use napi_derive_ohos::napi;
-use napi_ohos::{Error, Result};
+use napi_ohos::bindgen_prelude::{FromNapiValue, ToNapiValue, Uint8Array, Unknown};
+use napi_ohos::{Env, Error, Result};
 use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
-    OpenHarmonyApp,
+    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
+    BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
 };
 
 pub struct FilesBridgePlugin;
@@ -213,16 +213,184 @@ impl FileIconRequest {
     }
 }
 
+/// Raw binary PNG icon bytes (zero Base64).
 #[napi(object)]
-#[derive(Clone, Debug)]
 pub struct FileIconResponse {
-    pub png_base64: String,
+    pub png: Uint8Array,
 }
 
-impl_bridge_napi_type!(FileIconResponse, "ohos.files.FileIconResponse");
+impl Clone for FileIconResponse {
+    fn clone(&self) -> Self {
+        Self {
+            png: Uint8Array::with_data_copied(self.png.as_ref()),
+        }
+    }
+}
+
+impl fmt::Debug for FileIconResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileIconResponse")
+            .field("png_bytes", &self.png.len())
+            .finish()
+    }
+}
+
+impl BridgeNapiType for FileIconResponse {
+    const TYPE_NAME: &'static str = "ohos.files.FileIconBytesResponse";
+
+    fn into_bridge_value<'env>(self, env: &'env Env) -> Result<Unknown<'env>> {
+        <Self as ToNapiValue>::into_unknown(self, env)
+    }
+
+    fn from_bridge_value(value: Unknown<'_>) -> Result<Self> {
+        let wire = <Self as FromNapiValue>::from_unknown(value)?;
+        // Copy into Rust-owned storage on the N-API main thread so the incoming
+        // JS TypedArray reference is released immediately while `Env` is active.
+        let png = Uint8Array::with_data_copied(wire.png.as_ref());
+        Ok(Self { png })
+    }
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct OpenFileRequest {
+    pub uri: String,
+}
+
+impl_bridge_napi_type!(OpenFileRequest, "ohos.files.OpenFileRequest");
+
+/// Reveal-in-directory request.
+///
+/// `path` is the **absolute real filesystem path** of the directory to reveal
+/// (the file's parent), e.g. `/storage/media/100/local/files/Docs/IDEProjects`.
+/// Supported on `2in1`/`pc` desktop devices only.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct RevealInDirRequest {
+    pub path: String,
+}
+
+impl_bridge_napi_type!(RevealInDirRequest, "ohos.files.RevealInDirRequest");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct FilesAcknowledgement {
+    pub accepted: bool,
+}
+
+impl_bridge_napi_type!(FilesAcknowledgement, "ohos.files.Acknowledgement");
+
+impl FilesAcknowledgement {
+    fn ensure(self, action: &str) -> Result<()> {
+        if self.accepted {
+            Ok(())
+        } else {
+            Err(Error::from_reason(format!(
+                "Files plugin rejected '{action}'"
+            )))
+        }
+    }
+}
+
+fn validate_file_uri(uri: &str) -> Result<()> {
+    if !uri.starts_with("file://") || uri.len() <= "file://".len() {
+        return Err(Error::from_reason("open_file requires a file:// URI"));
+    }
+    Ok(())
+}
+
+fn validate_non_empty_path(path: &str, label: &str) -> Result<()> {
+    if path.trim().is_empty() {
+        return Err(Error::from_reason(format!(
+            "{label} path must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+/// Worker-safe facade for file dialogs, trash, file icons, open-file, and reveal-in-dir.
+#[derive(Clone)]
+pub struct FilesClient {
+    bridge: BridgeRuntime,
+}
+
+impl FilesClient {
+    pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
+        Ok(Self {
+            bridge: app.bridge()?,
+        })
+    }
+
+    pub fn from_bridge(bridge: BridgeRuntime) -> Self {
+        Self { bridge }
+    }
+
+    pub async fn show_file_dialog(&self, options: FileDialogOptions) -> Result<FileDialogResponse> {
+        options.validate()?;
+        self.bridge
+            .call_async::<FilesBridgePlugin, FileDialogOptions, FileDialogResponse>(
+                "file-dialog",
+                options,
+                BridgeCallOptions::for_user_interaction(),
+            )
+            .await
+    }
+
+    pub async fn trash_item(&self, path: impl Into<String>) -> Result<TrashItemResponse> {
+        let path = path.into();
+        validate_non_empty_path(&path, "trash-item")?;
+        self.bridge
+            .call_async::<FilesBridgePlugin, TrashItemRequest, TrashItemResponse>(
+                "trash-item",
+                TrashItemRequest { path },
+                BridgeCallOptions::default(),
+            )
+            .await
+    }
+
+    pub async fn file_icon(&self, request: FileIconRequest) -> Result<FileIconResponse> {
+        request.validate()?;
+        self.bridge
+            .call_async::<FilesBridgePlugin, FileIconRequest, FileIconResponse>(
+                "get-file-icon",
+                request,
+                BridgeCallOptions::default(),
+            )
+            .await
+    }
+
+    pub async fn open_file(&self, uri: impl Into<String>) -> Result<()> {
+        let uri = uri.into();
+        validate_file_uri(&uri)?;
+        self.bridge
+            .call_async::<FilesBridgePlugin, OpenFileRequest, FilesAcknowledgement>(
+                "open-file",
+                OpenFileRequest { uri },
+                BridgeCallOptions::default(),
+            )
+            .await?
+            .ensure("open-file")
+    }
+
+    pub async fn reveal_in_dir(&self, path: impl Into<String>) -> Result<()> {
+        let path = path.into();
+        validate_non_empty_path(&path, "reveal-in-dir")?;
+        self.bridge
+            .call_async::<FilesBridgePlugin, RevealInDirRequest, FilesAcknowledgement>(
+                "reveal-in-dir",
+                RevealInDirRequest { path },
+                BridgeCallOptions::default(),
+            )
+            .await?
+            .ensure("reveal-in-dir")
+    }
+}
 
 /// Extension trait supplied by the capability package, never by `openharmony-ability` core.
 pub trait FilesExt {
+    /// Returns the worker-safe [`FilesClient`] bound to this app session.
+    fn files(&self) -> Result<FilesClient>;
+
     /// Shows the system file dialog (open / save / folder). Returns selected file URIs.
     fn show_file_dialog(
         &self,
@@ -235,18 +403,28 @@ pub trait FilesExt {
         path: impl Into<String>,
     ) -> Pin<Box<dyn Future<Output = Result<TrashItemResponse>> + Send>>;
 
-    /// Queries the system icon for a local path, `file://` URI, or filename extension as a PNG image.
-    ///
-    /// Requires API 17+, `SystemCapability.FileManagement.FileManagerService.Core`, and the
-    /// `ohos.permission.GET_FILE_ICON` permission in `module.json5` (otherwise the platform
-    /// returns error code 201). Non-square icons preserve their aspect ratio within `size_px`.
+    /// Queries the system icon for a local path, `file://` URI, or filename extension as raw PNG bytes.
     fn file_icon(
         &self,
         request: FileIconRequest,
     ) -> Pin<Box<dyn Future<Output = Result<FileIconResponse>> + Send>>;
+
+    /// Opens a `file://` URI with the system file handler.
+    fn open_file(&self, uri: impl Into<String>)
+        -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+
+    /// Reveals an absolute directory path in the desktop (`2in1`/`pc`) file manager.
+    fn reveal_in_dir(
+        &self,
+        path: impl Into<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 }
 
 impl FilesExt for OpenHarmonyApp {
+    fn files(&self) -> Result<FilesClient> {
+        FilesClient::new(self)
+    }
+
     fn show_file_dialog(
         &self,
         options: FileDialogOptions,
@@ -254,16 +432,8 @@ impl FilesExt for OpenHarmonyApp {
         if let Err(error) = options.validate() {
             return Box::pin(async move { Err(error) });
         }
-        let bridge = self.bridge();
-        Box::pin(async move {
-            bridge?
-                .call_async::<FilesBridgePlugin, FileDialogOptions, FileDialogResponse>(
-                    "file-dialog",
-                    options,
-                    BridgeCallOptions::for_user_interaction(),
-                )
-                .await
-        })
+        let client = FilesClient::new(self);
+        Box::pin(async move { client?.show_file_dialog(options).await })
     }
 
     fn trash_item(
@@ -271,21 +441,11 @@ impl FilesExt for OpenHarmonyApp {
         path: impl Into<String>,
     ) -> Pin<Box<dyn Future<Output = Result<TrashItemResponse>> + Send>> {
         let path = path.into();
-        if path.trim().is_empty() {
-            return Box::pin(async {
-                Err(Error::from_reason("trash-item path must not be empty"))
-            });
+        if let Err(error) = validate_non_empty_path(&path, "trash-item") {
+            return Box::pin(async move { Err(error) });
         }
-        let bridge = self.bridge();
-        Box::pin(async move {
-            bridge?
-                .call_async::<FilesBridgePlugin, TrashItemRequest, TrashItemResponse>(
-                    "trash-item",
-                    TrashItemRequest { path },
-                    BridgeCallOptions::default(),
-                )
-                .await
-        })
+        let client = FilesClient::new(self);
+        Box::pin(async move { client?.trash_item(path).await })
     }
 
     fn file_icon(
@@ -295,25 +455,44 @@ impl FilesExt for OpenHarmonyApp {
         if let Err(error) = request.validate() {
             return Box::pin(async move { Err(error) });
         }
-        let bridge = self.bridge();
-        Box::pin(async move {
-            bridge?
-                .call_async::<FilesBridgePlugin, FileIconRequest, FileIconResponse>(
-                    "get-file-icon",
-                    request,
-                    BridgeCallOptions::default(),
-                )
-                .await
-        })
+        let client = FilesClient::new(self);
+        Box::pin(async move { client?.file_icon(request).await })
+    }
+
+    fn open_file(
+        &self,
+        uri: impl Into<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        let uri = uri.into();
+        if let Err(error) = validate_file_uri(&uri) {
+            return Box::pin(async move { Err(error) });
+        }
+        let client = FilesClient::new(self);
+        Box::pin(async move { client?.open_file(uri).await })
+    }
+
+    fn reveal_in_dir(
+        &self,
+        path: impl Into<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        let path = path.into();
+        if let Err(error) = validate_non_empty_path(&path, "reveal-in-dir") {
+            return Box::pin(async move { Err(error) });
+        }
+        let client = FilesClient::new(self);
+        Box::pin(async move { client?.reveal_in_dir(path).await })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        dialog_type, FileDialogFilter, FileDialogOptions, FileDialogResponse, FileIconRequest,
-        FileIconResponse, TrashItemRequest, TrashItemResponse,
+        dialog_type, validate_file_uri, validate_non_empty_path, FileDialogFilter,
+        FileDialogOptions, FileDialogResponse, FileIconRequest, FileIconResponse,
+        FilesAcknowledgement, FilesClient, OpenFileRequest, RevealInDirRequest, TrashItemRequest,
+        TrashItemResponse,
     };
+    use napi_ohos::bindgen_prelude::Uint8Array;
     use openharmony_ability::BridgeNapiType;
 
     #[test]
@@ -344,12 +523,35 @@ mod tests {
         );
         assert_eq!(
             <FileIconResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.files.FileIconResponse"
+            "ohos.files.FileIconBytesResponse"
+        );
+        assert_eq!(
+            <OpenFileRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.files.OpenFileRequest"
+        );
+        assert_eq!(
+            <RevealInDirRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.files.RevealInDirRequest"
+        );
+        assert_eq!(
+            <FilesAcknowledgement as BridgeNapiType>::TYPE_NAME,
+            "ohos.files.Acknowledgement"
         );
     }
 
     #[test]
-    fn file_icon_request_validation() {
+    fn files_client_and_binary_icon_response_are_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<FilesClient>();
+        assert_send_sync::<FileIconResponse>();
+        let resp = FileIconResponse {
+            png: Uint8Array::new(vec![0x89, b'P', b'N', b'G']),
+        };
+        assert_eq!(resp.clone().png.as_ref(), &[0x89, b'P', b'N', b'G']);
+    }
+
+    #[test]
+    fn file_icon_open_and_reveal_validation() {
         assert!(FileIconRequest {
             path: None,
             extension: Some("rs".to_owned()),
@@ -378,6 +580,12 @@ mod tests {
         }
         .validate()
         .is_err());
+
+        assert!(validate_file_uri("file://docs/test.txt").is_ok());
+        assert!(validate_file_uri("file://").is_err());
+        assert!(validate_file_uri("https://example.com").is_err());
+        assert!(validate_non_empty_path("/storage/media/100/local/files/Docs", "reveal").is_ok());
+        assert!(validate_non_empty_path("   ", "reveal").is_err());
     }
 
     #[test]

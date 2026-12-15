@@ -1,15 +1,16 @@
 import { MenuItemData, PredefinedType, AboutMetadataData } from "./menu_types";
-import web_webview from "@ohos.web.webview";
 import window from "@ohos.window";
 import common from "@ohos.app.ability.common";
 import { Want } from "@kit.AbilityKit";
-import { pasteboard } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { WindowManager, DOMAIN, MAIN_WINDOW_ID, menuKeyForWindow } from "@ohos-rs/ability";
-import { getMenuDataCallback } from "./MenuBarComponent";
+import {
+  WindowManager,
+  DOMAIN,
+  MAIN_WINDOW_ID,
+  getWindowEditTarget,
+  menuKeyForWindow,
+} from "@ohos-rs/ability";
 
-// Legacy explicit fallback. Built-in menus register an executor per actual window.
-let globalExecutor: PredefinedActionExecutor | null = null;
 const windowExecutors: Map<string, PredefinedActionExecutor> = new Map();
 
 export function registerWindowMenuExecutor(
@@ -28,32 +29,28 @@ interface TargetWindow {
   windowId: number;
 }
 
-export function setPredefinedActionExecutor(executor: PredefinedActionExecutor): void {
-  globalExecutor = executor;
-}
-
-export function getPredefinedActionExecutor(): PredefinedActionExecutor | null {
+export function getPredefinedActionExecutor(
+  targetWindow?: window.Window,
+): PredefinedActionExecutor | null {
+  if (targetWindow !== undefined) {
+    return windowExecutors.get(menuKeyForWindow(targetWindow)) ?? null;
+  }
   const manager = WindowManager.getInstance();
   const target =
-    manager.getUserInteractedWindow() ??
+    manager.getLastInteractedWindow() ??
     manager.getFocusedWindow() ??
     manager.getWindow(MAIN_WINDOW_ID);
-  return (target ? windowExecutors.get(menuKeyForWindow(target)) : undefined) ?? globalExecutor;
+  return (target ? windowExecutors.get(menuKeyForWindow(target)) : undefined) ?? null;
 }
 
 export class PredefinedActionExecutor {
-  private controller: web_webview.WebviewController | null = null;
   private win: window.Window | null = null;
   private context: common.UIAbilityContext | null = null;
-  private exitFn: (code: number) => void;
+  private exitFn: (code: number) => void | Promise<void>;
   private showAboutFn: ((metadata: AboutMetadataData) => void) | null = null;
 
-  constructor(exitFn: (code: number) => void) {
+  constructor(exitFn: (code: number) => void | Promise<void>) {
     this.exitFn = exitFn;
-  }
-
-  setController(controller: web_webview.WebviewController): void {
-    this.controller = controller;
   }
 
   setWindow(win: window.Window): void {
@@ -69,13 +66,22 @@ export class PredefinedActionExecutor {
   }
 
   /** Hide the target window's owning Ability; other Abilities retain their state. */
-  private async hideAbility(): Promise<void> {
-    const manager = WindowManager.getInstance();
-    if (manager.getWindow(MAIN_WINDOW_ID) === this.win) {
-      await manager.hideAbility();
-    } else {
-      await this.context?.hideAbility();
+  private async hideAbility(targetWin?: window.Window): Promise<void> {
+    const win = targetWin ?? this.win ?? undefined;
+    let owningContext: common.UIAbilityContext | undefined =
+      win === this.win ? (this.context ?? undefined) : undefined;
+    if (owningContext === undefined && win !== undefined) {
+      try {
+        const hostCtx = win.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+        if (hostCtx !== undefined && hostCtx !== null) {
+          owningContext = hostCtx;
+        }
+      } catch {}
     }
+    if (owningContext === undefined) {
+      owningContext = this.context ?? undefined;
+    }
+    await WindowManager.getInstance().hideAbility(win, owningContext);
   }
 
   /**
@@ -86,7 +92,7 @@ export class PredefinedActionExecutor {
   async showAbility(): Promise<void> {
     if (!this.context) {
       hilog.warn(DOMAIN, "Menu", "showAbility: context not set");
-      return;
+      throw new Error("showAbility: Ability context is unavailable");
     }
     try {
       const bundleName = this.context.abilityInfo.bundleName;
@@ -95,6 +101,7 @@ export class PredefinedActionExecutor {
       await this.context.startAbility(want);
     } catch (e) {
       hilog.warn(DOMAIN, "Menu", "showAbility failed: %{public}s", String(e));
+      throw e instanceof Error ? e : new Error(String(e));
     }
   }
 
@@ -104,8 +111,13 @@ export class PredefinedActionExecutor {
    * On OHOS these are semantically equivalent (unlike macOS where they differ).
    */
   private async restoreAll(): Promise<void> {
+    let firstError: Error | undefined = undefined;
     // 1. Restore Ability from hidden/background state
-    await this.showAbility();
+    try {
+      await this.showAbility();
+    } catch (e) {
+      firstError = e instanceof Error ? e : new Error(String(e));
+    }
 
     // 2. Show all windows (restore from minimized state)
     try {
@@ -123,11 +135,16 @@ export class PredefinedActionExecutor {
               id,
               String(e),
             );
+            firstError = firstError ?? (e instanceof Error ? e : new Error(String(e)));
           }
         }
       }
     } catch (e) {
       hilog.warn(DOMAIN, "Menu", "restoreAll window iteration failed: %{public}s", String(e));
+      firstError = firstError ?? (e instanceof Error ? e : new Error(String(e)));
+    }
+    if (firstError !== undefined) {
+      throw firstError;
     }
   }
 
@@ -140,7 +157,7 @@ export class PredefinedActionExecutor {
    *
    * Fallback chain:
    * 1. targetWindowId (if provided) — Window Menu Bar path
-   * 2. WindowManager.getUserInteractedWindow() — last physically touched window (Tray path)
+   * 2. WindowManager.getLastInteractedWindow() — last physically touched window (Tray path)
    * 3. Main window (this.win) — final fallback
    */
   private getTargetWindow(targetWindowId?: number): TargetWindow {
@@ -161,7 +178,7 @@ export class PredefinedActionExecutor {
 
     // Strategy 2: Use lastUserInteractedWindow (onTouch-based window targeting)
     // Unlike WINDOW_ACTIVE, onTouch is immune to cascade broadcasts and system events
-    const lastInteracted = wm.getUserInteractedWindow();
+    const lastInteracted = wm.getLastInteractedWindow();
     if (lastInteracted) {
       const lastInteractedId = wm.getUserInteractedWindowId();
       hilog.info(DOMAIN, "Menu", "Using lastUserInteractedWindow: id=%{public}d", lastInteractedId);
@@ -170,25 +187,8 @@ export class PredefinedActionExecutor {
 
     // Strategy 3: Fallback to main window
     hilog.info(DOMAIN, "Menu", "Using main window fallback");
-    return { win: this.win, windowId: MAIN_WINDOW_ID };
-  }
-
-  private getTargetController(windowId: number): web_webview.WebviewController | null {
-    const wm = WindowManager.getInstance();
-    // Sub-window path: raw controller registered by WebviewPlugin.handleControllerAttached.
-    // Main window (id=0) and not-yet-attached sub-windows fall through to the one-shot
-    // executor.controller (captured from the first main-window attach).
-    const fromWm = wm.getWebviewController(windowId);
-    const wmHit = fromWm !== undefined;
-    hilog.info(
-      DOMAIN,
-      "Menu",
-      "[TrayCopyDiag] T2 getTargetController windowId=%{public}d wmHit=%{public}s fallbackToExecutor=%{public}s",
-      windowId,
-      wmHit ? "true" : "false",
-      !wmHit ? "true" : "false",
-    );
-    return fromWm ?? this.controller;
+    const fallbackManagedId = this.win ? wm.findManagedWindowId(this.win) : undefined;
+    return { win: this.win, windowId: fallbackManagedId ?? MAIN_WINDOW_ID };
   }
 
   /**
@@ -196,22 +196,19 @@ export class PredefinedActionExecutor {
    * - Window Menu Bar: minimize the menu's parent window (targetWindowId provided)
    * - Tray Menu: minimize the last focused window (targetWindowId undefined)
    */
-  private async minimizeWindow(targetWindowId?: number): Promise<void> {
-    const target = this.getTargetWindow(targetWindowId);
+  private async minimizeWindow(target: TargetWindow): Promise<void> {
     const win = target.win;
     const windowId = target.windowId;
     if (!win) {
       return;
     }
 
-    // Registered windows retain the manager's focus-restoration guard. Component
-    // windows using a local zero alias must operate on their actual Window.
     const manager = WindowManager.getInstance();
-    if (manager.getWindow(windowId) === win) {
-      manager.minimizeWindow(windowId);
-    } else {
-      await win.minimize();
+    const managedId = manager.findManagedWindowId(win) ?? windowId;
+    if (managedId > 0 && !manager.getDecorationFlag(managedId, "minimizable")) {
+      return;
     }
+    await manager.minimizeTargetWindow(win, managedId);
   }
 
   /**
@@ -223,8 +220,7 @@ export class PredefinedActionExecutor {
    * - Window Menu Bar: close the menu's parent window (targetWindowId provided)
    * - Tray Menu: close the last focused window (targetWindowId undefined)
    */
-  private async closeWindow(targetWindowId?: number): Promise<void> {
-    const target = this.getTargetWindow(targetWindowId);
+  private async closeWindow(target: TargetWindow): Promise<void> {
     const win = target.win;
     const windowId = target.windowId;
     if (!win) {
@@ -236,14 +232,20 @@ export class PredefinedActionExecutor {
 
     if (isSubWindow) {
       // Sub-window: honor closable flag and close-request veto before notifying/destroying.
-      if (!wm.getDecorationFlag(windowId, "closable") || wm.requestWindowClose(windowId, win)) {
+      if (!wm.getDecorationFlag(windowId, "closable")) {
         return;
       }
-      try {
+      if (!wm.isWindowDestroying(windowId)) {
+        if (wm.requestWindowClose(windowId, win)) {
+          return;
+        }
         wm.notifyWindowCloseRequested(windowId);
+      }
+      try {
         await wm.closeWindow(windowId);
       } catch (e) {
         hilog.warn(DOMAIN, "Menu", "Close sub-window failed: %{public}s", String(e));
+        throw e instanceof Error ? e : new Error(String(e));
       }
     } else if (!wm.isUIAbilityWindow(win)) {
       // Component sub-window using local windowId 0 that is not the Ability main window.
@@ -254,10 +256,11 @@ export class PredefinedActionExecutor {
         await win.destroyWindow();
       } catch (e) {
         hilog.warn(DOMAIN, "Menu", "Close component window failed: %{public}s", String(e));
+        throw e instanceof Error ? e : new Error(String(e));
       }
     } else {
       // Main window: hideAbility (cannot destroyWindow as WindowStage becomes invalid)
-      await this.hideAbility();
+      await this.hideAbility(win);
     }
   }
 
@@ -282,118 +285,30 @@ export class PredefinedActionExecutor {
         resolvedWindowId,
       );
 
-      // Get target window's webview controller for clipboard/edit operations (fallback to this.controller)
-      const targetController = this.getTargetController(resolvedWindowId);
+      // Delegate editing actions to the window's registered WindowEditTarget (if any).
+      const editTarget = getWindowEditTarget(win);
 
       switch (type) {
-        case "copy": {
-          try {
-            const raw = await targetController?.runJavaScript("window.getSelection().toString()");
-            const rawDefined = raw !== undefined && raw !== null;
-            const rawLen = rawDefined ? String(raw).length : -1;
-            hilog.info(
-              DOMAIN,
-              "Menu",
-              "[TrayCopyDiag] T4a copy rawDefined=%{public}s rawLen=%{public}d",
-              rawDefined ? "true" : "false",
-              rawLen,
-            );
-            if (raw) {
-              // runJavaScript returns a JSON-encoded string; parse to unwrap quotes.
-              // Fallback to raw if parse fails (defensive against non-JSON returns).
-              let text: string;
-              try {
-                text = JSON.parse(raw as string) as string;
-              } catch {
-                text = raw as string;
-              }
-              hilog.info(
-                DOMAIN,
-                "Menu",
-                "[TrayCopyDiag] T4b copy textLen=%{public}d",
-                text !== undefined && text !== null ? text.length : -1,
-              );
-              if (text) {
-                const pasteData = pasteboard.createData(
-                  pasteboard.MIMETYPE_TEXT_PLAIN,
-                  text as string,
-                );
-                const sysPasteboard = pasteboard.getSystemPasteboard();
-                await sysPasteboard.setData(pasteData);
-              }
-            }
-          } catch (e) {
-            hilog.warn(DOMAIN, "Menu", "Clipboard copy failed: %{public}s", String(e));
-          }
+        case "copy":
+          await editTarget?.copy();
           break;
-        }
-        case "cut": {
-          try {
-            const raw = await targetController?.runJavaScript("window.getSelection().toString()");
-            hilog.info(
-              DOMAIN,
-              "Menu",
-              "[TrayCopyDiag] T5cut rawDefined=%{public}s rawLen=%{public}d",
-              raw !== undefined && raw !== null ? "true" : "false",
-              raw !== undefined && raw !== null ? String(raw).length : -1,
-            );
-            if (raw) {
-              let text: string;
-              try {
-                text = JSON.parse(raw as string) as string;
-              } catch {
-                text = raw as string;
-              }
-              if (text) {
-                const pasteData = pasteboard.createData(
-                  pasteboard.MIMETYPE_TEXT_PLAIN,
-                  text as string,
-                );
-                const sysPasteboard = pasteboard.getSystemPasteboard();
-                await sysPasteboard.setData(pasteData);
-                await targetController?.runJavaScript('document.execCommand("delete")');
-              }
-            }
-          } catch (e) {
-            hilog.warn(DOMAIN, "Menu", "Clipboard cut failed: %{public}s", String(e));
-          }
+        case "cut":
+          await editTarget?.cut();
           break;
-        }
-        case "paste": {
-          try {
-            const sysPasteboard = pasteboard.getSystemPasteboard();
-            const pasteData = await sysPasteboard.getData();
-            const text = pasteData.getPrimaryText();
-            hilog.info(
-              DOMAIN,
-              "Menu",
-              "[TrayCopyDiag] T5paste textLen=%{public}d",
-              text !== undefined && text !== null ? text.length : -1,
-            );
-            if (text) {
-              // Use JSON.stringify for safe JS string escaping (prevents JS injection)
-              const safeText = JSON.stringify(text);
-              await targetController?.runJavaScript(
-                `document.execCommand("insertText", false, ${safeText})`,
-              );
-            }
-          } catch (e) {
-            hilog.warn(DOMAIN, "Menu", "Clipboard paste failed: %{public}s", String(e));
-          }
+        case "paste":
+          await editTarget?.paste();
           break;
-        }
         case "selectAll":
-          hilog.info(DOMAIN, "Menu", "[TrayCopyDiag] T5selAll invoked");
-          await targetController?.runJavaScript('document.execCommand("selectAll")');
+          await editTarget?.selectAll();
           break;
         case "undo":
-          await targetController?.runJavaScript('document.execCommand("undo")');
+          await editTarget?.undo();
           break;
         case "redo":
-          await targetController?.runJavaScript('document.execCommand("redo")');
+          await editTarget?.redo();
           break;
         case "minimize":
-          await this.minimizeWindow(resolvedWindowId);
+          await this.minimizeWindow(target);
           break;
         case "hide":
           // Hide this menu's owning Ability.
@@ -401,7 +316,7 @@ export class PredefinedActionExecutor {
           break;
         case "close":
           // Close the target window — equivalent to macOS Cmd+W (window-level)
-          await this.closeWindow(resolvedWindowId);
+          await this.closeWindow(target);
           break;
         case "maximize":
           if (!win) throw new Error("Maximize target window is unavailable");
@@ -435,7 +350,7 @@ export class PredefinedActionExecutor {
           break;
         }
         case "quit":
-          this.exitFn(0);
+          await this.exitFn(0);
           break;
         case "hideOthers":
           break;
@@ -457,6 +372,7 @@ export class PredefinedActionExecutor {
         String(type),
         String(e),
       );
+      throw e instanceof Error ? e : new Error(String(e));
     }
   }
 }
@@ -465,7 +381,6 @@ export class MenuManager {
   private executor: PredefinedActionExecutor;
   private emitMenuEventFn: (menuId: string, windowId?: string) => void;
   private currentWindowId: string = "main";
-  private currentWindowIdNumeric: number = MAIN_WINDOW_ID;
 
   constructor(
     executor: PredefinedActionExecutor,
@@ -473,24 +388,6 @@ export class MenuManager {
   ) {
     this.executor = executor;
     this.emitMenuEventFn = emitMenuEventFn;
-  }
-
-  popupFromJson(jsonData: string, x?: number, y?: number, windowId?: string): void {
-    try {
-      const wid = windowId ?? "main";
-      this.currentWindowId = wid;
-      this.currentWindowIdNumeric = wid === "main" ? MAIN_WINDOW_ID : Number(wid);
-
-      // Use callback to push data to the correct MenuBarComponent instance (MW-5)
-      const cb = getMenuDataCallback(wid);
-      if (cb) {
-        cb.onMenuPopup?.(jsonData, x ?? 0, y ?? 0);
-      } else {
-        console.error(`[Menu] No callback registered for window "${wid}"`);
-      }
-    } catch (e) {
-      console.error("[Menu] Failed to popup menu:", e);
-    }
   }
 
   handleItemClick(item: MenuItemData, windowId: string = this.currentWindowId): void {
@@ -503,11 +400,21 @@ export class MenuManager {
       item.predefinedType ?? "none",
     );
     if (item.type === "predefined" && item.predefinedType) {
-      this.executor.execute(
-        item.predefinedType,
-        item.aboutMetadata,
-        windowId === "main" ? MAIN_WINDOW_ID : Number(windowId),
-      );
+      this.executor
+        .execute(
+          item.predefinedType,
+          item.aboutMetadata,
+          windowId === "main" ? MAIN_WINDOW_ID : Number(windowId),
+        )
+        .catch((e: Error): void => {
+          hilog.warn(
+            DOMAIN,
+            "Menu",
+            "handleItemClick execute(%{public}s) failed: %{public}s",
+            String(item.predefinedType),
+            String(e),
+          );
+        });
     } else {
       this.emitMenuEventFn(item.id, windowId);
     }

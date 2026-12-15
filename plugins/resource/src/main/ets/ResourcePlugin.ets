@@ -27,6 +27,9 @@ export class ResourcePlugin extends AsyncPluginBase {
   readonly requires: BridgeContextRequirement[] = ["ability"];
 
   override onInstall(context: BridgePluginHookContext): void {
+    if (!context.isActive()) {
+      return;
+    }
     const manager = context.abilityContext?.resourceManager;
     if (manager === undefined) {
       throw new Error("ohos.resource requires abilityContext.resourceManager");

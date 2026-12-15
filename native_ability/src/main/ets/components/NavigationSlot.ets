@@ -1,4 +1,5 @@
 import { window } from "@kit.ArkUI";
+import { WindowSlotRegistry, windowSlotKey } from "./WindowSlotRegistry";
 
 /**
  * Core-side extension seam for the mobile navigation plugin (`ohos.navigation`).
@@ -34,25 +35,18 @@ export interface NavigationPort {
 }
 
 interface WindowNavigation {
-  win: window.Window;
   topBuilder: NavigationSlotBuilder | null;
   bottomBuilder: NavigationSlotBuilder | null;
   port: NavigationPort;
   windowId: number;
 }
 
-const windowNavigations: Map<string, WindowNavigation> = new Map();
 const NAV_SLOT_VERSION_KEY = "__openharmony_ability_nav_slot_version__";
+const windowNavigations: WindowSlotRegistry<WindowNavigation> =
+  new WindowSlotRegistry<WindowNavigation>(NAV_SLOT_VERSION_KEY);
 
 export function navKeyForWindow(win: window.Window): string {
-  return `native:${win.getWindowProperties().id}`;
-}
-
-function notifyNavSlotChanged(): void {
-  AppStorage.setOrCreate<number>(
-    NAV_SLOT_VERSION_KEY,
-    (AppStorage.get<number>(NAV_SLOT_VERSION_KEY) ?? 0) + 1,
-  );
+  return windowSlotKey(win);
 }
 
 /** Register one window's top/bottom navigation builders and back-press port. */
@@ -63,40 +57,28 @@ export function registerWindowNavigation(
   port: NavigationPort,
   windowId: number = 0,
 ): () => boolean {
-  const key = navKeyForWindow(win);
-  const registration: WindowNavigation = { win, topBuilder, bottomBuilder, port, windowId };
-  windowNavigations.set(key, registration);
-  notifyNavSlotChanged();
-  return (): boolean => {
-    if (windowNavigations.get(key) !== registration) {
-      return false;
-    }
-    windowNavigations.delete(key);
-    notifyNavSlotChanged();
-    return true;
-  };
+  return windowNavigations.register(win, { topBuilder, bottomBuilder, port, windowId });
 }
 
-function findWindowNavigation(win: window.Window, knownKey?: string): WindowNavigation | undefined {
-  for (const registration of windowNavigations.values()) {
-    if (registration.win === win) return registration;
-  }
-  if (knownKey !== undefined) return knownKey ? windowNavigations.get(knownKey) : undefined;
-  return windowNavigations.get(navKeyForWindow(win));
+/** Subscribe to per-window navigation slot registration/removal changes. */
+export function subscribeWindowNavigation(listener: () => void): () => void {
+  return windowNavigations.subscribe(listener);
 }
 
 export function getNavigationTopBuilder(win?: window.Window): NavigationSlotBuilder | null {
-  return win && windowNavigations.size > 0 ? (findWindowNavigation(win)?.topBuilder ?? null) : null;
+  return win && windowNavigations.size > 0
+    ? (windowNavigations.find(win)?.topBuilder ?? null)
+    : null;
 }
 
 export function getNavigationBottomBuilder(win?: window.Window): NavigationSlotBuilder | null {
   return win && windowNavigations.size > 0
-    ? (findWindowNavigation(win)?.bottomBuilder ?? null)
+    ? (windowNavigations.find(win)?.bottomBuilder ?? null)
     : null;
 }
 
 export function getNavigationPort(win?: window.Window): NavigationPort | null {
-  return win && windowNavigations.size > 0 ? (findWindowNavigation(win)?.port ?? null) : null;
+  return win && windowNavigations.size > 0 ? (windowNavigations.find(win)?.port ?? null) : null;
 }
 
 /** Renders the registered top navigation bar slot (internal to MainPage / FloatPage). */
@@ -124,12 +106,12 @@ export struct NavigationTopSlotHost {
     const win = this.hostWindow;
     this.slot =
       win && windowNavigations.size > 0
-        ? (findWindowNavigation(win, this.navKey)?.topBuilder ?? null)
+        ? (windowNavigations.find(win, this.navKey, undefined, false)?.topBuilder ?? null)
         : null;
   }
 
   aboutToDisappear(): void {
-    const reg = this.navKey ? windowNavigations.get(this.navKey) : undefined;
+    const reg = windowNavigations.getByKey(this.navKey);
     if (reg !== undefined && reg.topBuilder === this.slot) {
       reg.port.onHostDisappear?.();
     }
@@ -169,7 +151,7 @@ export struct NavigationBottomSlotHost {
     const win = this.hostWindow;
     this.slot =
       win && windowNavigations.size > 0
-        ? (findWindowNavigation(win, this.navKey)?.bottomBuilder ?? null)
+        ? (windowNavigations.find(win, this.navKey, undefined, false)?.bottomBuilder ?? null)
         : null;
   }
 

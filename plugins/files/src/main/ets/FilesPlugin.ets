@@ -1,36 +1,42 @@
-import application from "@ohos.app.ability.application";
 import common from "@ohos.app.ability.common";
+import Want from "@ohos.app.ability.Want";
 import { BusinessError } from "@ohos.base";
 import deviceInfo from "@ohos.deviceInfo";
 import picker from "@ohos.file.picker";
-import { UIContext } from "@ohos.arkui.UIContext";
-import { fileIo, fileUri } from "@kit.CoreFileKit";
-import { uniformTypeDescriptor } from "@kit.ArkData";
-import { image } from "@kit.ImageKit";
 import resourceManager from "@ohos.resourceManager";
+import { wantConstant } from "@kit.AbilityKit";
+import { uniformTypeDescriptor } from "@kit.ArkData";
 import { util } from "@kit.ArkTS";
+import { fileIo, fileUri } from "@kit.CoreFileKit";
 import { fileManagerService } from "@kit.FileManagerServiceKit";
+import { image } from "@kit.ImageKit";
 import {
-  BridgeCallContext,
-  BridgeTypedValue,
   AsyncPluginBase,
+  BridgeAcknowledgement,
+  BridgeCallContext,
   BridgeContextRequirement,
-  WindowManager,
+  BridgeTypedValue,
   expectBridgeRequestType,
+  WindowManager,
 } from "@ohos-rs/ability";
 
+const PLUGIN_ID = "ohos.files";
 const DIALOG_OPTIONS_TYPE = "ohos.files.DialogOptions";
 const DIALOG_RESPONSE_TYPE = "ohos.files.DialogResponse";
 const TRASH_ITEM_REQUEST_TYPE = "ohos.files.TrashItemRequest";
 const TRASH_ITEM_RESPONSE_TYPE = "ohos.files.TrashItemResponse";
 const FILE_ICON_REQUEST_TYPE = "ohos.files.FileIconRequest";
-const FILE_ICON_RESPONSE_TYPE = "ohos.files.FileIconResponse";
-const FILE_MANAGER_SERVICE_SYSCAP = "SystemCapability.FileManagement.FileManagerService.Core";
-const MAX_ICON_CACHE_ENTRIES = 64;
+const FILE_ICON_RESPONSE_TYPE = "ohos.files.FileIconBytesResponse";
+const OPEN_FILE_REQUEST_TYPE = "ohos.files.OpenFileRequest";
+const REVEAL_IN_DIR_REQUEST_TYPE = "ohos.files.RevealInDirRequest";
+const ACKNOWLEDGEMENT_TYPE = "ohos.files.Acknowledgement";
 
+const FILE_MANAGER_SERVICE_SYSCAP = "SystemCapability.FileManagement.FileManagerService.Core";
 // This SysCap guards getSelectedIndex(), not opening the folder picker.
 const SELECTED_FILTER_INDEX_SYSCAP =
   "SystemCapability.FileManagement.UserFileService.FolderSelection";
+const MAX_ICON_CACHE_ENTRIES = 64;
+const PARENT_WINDOW_WAIT_TIMEOUT_MS = 5_000;
 
 interface FileDialogFilter {
   name?: string | null;
@@ -83,11 +89,101 @@ interface FileIconRequest {
 }
 
 class FileIconResponse {
-  readonly pngBase64: string;
+  readonly png: Uint8Array;
 
-  constructor(pngBase64: string) {
-    this.pngBase64 = pngBase64;
+  constructor(png: Uint8Array) {
+    this.png = png;
   }
+}
+
+interface OpenFileRequest {
+  uri: string;
+}
+
+interface RevealInDirRequest {
+  path: string;
+}
+
+// Public-directory path forms mapping into the 2in1 file-manager virtual URI:
+//   file://docs/storage/Users/currentUser/<Virtual>[/<subPath>]
+const PUBLIC_BASE_PREFIXES: ReadonlyArray<string> = [
+  "/storage/media/100/local/files/",
+  "/storage/users/currentuser/files/",
+  "/storage/users/currentuser/",
+];
+
+interface PublicDirEntry {
+  realName: string;
+  virtualName: string;
+}
+
+const TOP_DIR_TO_VIRTUAL: ReadonlyArray<PublicDirEntry> = [
+  { realName: "docs", virtualName: "Documents" },
+  { realName: "documents", virtualName: "Documents" },
+  { realName: "desktop", virtualName: "Desktop" },
+  { realName: "download", virtualName: "Download" },
+  { realName: "pictures", virtualName: "Images" },
+  { realName: "music", virtualName: "Music" },
+  { realName: "audio", virtualName: "Music" },
+  { realName: "audios", virtualName: "Music" },
+  { realName: "videos", virtualName: "Videos" },
+];
+
+const SANDBOX_MARKERS: ReadonlyArray<string> = ["/data/storage/", "/data/app/"];
+
+function isSandboxPath(p: string): boolean {
+  const lower = p.toLowerCase();
+  for (const marker of SANDBOX_MARKERS) {
+    if (lower.startsWith(marker) || lower.includes(marker)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mapToVirtualUri(realPath: string): string {
+  const trimmedPath = realPath.replace(/\/+$/, "");
+  const lower = trimmedPath.toLowerCase();
+
+  if (isSandboxPath(realPath)) {
+    throw new Error(
+      `[reveal-in-dir] OHOS file manager cannot open app-sandbox paths (${realPath}). ` +
+        "Reveal only works for public directories (e.g. /storage/media/100/local/files/Docs/...).",
+    );
+  }
+
+  let base: string | undefined;
+  for (const candidate of PUBLIC_BASE_PREFIXES) {
+    if (lower === candidate.slice(0, -1) || lower.startsWith(candidate)) {
+      base = candidate;
+      break;
+    }
+  }
+  if (!base) {
+    throw new Error(
+      `[reveal-in-dir] path is not under a mappable public directory (${realPath}). ` +
+        `Mappable bases: ${PUBLIC_BASE_PREFIXES.join(", ")}.`,
+    );
+  }
+
+  const topSegment = lower.slice(base.length).split("/")[0];
+  let matched: PublicDirEntry | undefined;
+  for (const entry of TOP_DIR_TO_VIRTUAL) {
+    if (entry.realName === topSegment) {
+      matched = entry;
+      break;
+    }
+  }
+  if (!matched) {
+    throw new Error(
+      `[reveal-in-dir] top-level directory "${topSegment}" has no file-manager virtual name mapping (${realPath}).`,
+    );
+  }
+
+  const subPath = trimmedPath.slice(base.length + topSegment.length).replace(/^\/+/, "");
+  return subPath.length > 0
+    ? `file://docs/storage/Users/currentUser/${matched.virtualName}/${subPath}`
+    : `file://docs/storage/Users/currentUser/${matched.virtualName}`;
 }
 
 function normalizeLocalPath(raw: string): string {
@@ -122,9 +218,7 @@ function resolveUtdForIcon(req: FileIconRequest): string {
         if (utd) {
           return utd;
         }
-      } catch {
-        // Ignore unknown extension lookup error and use general file type.
-      }
+      } catch {}
     }
     return uniformTypeDescriptor.UniformDataType.FILE;
   }
@@ -136,35 +230,29 @@ function resolveUtdForIcon(req: FileIconRequest): string {
       if (utd) {
         return utd;
       }
-    } catch {
-      // Ignore unknown extension lookup error and use general file type.
-    }
+    } catch {}
   }
   return uniformTypeDescriptor.UniformDataType.FILE;
 }
 
-@Builder
-function buildOffscreenFileIcon(icon: Resource, sizePx: number) {
-  Image(icon).width(`${sizePx}px`).height(`${sizePx}px`).objectFit(ImageFit.Contain).syncLoad(true);
-}
-
-async function packPixelMapToPngBase64(
+async function packPixelMapToPng(
   pixelMap: image.PixelMap,
-  sizePx: number,
-  base64: util.Base64Helper,
-): Promise<string> {
-  const info = await pixelMap.getImageInfo();
-  if (info.size.width > 0 && info.size.height > 0) {
-    const ratio = Math.min(sizePx / info.size.width, sizePx / info.size.height);
-    if (Math.abs(ratio - 1) > 1e-3) {
-      await pixelMap.scale(ratio, ratio);
+  scaleToSizePx?: number,
+): Promise<Uint8Array> {
+  if (scaleToSizePx !== undefined) {
+    const info = await pixelMap.getImageInfo();
+    if (info.size.width > 0 && info.size.height > 0) {
+      const ratio = Math.min(scaleToSizePx / info.size.width, scaleToSizePx / info.size.height);
+      if (Math.abs(ratio - 1) > 1e-3) {
+        await pixelMap.scale(ratio, ratio);
+      }
     }
   }
   let packer: image.ImagePacker | null = null;
   try {
     packer = image.createImagePacker();
     const pngBuffer = await packer.packToData(pixelMap, { format: "image/png", quality: 100 });
-    return base64.encodeToStringSync(new Uint8Array(pngBuffer));
+    return new Uint8Array(pngBuffer);
   } finally {
     try {
       await packer?.release();
@@ -172,16 +260,10 @@ async function packPixelMapToPngBase64(
   }
 }
 
-async function decodeBytesToPngBase64(
-  rawBytes: Uint8Array,
-  sizePx: number,
-  base64: util.Base64Helper,
-): Promise<string> {
-  const exactBuffer = rawBytes.buffer.slice(
-    rawBytes.byteOffset,
-    rawBytes.byteOffset + rawBytes.byteLength,
-  );
-  const source = image.createImageSource(exactBuffer);
+async function decodeBytesToPng(rawBytes: Uint8Array, sizePx: number): Promise<Uint8Array> {
+  const copy = new Uint8Array(rawBytes.byteLength);
+  copy.set(rawBytes);
+  const source = image.createImageSource(copy.buffer as ArrayBuffer);
   let pixelMap: image.PixelMap | null = null;
   try {
     const info = await source.getImageInfo();
@@ -194,7 +276,8 @@ async function decodeBytesToPngBase64(
       };
     }
     pixelMap = await source.createPixelMap({ desiredSize });
-    return await packPixelMapToPngBase64(pixelMap, sizePx, base64);
+    // ImageSource already decoded at `desiredSize`; do not scale a second time.
+    return await packPixelMapToPng(pixelMap);
   } finally {
     try {
       await pixelMap?.release();
@@ -205,30 +288,12 @@ async function decodeBytesToPngBase64(
   }
 }
 
-function extractResourceNames(icon: Resource): string[] {
-  const names: string[] = [];
-  const dynamicIcon: ESObject = icon as ESObject;
-  const params: ESObject = dynamicIcon.params;
-  if (!Array.isArray(params) || params.length === 0) {
-    return names;
-  }
-  const first: ESObject = params[0];
-  if (typeof first !== "string" || first.length === 0) {
-    return names;
-  }
-  names.push(first);
-  const lastDot = first.lastIndexOf(".");
-  if (lastDot >= 0 && lastDot + 1 < first.length) {
-    names.push(first.slice(lastDot + 1));
-  }
-  return names;
-}
-
-async function collectIconResourceManagers(
+async function decodeResourceIconToPng(
   context: BridgeCallContext,
   icon: Resource,
+  sizePx: number,
   errors: string[],
-): Promise<resourceManager.ResourceManager[]> {
+): Promise<Uint8Array | null> {
   const managers: resourceManager.ResourceManager[] = [context.abilityContext.resourceManager];
   try {
     const sysRm =
@@ -239,193 +304,43 @@ async function collectIconResourceManagers(
   } catch (error) {
     errors.push(`sysRm: ${String(error)}`);
   }
-  if (icon.bundleName && icon.moduleName && deviceInfo.sdkApiVersion >= 19) {
+
+  for (const rm of managers) {
+    // 1. Authoritative DrawableDescriptor -> PixelMap path
+    let pixelMap: image.PixelMap | null = null;
     try {
-      const pluginCtx = await application.createPluginModuleContext(
-        context.abilityContext,
-        icon.bundleName,
-        icon.moduleName,
-      );
-      managers.push(pluginCtx.resourceManager);
+      pixelMap = rm.getDrawableDescriptor(icon).getPixelMap();
+      if (pixelMap !== null) {
+        return await packPixelMapToPng(pixelMap, sizePx);
+      }
     } catch (error) {
-      errors.push(`pluginModuleCtx: ${String(error)}`);
+      errors.push(`drawable: ${String(error)}`);
+    } finally {
+      try {
+        await pixelMap?.release();
+      } catch {}
     }
-  }
-  if (icon.moduleName) {
+
+    // 2. Direct media bytes -> ImageSource decode path
     try {
-      const modCtx = await application.createModuleContext(context.abilityContext, icon.moduleName);
-      managers.push(modCtx.resourceManager);
+      const raw = rm.getMediaContentSync(icon);
+      if (raw.byteLength > 0) {
+        return await decodeBytesToPng(raw, sizePx);
+      }
     } catch (error) {
-      errors.push(`moduleCtx: ${String(error)}`);
+      errors.push(`media: ${String(error)}`);
     }
-  }
-  return managers;
-}
-
-async function tryDecodeBytes(
-  label: string,
-  loader: () => Uint8Array,
-  sizePx: number,
-  base64: util.Base64Helper,
-  errors: string[],
-): Promise<string | null> {
-  try {
-    const raw = loader();
-    if (raw.byteLength === 0) {
-      return null;
-    }
-    return await decodeBytesToPngBase64(raw, sizePx, base64);
-  } catch (error) {
-    errors.push(`${label}: ${String(error)}`);
-    return null;
-  }
-}
-
-async function tryDecodeDrawable(
-  label: string,
-  loader: () => image.PixelMap | null,
-  sizePx: number,
-  base64: util.Base64Helper,
-  errors: string[],
-): Promise<string | null> {
-  let pixelMap: image.PixelMap | null = null;
-  try {
-    pixelMap = loader();
-    if (pixelMap === null) {
-      return null;
-    }
-    return await packPixelMapToPngBase64(pixelMap, sizePx, base64);
-  } catch (error) {
-    errors.push(`${label}: ${String(error)}`);
-    return null;
-  } finally {
-    try {
-      await pixelMap?.release();
-    } catch {}
-  }
-}
-
-async function tryLoadBytesOrDrawable(
-  rm: resourceManager.ResourceManager,
-  icon: Resource,
-  names: string[],
-  sizePx: number,
-  base64: util.Base64Helper,
-  errors: string[],
-): Promise<string | null> {
-  const hasId = Number.isInteger(icon.id) && icon.id > 0;
-  const fromRes = await tryDecodeBytes(
-    "media(res)",
-    (): Uint8Array => rm.getMediaContentSync(icon),
-    sizePx,
-    base64,
-    errors,
-  );
-  if (fromRes !== null) return fromRes;
-
-  if (hasId) {
-    const fromId = await tryDecodeBytes(
-      "media(id)",
-      (): Uint8Array => rm.getMediaContentSync(icon.id),
-      sizePx,
-      base64,
-      errors,
-    );
-    if (fromId !== null) return fromId;
-  }
-
-  for (const name of names) {
-    const fromName = await tryDecodeBytes(
-      `media(name=${name})`,
-      (): Uint8Array => rm.getMediaByNameSync(name),
-      sizePx,
-      base64,
-      errors,
-    );
-    if (fromName !== null) return fromName;
-  }
-
-  const fromDrawableRes = await tryDecodeDrawable(
-    "drawable(res)",
-    (): image.PixelMap | null => rm.getDrawableDescriptor(icon).getPixelMap(),
-    sizePx,
-    base64,
-    errors,
-  );
-  if (fromDrawableRes !== null) return fromDrawableRes;
-
-  if (hasId) {
-    const fromDrawableId = await tryDecodeDrawable(
-      "drawable(id)",
-      (): image.PixelMap | null => rm.getDrawableDescriptor(icon.id).getPixelMap(),
-      sizePx,
-      base64,
-      errors,
-    );
-    if (fromDrawableId !== null) return fromDrawableId;
-  }
-
-  for (const name of names) {
-    const fromDrawableName = await tryDecodeDrawable(
-      `drawable(name=${name})`,
-      (): image.PixelMap | null => rm.getDrawableDescriptorByName(name).getPixelMap(),
-      sizePx,
-      base64,
-      errors,
-    );
-    if (fromDrawableName !== null) return fromDrawableName;
   }
 
   return null;
 }
 
-async function loadIconViaOffscreenBuilder(
-  context: BridgeCallContext,
-  icon: Resource,
-  sizePx: number,
-  base64: util.Base64Helper,
-  errors: string[],
-): Promise<string | null> {
-  let uiCtx: UIContext;
-  try {
-    uiCtx = context.getUIContext();
-  } catch {
-    try {
-      uiCtx = (await context.getWindowStage().getMainWindow()).getUIContext();
-    } catch (error) {
-      errors.push(`uiContext: ${String(error)}`);
-      return null;
-    }
-  }
-  if (!context.isActive() || context.isCancelled()) {
-    return null;
-  }
-  let snap: image.PixelMap | null = null;
-  try {
-    snap = await uiCtx.getComponentSnapshot().createFromBuilder(
-      (): void => {
-        buildOffscreenFileIcon(icon, sizePx);
-      },
-      0,
-      true,
-    );
-    return await packPixelMapToPngBase64(snap, sizePx, base64);
-  } catch (error) {
-    errors.push(`createFromBuilder: ${String(error)}`);
-    return null;
-  } finally {
-    try {
-      await snap?.release();
-    } catch {}
-  }
-}
-
-async function loadFileIconPngBase64(
+async function loadFileIconPng(
   context: BridgeCallContext,
   req: FileIconRequest,
   sizePx: number,
-  cache: Map<string, string>,
-): Promise<string> {
+  cache: Map<string, Uint8Array>,
+): Promise<Uint8Array> {
   const utd = resolveUtdForIcon(req);
   const cacheKey = `${utd}@${sizePx}`;
   const cached = cache.get(cacheKey);
@@ -436,34 +351,27 @@ async function loadFileIconPngBase64(
   }
 
   const icon = await fileManagerService.getFileIcon(utd);
-  const base64 = new util.Base64Helper();
-  let encoded: string | null = null;
+  if (!context.isActive() || context.isCancelled()) {
+    throw new Error("get-file-icon was cancelled or its Ability was destroyed");
+  }
+
+  let png: Uint8Array | null = null;
   const errors: string[] = [];
 
   if (typeof icon === "string") {
+    // Platform getFileIcon returns either a Resource or a base64-encoded icon string.
     const comma = icon.indexOf(",");
     const payload = icon.startsWith("data:") && comma >= 0 ? icon.slice(comma + 1) : icon;
-    const rawBytes = base64.decodeSync(payload);
-    encoded = await decodeBytesToPngBase64(rawBytes, sizePx, base64);
+    const rawBytes = new util.Base64Helper().decodeSync(payload);
+    png = await decodeBytesToPng(rawBytes, sizePx);
   } else {
-    const names = extractResourceNames(icon);
-    const managers = await collectIconResourceManagers(context, icon, errors);
-    for (const rm of managers) {
-      const resolved = await tryLoadBytesOrDrawable(rm, icon, names, sizePx, base64, errors);
-      if (resolved !== null) {
-        encoded = resolved;
-        break;
-      }
-    }
-    if (encoded === null) {
-      encoded = await loadIconViaOffscreenBuilder(context, icon, sizePx, base64, errors);
-    }
+    png = await decodeResourceIconToPng(context, icon, sizePx, errors);
   }
 
-  if (encoded === null) {
+  if (png === null) {
     const res = icon as Resource;
     throw new Error(
-      `Unable to decode file icon for utd=${utd} resource(id=${res.id}, bundle=${res.bundleName}, module=${res.moduleName}, type=${res.type ?? -1}): ${errors.slice(0, 6).join("; ")}`,
+      `Unable to decode file icon for utd=${utd} resource(id=${res.id}, bundle=${res.bundleName}, module=${res.moduleName}): ${errors.slice(0, 4).join("; ")}`,
     );
   }
 
@@ -473,14 +381,14 @@ async function loadFileIconPngBase64(
       cache.delete(oldest);
     }
   }
-  cache.set(cacheKey, encoded);
-  return encoded;
+  cache.set(cacheKey, png);
+  return png;
 }
 
 function parseDialogOptions(payload: BridgeTypedValue): FileDialogOptions {
   const request = expectBridgeRequestType(
     payload,
-    "ohos.files",
+    PLUGIN_ID,
     "file-dialog",
     DIALOG_OPTIONS_TYPE,
   ) as FileDialogOptions;
@@ -513,11 +421,6 @@ function parseDialogOptions(payload: BridgeTypedValue): FileDialogOptions {
   return request;
 }
 
-/**
- * Picker-specific filter grammar is an internal ArkTS concern: structured `{ name, pattern }`
- * groups arrive through the bridge and are converted to the `name|*.ext` choice strings here.
- * No string-encoded filter grammar crosses the bridge.
- */
 function pickerSuffixFilters(filters: FileDialogFilter[]): string[] | undefined {
   const choices: string[] = [];
   for (const filter of filters) {
@@ -546,6 +449,44 @@ function pickerLocation(location: string | undefined | null): string | undefined
   return location && location.indexOf("://") > 0 ? location : undefined;
 }
 
+function waitForParentWindow(
+  manager: WindowManager,
+  windowId: number,
+  context: BridgeCallContext,
+): Promise<void> {
+  return new Promise<void>((resolve, reject): void => {
+    let settled = false;
+    let removeCancel: () => void = (): void => {};
+    const finish = (error?: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timerId);
+      removeCancel();
+      if (error !== undefined) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    const timerId = setTimeout((): void => {
+      finish(
+        new Error(
+          `Timed out waiting ${PARENT_WINDOW_WAIT_TIMEOUT_MS}ms for parent window ${windowId}`,
+        ),
+      );
+    }, PARENT_WINDOW_WAIT_TIMEOUT_MS);
+    removeCancel = context.onCancel((): void => {
+      finish(new Error("File dialog was cancelled before its parent window was ready"));
+    });
+    manager.waitForWindowCreation(windowId).then(
+      (): void => finish(),
+      (err: Error): void => finish(err instanceof Error ? err : new Error(String(err))),
+    );
+  });
+}
+
 async function showFileDialog(
   context: BridgeCallContext,
   options: FileDialogOptions,
@@ -557,11 +498,9 @@ async function showFileDialog(
       throw new Error("Window-owned file dialogs require API 13 or newer");
     }
     const manager = WindowManager.getInstance();
-    // Zero is the calling component's window, just as in the window plugin.
-    // Ability-only callers without an attached component must omit the parent.
     const hostWindow = options.parentWindowId === 0 ? context.getWindow() : undefined;
     if (hostWindow === undefined) {
-      await manager.waitForWindowCreation(options.parentWindowId);
+      await waitForParentWindow(manager, options.parentWindowId, context);
     }
     if (!context.isActive() || context.isCancelled()) {
       throw new Error("File dialog was cancelled before its parent window was ready");
@@ -570,8 +509,6 @@ async function showFileDialog(
     if (parent === undefined) {
       throw new Error(`File dialog parent window ${options.parentWindowId} no longer exists`);
     }
-    // An Ability can keep running after its original main workspace closes. Using only its
-    // context would attach this picker to that hidden window instead of the requesting one.
     const abilityContext = parent.getUIContext().getHostContext() as common.UIAbilityContext;
     if (deviceInfo.deviceType === "phone") {
       documentPicker = new picker.DocumentViewPicker(abilityContext);
@@ -587,7 +524,6 @@ async function showFileDialog(
   if (options.dialogType === "save-file") {
     const saveOptions = new picker.DocumentSaveOptions();
     if (deviceInfo.sdkApiVersion >= 23 && canIUse(SELECTED_FILTER_INDEX_SYSCAP)) {
-      // Atomic writers select a destination without allocating a placeholder file.
       saveOptions.autoCreateEmptyFile = autoCreateEmptyFile;
     }
     saveOptions.defaultFilePathUri = location;
@@ -598,9 +534,6 @@ async function showFileDialog(
     const files = await documentPicker.save(saveOptions);
     let filter = -1;
     if (deviceInfo.sdkApiVersion >= 14 && canIUse(SELECTED_FILTER_INDEX_SYSCAP)) {
-      // Keep the package compatible with API 12 while using the API 14 method only after the
-      // runtime capability check. The narrow adapter prevents the static checker from rejecting
-      // an otherwise guarded call solely because compatibleSdkVersion is lower than 14.
       filter = (documentPicker as DocumentViewPickerWithSelectedIndex).getSelectedIndex();
     }
     return new FileDialogResponse(files, filter);
@@ -611,9 +544,6 @@ async function showFileDialog(
   selectOptions.maxSelectNumber = options.allowMany ? 500 : 1;
   selectOptions.fileSuffixFilters = suffixFilters;
   if (options.dialogType === "open-folder") {
-    // Let DocumentViewPicker decide whether this device supports folder selection.
-    // Product-type allowlists reject capable tablets; the selectMode SysCap also
-    // changes from FolderSelection to UserFileService in API 26.
     selectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
     if (deviceInfo.sdkApiVersion < 26) {
       selectOptions.maxSelectNumber = 1;
@@ -628,9 +558,8 @@ async function showFileDialog(
   if (
     options.dialogType !== "open-file" &&
     deviceInfo.sdkApiVersion >= 26 &&
-    canIUse("SystemCapability.FileManagement.UserFileService.FolderSelection")
+    canIUse(SELECTED_FILTER_INDEX_SYSCAP)
   ) {
-    // Keep the API-26 property behind a runtime guard for the API-12 package baseline.
     (selectOptions as DocumentSelectOptionsWithMultipleFolders).allowsMulFolderSelection =
       options.allowMany;
   }
@@ -638,10 +567,10 @@ async function showFileDialog(
 }
 
 export class FilesPlugin extends AsyncPluginBase {
-  readonly id = "ohos.files";
+  readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
   private readonly autoCreateEmptyFile: boolean;
-  private readonly iconCache: Map<string, string> = new Map();
+  private readonly iconCache: Map<string, Uint8Array> = new Map();
 
   constructor(autoCreateEmptyFile: boolean = true) {
     super();
@@ -658,8 +587,9 @@ export class FilesPlugin extends AsyncPluginBase {
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
     if (!context.isActive() || context.isCancelled()) {
-      throw new Error("File dialog plugin is not active");
+      throw new Error("Files bridge session is no longer active");
     }
+
     if (action === "trash-item") {
       const req = expectBridgeRequestType(
         payload,
@@ -680,6 +610,7 @@ export class FilesPlugin extends AsyncPluginBase {
       }
       return { typeName: TRASH_ITEM_RESPONSE_TYPE, value: new TrashItemResponse(trashedUri) };
     }
+
     if (action === "get-file-icon") {
       const req = expectBridgeRequestType(
         payload,
@@ -694,29 +625,88 @@ export class FilesPlugin extends AsyncPluginBase {
       if (!canIUse(FILE_MANAGER_SERVICE_SYSCAP) || deviceInfo.sdkApiVersion < 17) {
         throw new Error("Unsupported: FileManagerService file icon is unavailable on this device");
       }
-      const pngBase64 = await loadFileIconPngBase64(context, req, sizePx, this.iconCache);
+      const png = await loadFileIconPng(context, req, sizePx, this.iconCache);
       if (!context.isActive() || context.isCancelled()) {
         throw new Error("get-file-icon was cancelled or its Ability was destroyed");
       }
-      return { typeName: FILE_ICON_RESPONSE_TYPE, value: new FileIconResponse(pngBase64) };
+      return { typeName: FILE_ICON_RESPONSE_TYPE, value: new FileIconResponse(png) };
     }
-    if (action !== "file-dialog") {
-      throw new Error(`Unsupported ohos.files action '${action}'`);
+
+    if (action === "open-file") {
+      const req = expectBridgeRequestType(
+        payload,
+        this.id,
+        action,
+        OPEN_FILE_REQUEST_TYPE,
+      ) as OpenFileRequest;
+      if (typeof req.uri !== "string" || !req.uri.startsWith("file://")) {
+        throw new Error("open-file.uri must be a file:// URI");
+      }
+      const want: Want = {
+        action: "ohos.want.action.viewData",
+        uri: req.uri,
+        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION,
+      };
+      await context.abilityContext.startAbility(want);
+      if (!context.isActive() || context.isCancelled()) {
+        throw new Error("Ability was destroyed while the file was being opened");
+      }
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
-    const options = parseDialogOptions(payload);
-    let response: FileDialogResponse;
-    try {
-      response = await showFileDialog(context, options, this.autoCreateEmptyFile);
-    } catch (error) {
-      const detail = error as BusinessError;
-      throw new Error(
-        `file-dialog ${options.dialogType} failed (device=${deviceInfo.deviceType}, ` +
-          `api=${deviceInfo.sdkApiVersion}, code=${detail.code ?? "unknown"}): ${detail.message}`,
-      );
+
+    if (action === "reveal-in-dir") {
+      const req = expectBridgeRequestType(
+        payload,
+        this.id,
+        action,
+        REVEAL_IN_DIR_REQUEST_TYPE,
+      ) as RevealInDirRequest;
+      if (typeof req.path !== "string" || !req.path.trim()) {
+        throw new Error("reveal-in-dir.path must be a non-empty string");
+      }
+      if (deviceInfo.deviceType !== "2in1" && deviceInfo.deviceType !== "pc") {
+        throw new Error(
+          `reveal-in-dir is only supported on 2in1/pc desktop devices (current: ${deviceInfo.deviceType})`,
+        );
+      }
+      const want: Want = {
+        bundleName: "com.huawei.hmos.filemanager",
+        abilityName: "MainAbility",
+        moduleName: "pc",
+        parameters: {
+          fileUri: mapToVirtualUri(req.path),
+          external_storage_uuid: "LOCAL",
+        },
+      };
+      try {
+        await context.abilityContext.startAbility(want);
+      } catch (error) {
+        throw new Error(`reveal-in-dir startAbility failed: ${String(error)}`);
+      }
+      if (!context.isActive() || context.isCancelled()) {
+        throw new Error("Ability was destroyed while the directory was being revealed");
+      }
+      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
-    if (!context.isActive() || context.isCancelled()) {
-      throw new Error("File dialog was cancelled or its Ability was destroyed");
+
+    if (action === "file-dialog") {
+      const options = parseDialogOptions(payload);
+      let response: FileDialogResponse;
+      try {
+        response = await showFileDialog(context, options, this.autoCreateEmptyFile);
+      } catch (error) {
+        const detail = error as BusinessError;
+        throw new Error(
+          `file-dialog ${options.dialogType} failed (device=${deviceInfo.deviceType}, ` +
+            `api=${deviceInfo.sdkApiVersion}, code=${detail.code ?? "unknown"}): ${detail.message}`,
+        );
+      }
+      if (!context.isActive() || context.isCancelled()) {
+        throw new Error("File dialog was cancelled or its Ability was destroyed");
+      }
+      return { typeName: DIALOG_RESPONSE_TYPE, value: response };
     }
-    return { typeName: DIALOG_RESPONSE_TYPE, value: response };
+
+    throw new Error(`Unsupported ${PLUGIN_ID} action '${action}'`);
   }
 }

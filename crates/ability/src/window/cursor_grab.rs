@@ -26,8 +26,10 @@
 use crate::version;
 
 /// WindowManager C API error code for "capability not supported" (oh_window_comm.h).
+#[cfg(feature = "api-22")]
 const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
 /// WindowManager C API error code for "window state abnormal" (oh_window_comm.h).
+#[cfg(feature = "api-22")]
 const WM_ERRORCODE_STATE_ABNORMAL: i64 = 1300002;
 
 /// First OpenHarmony base API level that exports the cursor lock symbols
@@ -37,7 +39,7 @@ const CURSOR_LOCK_API_LEVEL: i32 = 22;
 /// Typed error for `set_cursor_grab` — tao maps `NotSupported` to
 /// `ExternalError::NotSupported` (pre-change behavior on unsupported devices)
 /// and the other variants to `ExternalError::Os`.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CursorGrabError {
     /// System does not support cursor lock: API version below 22, or the FFI
     /// call returned 801 (DEVICE_NOT_SUPPORTED).
@@ -71,6 +73,8 @@ impl std::fmt::Display for CursorGrabError {
     }
 }
 
+impl std::error::Error for CursorGrabError {}
+
 /// Locks/unlocks the mouse cursor to a window (tao `set_cursor_grab`).
 ///
 /// `real_window_id` is the REAL OHOS window instance id (from
@@ -98,28 +102,36 @@ pub fn set_cursor_grab(
 }
 
 fn cursor_grab_impl(real_window_id: i32, grab: bool) -> std::result::Result<(), CursorGrabError> {
-    if version::sdk_api_version() < CURSOR_LOCK_API_LEVEL {
-        return Err(CursorGrabError::NotSupported);
+    #[cfg(not(feature = "api-22"))]
+    {
+        let _ = (real_window_id, grab);
+        Err(CursorGrabError::NotSupported)
     }
-    let window = ohos_window_manager_binding::Window::from_id(real_window_id);
-    let result = if grab {
-        window.lock_cursor(true)
-    } else {
-        window.unlock_cursor()
-    };
-    match result {
-        Ok(()) => Ok(()),
-        Err(e) => match e.code() {
-            Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => Err(CursorGrabError::NotSupported),
-            // Unlock is idempotent: the system auto-releases the lock on focus
-            // loss, so unlocking an already-unlocked window returns
-            // STATE_ABNORMAL (1300002). Treat that as success — matches
-            // Windows, where clearing the ClipCursor flag when not grabbed
-            // succeeds silently.
-            Some(WM_ERRORCODE_STATE_ABNORMAL) if !grab => Ok(()),
-            Some(code) => Err(CursorGrabError::OsCode(code as i32)),
-            None => Err(CursorGrabError::Bridge(e.to_string())),
-        },
+    #[cfg(feature = "api-22")]
+    {
+        if version::sdk_api_version() < CURSOR_LOCK_API_LEVEL {
+            return Err(CursorGrabError::NotSupported);
+        }
+        let window = ohos_window_manager_binding::Window::from_id(real_window_id);
+        let result = if grab {
+            window.lock_cursor(true)
+        } else {
+            window.unlock_cursor()
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(e) => match e.code() {
+                Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => Err(CursorGrabError::NotSupported),
+                // Unlock is idempotent: the system auto-releases the lock on focus
+                // loss, so unlocking an already-unlocked window returns
+                // STATE_ABNORMAL (1300002). Treat that as success — matches
+                // Windows, where clearing the ClipCursor flag when not grabbed
+                // succeeds silently.
+                Some(WM_ERRORCODE_STATE_ABNORMAL) if !grab => Ok(()),
+                Some(code) => Err(CursorGrabError::OsCode(code as i32)),
+                None => Err(CursorGrabError::Bridge(e.to_string())),
+            },
+        }
     }
 }
 
@@ -154,6 +166,12 @@ mod tests {
             set_cursor_grab(-3, false),
             Err(CursorGrabError::Bridge(_))
         ));
+    }
+
+    #[cfg(not(feature = "api-22"))]
+    #[test]
+    fn build_without_api_22_reports_not_supported_without_ffi() {
+        assert_eq!(set_cursor_grab(1, true), Err(CursorGrabError::NotSupported));
     }
 
     // On an API < 22 device the version gate fires before any FFI call. On

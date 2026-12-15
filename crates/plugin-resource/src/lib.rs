@@ -5,15 +5,14 @@
 //! converts the object to a native `NativeResourceManager` pointer **inside the same N-API
 //! callback** ([`ResourceManagerRef::from_bridge_value`]) and stores it in the registered Rust
 //! plugin instance; the ArkTS object is never retained. Every subsequent read
-//! calls the OpenHarmony C API directly through `ohos-resource-manager-binding`.
+//! calls the OpenHarmony C API directly through `ohos-resource-manager-binding` under an
+//! internal mutex.
 //!
-//! The wrapper pushes from its Ability-scoped `onInstall` hook. It does not depend on a
-//! WindowStage or DefaultXComponent.
+//! Additionally, `OpenHarmonyApp` seeds its synchronized native resource manager during
+//! `module.init`, so [`ResourceExt::resource_manager`] is already populated during
+//! `Event::Create` (before the ArkTS wrapper's `onInstall` runs).
 
-use std::{
-    ops::Deref,
-    sync::{Arc, RwLock},
-};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use napi_derive_ohos::napi;
 use napi_ohos::{bindgen_prelude::Unknown, Env, Error, Result};
@@ -29,25 +28,37 @@ pub use ohos_resource_manager_binding::{IconType, RawDir, RawFile, RawFile64, Ra
 /// Inbound event name emitted when the Ability-scoped ArkTS wrapper is installed.
 pub const RESOURCE_MANAGER_READY_EVENT: &str = "resource-manager-ready";
 
-/// Cloneable handle to the HarmonyOS native resource manager installed by the `ohos.resource`
-/// plugin. Read operations deref to `ohos_resource_manager_binding::ResourceManager`.
+/// Cloneable, thread-safe handle to the HarmonyOS native resource manager installed by the
+/// `ohos.resource` plugin.
 ///
-/// # Thread-safety contract
-///
-/// The underlying `NativeResourceManager` methods are **not thread-safe** (documented by
-/// `ohos-resource-manager-binding`). The handle is cloneable across threads, but concurrent
-/// reads from multiple threads must be serialized by the caller (for example through a
-/// `Mutex<ResourceManager>`).
+/// The underlying `NativeResourceManager` C API is not thread-safe, so all access is serialized
+/// through an internal [`Mutex`]. Call [`ResourceManager::with`] or [`ResourceManager::lock`]
+/// (or the convenience helper [`ResourceManager::read_raw_file_into`]).
 #[derive(Clone)]
-pub struct ResourceManager(Arc<NativeResourceManager>);
+pub struct ResourceManager(Arc<Mutex<NativeResourceManager>>);
 
 impl ResourceManager {
     fn from_native(native: NativeResourceManager) -> Self {
-        Self(Arc::new(native))
+        Self(Arc::new(Mutex::new(native)))
     }
 
-    pub fn inner(&self) -> &NativeResourceManager {
-        self.0.as_ref()
+    fn from_shared(shared: Arc<Mutex<NativeResourceManager>>) -> Self {
+        Self(shared)
+    }
+
+    /// Acquires exclusive synchronized access to the underlying `NativeResourceManager`.
+    ///
+    /// Recovers transparently if a previous caller panicked while holding the lock.
+    pub fn lock(&self) -> MutexGuard<'_, NativeResourceManager> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs `f` with synchronized access to the underlying `NativeResourceManager`.
+    pub fn with<R>(&self, f: impl FnOnce(&NativeResourceManager) -> R) -> R {
+        let guard = self.lock();
+        f(&guard)
     }
 
     /// Opens a raw file at `path` and reads up to `buf.len()` bytes directly into `buf`
@@ -57,16 +68,9 @@ impl ResourceManager {
         path: &str,
         buf: &mut [u8],
     ) -> std::result::Result<usize, RawFileError> {
-        let raw_file = self.0.open_raw_file(path)?;
+        let guard = self.lock();
+        let raw_file = guard.open_raw_file(path)?;
         raw_file.read_into(buf)
-    }
-}
-
-impl Deref for ResourceManager {
-    type Target = NativeResourceManager;
-
-    fn deref(&self) -> &Self::Target {
-        self.inner()
     }
 }
 
@@ -172,7 +176,7 @@ impl_bridge_napi_type!(
     "ohos.resource.ResourceManagerReadyResponse"
 );
 
-/// Extension trait exposing the current bridge registry's resource manager.
+/// Extension trait exposing the current bridge registry's synchronized resource manager.
 ///
 /// ```no_run
 /// use openharmony_ability::OpenHarmonyApp;
@@ -180,7 +184,7 @@ impl_bridge_napi_type!(
 ///
 /// fn demo(app: &OpenHarmonyApp) {
 ///     if let Some(manager) = app.resource_manager() {
-///         // manager.open_dir("") ...
+///         let _ = manager.with(|rm| rm.open_dir("", false));
 ///     }
 /// }
 /// ```
@@ -190,20 +194,29 @@ pub trait ResourceExt {
 
 impl ResourceExt for OpenHarmonyApp {
     fn resource_manager(&self) -> Option<ResourceManager> {
-        self.registered_plugin::<ResourceBridgePlugin>()
-            .ok()
-            .flatten()
-            .and_then(|plugin| plugin.resource_manager())
+        let plugin = self.registered_plugin::<ResourceBridgePlugin>().ok()??;
+        plugin.resource_manager().or_else(|| {
+            self.init_resource_manager()
+                .map(ResourceManager::from_shared)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ResourceBridgePlugin, ResourceExt, ResourceManagerReadyResponse, ResourceManagerRef,
-        RESOURCE_MANAGER_READY_EVENT,
+        ResourceBridgePlugin, ResourceExt, ResourceManager, ResourceManagerReadyResponse,
+        ResourceManagerRef, RESOURCE_MANAGER_READY_EVENT,
     };
     use openharmony_ability::{BridgeNapiType, OpenHarmonyApp};
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn resource_manager_is_synchronized_send_and_sync() {
+        assert_send_sync::<ResourceManager>();
+        assert_send_sync::<ResourceBridgePlugin>();
+    }
 
     #[test]
     fn resource_uses_stable_named_napi_contracts() {

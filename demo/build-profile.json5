@@ -93,7 +93,7 @@
     },
     {
       "name": "plugin_fault_injection",
-      "srcPath": "../plugins/faultinjection",
+      "srcPath": "../plugins/fault-injection",
     },
     {
       "name": "plugin_autostart",
@@ -122,6 +122,14 @@
     {
       "name": "plugin_navigation",
       "srcPath": "../plugins/navigation",
+    },
+    {
+      "name": "plugin_notification",
+      "srcPath": "../plugins/notification",
+    },
+    {
+      "name": "plugin_system_state",
+      "srcPath": "../plugins/system-state",
     },
   ],
 }

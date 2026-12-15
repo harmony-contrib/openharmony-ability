@@ -2,10 +2,9 @@
 //!
 //! Window operations go through the typed bridge facade `WindowClient` in the
 //! `plugin-window` crate (e.g. `app.window()?.focus_window(id).await`). Window
-//! creation uses [`create_os_window`] / [`WindowCreateParams`] (or
-//! [`crate::OpenHarmonyApp::create_os_window`]) for both floating sub-windows
-//! (`independent: false`) and independent `NativeWindowAbility` windows
-//! (`independent: true`).
+//! creation uses [`crate::OpenHarmonyApp::create_os_window`] / [`WindowCreateParams`]
+//! for both floating sub-windows (`independent: false`) and independent
+//! `NativeWindowAbility` windows (`independent: true`).
 
 use napi_ohos::bindgen_prelude::*;
 use napi_ohos::threadsafe_function::{
@@ -13,16 +12,17 @@ use napi_ohos::threadsafe_function::{
 };
 use napi_ohos::{Env, ValueType};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
+use std::sync::{Mutex, RwLock};
 
-/// Global window ID generator to ensure unique IDs across Rust and ArkTS.
-static NEXT_WINDOW_ID: AtomicI64 = AtomicI64::new(1);
+/// Fixed per-module window ID block size assigned by ArkTS `BridgeHostRegistry`.
+pub(crate) const WINDOW_ID_STRIDE: i64 = 1_000_000;
+/// Maximum legal ArkTS/OHOS window ID (`i32::MAX`, which also fits cleanly in `u32`).
+const MAX_WINDOW_ID: i64 = i32::MAX as i64;
 
 /// Parameters for creating a new OS-level window on OpenHarmony.
 ///
-/// `windowId` is auto-generated internally by [`create_os_window`] via
-/// `NEXT_WINDOW_ID` to ensure global uniqueness.
+/// `windowId` is auto-generated internally by [`crate::OpenHarmonyApp::create_os_window`]
+/// from the module session's process-unique `windowIdBase` range.
 pub struct WindowCreateParams {
     /// Window label/name, used as the ArkTS sub-window name.
     pub name: String,
@@ -54,6 +54,10 @@ pub struct WindowCreateParams {
     pub transparent: bool,
     /// Window background color in `0xAARRGGBB` format (ignored when `transparent` is `true`).
     pub background_color: Option<u32>,
+    /// Optional parent window ID (`None` or `Some(0)` targets the calling module's main
+    /// `WindowStage`; `Some(id)` with `id > 0` targets a managed Ability stage or floating
+    /// sub-window). Cannot be combined with `independent: true`.
+    pub parent_window_id: Option<i64>,
 }
 
 impl Default for WindowCreateParams {
@@ -74,8 +78,25 @@ impl Default for WindowCreateParams {
             modal: false,
             transparent: false,
             background_color: None,
+            parent_window_id: None,
         }
     }
+}
+
+fn validate_window_create_params(params: &WindowCreateParams) -> Result<()> {
+    if let Some(parent_id) = params.parent_window_id {
+        if !(0..=MAX_WINDOW_ID).contains(&parent_id) {
+            return Err(Error::from_reason(
+                "parent_window_id must be in 0..=i32::MAX",
+            ));
+        }
+        if params.independent {
+            return Err(Error::from_reason(
+                "Independent Ability windows cannot specify a parent_window_id",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) type CreateSubWindowParams = (
@@ -94,6 +115,7 @@ pub(crate) type CreateSubWindowParams = (
     bool,
     bool,
     Option<u32>,
+    Option<i64>,
 );
 
 pub(crate) type CreateSubWindowTsfn =
@@ -101,13 +123,82 @@ pub(crate) type CreateSubWindowTsfn =
 
 struct PendingFloat {
     waker: Option<crate::OpenHarmonyWaker>,
+    intake_pending: bool,
+}
+
+struct WindowIdRange {
+    base: i64,
+    next_id: i64,
+    max_id: i64,
+}
+
+impl Default for WindowIdRange {
+    fn default() -> Self {
+        Self::from_base(0)
+    }
+}
+
+impl WindowIdRange {
+    fn from_base(base: i64) -> Self {
+        if !(0..MAX_WINDOW_ID).contains(&base) {
+            return Self {
+                base,
+                next_id: MAX_WINDOW_ID.saturating_add(1),
+                max_id: MAX_WINDOW_ID,
+            };
+        }
+        let max_id = base
+            .checked_add(WINDOW_ID_STRIDE)
+            .map_or(MAX_WINDOW_ID, |end| end.min(MAX_WINDOW_ID));
+        Self {
+            base,
+            next_id: base + 1,
+            max_id,
+        }
+    }
+
+    fn allocate_with_parent(&mut self, parent_window_id: Option<i64>) -> Result<i64> {
+        if !(0..MAX_WINDOW_ID).contains(&self.base) {
+            return Err(Error::from_reason(format!(
+                "Window ID base {} is outside valid range 0..{}",
+                self.base, MAX_WINDOW_ID
+            )));
+        }
+        let id = self.next_id;
+        if id <= self.base || id > self.max_id || id > MAX_WINDOW_ID {
+            return Err(Error::from_reason(format!(
+                "Window ID range ({}..={}) exhausted",
+                self.base + 1,
+                self.max_id
+            )));
+        }
+        if let Some(parent_id) = parent_window_id {
+            if parent_id != 0 && !(parent_id > self.base && parent_id < id) {
+                return Err(Error::from_reason(format!(
+                    "parent_window_id {parent_id} is not an active window in this session"
+                )));
+            }
+        }
+        self.next_id = id.saturating_add(1);
+        Ok(id)
+    }
 }
 
 /// Per-[`crate::OpenHarmonyApp`] window creation transport and readiness registry.
-#[derive(Default)]
 pub(crate) struct WindowCreationRegistry {
+    id_range: Mutex<WindowIdRange>,
     tsfn: RwLock<Option<CreateSubWindowTsfn>>,
     pending: Mutex<Option<HashMap<i64, PendingFloat>>>,
+}
+
+impl Default for WindowCreationRegistry {
+    fn default() -> Self {
+        Self {
+            id_range: Mutex::new(WindowIdRange::default()),
+            tsfn: RwLock::new(None),
+            pending: Mutex::new(None),
+        }
+    }
 }
 
 impl WindowCreationRegistry {
@@ -115,9 +206,38 @@ impl WindowCreationRegistry {
         Self::default()
     }
 
-    pub(crate) fn set_tsfn(&self, tsfn: Option<CreateSubWindowTsfn>) {
+    fn id_range_guard(&self) -> std::sync::MutexGuard<'_, WindowIdRange> {
+        self.id_range
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn set_tsfn(&self, tsfn: Option<CreateSubWindowTsfn>, window_id_base: Option<i64>) {
+        let mut slot = self
+            .tsfn
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(base) = window_id_base {
+            *self.id_range_guard() = WindowIdRange::from_base(base);
+        }
+        *slot = tsfn;
+    }
+
+    /// Clears the window-creation TSFN, drains any unsettled pending entries, and wakes
+    /// their waiters outside the mutex during bridge-session teardown.
+    pub(crate) fn reset(&self) {
         if let Ok(mut slot) = self.tsfn.write() {
-            *slot = tsfn;
+            *slot = None;
+        }
+        let wakers: Vec<crate::OpenHarmonyWaker> = {
+            let mut guard = self.pending_guard();
+            guard
+                .take()
+                .map(|map| map.into_values().filter_map(|p| p.waker).collect())
+                .unwrap_or_default()
+        };
+        for waker in wakers {
+            waker.wake();
         }
     }
 
@@ -128,9 +248,7 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn create_os_window(&self, params: WindowCreateParams) -> napi_ohos::Result<i64> {
-        let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::SeqCst);
-        crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
-
+        validate_window_create_params(&params)?;
         let tsfn_guard = self
             .tsfn
             .read()
@@ -141,6 +259,11 @@ impl WindowCreationRegistry {
             );
             return Err(Error::from_reason("create_sub_window TSFN not initialized"));
         };
+
+        let id = self
+            .id_range_guard()
+            .allocate_with_parent(params.parent_window_id)?;
+        crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
 
         self.register_pending(id);
 
@@ -161,6 +284,7 @@ impl WindowCreationRegistry {
                 params.modal,
                 params.transparent,
                 params.background_color,
+                params.parent_window_id,
             ),
             ThreadsafeFunctionCallMode::NonBlocking,
         );
@@ -183,11 +307,30 @@ impl WindowCreationRegistry {
     pub(crate) fn register_pending(&self, id: i64) {
         self.pending_guard()
             .get_or_insert_with(HashMap::new)
-            .insert(id, PendingFloat { waker: None });
+            .insert(
+                id,
+                PendingFloat {
+                    waker: None,
+                    intake_pending: true,
+                },
+            );
         crate::info!(
             "register_pending_float: id={} (createSubWindow dispatched, awaiting ArkTS settlement)",
             id
         );
+    }
+
+    pub(crate) fn is_intake_pending(&self, id: i64) -> bool {
+        self.pending_guard()
+            .as_ref()
+            .and_then(|m| m.get(&id))
+            .is_some_and(|pending| pending.intake_pending)
+    }
+
+    pub(crate) fn mark_intake_complete(&self, id: i64) {
+        if let Some(pending) = self.pending_guard().as_mut().and_then(|m| m.get_mut(&id)) {
+            pending.intake_pending = false;
+        }
     }
 
     pub(crate) fn is_ready(&self, id: i64) -> bool {
@@ -212,6 +355,16 @@ impl WindowCreationRegistry {
         if let (true, Some(waker)) = (wake_now, waker) {
             waker.wake();
         }
+    }
+
+    pub(crate) fn clear_waker(&self, id: i64) {
+        let _old_waker = {
+            let mut guard = self.pending_guard();
+            guard
+                .as_mut()
+                .and_then(|m| m.get_mut(&id))
+                .and_then(|pending| pending.waker.take())
+        };
     }
 
     pub(crate) fn settle(&self, window_id: i64, registered: bool) {
@@ -289,6 +442,23 @@ pub(crate) fn parse_create_sub_window_tsfn(
     Ok(Some(tsfn))
 }
 
+pub(crate) fn parse_window_id_base(bindings: &Object<'_>) -> Result<Option<i64>> {
+    if !bindings.has_named_property("windowIdBase")? {
+        return Ok(None);
+    }
+    let prop: Unknown<'_> = bindings.get_named_property("windowIdBase")?;
+    if prop.get_type()? != ValueType::Number {
+        return Ok(None);
+    }
+    let base: i64 = bindings.get_named_property("windowIdBase")?;
+    if !(0..MAX_WINDOW_ID).contains(&base) {
+        return Err(Error::from_reason(format!(
+            "BridgeBindings.windowIdBase must be in 0..{MAX_WINDOW_ID}"
+        )));
+    }
+    Ok(Some(base))
+}
+
 fn build_create_sub_window_args(
     env: Env,
     value: CreateSubWindowParams,
@@ -309,6 +479,7 @@ fn build_create_sub_window_args(
         modal,
         transparent,
         bg_color,
+        parent_window_id,
     ) = value;
     let mut config = Object::new(&env)?;
     config.set("name", name)?;
@@ -334,77 +505,12 @@ fn build_create_sub_window_args(
     if let Some(color) = bg_color {
         config.set("backgroundColor", color)?;
     }
+    if let Some(parent_id) = parent_window_id {
+        let arkts_parent_id = u32::try_from(parent_id)
+            .map_err(|_| Error::from_reason("parent_window_id must be in 0..=i32::MAX"))?;
+        config.set("parentWindowId", arkts_parent_id)?;
+    }
     Ok((config,))
-}
-
-static ACTIVE_WINDOW_CREATION: LazyLock<RwLock<Option<Weak<WindowCreationRegistry>>>> =
-    LazyLock::new(|| RwLock::new(None));
-static FALLBACK_WINDOW_CREATION: LazyLock<Arc<WindowCreationRegistry>> =
-    LazyLock::new(|| Arc::new(WindowCreationRegistry::new()));
-
-pub(crate) fn set_active_window_creation(registry: &Arc<WindowCreationRegistry>) {
-    if let Ok(mut slot) = ACTIVE_WINDOW_CREATION.write() {
-        *slot = Some(Arc::downgrade(registry));
-    }
-}
-
-pub(crate) fn clear_active_window_creation(registry: &Arc<WindowCreationRegistry>) {
-    if let Ok(mut slot) = ACTIVE_WINDOW_CREATION.write() {
-        let matches = slot
-            .as_ref()
-            .is_some_and(|current| Weak::ptr_eq(current, &Arc::downgrade(registry)));
-        if matches {
-            *slot = None;
-        }
-    }
-}
-
-fn active_window_creation() -> Arc<WindowCreationRegistry> {
-    ACTIVE_WINDOW_CREATION
-        .read()
-        .ok()
-        .and_then(|slot| slot.as_ref().and_then(Weak::upgrade))
-        .unwrap_or_else(|| FALLBACK_WINDOW_CREATION.clone())
-}
-
-/// Creates a new OS-level window on OpenHarmony (either a sub-window or an
-/// independent `NativeWindowAbility` window when `params.independent` is `true`).
-///
-/// Pre-allocates a unique window ID, opens a pending readiness entry gated by
-/// [`is_window_ready`], and dispatches the creation request asynchronously to
-/// the ArkTS UI thread via the session's `BridgeBindings.createSubWindow` TSFN.
-pub fn create_os_window(params: WindowCreateParams) -> napi_ohos::Result<i64> {
-    active_window_creation().create_os_window(params)
-}
-
-/// Opens the pending readiness entry for an OS window id pre-allocated by
-/// [`create_os_window`].
-pub fn register_pending_float(id: i64) {
-    active_window_creation().register_pending(id);
-}
-
-/// Whether the ArkTS creation chain for window `id` has settled.
-/// Unknown ids (including main window `0`) read as `true`.
-pub fn is_float_window_ready(id: i64) -> bool {
-    active_window_creation().is_ready(id)
-}
-
-/// Readiness gate for window-operation queuing: `true` unless `id` is currently
-/// awaiting [`create_os_window`] settlement on the ArkTS side.
-pub fn is_window_ready(id: i64) -> bool {
-    is_float_window_ready(id)
-}
-
-/// Attaches an event-loop waker to a pending window creation. If creation has
-/// already settled (or `id` was never pending), wakes immediately so queued
-/// operations drain on the next pass.
-pub fn set_float_window_waker(id: i64, waker: crate::OpenHarmonyWaker) {
-    active_window_creation().set_waker(id, waker);
-}
-
-/// Removes the pending entry for a destroyed or dropped window handle.
-pub fn unregister_pending_float(id: i64) {
-    active_window_creation().unregister_pending(id);
 }
 
 // ─── Content protection (OH_WindowManager_SetWindowPrivacyMode, API 15+) ─────
@@ -492,51 +598,41 @@ pub use snapshot::{snapshot_window, WindowSnapshot, WindowSnapshotError};
 mod tests {
     use super::*;
 
-    static WINDOW_REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn lock_registry() -> std::sync::MutexGuard<'static, ()> {
-        WINDOW_REGISTRY_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     const A: i64 = 9_000_001;
     const B: i64 = 9_000_002;
     const C: i64 = 9_000_003;
 
     #[test]
     fn register_gates_and_notify_settles() {
-        let _guard = lock_registry();
-        register_pending_float(A);
-        assert!(!is_float_window_ready(A));
-        assert!(!is_window_ready(A));
-        active_window_creation().settle(A, true);
-        assert!(is_float_window_ready(A));
-        assert!(is_window_ready(A));
+        let reg = WindowCreationRegistry::new();
+        reg.register_pending(A);
+        assert!(!reg.is_ready(A));
+        reg.settle(A, true);
+        assert!(reg.is_ready(A));
     }
 
     #[test]
     fn notify_failure_also_settles() {
-        let _guard = lock_registry();
-        register_pending_float(B);
-        assert!(!is_window_ready(B));
-        active_window_creation().settle(B, false);
-        assert!(is_window_ready(B));
+        let reg = WindowCreationRegistry::new();
+        reg.register_pending(B);
+        assert!(!reg.is_ready(B));
+        reg.settle(B, false);
+        assert!(reg.is_ready(B));
     }
 
     #[test]
     fn unknown_ids_read_ready_and_unregister_is_idempotent() {
-        let _guard = lock_registry();
-        assert!(is_window_ready(0));
-        assert!(is_window_ready(9_000_004));
+        let reg = WindowCreationRegistry::new();
+        assert!(reg.is_ready(0));
+        assert!(reg.is_ready(9_000_004));
 
-        register_pending_float(C);
-        assert!(!is_window_ready(C));
-        unregister_pending_float(C);
-        unregister_pending_float(C);
-        assert!(is_window_ready(C));
-        active_window_creation().settle(C, true);
-        assert!(is_window_ready(C));
+        reg.register_pending(C);
+        assert!(!reg.is_ready(C));
+        reg.unregister_pending(C);
+        reg.unregister_pending(C);
+        assert!(reg.is_ready(C));
+        reg.settle(C, true);
+        assert!(reg.is_ready(C));
     }
 
     #[test]
@@ -551,6 +647,211 @@ mod tests {
     }
 
     #[test]
+    fn window_id_ranges_are_scoped_per_registry_and_reset_drains_pending() {
+        let reg_a = WindowCreationRegistry::new();
+        let reg_b = WindowCreationRegistry::new();
+
+        assert_eq!(
+            reg_a.id_range_guard().allocate_with_parent(None).unwrap(),
+            1
+        );
+        assert_eq!(
+            reg_a.id_range_guard().allocate_with_parent(None).unwrap(),
+            2
+        );
+
+        reg_a.set_tsfn(None, Some(0));
+        reg_b.set_tsfn(None, Some(WINDOW_ID_STRIDE));
+        assert_eq!(
+            reg_a.id_range_guard().allocate_with_parent(None).unwrap(),
+            1
+        );
+        assert_eq!(
+            reg_b.id_range_guard().allocate_with_parent(None).unwrap(),
+            WINDOW_ID_STRIDE + 1
+        );
+        assert_eq!(
+            reg_b.id_range_guard().allocate_with_parent(None).unwrap(),
+            WINDOW_ID_STRIDE + 2
+        );
+
+        reg_a.register_pending(1);
+        reg_a.register_pending(2);
+        assert!(!reg_a.is_ready(1));
+        assert!(!reg_a.is_ready(2));
+        reg_a.reset();
+        assert!(reg_a.is_ready(1));
+        assert!(reg_a.is_ready(2));
+    }
+
+    #[test]
+    fn window_id_allocation_enforces_stride_and_i32_u32_upper_bounds() {
+        let reg = WindowCreationRegistry::new();
+        reg.set_tsfn(None, Some(0));
+
+        // Without an attached TSFN, create_os_window must fail before consuming an ID or registering pending.
+        let err = reg
+            .create_os_window(WindowCreateParams::default())
+            .unwrap_err();
+        assert!(err.reason.contains("not initialized"));
+        assert_eq!(reg.id_range_guard().next_id, 1);
+        assert!(reg.pending_guard().is_none());
+
+        reg.id_range_guard().next_id = WINDOW_ID_STRIDE;
+        assert_eq!(
+            reg.id_range_guard().allocate_with_parent(None).unwrap(),
+            WINDOW_ID_STRIDE
+        );
+
+        // Exhausted stride must fail before touching pending entries.
+        let err = reg.id_range_guard().allocate_with_parent(None).unwrap_err();
+        assert!(err.reason.contains("exhausted"));
+        assert!(reg.pending_guard().is_none());
+
+        // Partial range near i32::MAX caps cleanly at i32::MAX.
+        let near_max_base = MAX_WINDOW_ID - 2;
+        reg.set_tsfn(None, Some(near_max_base));
+        assert_eq!(
+            reg.id_range_guard().allocate_with_parent(None).unwrap(),
+            MAX_WINDOW_ID - 1
+        );
+        assert_eq!(
+            reg.id_range_guard().allocate_with_parent(None).unwrap(),
+            MAX_WINDOW_ID
+        );
+        assert!(reg.id_range_guard().allocate_with_parent(None).is_err());
+
+        // Bases at/above i32::MAX (including u32 overflow like 4_295_000_000) or negative fail.
+        for invalid_base in [-1, MAX_WINDOW_ID, 2_148_000_000, 4_295_000_000] {
+            reg.set_tsfn(None, Some(invalid_base));
+            assert!(reg.id_range_guard().allocate_with_parent(None).is_err());
+            assert!(reg.create_os_window(WindowCreateParams::default()).is_err());
+            assert!(reg.pending_guard().is_none());
+        }
+    }
+
+    #[test]
+    fn intake_pending_tracks_intake_separately_from_settlement_and_clears_on_teardown() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let reg = WindowCreationRegistry::new();
+        assert!(!reg.is_intake_pending(0));
+        assert!(!reg.is_intake_pending(A));
+        // Marking an unknown ID complete is a safe no-op.
+        reg.mark_intake_complete(A);
+        assert!(!reg.is_intake_pending(A));
+
+        // register_pending sets both pending readiness and intake_pending.
+        reg.register_pending(A);
+        assert!(!reg.is_ready(A));
+        assert!(reg.is_intake_pending(A));
+
+        // Attach a waker and confirm mark_intake_complete clears intake_pending WITHOUT
+        // settling readiness or firing the creation waker.
+        let app = crate::OpenHarmonyApp::new();
+        app.waker
+            .write()
+            .unwrap()
+            .replace(Arc::new(crate::waker::InputWake {
+                queue: app.input_queue.clone(),
+                callback: None,
+                scheduled: AtomicBool::new(false),
+            }));
+        reg.set_waker(A, app.create_waker());
+        reg.mark_intake_complete(A);
+        assert!(!reg.is_intake_pending(A));
+        assert!(!reg.is_ready(A));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        // Settling later marks readiness true and wakes the creation waker.
+        reg.settle(A, true);
+        assert!(reg.is_ready(A));
+        assert!(!reg.is_intake_pending(A));
+        assert!(matches!(
+            app.input_queue.pop().unwrap(),
+            Some(crate::input::queue::Delivery::Wake)
+        ));
+
+        // Direct settle without prior mark_intake_complete also clears intake_pending.
+        reg.register_pending(B);
+        assert!(reg.is_intake_pending(B));
+        reg.settle(B, false);
+        assert!(!reg.is_intake_pending(B));
+        assert!(reg.is_ready(B));
+
+        // unregister_pending clears intake_pending.
+        reg.register_pending(C);
+        assert!(reg.is_intake_pending(C));
+        reg.unregister_pending(C);
+        assert!(!reg.is_intake_pending(C));
+        assert!(reg.is_ready(C));
+
+        // reset drains all pending entries and clears intake_pending.
+        reg.register_pending(A);
+        reg.register_pending(B);
+        assert!(reg.is_intake_pending(A));
+        assert!(reg.is_intake_pending(B));
+        reg.reset();
+        assert!(!reg.is_intake_pending(A));
+        assert!(!reg.is_intake_pending(B));
+        assert!(reg.is_ready(A));
+        assert!(reg.is_ready(B));
+    }
+
+    #[test]
+    fn clear_waker_removes_waker_without_clearing_intake_or_settling() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let reg = WindowCreationRegistry::new();
+        let app = crate::OpenHarmonyApp::new();
+        app.waker
+            .write()
+            .unwrap()
+            .replace(Arc::new(crate::waker::InputWake {
+                queue: app.input_queue.clone(),
+                callback: None,
+                scheduled: AtomicBool::new(false),
+            }));
+
+        // Clearing an unknown ID is a safe no-op.
+        reg.clear_waker(9_999_999);
+
+        reg.register_pending(A);
+        reg.set_waker(A, app.create_waker());
+        assert!(!reg.is_ready(A));
+        assert!(reg.is_intake_pending(A));
+
+        // clear_waker detaches the waker without settling readiness or clearing intake_pending.
+        reg.clear_waker(A);
+        assert!(!reg.is_ready(A));
+        assert!(reg.is_intake_pending(A));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        // Settling afterward does not wake the cleared waker.
+        reg.settle(A, true);
+        assert!(reg.is_ready(A));
+        assert!(!reg.is_intake_pending(A));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        // OpenHarmonyApp::clear_window_waker delegates to clear_waker and allows re-attaching a waker.
+        app.window_creation.register_pending(B);
+        app.set_window_waker(B, app.create_waker());
+        app.clear_window_waker(B);
+        assert!(!app.is_window_ready(B));
+        assert!(app.window_creation.is_intake_pending(B));
+        assert!(app.input_queue.pop().unwrap().is_none());
+
+        app.set_window_waker(B, app.create_waker());
+        app.window_creation.settle(B, true);
+        assert!(app.is_window_ready(B));
+        assert!(!app.window_creation.is_intake_pending(B));
+        assert!(matches!(
+            app.input_queue.pop().unwrap(),
+            Some(crate::input::queue::Delivery::Wake)
+        ));
+    }
+
+    #[test]
     fn privacy_mode_rejects_invalid_ids_before_ffi() {
         assert!(matches!(
             set_window_privacy_mode(0, true),
@@ -560,6 +861,88 @@ mod tests {
             set_window_privacy_mode(-1, false),
             Err(WindowPrivacyError::Bridge(_))
         ));
+    }
+
+    #[test]
+    fn parent_window_id_validation_rejects_invalid_params_before_id_allocation() {
+        let reg = WindowCreationRegistry::new();
+        reg.set_tsfn(None, Some(0));
+
+        // Valid parent_window_id passes validation (reaches TSFN-not-initialized error).
+        for valid_parent in [None, Some(0), Some(7), Some(MAX_WINDOW_ID)] {
+            let params = WindowCreateParams {
+                parent_window_id: valid_parent,
+                ..Default::default()
+            };
+            assert!(validate_window_create_params(&params).is_ok());
+            let err = reg.create_os_window(params).unwrap_err();
+            assert!(err.reason.contains("not initialized"));
+            assert_eq!(reg.id_range_guard().next_id, 1);
+            assert!(reg.pending_guard().is_none());
+        }
+
+        // Negative or > MAX_WINDOW_ID fails validation before TSFN / ID allocation.
+        for invalid_parent in [-1, i64::MIN, MAX_WINDOW_ID + 1, i64::MAX] {
+            let err = reg
+                .create_os_window(WindowCreateParams {
+                    parent_window_id: Some(invalid_parent),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(err.reason.contains("parent_window_id"));
+            assert_eq!(reg.id_range_guard().next_id, 1);
+            assert!(reg.pending_guard().is_none());
+        }
+
+        // independent: true + parent_window_id: Some(_) rejected before ID allocation.
+        for parent in [0, 7] {
+            let err = reg
+                .create_os_window(WindowCreateParams {
+                    independent: true,
+                    parent_window_id: Some(parent),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(err.reason.contains("Independent Ability"));
+            assert_eq!(reg.id_range_guard().next_id, 1);
+            assert!(reg.pending_guard().is_none());
+        }
+    }
+
+    #[test]
+    fn allocate_with_parent_enforces_topological_and_session_bounds() {
+        let mut range = WindowIdRange::from_base(WINDOW_ID_STRIDE);
+        let base = WINDOW_ID_STRIDE;
+
+        // Before allocating any managed window, only None and Some(0) are valid.
+        for bad_parent in [-1, 1, base, base + 1, base + 2, base + WINDOW_ID_STRIDE + 1] {
+            let err = range.allocate_with_parent(Some(bad_parent)).unwrap_err();
+            assert!(err.reason.contains("not an active window in this session"));
+            assert_eq!(range.next_id, base + 1);
+        }
+
+        // Main-window parent (0) allocates base + 1.
+        let first = range.allocate_with_parent(Some(0)).unwrap();
+        assert_eq!(first, base + 1);
+        assert_eq!(range.next_id, base + 2);
+
+        // Self (base + 2), future (base + 3), and other-session IDs (1, base, 2*STRIDE + 1) are rejected without advancing next_id.
+        for bad_parent in [1, base, base + 2, base + 3, base + WINDOW_ID_STRIDE + 1] {
+            let err = range.allocate_with_parent(Some(bad_parent)).unwrap_err();
+            assert!(err.reason.contains("not an active window in this session"));
+            assert_eq!(range.next_id, base + 2);
+        }
+
+        // Previously allocated in-session ID (base + 1) succeeds and allocates base + 2.
+        let second = range.allocate_with_parent(Some(first)).unwrap();
+        assert_eq!(second, base + 2);
+        assert_eq!(range.next_id, base + 3);
+
+        // Main-window parent (0) and any previously allocated ID (first or second) remain valid.
+        let third = range.allocate_with_parent(Some(second)).unwrap();
+        assert_eq!(third, base + 3);
+        let fourth = range.allocate_with_parent(Some(0)).unwrap();
+        assert_eq!(fourth, base + 4);
     }
 
     #[cfg(not(feature = "api-15"))]

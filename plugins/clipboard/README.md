@@ -56,10 +56,10 @@ path. Read and write text, HTML, encoded images, URIs and multi-MIME records thr
 - Configure the metadata MIME in Rust with
   `ClipboardClient::with_metadata_mime_type`; the HAR constructor takes no options.
 - Upgrade the Rust crate and the HAR from the **same source revision**.
-- `read_authorized_records` never prompts. Obtain native paste access or
+- There is no implicit permission prompt. Obtain native paste access or
   `ohos.permission.READ_PASTEBOARD` through the application's permission flow, then
   call `read_records`.
-- Revision reading is a native pull query (crate feature `api-18`); there is no bridge
+- Revision reading (`ClipboardClient::revision`) is a native pull query (crate feature `api-18`); there is no bridge
   subscription or change event.
 
 See the [plugin development standard](../../docs/plugin-development-standard.md) for

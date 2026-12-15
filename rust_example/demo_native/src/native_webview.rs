@@ -36,14 +36,14 @@ pub fn demo_native_webview(env: &Env) -> Result<Object<'_>> {
     let attachment = NativeAttachment::new(&parent)?;
     let target = attachment.id();
     let events = NativeWebviewEvents::new(&app, ID.into(), target, |event| {
-        log::info!(
+        openharmony_ability::info!(
             "native WebView {} target={} url={}",
             event.phase,
             event.target_id,
             event.url
         )
     })?;
-    let mut content = ContentRoot::new(Env::from_raw(env.raw()))?;
+    let mut content = ContentRoot::new(env)?;
     content.mount(Rc::clone(&parent)).map_err(platform_error)?;
     WEBVIEW.with(|value| {
         *value.borrow_mut() = Some(DemoWebview {
@@ -72,7 +72,7 @@ pub fn demo_native_webview(env: &Env) -> Result<Object<'_>> {
                 forward_key_events: None,
             },
         )) {
-            log::error!("native WebView creation failed: {error}");
+            openharmony_ability::error!("native WebView creation failed: {error}");
         }
     });
     WEBVIEW.with(|value| {

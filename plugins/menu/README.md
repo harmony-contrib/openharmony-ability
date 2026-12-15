@@ -46,8 +46,8 @@ Merge the factory into the existing Ability and retain native-module/page config
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `set_menubar / set_menu_json` | `set-menubar` | Replace menu data for a window. |
-| `popup` | `popup` | Show a popup menu in a window. |
+| `set_menubar / set_menubar_items` | `set-menubar-items` | Replace structured menu items for a window. |
+| `popup` | `popup-items` | Show a structured popup menu in a window. |
 | `set_menubar_visible / is_menubar_visible` | `set-menubar-visible / —` | Set visibility or read the Rust cache. |
 | `execute_predefined` | `execute-predefined` | Execute predefined clipboard or window actions. |
 
@@ -57,8 +57,8 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 
 - The component UI context and the window's menu-mount callback must be ready. Use `main` for the main window and a numeric ID string for sub-windows.
 - See `MenuSetMenubarRequest`, `MenuPopupRequest` and `MenuItemData` in the source for menu data fields and models. The example needs no new bridge protocol.
-- `is_menubar_visible` reads visibility/content caches, not the platform synchronously. Caches reflect successful submitted updates.
-- Inject crossbeam senders with `register_menu_event_sender` and `register_menu_open_event_sender`. The first registration wins; the consumer retains and drains its receiver.
+- `is_menubar_visible` reads the session's visibility/content cache on `MenuBridgePlugin`, defaulting to `false` when unset and clearing on `AbilityDestroyed`.
+- Subscribe to menu clicks and opens via `MenuClient::set_click_sender` (receiving `MenuClickEvent { menu_id, window_id }`) and `MenuClient::set_open_sender` (receiving `MenuOpenEvent`). Senders are instance-scoped to `MenuBridgePlugin` and cleared on `AbilityDestroyed`.
 - ArkTS owns menu mounting, dropdown state, accelerator matching and platform actions. The core does not depend on the menu plugin.
 
 See the [plugin source](src/main/ets/MenuPlugin.ets) and the [plugin development standard](../../docs/plugin-development-standard.md).

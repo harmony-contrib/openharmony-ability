@@ -1,13 +1,12 @@
-//! Asynchronous deep link bridge plugin facade.
+//! Asynchronous deep link bridge plugin facade (`ohos.deep-link`).
 //!
 //! Provides `get-initial-uri` and `get-latest-uri` actions through the bridge plugin model.
-//! The ArkTS side reads `AppStorage` entries populated by `NativeAbility.onCreate` (cold-start
-//! URI) and `NativeAbility.onNewWant` (latest URI).
-//!
-//! No version guard is required — `want.uri` is an API 12 native field.
+//! The ArkTS side reads session-scoped URIs via `BridgePluginContext.getInitialWantUri()`
+//! and `BridgePluginContext.getLatestWantUri()` (zero `AppStorage` globals).
 
 use napi_derive_ohos::napi;
-use napi_ohos::Result;
+use napi_ohos::{Error, Result};
+pub use openharmony_ability::WantParameterEntry;
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
     BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
@@ -34,35 +33,12 @@ pub struct DeepLinkGetUriRequest {}
 impl_bridge_napi_type!(DeepLinkGetUriRequest, "ohos.deep-link.GetUriRequest");
 
 #[napi(object)]
-#[derive(Clone, Debug)]
-pub struct DeepLinkGetUriResponse {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeepLinkUriResponse {
     pub uri: Option<String>,
 }
 
-// Hand-rolled decode instead of `impl_bridge_napi_type!`: the
-// napi-derive-backend-ohos 1.2.0 object getter infers the item type from the
-// assignment target, so a derived `let uri: Option<String> = obj.get("uri")`
-// compiles as `obj.get::<String>` and explodes with `StringExpected` when
-// ArkTS sends an explicit `null` — which `DeepLinkPlugin.readUri()` does for
-// the no-deep-link launch, the most common case. The explicit turbofish +
-// `flatten()` handles present-null, absent, and undefined alike.
-impl BridgeNapiType for DeepLinkGetUriResponse {
-    const TYPE_NAME: &'static str = "ohos.deep-link.GetUriResponse";
-
-    fn into_bridge_value<'env>(
-        self,
-        env: &'env napi_ohos::Env,
-    ) -> Result<napi_ohos::bindgen_prelude::Unknown<'env>> {
-        <Self as napi_ohos::bindgen_prelude::ToNapiValue>::into_unknown(self, env)
-    }
-
-    fn from_bridge_value(value: napi_ohos::bindgen_prelude::Unknown<'_>) -> Result<Self> {
-        use napi_ohos::bindgen_prelude::{FromNapiValue, Object};
-        let obj = Object::from_unknown(value)?;
-        let uri: Option<String> = obj.get::<Option<String>>("uri")?.flatten();
-        Ok(Self { uri })
-    }
-}
+impl_bridge_napi_type!(DeepLinkUriResponse, "ohos.deep-link.GetUriResponse");
 
 // ── Client facade ─────────────────────────────────────────────────────────────
 
@@ -70,16 +46,34 @@ impl BridgeNapiType for DeepLinkGetUriResponse {
 #[derive(Clone)]
 pub struct DeepLinkClient {
     bridge: BridgeRuntime,
-    /// App handle for the Rust-side want state (issue #87 major-9: migrated
-    /// from module statics into `OpenHarmonyAppInner`).
+    session_generation: u64,
     app: OpenHarmonyApp,
 }
 
 impl DeepLinkClient {
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
+        let bridge = app.bridge()?;
+        let session_generation = bridge.session_generation();
         Ok(Self {
-            bridge: app.bridge()?,
+            bridge,
+            session_generation,
             app: app.clone(),
+        })
+    }
+
+    fn with_current_session<T>(&self, operation: impl FnOnce(&OpenHarmonyApp) -> T) -> Result<T> {
+        if self.bridge.is_closed() {
+            return Err(Error::from_reason(
+                "DeepLink bridge session has been closed",
+            ));
+        }
+        self.app.with_active_bridge_session(|active| {
+            if active.session_generation() != self.session_generation {
+                return Err(Error::from_reason(
+                    "DeepLink client belongs to a previous Ability session",
+                ));
+            }
+            Ok(operation(&self.app))
         })
     }
 
@@ -97,14 +91,10 @@ impl DeepLinkClient {
             .await
     }
 
-    /// Returns the cold-start `want.uri` that launched the application.
-    ///
-    /// This value is captured once by `NativeAbility.onCreate` and stored in
-    /// `AppStorage("initialWantUri")`. Subsequent `onNewWant` deliveries do not
-    /// overwrite it, so `get_initial_uri` always returns the cold-start value.
+    /// Returns the cold-start `want.uri` captured on this Ability session's `onCreate`.
     pub async fn get_initial_uri(&self) -> Result<Option<String>> {
         let response = self
-            .call::<DeepLinkGetUriRequest, DeepLinkGetUriResponse>(
+            .call::<DeepLinkGetUriRequest, DeepLinkUriResponse>(
                 "get-initial-uri",
                 DeepLinkGetUriRequest {},
             )
@@ -112,13 +102,10 @@ impl DeepLinkClient {
         Ok(normalize_uri(response.uri))
     }
 
-    /// Returns the latest `want.uri` received by the application.
-    ///
-    /// This is initially the cold-start URI, updated by each `onNewWant` delivery.
-    /// The value is stored in `AppStorage("wantUri")`.
+    /// Returns the latest `want.uri` captured on `onCreate` / `onNewWant` for this session.
     pub async fn get_latest_uri(&self) -> Result<Option<String>> {
         let response = self
-            .call::<DeepLinkGetUriRequest, DeepLinkGetUriResponse>(
+            .call::<DeepLinkGetUriRequest, DeepLinkUriResponse>(
                 "get-latest-uri",
                 DeepLinkGetUriRequest {},
             )
@@ -126,23 +113,14 @@ impl DeepLinkClient {
         Ok(normalize_uri(response.uri))
     }
 
-    /// Returns the cold-start `want.uri` from the app's session state, then clears it.
-    ///
-    /// This is a **synchronous** RwLock read — safe to call from any thread including the
-    /// main thread. Unlike [`get_initial_uri`](Self::get_initial_uri), this does NOT go
-    /// through the bridge and will not deadlock when called from a sync/main-thread context.
-    ///
-    /// The value is populated by `onAbilityCreateWithWant` via the lifecycle callback.
-    pub fn take_initial_uri(&self) -> String {
-        self.app.take_initial_want_uri()
+    /// Returns the cold-start `want.uri` from the app's active session state, then clears it.
+    pub fn take_initial_uri(&self) -> Result<Option<String>> {
+        self.with_current_session(|app| normalize_uri(Some(app.take_initial_want_uri())))
     }
 
-    /// Returns the latest `want.parameters` JSON from `onNewWant`, then clears it.
-    ///
-    /// This is a **synchronous** RwLock read — safe to call from any thread including the
-    /// main thread. The value is populated by the `on_new_want` lifecycle callback.
-    pub fn take_want_parameters(&self) -> String {
-        self.app.take_want_parameters()
+    /// Returns the latest typed `want.parameters` entries from the active session, then clears them.
+    pub fn take_want_parameters(&self) -> Result<Vec<WantParameterEntry>> {
+        self.with_current_session(|app| app.take_want_parameters())
     }
 }
 
@@ -181,7 +159,7 @@ mod tests {
             "ohos.deep-link.GetUriRequest"
         );
         assert_eq!(
-            <DeepLinkGetUriResponse as BridgeNapiType>::TYPE_NAME,
+            <DeepLinkUriResponse as BridgeNapiType>::TYPE_NAME,
             "ohos.deep-link.GetUriResponse"
         );
     }
@@ -194,5 +172,22 @@ mod tests {
             normalize_uri(Some("myapp://page".to_owned())),
             Some("myapp://page".to_owned())
         );
+    }
+
+    #[test]
+    fn client_requires_active_session_and_reexports_want_parameter_entry() {
+        let app = OpenHarmonyApp::new();
+        app.store_initial_want_uri("myapp://cold");
+        app.store_want_parameters(vec![WantParameterEntry {
+            key: "itemId".into(),
+            string_value: Some("42".into()),
+            ..Default::default()
+        }]);
+        assert!(DeepLinkClient::new(&app).is_err());
+        assert_eq!(app.take_initial_want_uri(), "myapp://cold");
+        let params = app.take_want_parameters();
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].key, "itemId");
+        assert_eq!(params[0].string_value.as_deref(), Some("42"));
     }
 }

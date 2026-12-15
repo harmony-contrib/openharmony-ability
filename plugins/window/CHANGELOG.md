@@ -7,10 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
-
-
-
+- **Breaking**: removed `create-os-window`, `RawWindowPage`, and `RawWindowRegistry`; `windowId === 0`
+  always targets `context.getWindow()` and `windowId > 0` always targets `WindowManager`-managed windows.
 
 ## [1.0.0-beta.8] - 2026-12-02
 

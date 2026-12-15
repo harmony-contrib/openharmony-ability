@@ -30,8 +30,6 @@ ohos-hilog-binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-executor = { workspace = true }
 http = { workspace = true }
-# Required because the #[ability(...)] macro expands to code that calls log::info!
-log = "0.4"
 
 [build-dependencies]
 napi-build-ohos = { workspace = true }

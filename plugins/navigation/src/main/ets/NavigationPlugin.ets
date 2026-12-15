@@ -23,14 +23,12 @@ import {
   NavigationTopBarComponent,
 } from "./NavigationBarComponent";
 import {
-  getNavigationStore,
   NavigationBarItemPayload,
   NavigationEventSink,
   NavigationStackScreenPayload,
   NavigationTabItemPayload,
+  NavigationWindowPort,
   NavigationWindowStore,
-  registerNavigationStore,
-  unregisterNavigationStore,
 } from "./NavigationState";
 
 const PLUGIN_ID = "ohos.navigation";
@@ -172,10 +170,6 @@ interface WindowNavigationBinding {
 export function handleNavigationBackPress(uiContext: UIContext, windowId: number = 0): boolean {
   try {
     const win = window.findWindow(uiContext.getWindowName());
-    const store = getNavigationStore(navKeyForWindow(win));
-    if (store !== undefined) {
-      return store.handleBackAction();
-    }
     const port = getNavigationPort(win);
     return port?.onBackPress?.(windowId) === true;
   } catch {
@@ -247,7 +241,6 @@ export class NavigationPlugin extends AsyncPluginBase {
 
   private releaseBinding(binding: WindowNavigationBinding): void {
     binding.releaseSlot();
-    unregisterNavigationStore(binding.key, binding.store);
     binding.store.dispose();
     if (this.bindings.get(binding.key) === binding) {
       this.bindings.delete(binding.key);
@@ -292,11 +285,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     }
 
     const store = new NavigationWindowStore(windowId, this.makeEventSink());
-    registerNavigationStore(key, store);
-
-    const port: NavigationPort = {
-      onBackPress: (_windowId: number): boolean => store.handleBackAction(),
-    };
+    const port = new NavigationWindowPort(store);
     const releaseSlot = registerWindowNavigation(
       targetWindow,
       wrapBuilder(navigationTopBarBuilder),
@@ -319,24 +308,54 @@ export class NavigationPlugin extends AsyncPluginBase {
     return binding;
   }
 
-  private bindingForWindow(
+  private assertCallActive(callContext: BridgeCallContext): void {
+    if (!callContext.isActive() || callContext.isCancelled()) {
+      throw new Error("Navigation bridge session is no longer active");
+    }
+  }
+
+  private async bindingForWindow(
     windowId: number,
-    context: BridgePluginContext,
-  ): WindowNavigationBinding {
+    pluginContext: BridgePluginContext,
+    callContext: BridgeCallContext,
+  ): Promise<WindowNavigationBinding> {
+    this.assertCallActive(callContext);
     this.pruneClosedSubWindows();
-    const mainWindow = context.getWindow();
     if (Number.isSafeInteger(windowId) && windowId > 0) {
+      for (const binding of this.bindings.values()) {
+        if (binding.store.ownsLogicalWindow(windowId)) {
+          this.assertCallActive(callContext);
+          return binding;
+        }
+      }
+      let wm: WindowManager | undefined;
+      try {
+        wm = WindowManager.getInstance();
+      } catch {
+        wm = undefined;
+      }
+      if (wm !== undefined) {
+        await wm.waitForWindowCreation(windowId);
+        this.assertCallActive(callContext);
+      }
+      this.pruneClosedSubWindows();
+      const mainWindow = pluginContext.getWindow();
       const subWindow = this.tryGetManagedWindow(windowId);
       if (subWindow !== undefined && subWindow !== mainWindow) {
+        this.assertCallActive(callContext);
         return this.bindWindow(windowId, subWindow);
       }
       for (const binding of this.bindings.values()) {
         if (binding.store.ownsLogicalWindow(windowId)) {
+          this.assertCallActive(callContext);
           return binding;
         }
       }
+      this.assertCallActive(callContext);
+      return this.bindWindow(0, mainWindow);
     }
-    return this.bindWindow(0, mainWindow);
+    this.assertCallActive(callContext);
+    return this.bindWindow(0, pluginContext.getWindow());
   }
 
   async invokeAsync(
@@ -344,9 +363,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     request: BridgeTypedValue,
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
-    if (!context.isActive()) {
-      throw new Error("Navigation bridge session is no longer active");
-    }
+    this.assertCallActive(context);
     const pluginContext: BridgePluginContext = this.ownerContext ?? context;
 
     if (action === "set-tabs") {
@@ -359,8 +376,14 @@ export class NavigationPlugin extends AsyncPluginBase {
       if (!Array.isArray(payload.tabs) || payload.tabs.length === 0) {
         throw new Error("ohos.navigation.set-tabs requires a non-empty tabs array");
       }
-      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
-      await binding.store.setTabs(payload.tabs, payload.selected ?? 0);
+      const binding = await this.bindingForWindow(payload.windowId ?? 0, pluginContext, context);
+      this.assertCallActive(context);
+      await binding.store.setTabs(
+        payload.tabs,
+        payload.selected ?? 0,
+        (): boolean => context.isActive() && !context.isCancelled(),
+      );
+      this.assertCallActive(context);
       return this.ack(true);
     }
 
@@ -371,7 +394,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SELECT_TAB_REQUEST_TYPE,
       ) as SelectTabRequestPayload;
-      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      const binding = await this.bindingForWindow(payload.windowId ?? 0, pluginContext, context);
+      this.assertCallActive(context);
       return this.ack(binding.store.selectTab(payload.index, false));
     }
 
@@ -382,7 +406,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_TAB_BADGE_REQUEST_TYPE,
       ) as SetTabBadgeRequestPayload;
-      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      const binding = await this.bindingForWindow(payload.windowId ?? 0, pluginContext, context);
+      this.assertCallActive(context);
       return this.ack(binding.store.setTabBadge(payload.index, payload.badge ?? ""));
     }
 
@@ -393,7 +418,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_TAB_TITLE_REQUEST_TYPE,
       ) as SetTabTitleRequestPayload;
-      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      const binding = await this.bindingForWindow(payload.windowId ?? 0, pluginContext, context);
+      this.assertCallActive(context);
       return this.ack(binding.store.setTabTitle(payload.index, payload.title ?? ""));
     }
 
@@ -407,7 +433,8 @@ export class NavigationPlugin extends AsyncPluginBase {
       if (typeof payload.windowId !== "number") {
         throw new Error("ohos.navigation.close-tabs requires numeric windowId");
       }
-      const binding = this.bindingForWindow(payload.windowId, pluginContext);
+      const binding = await this.bindingForWindow(payload.windowId, pluginContext, context);
+      this.assertCallActive(context);
       binding.store.closeTabs();
       return this.ack(true);
     }
@@ -419,11 +446,14 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_BAR_ITEMS_REQUEST_TYPE,
       ) as SetBarItemsRequestPayload;
-      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      const binding = await this.bindingForWindow(payload.windowId ?? 0, pluginContext, context);
+      this.assertCallActive(context);
       await binding.store.setBarItems(
         payload.windowId,
         Array.isArray(payload.items) ? payload.items : [],
+        (): boolean => context.isActive() && !context.isCancelled(),
       );
+      this.assertCallActive(context);
       return this.ack(true);
     }
 
@@ -434,7 +464,8 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         SET_STACK_REQUEST_TYPE,
       ) as SetStackRequestPayload;
-      const binding = this.bindingForWindow(payload.windowId ?? 0, pluginContext);
+      const binding = await this.bindingForWindow(payload.windowId ?? 0, pluginContext, context);
+      this.assertCallActive(context);
       binding.store.setStack(
         payload.windowId,
         Array.isArray(payload.screens) ? payload.screens : [],
@@ -450,7 +481,12 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         PUSH_WINDOW_REQUEST_TYPE,
       ) as PushWindowRequestPayload;
-      const binding = this.bindingForWindow(payload.parentWindowId ?? 0, pluginContext);
+      const binding = await this.bindingForWindow(
+        payload.parentWindowId ?? 0,
+        pluginContext,
+        context,
+      );
+      this.assertCallActive(context);
       binding.store.pushWindow(payload.parentWindowId, payload.childWindowId, payload.title ?? "");
       return this.ack(true);
     }

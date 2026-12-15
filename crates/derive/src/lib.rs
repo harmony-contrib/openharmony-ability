@@ -140,13 +140,17 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 std::sync::LazyLock::new(::openharmony_ability::OpenHarmonyApp::new);
             static APP_CONFIGURED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-            struct BridgeSessionInitGuard {
+            struct BridgeSessionInitGuard<'a> {
+                env: &'a napi_ohos::Env,
                 owner: Option<String>,
             }
 
-            impl BridgeSessionInitGuard {
-                fn new(owner: String) -> Self {
-                    Self { owner: Some(owner) }
+            impl<'a> BridgeSessionInitGuard<'a> {
+                fn new(env: &'a napi_ohos::Env, owner: String) -> Self {
+                    Self {
+                        env,
+                        owner: Some(owner),
+                    }
                 }
 
                 fn disarm(&mut self) {
@@ -154,10 +158,10 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             }
 
-            impl Drop for BridgeSessionInitGuard {
+            impl Drop for BridgeSessionInitGuard<'_> {
                 fn drop(&mut self) {
                     if let Some(owner) = self.owner.take() {
-                        (*APP).release_bridge_session(&owner);
+                        (*APP).release_bridge_session(Some(self.env), &owner);
                     }
                 }
             }
@@ -175,20 +179,24 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             #[napi_derive_ohos::napi]
             pub fn init<'a>(
                 env: &'a napi_ohos::Env,
-                bindings: napi_ohos::bindgen_prelude::ObjectRef,
+                bindings: napi_ohos::bindgen_prelude::Object<'a>,
                 bridge_owner: String,
                 #[napi(ts_arg_type = "AbilityInitContext")]
                 context: Option<napi_ohos::bindgen_prelude::Object<'a>>,
             ) -> napi_ohos::Result<::openharmony_ability::ApplicationLifecycle<'a>> {
-                let init_context = ::openharmony_ability::AbilityInitContext::from_object(context.as_ref())?;
-                ::log::info!(
+                let (init_context, resource_manager) =
+                    ::openharmony_ability::AbilityInitContext::from_object_with_resources(
+                        context.as_ref(),
+                    )?;
+                ::openharmony_ability::info!(
                     "OHOS version: sdk_api={}, distribution_api={}",
                     ::openharmony_ability::version::sdk_api_version(),
                     ::openharmony_ability::version::distribution_api_version(),
                 );
-                ::openharmony_ability::attach_bridge_session(env, bindings, &bridge_owner, &APP)?;
-                let mut bridge_guard = BridgeSessionInitGuard::new(bridge_owner);
+                ::openharmony_ability::attach_bridge_session(env, &bindings, &bridge_owner, &APP)?;
+                let mut bridge_guard = BridgeSessionInitGuard::new(env, bridge_owner);
                 (*APP).set_init_context(init_context);
+                (*APP).set_init_resource_manager(resource_manager);
                 // A native module can outlive one UIAbility instance. Configure its module-local
                 // Rust plugin registry exactly once, while still refreshing the per-session init
                 // context and lifecycle handle on every Ability recreation.
@@ -201,8 +209,8 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             /// Releases the Ability-session transport without touching this module's independent
             /// DefaultXComponent render owner. Stale owners are ignored.
             #[napi_derive_ohos::napi]
-            pub fn dispose_bridge(bridge_owner: String) {
-                (*APP).release_bridge_session(&bridge_owner);
+            pub fn dispose_bridge(env: &napi_ohos::Env, bridge_owner: String) {
+                (*APP).release_bridge_session(Some(env), &bridge_owner);
             }
 
             /// Synchronous ArkTS platform callback -> Rust plugin decision port.

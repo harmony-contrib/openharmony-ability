@@ -4,15 +4,10 @@ import { ComponentContent, PromptAction } from "@kit.ArkUI";
 import { BusinessError } from "@kit.BasicServicesKit";
 import { DOMAIN } from "@ohos-rs/ability";
 
-// Module-level single-instance dialog references.
-// Limitation: only one new-window dialog can exist at a time. Opening a second
-// dialog force-closes the first. This matches typical browser popup behavior.
-let currentPrompt: PromptAction | null = null;
-let currentNode: ComponentContent<NewWindowDialogParams> | null = null;
-
 interface NewWindowDialogParams {
   controller: web_webview.WebviewController;
   url: string;
+  onClose: () => void;
 }
 
 @Component
@@ -71,13 +66,11 @@ struct NewWindowCloseButton {
 
 /**
  * Builder function for the new window dialog content.
- * Embeds a Web component with the given controller.
- * multiWindowAccess is disabled to prevent infinite nesting.
+ * Embeds an independent Web component with multiWindowAccess disabled to prevent infinite nesting.
  */
 @Builder
 export function newWindowDialogBuilder(params: NewWindowDialogParams) {
   Column() {
-    // Title bar with close button
     Row() {
       Text(params.url)
         .fontSize($r("sys.float.Body_S"))
@@ -88,7 +81,7 @@ export function newWindowDialogBuilder(params: NewWindowDialogParams) {
       NewWindowCloseButton({
         onActivate: () => {
           hilog.info(DOMAIN, "NewWindowDialog", "Close button clicked");
-          closeDialog();
+          params.onClose();
         },
       })
     }
@@ -98,13 +91,6 @@ export function newWindowDialogBuilder(params: NewWindowDialogParams) {
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r("sys.color.comp_background_secondary"))
     .border({ width: { bottom: "1px" }, color: $r("sys.color.comp_divider") })
-
-    // Web content — loads the target URL directly. ArkWeb's own popup is
-    // cancelled (`setWebController(null)` in onWindowNew) to avoid deadlocking the
-    // UI thread on an unhosted controller; this independent Web hosts the dialog's
-    // own controller and navigates to the target URL, giving the OHOS equivalent of
-    // "open in a new in-page window" (Allow). multiWindowAccess is disabled to
-    // prevent infinite nesting.
     Web({ src: params.url, controller: params.controller })
       .width("100%")
       .layoutWeight(1)
@@ -113,7 +99,7 @@ export function newWindowDialogBuilder(params: NewWindowDialogParams) {
       .multiWindowAccess(false)
       .onWindowExit(() => {
         hilog.info(DOMAIN, "NewWindowDialog", "onWindowExit fired, closing dialog");
-        closeDialog();
+        params.onClose();
       })
   }
   .width("90%")
@@ -126,106 +112,98 @@ export function newWindowDialogBuilder(params: NewWindowDialogParams) {
   .clip(true);
 }
 
-function disposeDialogNode(node: ComponentContent<NewWindowDialogParams>): void {
-  if (currentNode === node) {
-    currentNode = null;
-    currentPrompt = null;
-  }
-  try {
-    node.dispose();
-  } catch {}
-}
+/**
+ * Per-`WebviewSurface` host for in-page popup dialogs opened from `onWindowNew`.
+ *
+ * Scoped to one `WebviewSurface` instance so separate modules/Abilities do not collide,
+ * and auto-closed when `dispose()` runs on surface teardown.
+ */
+export class NewWindowDialogHost {
+  private currentPrompt: PromptAction | null = null;
+  private currentNode: ComponentContent<NewWindowDialogParams> | null = null;
+  private disposed = false;
 
-function closeDialog(): void {
-  const prompt = currentPrompt;
-  const node = currentNode;
-  currentPrompt = null;
-  currentNode = null;
-  if (prompt && node) {
-    prompt
-      .closeCustomDialog(node)
-      .then(() => {
-        try {
-          node.dispose();
-        } catch {}
-      })
-      .catch((e: BusinessError) => {
-        hilog.warn(DOMAIN, "NewWindowDialog", "closeCustomDialog failed: %{public}s", String(e));
-        try {
-          node.dispose();
-        } catch {}
-      });
-  } else if (node) {
+  private disposeDialogNode(node: ComponentContent<NewWindowDialogParams>): void {
+    if (this.currentNode === node) {
+      this.currentNode = null;
+      this.currentPrompt = null;
+    }
     try {
       node.dispose();
     } catch {}
   }
-}
 
-/**
- * Synchronously builds the `ComponentContent` hosting the controller in a `Web`
- * component, so the controller has a host BEFORE it is passed to
- * `setWebController`. Returns the built content node (the `Web` component object
- * exists synchronously after `new ComponentContent(...)`).
- */
-export function buildNewWindowContent(
-  uiContext: UIContext,
-  controller: web_webview.WebviewController,
-  url: string,
-): ComponentContent<NewWindowDialogParams> {
-  closeDialog();
-  const params: NewWindowDialogParams = {
-    controller: controller,
-    url: url,
-  };
-  return new ComponentContent(uiContext, wrapBuilder(newWindowDialogBuilder), params);
-}
-
-/**
- * Makes a previously-built new-window content node visible as a custom dialog.
- * Asynchronous (returns a promise) — call this AFTER setWebController, which
- * only needs the host (built synchronously by buildNewWindowContent) to exist.
- */
-export function showNewWindowDialog(
-  uiContext: UIContext,
-  contentNode: ComponentContent<NewWindowDialogParams>,
-): void {
-  try {
-    const prompt = uiContext.getPromptAction();
-    currentPrompt = prompt;
-    currentNode = contentNode;
-
-    prompt
-      .openCustomDialog(contentNode, {
-        isModal: true,
-        maskColor: $r("sys.color.mask_secondary"),
-        autoCancel: true,
-        alignment: DialogAlignment.Center,
-        onDidDisappear: () => {
-          disposeDialogNode(contentNode);
-        },
-      })
-      .then(() => {
-        hilog.info(DOMAIN, "NewWindowDialog", "Dialog opened successfully");
-      })
-      .catch((err: BusinessError) => {
-        disposeDialogNode(contentNode);
-        hilog.error(DOMAIN, "NewWindowDialog", "Failed to open dialog: %{public}s", String(err));
-      });
-  } catch (e) {
-    disposeDialogNode(contentNode);
-    hilog.error(DOMAIN, "NewWindowDialog", "Exception opening dialog: %{public}s", String(e));
+  close(): void {
+    const prompt = this.currentPrompt;
+    const node = this.currentNode;
+    this.currentPrompt = null;
+    this.currentNode = null;
+    if (prompt && node) {
+      prompt
+        .closeCustomDialog(node)
+        .then(() => {
+          try {
+            node.dispose();
+          } catch {}
+        })
+        .catch((e: BusinessError) => {
+          hilog.warn(DOMAIN, "NewWindowDialog", "closeCustomDialog failed: %{public}s", String(e));
+          try {
+            node.dispose();
+          } catch {}
+        });
+    } else if (node) {
+      try {
+        node.dispose();
+      } catch {}
+    }
   }
-}
 
-/**
- * Single-step entry: builds + shows the dialog.
- */
-export function openNewWindowDialog(
-  uiContext: UIContext,
-  controller: web_webview.WebviewController,
-  url: string,
-): void {
-  const contentNode = buildNewWindowContent(uiContext, controller, url);
-  showNewWindowDialog(uiContext, contentNode);
+  open(uiContext: UIContext, controller: web_webview.WebviewController, url: string): void {
+    if (this.disposed) {
+      return;
+    }
+    this.close();
+    const params: NewWindowDialogParams = {
+      controller,
+      url,
+      onClose: (): void => this.close(),
+    };
+    const contentNode = new ComponentContent(
+      uiContext,
+      wrapBuilder(newWindowDialogBuilder),
+      params,
+    );
+    try {
+      const prompt = uiContext.getPromptAction();
+      this.currentPrompt = prompt;
+      this.currentNode = contentNode;
+
+      prompt
+        .openCustomDialog(contentNode, {
+          isModal: true,
+          maskColor: $r("sys.color.mask_secondary"),
+          autoCancel: true,
+          alignment: DialogAlignment.Center,
+          onDidDisappear: () => {
+            this.disposeDialogNode(contentNode);
+          },
+        })
+        .then(() => {
+          hilog.info(DOMAIN, "NewWindowDialog", "Dialog opened successfully");
+        })
+        .catch((err: BusinessError) => {
+          this.disposeDialogNode(contentNode);
+          hilog.error(DOMAIN, "NewWindowDialog", "Failed to open dialog: %{public}s", String(err));
+        });
+    } catch (e) {
+      this.disposeDialogNode(contentNode);
+      hilog.error(DOMAIN, "NewWindowDialog", "Exception opening dialog: %{public}s", String(e));
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.close();
+  }
 }

@@ -1,12 +1,19 @@
 import fs from "@ohos.file.fs";
+import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
   AsyncPluginBase,
+  BridgeAcknowledgement,
   BridgeCallContext,
   BridgeContextRequirement,
   BridgeTypedValue,
+  DOMAIN,
   expectBridgeRequestType,
 } from "@ohos-rs/ability";
 import { PlayerSession } from "./player_session";
+
+const PLUGIN_ID = "ohos.audio";
+const UPDATE_REQUEST_TYPE = "ohos.audio.UpdateRequest";
+const UPDATE_RESPONSE_TYPE = "ohos.audio.UpdateResponse";
 
 interface UpdateRequest {
   player: string;
@@ -19,15 +26,23 @@ interface UpdateRequest {
   label: string;
 }
 
-class UpdateResponse {
-  readonly accepted: boolean = true;
-}
-
 export class AudioPlugin extends AsyncPluginBase {
-  readonly id: string = "ohos.audio";
+  readonly id: string = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
   private sessions: Map<string, PlayerSession> = new Map();
   private retiring: Set<Promise<void>> = new Set();
+
+  private trackRetiring(task: Promise<void>): void {
+    this.retiring.add(task);
+    task.then(
+      (): void => {
+        this.retiring.delete(task);
+      },
+      (): void => {
+        this.retiring.delete(task);
+      },
+    );
+  }
 
   async invokeAsync(
     action: string,
@@ -44,7 +59,7 @@ export class AudioPlugin extends AsyncPluginBase {
       payload,
       this.id,
       action,
-      "ohos.audio.UpdateRequest",
+      UPDATE_REQUEST_TYPE,
     ) as UpdateRequest;
     if (
       typeof request.player !== "string" ||
@@ -58,46 +73,60 @@ export class AudioPlugin extends AsyncPluginBase {
     ) {
       throw new Error("Invalid media-player update");
     }
-    let session = this.sessions.get(request.player);
+    const playerKey = request.player;
+    let session = this.sessions.get(playerKey);
     if (request.replace || request.release) {
       // Duplicate before any await or acknowledgement. Rust retains its source
       // descriptor until this call returns; the pipeline keeps this own handle.
       const source = request.sourceFd === undefined ? undefined : fs.dup(request.sourceFd);
-      this.sessions.delete(request.player);
-      const closing = session?.close() ?? Promise.resolve();
-      this.retiring.add(closing);
-      closing.then(
-        (): void => {
-          this.retiring.delete(closing);
-        },
-        (): void => {
-          this.retiring.delete(closing);
-        },
-      );
+      const closingSession = session;
+      const closing = closingSession?.close() ?? Promise.resolve();
       session = undefined;
       if (source !== undefined) {
-        session = new PlayerSession(source, (message: string): void => {
-          if (request.reportErrors) {
-            console.warn(
-              `[Audio] player=${request.player} source=${request.label} error=${message}`,
-            );
+        const created = new PlayerSession(
+          source,
+          (message: string): void => {
+            if (request.reportErrors) {
+              hilog.warn(
+                DOMAIN,
+                "Audio",
+                "player=%{public}s source=%{public}s error=%{public}s",
+                playerKey,
+                request.label,
+                message,
+              );
+            }
+          },
+          (failedSession: PlayerSession, closeTask: Promise<void>): void => {
+            const cleanup = closeTask.finally((): void => {
+              if (this.sessions.get(playerKey) === failedSession) {
+                this.sessions.delete(playerKey);
+              }
+            });
+            this.trackRetiring(cleanup);
+          },
+        );
+        session = created;
+        this.sessions.set(playerKey, created);
+        this.trackRetiring(closing);
+        created.begin(closing);
+      } else if (closingSession !== undefined) {
+        // Keep the closing session addressable by player key until its idempotent close
+        // settles so concurrent release or replace calls observe the active close barrier.
+        const cleanup = closing.finally((): void => {
+          if (this.sessions.get(playerKey) === closingSession) {
+            this.sessions.delete(playerKey);
           }
         });
-        this.sessions.set(request.player, session);
-        session.begin(closing);
-      }
-      // A clear/release acknowledgement is the descriptor-lifetime barrier
-      // for the client's next queued source. Do not start a second pipeline
-      // while the previous one is still releasing.
-      if (source === undefined) {
-        await closing;
+        this.trackRetiring(cleanup);
+        await cleanup;
       }
     }
     session?.update(request.volume, request.play);
     if (!context.isActive()) {
       throw new Error("Audio session is no longer active");
     }
-    return { typeName: "ohos.audio.UpdateResponse", value: new UpdateResponse() };
+    return { typeName: UPDATE_RESPONSE_TYPE, value: new BridgeAcknowledgement(true) };
   }
 
   override async onDispose(): Promise<void> {

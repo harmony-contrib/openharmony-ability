@@ -30,7 +30,7 @@ use openharmony_ability_plugin_navigation::NavigationBridgePlugin;
 
 #[ability]
 fn configure_ability(app: OpenHarmonyApp) {
-    app.register_plugin(NavigationBridgePlugin)
+    app.register_plugin(NavigationBridgePlugin::new())
         .expect("register the plugin once");
 }
 ```
@@ -56,12 +56,12 @@ HAR 依赖和平台实现见 [ArkTS README](../../plugins/navigation/README.zh-C
 use napi_ohos::Result;
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_plugin_navigation::{
-    navigation_event_receiver, NavigationClient, NavigationEvent, NavigationSetTabsRequest,
-    NavigationTabItem,
+    NavigationEvent, NavigationExt, NavigationSetTabsRequest, NavigationTabItem,
 };
 
 async fn setup_tabs(app: &OpenHarmonyApp) -> Result<()> {
-    let client = NavigationClient::new(app)?;
+    let client = app.navigation()?;
+    let rx = client.subscribe_events()?;
     client
         .set_tabs(NavigationSetTabsRequest {
             window_id: 0,
@@ -85,7 +85,7 @@ async fn setup_tabs(app: &OpenHarmonyApp) -> Result<()> {
         })
         .await?;
 
-    if let Ok(event) = navigation_event_receiver().try_recv() {
+    if let Ok(event) = rx.try_recv() {
         match event {
             NavigationEvent::TabSelected(_)
             | NavigationEvent::WindowPopped(_)
@@ -111,9 +111,9 @@ async fn setup_tabs(app: &OpenHarmonyApp) -> Result<()> {
 
 ## 行为与生命周期
 
-- 通过 `NavigationClient::new(app)?` 或 `NavigationClient::from_bridge(bridge)` 创建 client。
+- 通过 `app.navigation()?`（`NavigationExt`）、`NavigationClient::new(app)?` 或 `NavigationClient::from_bridge(bridge)` 创建 client。
 - Rust 侧会在跨桥前校验 `set_tabs` 的 `tabs` 非空且 `selected` 不越界，`select_tab`、`set_tab_badge` 和 `set_tab_title` 会拒绝负数索引。
-- 入站 UI 事件（`tab-selected`、`window-popped`、`stack-popped`、`bar-item-clicked`）在 `NavigationBridgePlugin::on_main_thread_event` 同步解码并写入进程级 `navigation_event_receiver()` 通道；请在工作线程消费，切勿阻塞 N-API 主线程。
+- 入站 UI 事件（`tab-selected`、`window-popped`、`stack-popped`、`bar-item-clicked`）在 `NavigationBridgePlugin::on_main_thread_event` 同步解码并投递到当前 `NavigationBridgePlugin` 实例的事件通道（通过 `NavigationClient::set_event_sender` 或 `NavigationClient::subscribe_events` 订阅，`AbilityDestroyed` 时清空）；请在工作线程消费，切勿阻塞 N-API 主线程。
 - ArkTS 侧负责 `NavigationTopBarComponent` 与 `NavigationBottomTabBarComponent` 渲染、安全区避让、系统返回键拦截以及解码后的 `image.PixelMap` 生命周期释放。
 
 client 绑定创建时的 bridge session；session 关闭后重新从当前 app 获取。完整契约见 [Rust 源码](src/lib.rs) 及 [插件开发规范](../../docs/plugin-development-standard.md)。

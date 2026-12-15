@@ -257,3 +257,64 @@ test("HAR sync still augments an existing Rust release PR", (t) => {
   assert.match(f.state().prs[0].body, /@ohos-rs\/ability-plugin-files.*1\.0\.0-beta\.7/);
   assert.equal(f.state().prs.length, 1);
 });
+
+test("renamed HAR directories resolve their prior release base commit instead of an initial release", (t) => {
+  const f = fixture(t, false);
+  f.write(
+    "plugins/faultinjection/oh-package.json5",
+    JSON.stringify(
+      {
+        name: "@ohos-rs/ability-plugin-fault-injection",
+        version: "1.0.0-beta.5",
+        dependencies: {},
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  f.write("plugins/faultinjection/oh-package-lock.json5", "1.0.0-beta.5\n");
+  f.write(
+    "plugins/faultinjection/BuildProfile.ets",
+    'export const HAR_VERSION = "1.0.0-beta.5";\n',
+  );
+  f.write("plugins/faultinjection/CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n");
+  f.write("plugins/faultinjection/src/FaultInjectionPlugin.ets", "// v1\n");
+  f.commit("feat(fault-injection): add plugin");
+
+  // Bump the HAR version without creating a per-package git tag (mirrors HAR-only propagation).
+  f.write(
+    "plugins/faultinjection/oh-package.json5",
+    JSON.stringify(
+      {
+        name: "@ohos-rs/ability-plugin-fault-injection",
+        version: "1.0.0-beta.6",
+        dependencies: {},
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  f.write("plugins/faultinjection/oh-package-lock.json5", "1.0.0-beta.6\n");
+  f.write(
+    "plugins/faultinjection/BuildProfile.ets",
+    'export const HAR_VERSION = "1.0.0-beta.6";\n',
+  );
+  f.commit("chore: release faultinjection beta.6");
+
+  // Rename the directory and update source code.
+  f.git("mv", "plugins/faultinjection", "plugins/fault-injection");
+  f.write("plugins/fault-injection/src/FaultInjectionPlugin.ets", "// renamed\n");
+  f.commit("refactor(fault-injection): align directory name with crate");
+
+  const dryRunOutput = f.sync(["--dry-run", "--version-only"]);
+  assert.doesNotMatch(dryRunOutput, /initial unpublished package/);
+  assert.match(dryRunOutput, /1\.0\.0-beta\.7: @ohos-rs\/ability-plugin-fault-injection/);
+
+  f.run();
+  const [pr] = f.state().prs;
+  assert.match(
+    pr.body,
+    /@ohos-rs\/ability-plugin-fault-injection`: 1\.0\.0-beta\.6 -> 1\.0\.0-beta\.7/,
+  );
+  assert.equal(f.version("plugins/fault-injection"), "1.0.0-beta.7");
+});

@@ -15,10 +15,26 @@ export class NativeWindowAbility extends UIAbility {
       ProcessInitializer.isInitialized() &&
       typeof windowId === "number" &&
       Number.isInteger(windowId) &&
-      windowId > 0 &&
-      WindowManager.getInstance().hasPendingAbilityWindow(windowId)
+      windowId > 0
     ) {
-      this.windowId = windowId;
+      if (WindowManager.getInstance().hasPendingAbilityWindow(windowId)) {
+        this.windowId = windowId;
+        return;
+      }
+      hilog.warn(
+        DOMAIN,
+        "NativeWindowAbility",
+        "Ignoring stale independent window Ability launch for windowId=%{public}d",
+        windowId,
+      );
+      this.context.terminateSelf().catch((error: Error): void => {
+        hilog.error(
+          DOMAIN,
+          "NativeWindowAbility",
+          "Stale window Ability cleanup failed: %{public}s",
+          String(error),
+        );
+      });
       return;
     }
     // Only the entry Ability initializes process-wide modules after process death.
@@ -119,7 +135,9 @@ export class NativeWindowAbility extends UIAbility {
       manager.isUIAbilityMainWindow(windowId) &&
       (stage === undefined || manager.isStageCurrent(windowId, stage))
     ) {
-      manager.notifyWindowCloseRequested(windowId);
+      if (!manager.isWindowDestroying(windowId)) {
+        manager.notifyWindowCloseRequested(windowId);
+      }
       manager.removeWindow(windowId, this.tryGetStageMainWindow(stage), stage);
     }
     manager.unregisterUIAbilityStage(windowId, stage);

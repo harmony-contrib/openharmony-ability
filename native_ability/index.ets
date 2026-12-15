@@ -32,41 +32,38 @@ export type {
   Module,
 } from "./src/main/ets/ability/type";
 export { DefaultXComponent } from "./src/main/ets/components/DefaultXComponent";
-export { notifyPrimaryWebviewController } from "./src/main/ets/components/DefaultXComponent";
-export { setPrimaryWebviewControllerCallback } from "./src/main/ets/components/DefaultXComponent";
-export { invokeNativeBackPressInterceptor } from "./src/main/ets/runtime/BackPress";
+export { invokeNativeBackPressInterceptor } from "./src/main/ets/runtime/NativeModuleLoader";
 export { WindowManager } from "./src/main/ets/window/WindowManager";
 
-// ─── Menubar extension seam (consumed by the menu plugin package) ────────────
-// The menu UI cluster (MenuBarComponent / menu.ets / menu_types /
-// accelerator matcher) lives in plugins/menu (@ohos-rs/ability-plugin-menu,
-// mirroring crates/plugin-menu). Core pages compose the menubar through this
-// registered slot and notify the menu plugin through this port — the core
-// package never imports the menu package.
+// ─── Per-window pre-IME key interceptor & UI-agnostic edit target registries ─
 export {
-  setMenuBarSlotBuilder,
-  getMenuBarSlotBuilder,
+  registerWindowKeyPreImeInterceptor,
+  dispatchWindowKeyPreIme,
+} from "./src/main/ets/window/WindowKeyInterceptorRegistry";
+export type { WindowKeyPreImeHandler } from "./src/main/ets/window/WindowKeyInterceptorRegistry";
+export {
+  registerWindowEditTarget,
+  getWindowEditTarget,
+} from "./src/main/ets/window/WindowEditTargetRegistry";
+export type { WindowEditTarget } from "./src/main/ets/window/WindowEditTargetRegistry";
+
+// ─── Menubar extension seam (consumed by the menu plugin package) ────────────
+export {
   menuKeyForWindow,
   registerWindowMenuBar,
-  setMenuBarPort,
   getMenuBarPort,
-} from "./src/main/ets/components/MenuBarSlot";
+} from "./src/main/ets/components/MenuBarRegistry";
 export type {
   MenuBarSlotProps,
   MenuBarSlotBuilder,
   MenuBarPort,
-} from "./src/main/ets/components/MenuBarSlot";
+} from "./src/main/ets/components/MenuBarRegistry";
 
 // ─── Mobile navigation extension seam (consumed by the navigation plugin) ────
-// The native top navigation bar, bottom tab bar, and page back-press helper
-// (`NavigationTopBarComponent`, `NavigationBottomTabBarComponent`,
-// `handleNavigationBackPress`) live in plugins/navigation
-// (@ohos-rs/ability-plugin-navigation, mirroring crates/plugin-navigation).
-// Core pages (`MainPage`, `FloatPage`) compose them through internal slot hosts
-// without importing the plugin package.
 export {
   navKeyForWindow,
   registerWindowNavigation,
+  subscribeWindowNavigation,
   getNavigationTopBuilder,
   getNavigationBottomBuilder,
   getNavigationPort,
@@ -77,41 +74,8 @@ export type {
   NavigationPort,
 } from "./src/main/ets/components/NavigationSlot";
 
-// ─── Per-window webview feature flags (set by WindowManager, read by the
-// menu plugin's key port) ────────────────────────────────────────────────────
-export {
-  setClipboardEnabled,
-  isClipboardEnabled,
-  hasWebviewKeyboardPolicy,
-  clearClipboardEnabled,
-  setZoomHotkeysEnabled,
-  isZoomHotkeysEnabled,
-  clearZoomHotkeysEnabled,
-} from "./src/main/ets/helper/window_flags";
-
-// ─── Bridge host registry (consumed by the statusbar plugin package) ─────────
-// StatusBarUtils.ets (plugins/statusbar) registers SCB receiver callbacks that
-// fire outside any plugin-instance context, so its reverse events go through
-// the process-wide registry instead of a BridgePluginContext.
-export { BridgeHostRegistry } from "./src/main/ets/bridge/BridgeHost";
-
-// ─── Key synthesis helpers (exported for WebviewPlugin.ets bridge plugin) ────
-// ohos-webview-key-synthesis: synthetic DOM KeyboardEvents for the webview
-// (ArkWeb's native key events are degenerate — see helper for details).
-export {
-  notifyKeySynthesisController,
-  synthesizeDomKeyEvent,
-  KEY_SYNTHESIS_SHIM,
-  setWebFocused,
-  isWebFocused,
-} from "./src/main/ets/helper/key_synthesis";
-
-// ─── Shared bridge-plugin utilities (issue #87 minor-6) ──────────────────────
-// DOMAIN used to be re-declared in every plugin that logs via hilog; the
-// request-type validator and the { accepted: boolean } acknowledgement shape
-// were duplicated per plugin with drifting signatures. Plugins import these
-// from "@ohos-rs/ability" in their standalone workspace packages.
-export { DOMAIN, NATIVE_MODULE_STORAGE_KEY, MAIN_WINDOW_ID } from "./src/main/ets/helper/constants";
+// ─── Shared bridge-plugin utilities ──────────────────────────────────────────
+export { DOMAIN, MAIN_WINDOW_ID } from "./src/main/ets/helper/constants";
 export {
   expectBridgeRequestType,
   BridgeAcknowledgement,

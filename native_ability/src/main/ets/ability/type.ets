@@ -4,19 +4,13 @@ import { FrameNode } from "@ohos.arkui.node";
 import { UIContext } from "@ohos.arkui.UIContext";
 import resourceManager from "@ohos.resourceManager";
 import window from "@ohos.window";
-import { image } from "@kit.ImageKit";
-import { emitter } from "@kit.BasicServicesKit";
-
-export interface WindowAvoidAreaInfo {
-  type: number;
-  area: Object;
-}
 
 /** One display's position in physical pixels (`onDisplayLayoutChange` payload). */
 export interface DisplayPosition {
   id: number;
   x: number;
   y: number;
+  supportedRefreshRates?: Array<number>;
 }
 
 export interface ApplicationLifecycle {
@@ -52,20 +46,32 @@ export interface KeyEventPayload {
   deviceId: number;
 }
 
-// NewWantData payload for onNewWant. Optional continuation fields are read with
-// unwrap_or fallbacks on the Rust side (lifecycle.rs), so older payloads without
-// them stay valid. isContinuation is the symbolic result of comparing
-// launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION.
+/**
+ * One typed scalar entry extracted from `want.parameters` (no JSON transport).
+ */
+export interface WantParameterEntry {
+  key: string;
+  stringValue?: string;
+  numberValue?: number;
+  booleanValue?: boolean;
+}
+
+// NewWantData payload for onNewWant. `isContinuation` is the symbolic result of
+// comparing launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION,
+// `continuationData` carries the raw continuation string parameter, and `parameters`
+// carries ordinary scalar `want.parameters` entries (no JSON).
 export interface NewWantData {
   uri: string;
-  parametersJson: string;
+  continuationData?: string;
   isContinuation?: boolean;
+  parameters?: WantParameterEntry[];
 }
 
 export interface CreateWithWantData {
   uri: string;
   isContinuation?: boolean;
-  parametersJson?: string;
+  continuationData?: string;
+  parameters?: WantParameterEntry[];
 }
 
 export interface WindowStageEventCallback {
@@ -85,6 +91,8 @@ export interface WindowStageEventCallback {
     registered: boolean,
     nativeWindowId?: number,
   ) => boolean | void;
+  onIsWindowIntakePending?: (windowId: number) => boolean;
+  onWindowIntakeComplete?: (windowId: number) => void;
   onSubWindowClosed?: (windowId: number) => void;
   onWindowCloseRequested?: (windowId: number) => void;
   onWindowStatusChange?: (windowId: number, status: number) => void;
@@ -92,59 +100,6 @@ export interface WindowStageEventCallback {
   onReadContinueSnapshot?: () => string;
   onNewWant: (data: NewWantData) => void;
   onPrepareToTerminate?: () => boolean;
-}
-
-export interface WebViewComponentEventCallback {
-  onComponentCreated: () => void;
-  onComponentDestroyed: () => void;
-}
-
-export interface OnDownloadStartResult {
-  allow?: boolean;
-  tempPath?: string;
-}
-
-export interface OnWindowNewResult {
-  allow: boolean;
-  isCreate: boolean;
-}
-
-export interface WebViewInitData {
-  url?: string;
-  id?: string;
-  windowId?: number;
-  style?: WebViewStyle;
-  javascriptEnable?: boolean;
-  devtools?: boolean;
-  transparent?: boolean;
-  clipboard?: boolean;
-  zoomHotkeysEnabled?: boolean;
-  dragDropOverlay?: boolean;
-  autoplay?: boolean;
-  userAgent?: string;
-  initializationScripts?: string[];
-  headers?: Record<string, string>;
-  html?: string;
-  useHttpsIntercept?: boolean;
-  httpsInterceptProtocols?: string[];
-  onDragAndDrop?: (event: string) => void;
-  onDownloadStart?: (url: string, tempPath: string | undefined) => OnDownloadStartResult;
-  onDownloadEnd?: (url: string, tempPath: string | undefined, success: boolean) => void;
-  onNavigationRequest?: (url: string) => boolean;
-  onTitleChange?: (title: string) => void;
-  onPageBegin?: (url: string) => void;
-  onPageEnd?: (url: string) => void;
-  onCloseWindow?: () => void;
-  onWindowNew?: (targetUrl: string, isAlert: boolean, isUserTrigger: boolean) => OnWindowNewResult;
-}
-
-export interface WebViewStyle {
-  x?: number | string;
-  y?: number | string;
-  width?: number | string;
-  height?: number | string;
-  visible?: boolean;
-  backgroundColor?: string | Color | number;
 }
 
 export interface NormalizedConfiguration {
@@ -199,6 +154,12 @@ export interface BridgeBindings {
   ) => ESObject;
   bridgeDispatch: () => void;
   createSubWindow?: (config: SubWindowOptions) => Promise<number>;
+  /**
+   * Process-unique base offset for managed window IDs allocated by this native module session.
+   * Each attached module receives a disjoint stride (`moduleIndex * 1_000_000`) so multiple
+   * cdylib modules never collide in ArkTS's process-wide WindowManager.
+   */
+  windowIdBase?: number;
 }
 
 export interface Module {
@@ -243,8 +204,6 @@ export interface Module {
   ) => void;
   /** Synchronous page-back decision exported by the native module, when it has one. */
   onBackPressIntercept?: () => boolean;
-  /** Legacy N-API spelling retained for modules built before camel-case code generation. */
-  on_back_press_intercept?: () => boolean;
   /**
    * Synchronous ArkTS platform callback -> Rust plugin decision. The value is a named N-API
    * object and must be returned before the platform callback resumes.
@@ -257,17 +216,12 @@ export interface Module {
     value: ESObject,
   ) => ESObject;
   onBridgeLifecycle?: (kind: string) => void;
-  /**
-   * Legacy opt-in for native modules that register a custom `webview` URL scheme. Retained so
-   * ProcessInitializer can probe for web-engine requirements on pre-pluginize modules. New
-   * modules register schemes through their bridge plugin instead.
-   */
-  registerCustomProtocol?: () => void;
 }
 
 export interface SubWindowOptions {
   name: string;
   nativeModuleName?: string;
+  bridgeSessionId?: string;
   windowId: number;
   width?: number;
   height?: number;
@@ -281,36 +235,8 @@ export interface SubWindowOptions {
   modal?: boolean;
   transparent?: boolean;
   backgroundColor?: number;
+  parentWindowId?: number;
 }
-
-export interface WindowConfig extends SubWindowOptions {
-  /** @deprecated Unused — OHOS createSubWindow only accepts name. Retained for NAPI compat. */
-  type?: number;
-}
-
-/**
- * Huawei account info returned by Account Kit login (canonical camelCase keys,
- * read by Rust `parse_account_info`). `accessToken` is only present in some
- * scenarios; other fields are empty strings when Account Kit omits them.
- */
-export interface AccountInfo {
-  uid: string;
-  openId: string;
-  unionId: string;
-  displayName: string;
-  avatarUri: string;
-  authorizationCode: string;
-  accessToken: string | null;
-}
-
-// (Removed) `export interface ArkHelper { ... }` — the ArkHelper class/object
-// was the pre-bridge-plugin transport. `createArkHelper()` had zero callers
-// (ArkHelper.ets deleted), and `set_helper` was never invoked after the
-// #[ability] derive refactor, so no ArkHelper instance ever existed at runtime.
-// All capability now flows through bridge plugins (WindowClient / MenuPlugin /
-// StatusbarPlugin / ClipboardClient / AutostartClient etc.). Removed in
-// decoupling task #6 (A-group). Do NOT reintroduce a monolithic helper type —
-// add capability via a new bridge plugin instead.
 
 export type BridgePluginExecution = "async" | "sync-main-thread";
 export type BridgeContextRequirement = "ability" | "window-stage" | "ui-context";
@@ -467,6 +393,15 @@ export interface BridgePluginContext {
    * disposes, so plugins typically register in `onInstall` and never unregister.
    */
   registerDispatchHook: (hook: BridgeDispatchHook) => void;
+  /**
+   * Forwards an ArkUI `KeyEvent` (Down/Up only) to this host's Rust keyboard channel.
+   * Best-effort: drops events when the session is inactive or `event.type` is neither Down nor Up.
+   */
+  forwardKeyEvent: (event: KeyEvent) => void;
+  /** Returns the cold-start `want.uri` captured on this Ability session's `onCreate` (or `""`). */
+  getInitialWantUri: () => string;
+  /** Returns the latest `want.uri` captured on `onCreate` / `onNewWant` for this session (or `""`). */
+  getLatestWantUri: () => string;
 }
 
 /**

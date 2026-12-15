@@ -1,4 +1,4 @@
-import { KEY_SYNTHESIS_SHIM } from "@ohos-rs/ability";
+import { KEY_SYNTHESIS_SHIM } from "./WebviewKeySynthesis";
 
 export interface WebviewInitializationScript {
   script: string;

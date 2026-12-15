@@ -111,6 +111,19 @@ pub fn can_i_use(syscap: &str) -> bool {
     ohos_init_binding::canIUse(syscap)
 }
 
+/// Whether the running host is a desktop (PC/2-in-1) form factor.
+///
+/// Unifies the compile-time `cfg(desktop)` emitted by this crate's build script
+/// (`OHOS_DEVICE_TYPE=desktop`) with the runtime [`device_type()`] query (`"2in1"` / `"pc"`),
+/// so Rust-side gating and `ApplicationLifecycle.isDesktop` always agree.
+pub fn is_desktop_form() -> bool {
+    cfg!(desktop)
+        || device_type().is_some_and(|kind| {
+            let kind = kind.trim();
+            kind.eq_ignore_ascii_case("2in1") || kind.eq_ignore_ascii_case("pc")
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

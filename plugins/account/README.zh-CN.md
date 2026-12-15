@@ -46,8 +46,8 @@ export default class EntryAbility extends NativeAbility {
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `login` | `login` | 显示登录面板，返回 AccountInfo。 |
-| `silent_login` | `silentLogin` | 不显示面板的登录。 |
+| `login` | `login` | 显示登录面板，返回 `AccountLoginResponse`。 |
+| `silent_login` | `silent-login` | 不显示面板的登录。 |
 | `logout` | `logout` | 取消当前应用的 Huawei Account 授权。 |
 
 业务通过 Rust facade 调用，Host 分发具名 N-API 请求和响应；平台对象留在 ArkTS。
@@ -55,9 +55,9 @@ export default class EntryAbility extends NativeAbility {
 ## 运行限制
 
 - 需要目标设备和应用具备 Huawei Account Kit 的运行条件；插件不代替应用侧的账号服务配置。
-- 交互登录允许等待五分钟；静默登录不显示 UI，设备登录或应用授权条件不满足时会失败。
-- `AccountInfo` 包含 `uid`、`open_id`、`union_id`、`display_name`、`avatar_uri`、`authorization_code` 和可选 `access_token`；平台未提供的字符串字段可能为空。
-- `logout` 取消的是应用授权，不代表注销设备上的系统账号。桥接 action `silentLogin` 保持现有 ABI 拼写。
+- 交互登录使用 `BridgeCallOptions::for_user_interaction()`；静默登录不显示 UI，设备登录或应用授权条件不满足时会失败。
+- `AccountLoginResponse` 包含 `open_id`、`union_id`、`authorization_code` 和可选 `id_token`。
+- `logout` 取消的是应用授权，不代表注销设备上的系统账号。
 
 当前实现见 [插件源码](src/main/ets/AccountPlugin.ets)，完整规范见 [插件开发规范](../../docs/plugin-development-standard.md)。
 

@@ -1,9 +1,10 @@
 //! Input and user wakes share one owned FIFO and one main-thread scheduling callback.
-//! Resolve the endpoint at wake time: application proxies can predate lifecycle setup.
+//! Each [`OpenHarmonyWaker`] is bound to its [`crate::OpenHarmonyApp`]'s waker slot so
+//! multiple native modules never share process-global wake state.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, LazyLock, RwLock,
+    Arc, RwLock,
 };
 
 use napi_ohos::{
@@ -15,12 +16,9 @@ use crate::{input::queue::InputQueue, InputEvent};
 
 pub(crate) struct InputWake {
     pub(crate) queue: Arc<InputQueue<InputEvent>>,
-    pub(crate) callback: ThreadsafeFunction<(), (), (), Status, false>,
+    pub(crate) callback: Option<ThreadsafeFunction<(), (), (), Status, false>>,
     pub(crate) scheduled: AtomicBool,
 }
-
-pub(crate) static WAKER: LazyLock<RwLock<Option<Arc<InputWake>>>> =
-    LazyLock::new(|| RwLock::new(None));
 
 fn endpoint_from(slot: &RwLock<Option<Arc<InputWake>>>) -> Option<Arc<InputWake>> {
     match slot.read() {
@@ -36,7 +34,11 @@ fn schedule(endpoint: &InputWake) {
     if endpoint.scheduled.swap(true, Ordering::AcqRel) {
         return;
     }
-    let status = endpoint.callback.call((), NonBlocking);
+    let Some(callback) = endpoint.callback.as_ref() else {
+        endpoint.scheduled.store(false, Ordering::Release);
+        return;
+    };
+    let status = callback.call((), NonBlocking);
     if status != Status::Ok {
         endpoint.scheduled.store(false, Ordering::Release);
         crate::warn!("Cannot schedule native input queue: {status:?}");
@@ -47,7 +49,7 @@ pub(crate) fn clear_scheduled(
     slot: &RwLock<Option<Arc<InputWake>>>,
     queue: &Arc<InputQueue<InputEvent>>,
 ) {
-    if let Some(endpoint) = endpoint_from(slot).or_else(|| endpoint_from(&WAKER)) {
+    if let Some(endpoint) = endpoint_from(slot) {
         if Arc::ptr_eq(&endpoint.queue, queue) {
             endpoint.scheduled.store(false, Ordering::Release);
         }
@@ -58,34 +60,26 @@ pub(crate) fn schedule_input(
     slot: &RwLock<Option<Arc<InputWake>>>,
     queue: &Arc<InputQueue<InputEvent>>,
 ) {
-    if let Some(endpoint) = endpoint_from(slot).or_else(|| endpoint_from(&WAKER)) {
+    if let Some(endpoint) = endpoint_from(slot) {
         if Arc::ptr_eq(&endpoint.queue, queue) {
             schedule(&endpoint);
         }
     }
 }
 
-#[derive(Clone, Default)]
+/// App-scoped wake handle obtained via [`crate::OpenHarmonyApp::create_waker`].
+#[derive(Clone)]
 pub struct OpenHarmonyWaker {
-    slot: Option<Arc<RwLock<Option<Arc<InputWake>>>>>,
+    slot: Arc<RwLock<Option<Arc<InputWake>>>>,
 }
 
 impl OpenHarmonyWaker {
-    pub fn new() -> Self {
-        Self { slot: None }
-    }
-
     pub(crate) fn from_slot(slot: Arc<RwLock<Option<Arc<InputWake>>>>) -> Self {
-        Self { slot: Some(slot) }
+        Self { slot }
     }
 
     pub fn wake(&self) {
-        let endpoint = self
-            .slot
-            .as_deref()
-            .and_then(endpoint_from)
-            .or_else(|| endpoint_from(&WAKER));
-        if let Some(endpoint) = endpoint {
+        if let Some(endpoint) = endpoint_from(&self.slot) {
             match endpoint.queue.wake() {
                 Ok(()) => schedule(&endpoint),
                 Err(error) => crate::warn!("{error}"),

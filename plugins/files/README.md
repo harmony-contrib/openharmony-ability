@@ -48,10 +48,10 @@ This is host configuration; the named N-API request/response contract is unchang
 | `id` | `ohos.files` |
 | `execution` | `async` |
 | `requires` | `["ability"]` |
-| Actions | `file-dialog`, `trash-item`, `get-file-icon` |
-| request → response | `DialogOptions` → `DialogResponse`; `TrashItemRequest` → `TrashItemResponse`; `FileIconRequest` → `FileIconResponse` |
+| Actions | `file-dialog`, `trash-item`, `get-file-icon`, `open-file`, `reveal-in-dir` |
+| request → response | `DialogOptions` → `DialogResponse`; `TrashItemRequest` → `TrashItemResponse`; `FileIconRequest` → `FileIconResponse { png: Uint8Array }`; `OpenFileRequest` / `RevealInDirRequest` → `ohos.files.Acknowledgement` |
 
-`DialogOptions` includes `dialogType` (open/save/folder), `allowMany`, `defaultLocation` and `filters` (name/pattern pairs). `DialogResponse` returns `{ files: string[] }`, empty on cancellation. `trash-item` moves a file or directory to the system trash. `get-file-icon` returns a PNG-encoded file/UTD icon (using offscreen snapshots and a bounded 64-entry LRU cache; querying `filePreview` / system file icons on some devices may require `ohos.permission.GET_FILE_ICON`).
+`DialogOptions` includes `dialogType` (open/save/folder/mixed), `allowMany`, `defaultLocation` and `filters` (name/pattern pairs). `DialogResponse` returns `{ files: string[] }`, empty on cancellation. `trash-item` moves a file or directory to the system trash. `get-file-icon` returns a raw binary `Uint8Array` PNG (zero Base64, with a bounded 64-entry LRU cache; querying system file icons on some devices may require `ohos.permission.GET_FILE_ICON`). `open-file` opens a local file with the system viewer, and `reveal-in-dir` opens the enclosing folder in File Manager on PC/2-in-1 devices.
 
 ## Behavior
 

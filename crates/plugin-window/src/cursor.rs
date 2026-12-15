@@ -43,6 +43,7 @@ impl WindowClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openharmony_ability::BridgeNapiType;
     #[test]
     fn window_icon_contract_and_bounds() {
         assert_eq!(
@@ -59,6 +60,8 @@ mod tests {
         assert!(icon.validate().is_err());
         icon.size = 0;
         icon.window_id = 1;
+        assert!(icon.validate().is_ok());
+        icon.window_id = -1;
         assert!(icon.validate().is_err());
     }
     #[test]
@@ -86,7 +89,8 @@ mod tests {
     }
 }
 
-/// Main Ability window/task icon. An empty image restores the packaged Ability icon.
+/// UIAbility window/task icon (root window `0` or an independent `NativeWindowAbility` window).
+/// An empty image restores the packaged Ability icon.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WindowIconRequest {
@@ -97,19 +101,19 @@ pub struct WindowIconRequest {
 impl_bridge_napi_type!(WindowIconRequest, "ohos.window.WindowIconRequest");
 impl WindowIconRequest {
     pub fn validate(&self) -> Result<()> {
-        if self.window_id != 0
+        if self.window_id < 0
             || self.size > 1024
             || self.rgba.len() != (self.size * self.size * 4) as usize
         {
             return Err(Error::from_reason(
-                "Window icon requires the main Ability window and square RGBA pixels up to 1024",
+                "Window icon requires a non-negative Ability window id and square RGBA pixels up to 1024",
             ));
         }
         Ok(())
     }
 }
 impl WindowClient {
-    /// API 22+, PC/2in1 only. Child windows do not have an independent Ability icon.
+    /// API 22+, PC/2in1 only. Float child windows do not have an independent Ability icon.
     pub async fn set_window_icon(&self, request: WindowIconRequest) -> Result<()> {
         request.validate()?;
         self.call::<WindowIconRequest, WindowAcknowledgement>("set-window-icon", request)

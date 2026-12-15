@@ -5,6 +5,7 @@
 //! Below API 15, the explicit `version::sdk_api_version()` gate returns
 //! [`WindowSnapshotError::NotSupported`] without resolving the NDK symbols.
 
+#[cfg(feature = "api-15")]
 use ohos_image_native_binding::{
     PixelFormat, PixelMap, PixelMapAlphaType, PixelMapInitializationOptions,
 };
@@ -12,6 +13,7 @@ use ohos_image_native_binding::{
 use crate::version;
 
 /// WindowManager C API error code for "capability not supported" (`oh_window_comm.h`).
+#[cfg(feature = "api-15")]
 const WM_ERRORCODE_DEVICE_NOT_SUPPORTED: i64 = 801;
 
 /// First OpenHarmony API level that exports `OH_WindowManager_Snapshot` and
@@ -89,58 +91,66 @@ pub fn snapshot_window(
             "invalid real window id {real_window_id}"
         )));
     }
-    if version::sdk_api_version() < WINDOW_SNAPSHOT_API_LEVEL {
-        return Err(WindowSnapshotError::NotSupported);
+    #[cfg(not(feature = "api-15"))]
+    {
+        Err(WindowSnapshotError::NotSupported)
     }
+    #[cfg(feature = "api-15")]
+    {
+        if version::sdk_api_version() < WINDOW_SNAPSHOT_API_LEVEL {
+            return Err(WindowSnapshotError::NotSupported);
+        }
 
-    let window = ohos_window_manager_binding::Window::from_id(real_window_id);
-    let props = window.properties().map_err(map_wm_error)?;
+        let window = ohos_window_manager_binding::Window::from_id(real_window_id);
+        let props = window.properties().map_err(map_wm_error)?;
 
-    let mut pixel_map = create_seed_pixel_map()?;
-    window.snapshot(pixel_map.handle()).map_err(map_wm_error)?;
+        let mut pixel_map = create_seed_pixel_map()?;
+        window.snapshot(pixel_map.handle()).map_err(map_wm_error)?;
 
-    let info = pixel_map
-        .image_info()
-        .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))?;
-    let width = info
-        .width()
-        .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))?;
-    let height = info
-        .height()
-        .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))?;
-    if width == 0 || height == 0 {
-        return Err(WindowSnapshotError::PixelMap(
-            "snapshot returned zero-sized image".into(),
-        ));
+        let info = pixel_map
+            .image_info()
+            .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))?;
+        let width = info
+            .width()
+            .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))?;
+        let height = info
+            .height()
+            .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))?;
+        if width == 0 || height == 0 {
+            return Err(WindowSnapshotError::PixelMap(
+                "snapshot returned zero-sized image".into(),
+            ));
+        }
+        let row_stride = info
+            .row_stride()
+            .unwrap_or(width.saturating_mul(4))
+            .max(width.saturating_mul(4));
+        let pixel_format = info.pixel_format().unwrap_or(PixelFormat::Rgba8888);
+        let alpha_type = info.alpha_type().unwrap_or(PixelMapAlphaType::Opaque);
+
+        let rgba = read_pixel_map_rgba(
+            &mut pixel_map,
+            width,
+            height,
+            row_stride,
+            pixel_format,
+            alpha_type,
+        )?;
+
+        Ok(WindowSnapshot {
+            width,
+            height,
+            window_x: props.window_rect.x,
+            window_y: props.window_rect.y,
+            window_width: props.window_rect.width,
+            window_height: props.window_rect.height,
+            display_id: props.display_id,
+            rgba,
+        })
     }
-    let row_stride = info
-        .row_stride()
-        .unwrap_or(width.saturating_mul(4))
-        .max(width.saturating_mul(4));
-    let pixel_format = info.pixel_format().unwrap_or(PixelFormat::Rgba8888);
-    let alpha_type = info.alpha_type().unwrap_or(PixelMapAlphaType::Opaque);
-
-    let rgba = read_pixel_map_rgba(
-        &mut pixel_map,
-        width,
-        height,
-        row_stride,
-        pixel_format,
-        alpha_type,
-    )?;
-
-    Ok(WindowSnapshot {
-        width,
-        height,
-        window_x: props.window_rect.x,
-        window_y: props.window_rect.y,
-        window_width: props.window_rect.width,
-        window_height: props.window_rect.height,
-        display_id: props.display_id,
-        rgba,
-    })
 }
 
+#[cfg(feature = "api-15")]
 fn map_wm_error(err: ohos_window_manager_binding::Error) -> WindowSnapshotError {
     match err.code() {
         Some(WM_ERRORCODE_DEVICE_NOT_SUPPORTED) => WindowSnapshotError::NotSupported,
@@ -149,6 +159,7 @@ fn map_wm_error(err: ohos_window_manager_binding::Error) -> WindowSnapshotError 
     }
 }
 
+#[cfg(feature = "api-15")]
 fn create_seed_pixel_map() -> std::result::Result<PixelMap, WindowSnapshotError> {
     let mut options = PixelMapInitializationOptions::new()
         .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))?;
@@ -169,6 +180,7 @@ fn create_seed_pixel_map() -> std::result::Result<PixelMap, WindowSnapshotError>
         .map_err(|e| WindowSnapshotError::PixelMap(e.to_string()))
 }
 
+#[cfg(feature = "api-15")]
 fn read_pixel_map_rgba(
     pixel_map: &mut PixelMap,
     width: u32,
@@ -231,6 +243,7 @@ fn read_pixel_map_rgba(
     Ok(rgba)
 }
 
+#[cfg(feature = "api-15")]
 #[allow(clippy::chunks_exact_to_as_chunks)]
 fn normalize_pixel_buffer(rgba: &mut [u8], is_bgra: bool, alpha_type: PixelMapAlphaType) {
     let unpremul = matches!(alpha_type, PixelMapAlphaType::Premultiplied);
@@ -284,6 +297,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "api-15")]
     #[test]
     fn normalizes_bgra_and_premultiplied_alpha() {
         // BGRA pixel: B=64, G=128, R=192, A=128 (premultiplied)
@@ -294,6 +308,12 @@ mod tests {
         assert_eq!(buf[0], 255);
         assert_eq!(buf[1], 255);
         assert_eq!(buf[2], 128);
+    }
+
+    #[cfg(not(feature = "api-15"))]
+    #[test]
+    fn build_without_api_15_reports_not_supported_without_ffi() {
+        assert_eq!(snapshot_window(1), Err(WindowSnapshotError::NotSupported));
     }
 
     #[test]

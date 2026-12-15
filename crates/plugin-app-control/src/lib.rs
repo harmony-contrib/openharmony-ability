@@ -2,8 +2,8 @@
 //! worker-safe [`AppControlClient`] for `restart` and `set_color_mode`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use futures_channel::oneshot;
 use napi_derive_ohos::napi;
@@ -17,41 +17,171 @@ use openharmony_ability::{
 /// Minimum API level for `ApplicationContext.restartApp()`.
 const MIN_RESTART_API_VERSION: i32 = 12;
 
-static NEXT_COLOR_MODE_REQUEST_ID: AtomicI64 = AtomicI64::new(1);
-
-static PENDING_COLOR_MODES: LazyLock<Mutex<HashMap<i64, oneshot::Sender<Result<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn pending_color_modes() -> std::sync::MutexGuard<'static, HashMap<i64, oneshot::Sender<Result<()>>>>
-{
-    PENDING_COLOR_MODES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn validate_color_mode(color_mode: i32) -> Result<()> {
+    match color_mode {
+        0..=2 => Ok(()),
+        other => Err(Error::from_reason(format!(
+            "Invalid color_mode {other}: expected 0 (Dark), 1 (Light), or 2 (NoSet)"
+        ))),
+    }
 }
 
-struct ColorModeRequestGuard(i64);
+struct AppControlSessionState {
+    retired: AtomicBool,
+    session_generation: AtomicU64,
+    next_request_id: AtomicI64,
+    pending_color_modes: Mutex<HashMap<i64, oneshot::Sender<Result<()>>>>,
+}
+
+impl Default for AppControlSessionState {
+    fn default() -> Self {
+        Self {
+            retired: AtomicBool::new(false),
+            session_generation: AtomicU64::new(0),
+            next_request_id: AtomicI64::new(1),
+            pending_color_modes: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl AppControlSessionState {
+    fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
+    fn mark_retired(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        if self.is_retired() {
+            return Err(Error::from_reason("AppControl session has been destroyed"));
+        }
+        Ok(())
+    }
+
+    fn bind_generation(&self, generation: u64) -> Result<()> {
+        if generation == 0 {
+            return Err(Error::from_reason(
+                "AppControl bridge session generation is invalid",
+            ));
+        }
+        self.ensure_active()?;
+        match self.session_generation.compare_exchange(
+            0,
+            generation,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => self.ensure_active(),
+            Err(existing) if existing == generation => self.ensure_active(),
+            Err(_) => Err(Error::from_reason(
+                "AppControl bridge runtime and plugin state belong to different Ability sessions",
+            )),
+        }
+    }
+
+    fn bind_runtime(&self, bridge: &BridgeRuntime) -> Result<()> {
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
+        }
+        self.bind_generation(bridge.session_generation())?;
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
+        }
+        Ok(())
+    }
+
+    fn allocate_request(&self) -> Result<(i64, oneshot::Receiver<Result<()>>)> {
+        let mut pending = self
+            .pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_active()?;
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        pending.insert(request_id, tx);
+        Ok((request_id, rx))
+    }
+
+    fn remove_request(&self, request_id: i64) {
+        self.pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&request_id);
+    }
+
+    fn complete_request(&self, event: SetColorModeCompletedEvent) {
+        let sender = self
+            .pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&event.request_id);
+        if let Some(sender) = sender {
+            let outcome = if event.success {
+                Ok(())
+            } else {
+                Err(Error::from_reason(format!(
+                    "setColorMode failed ({}): {}",
+                    event.code, event.message
+                )))
+            };
+            let _ = sender.send(outcome);
+        }
+    }
+
+    fn fail_all(&self, reason: &str) {
+        let drained: Vec<_> = self
+            .pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .collect();
+        for (_, sender) in drained {
+            let _ = sender.send(Err(Error::from_reason(reason)));
+        }
+    }
+}
+
+struct ColorModeRequestGuard {
+    state: Arc<AppControlSessionState>,
+    request_id: i64,
+}
 
 impl Drop for ColorModeRequestGuard {
     fn drop(&mut self) {
-        pending_color_modes().remove(&self.0);
+        self.state.remove_request(self.request_id);
     }
 }
 
-fn complete_color_mode_request(event: SetColorModeCompletedEvent) {
-    if let Some(sender) = pending_color_modes().remove(&event.request_id) {
-        let outcome = if event.success {
-            Ok(())
-        } else {
-            Err(Error::from_reason(format!(
-                "setColorMode failed ({}): {}",
-                event.code, event.message
-            )))
-        };
-        let _ = sender.send(outcome);
+pub struct AppControlBridgePlugin {
+    state: RwLock<Arc<AppControlSessionState>>,
+}
+
+impl Default for AppControlBridgePlugin {
+    fn default() -> Self {
+        Self {
+            state: RwLock::new(Arc::new(AppControlSessionState::default())),
+        }
     }
 }
 
-pub struct AppControlBridgePlugin;
+impl AppControlBridgePlugin {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn current_state(&self) -> Arc<AppControlSessionState> {
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
 
 impl BridgePlugin for AppControlBridgePlugin {
     type Mode = MainThreadSyncBridge;
@@ -64,10 +194,11 @@ impl BridgePlugin for AppControlBridgePlugin {
         &self,
         event: BridgeMainThreadEvent<'env>,
     ) -> Result<Unknown<'env>> {
+        let state = self.current_state();
         match event.name() {
             "set-color-mode-completed" => {
                 let completed: SetColorModeCompletedEvent = event.decode()?;
-                complete_color_mode_request(completed);
+                state.complete_request(completed);
                 event.respond(true)
             }
             other => Err(Error::from_reason(format!(
@@ -78,12 +209,15 @@ impl BridgePlugin for AppControlBridgePlugin {
 
     fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
         if matches!(event, PluginLifecycleEvent::AbilityDestroyed) {
-            let drained: Vec<_> = pending_color_modes().drain().collect();
-            for (_, sender) in drained {
-                let _ = sender.send(Err(Error::from_reason(
-                    "Ability destroyed before deferred setColorMode completed",
-                )));
-            }
+            let previous = {
+                let mut guard = self
+                    .state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.mark_retired();
+                std::mem::replace(&mut *guard, Arc::new(AppControlSessionState::default()))
+            };
+            previous.fail_all("Ability destroyed before deferred setColorMode completed");
         }
         Ok(())
     }
@@ -202,19 +336,46 @@ impl_bridge_napi_type!(
 #[derive(Clone)]
 pub struct AppControlClient {
     bridge: BridgeRuntime,
+    state: Arc<AppControlSessionState>,
 }
 
 impl AppControlClient {
     /// Binds to the bridge session active at construction. Re-obtain the
     /// client after the session closes.
     pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
-        Ok(Self {
-            bridge: app.bridge()?,
-        })
+        let plugin = app
+            .registered_plugin::<AppControlBridgePlugin>()?
+            .ok_or_else(|| {
+                Error::from_reason(
+                    "AppControlBridgePlugin is not registered on this OpenHarmonyApp",
+                )
+            })?;
+        app.with_active_bridge_session(|bridge| Self::from_plugin(bridge, &plugin))
+    }
+
+    pub fn from_plugin(bridge: BridgeRuntime, plugin: &AppControlBridgePlugin) -> Result<Self> {
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
+        }
+        let state = plugin.current_state();
+        state.bind_runtime(&bridge)?;
+        Ok(Self { bridge, state })
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        if self.bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
+        }
+        self.state.ensure_active()
     }
 
     /// Restarts the application into the calling Ability.
     pub async fn restart(&self) -> Result<()> {
+        self.ensure_active()?;
         let response = self
             .bridge
             .call_sync_from_worker::<AppControlBridgePlugin, RestartRequest, RestartResponse>(
@@ -231,16 +392,19 @@ impl AppControlClient {
     /// Sets the application color mode (`0 = Dark`, `1 = Light`, `2 = NoSet`)
     /// from a worker thread and awaits the deferred ArkTS execution outcome.
     ///
-    /// Unlike [`ColorModeExt::set_color_mode`], which returns as soon as the
+    /// Unlike [`AppControlExt::set_color_mode`], which returns as soon as the
     /// request is queued on the main thread, this method correlates the
     /// deferred `applicationContext.setColorMode` tick by `request_id` and
     /// surfaces late platform errors (such as a destroyed context) directly as
     /// `Err`. Must be awaited off the N-API main thread.
     pub async fn set_color_mode(&self, color_mode: i32) -> Result<()> {
-        let request_id = NEXT_COLOR_MODE_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        pending_color_modes().insert(request_id, tx);
-        let _guard = ColorModeRequestGuard(request_id);
+        validate_color_mode(color_mode)?;
+        self.ensure_active()?;
+        let (request_id, rx) = self.state.allocate_request()?;
+        let _guard = ColorModeRequestGuard {
+            state: Arc::clone(&self.state),
+            request_id,
+        };
 
         let response = self
             .bridge
@@ -264,13 +428,16 @@ impl AppControlClient {
     }
 }
 
-/// A synchronous capability must be invoked in an exported N-API callback that owns `Env`.
+/// Synchronous application-control capabilities scoped to an active N-API `Env`,
+/// plus a worker-safe [`AppControlClient`] accessor.
 pub trait AppControlExt {
     /// Requests graceful termination of the calling Ability.
     fn terminate(&self, env: &Env, code: i32) -> Result<()>;
     fn restart_application(&self, env: &Env) -> Result<()>;
     fn hide_ability(&self, env: &Env) -> Result<()>;
     fn show_ability(&self, env: &Env) -> Result<()>;
+    /// Queues a color-mode change (`0 = Dark`, `1 = Light`, `2 = NoSet`) on the main thread.
+    fn set_color_mode(&self, env: &Env, color_mode: i32) -> Result<()>;
     /// Worker-safe handle for application control (`restart`, `set_color_mode`).
     fn app_control(&self) -> Result<AppControlClient>;
 }
@@ -347,15 +514,9 @@ impl AppControlExt for OpenHarmonyApp {
             Ok(())
         })
     }
-}
 
-/// Synchronous color-mode control scoped to the active N-API `Env`.
-pub trait ColorModeExt {
-    fn set_color_mode(&self, env: &Env, color_mode: i32) -> Result<()>;
-}
-
-impl ColorModeExt for OpenHarmonyApp {
     fn set_color_mode(&self, env: &Env, color_mode: i32) -> Result<()> {
+        validate_color_mode(color_mode)?;
         self.with_main_thread_bridge(env, |bridge| {
             let response = bridge
                 .call_sync::<AppControlBridgePlugin, SetColorModeRequest, SetColorModeResponse>(
@@ -377,13 +538,14 @@ impl ColorModeExt for OpenHarmonyApp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{
-        complete_color_mode_request, pending_color_modes, AppControlBridgePlugin, AppControlClient,
-        ColorModeRequestGuard, HideAbilityRequest, HideAbilityResponse, RestartRequest,
-        RestartResponse, SetColorModeCompletedEvent, SetColorModeRequest, SetColorModeResponse,
-        ShowAbilityRequest, ShowAbilityResponse, TerminateRequest, TerminateResponse,
+        validate_color_mode, AppControlBridgePlugin, AppControlClient, ColorModeRequestGuard,
+        HideAbilityRequest, HideAbilityResponse, RestartRequest, RestartResponse,
+        SetColorModeCompletedEvent, SetColorModeRequest, SetColorModeResponse, ShowAbilityRequest,
+        ShowAbilityResponse, TerminateRequest, TerminateResponse,
     };
-    use futures_channel::oneshot;
     use openharmony_ability::{BridgeNapiType, BridgePlugin, PluginLifecycleEvent};
 
     #[test]
@@ -393,6 +555,18 @@ mod tests {
         assert_send::<AppControlClient>();
         assert_sync::<AppControlClient>();
         assert_send::<&AppControlClient>();
+        assert_send::<AppControlBridgePlugin>();
+        assert_sync::<AppControlBridgePlugin>();
+    }
+
+    #[test]
+    fn color_mode_validation_accepts_only_0_1_2() {
+        assert!(validate_color_mode(0).is_ok());
+        assert!(validate_color_mode(1).is_ok());
+        assert!(validate_color_mode(2).is_ok());
+        assert!(validate_color_mode(-1).is_err());
+        assert!(validate_color_mode(3).is_err());
+        assert!(validate_color_mode(i32::MAX).is_err());
     }
 
     #[test]
@@ -446,21 +620,25 @@ mod tests {
     }
 
     #[test]
-    fn color_mode_request_correlates_by_request_id_and_cleans_up_on_drop_or_destroy() {
-        // Out-of-order completion pairs strictly by request_id (no FIFO skew).
-        let (tx1, mut rx1) = oneshot::channel();
-        let (tx2, mut rx2) = oneshot::channel();
-        pending_color_modes().insert(101, tx1);
-        pending_color_modes().insert(102, tx2);
+    fn color_mode_request_correlates_per_plugin_instance_and_cleans_up_on_drop_or_destroy() {
+        let plugin_a = AppControlBridgePlugin::new();
+        let plugin_b = AppControlBridgePlugin::new();
+        let state_a1 = plugin_a.current_state();
+        let state_b = plugin_b.current_state();
 
-        complete_color_mode_request(SetColorModeCompletedEvent {
-            request_id: 102,
+        // Out-of-order completion pairs strictly by request_id (no FIFO skew).
+        let (id1, mut rx1) = state_a1.allocate_request().unwrap();
+        let (id2, mut rx2) = state_a1.allocate_request().unwrap();
+        let (id_b, mut rx_b) = state_b.allocate_request().unwrap();
+
+        state_a1.complete_request(SetColorModeCompletedEvent {
+            request_id: id2,
             success: false,
             code: 16000011,
             message: "context does not exist".to_string(),
         });
-        complete_color_mode_request(SetColorModeCompletedEvent {
-            request_id: 101,
+        state_a1.complete_request(SetColorModeCompletedEvent {
+            request_id: id1,
             success: true,
             code: 0,
             message: String::new(),
@@ -468,22 +646,52 @@ mod tests {
 
         assert!(rx1.try_recv().unwrap().unwrap().is_ok());
         assert!(rx2.try_recv().unwrap().unwrap().is_err());
+        // Plugin B was unaffected by plugin A's completions.
+        assert!(rx_b.try_recv().unwrap().is_none());
 
         // Guard drop removes canceled requests.
-        let (tx3, _rx3) = oneshot::channel();
-        pending_color_modes().insert(103, tx3);
+        let (id3, _rx3) = state_a1.allocate_request().unwrap();
         {
-            let _guard = ColorModeRequestGuard(103);
+            let _guard = ColorModeRequestGuard {
+                state: Arc::clone(&state_a1),
+                request_id: id3,
+            };
         }
-        assert!(!pending_color_modes().contains_key(&103));
+        assert!(!state_a1
+            .pending_color_modes
+            .lock()
+            .unwrap()
+            .contains_key(&id3));
 
-        // AbilityDestroyed fails any in-flight request immediately.
-        let (tx4, mut rx4) = oneshot::channel();
-        pending_color_modes().insert(104, tx4);
-        AppControlBridgePlugin
+        // AbilityDestroyed fails only plugin_a's in-flight requests and replaces session state.
+        let (_id4, mut rx4) = state_a1.allocate_request().unwrap();
+        plugin_a
             .on_lifecycle(&PluginLifecycleEvent::AbilityDestroyed)
             .unwrap();
         assert!(rx4.try_recv().unwrap().unwrap().is_err());
+        assert!(rx_b.try_recv().unwrap().is_none());
+        assert!(state_a1.allocate_request().is_err());
+
+        let state_a2 = plugin_a.current_state();
+        assert!(!Arc::ptr_eq(&state_a1, &state_a2));
+        let (id_a2, mut rx_a2) = state_a2.allocate_request().unwrap();
+        // Dropping a stale guard from state_a1 cannot remove a matching id in state_a2.
+        state_a1.remove_request(id_a2);
+        state_a2.complete_request(SetColorModeCompletedEvent {
+            request_id: id_a2,
+            success: true,
+            code: 0,
+            message: String::new(),
+        });
+        assert!(rx_a2.try_recv().unwrap().unwrap().is_ok());
+
+        state_b.complete_request(SetColorModeCompletedEvent {
+            request_id: id_b,
+            success: true,
+            code: 0,
+            message: String::new(),
+        });
+        assert!(rx_b.try_recv().unwrap().unwrap().is_ok());
     }
 
     #[test]
@@ -510,5 +718,23 @@ mod tests {
             "ohos.app_control.ShowAbilityResponse"
         );
         assert!(ShowAbilityResponse { accepted: true }.accepted);
+    }
+
+    #[test]
+    fn session_state_enforces_single_bridge_generation() {
+        let plugin = AppControlBridgePlugin::new();
+        let state_1 = plugin.current_state();
+        assert!(state_1.bind_generation(0).is_err());
+        assert!(state_1.bind_generation(31).is_ok());
+        assert!(state_1.bind_generation(31).is_ok());
+        assert!(state_1.bind_generation(32).is_err());
+
+        plugin
+            .on_lifecycle(&PluginLifecycleEvent::AbilityDestroyed)
+            .unwrap();
+        assert!(state_1.bind_generation(31).is_err());
+        let state_2 = plugin.current_state();
+        assert!(state_2.bind_generation(32).is_ok());
+        assert!(state_2.bind_generation(31).is_err());
     }
 }

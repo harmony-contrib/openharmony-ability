@@ -46,8 +46,8 @@ export default class EntryAbility extends NativeAbility {
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `add / remove` | `add / remove` | 添加或移除状态栏项。仅 API 14+：更低版本上等待中的 `AsyncCallback` 重载永不回调，插件对这些 action 立即报错而不是挂起。 |
-| `update_icon / update_menu / update_tips` | `update-icon / update-menu / update-tips` | 更新图标、菜单或提示。 |
+| `add / remove` | `add-items / remove` | 添加（携带结构化菜单组）或移除状态栏项。仅 API 14+：更低版本上等待中的 `AsyncCallback` 重载永不回调，插件对这些 action 立即报错而不是挂起。 |
+| `update_icon / update_menu / update_tips` | `update-icon / update-menu-items / update-tips` | 更新图标、结构化菜单组或提示。 |
 | `execute_predefined` | `execute-predefined` | 执行托盘菜单的预定义动作。 |
 
 业务通过 Rust facade 调用，Host 分发具名 N-API 请求和响应；平台对象留在 ArkTS。
@@ -56,7 +56,7 @@ export default class EntryAbility extends NativeAbility {
 
 - 需要先用 `add(StatusBarAddRequest)` 创建状态栏项再更新。图标按正方形 RGBA 像素传入，可分别提供白色和黑色变体。
 - 依赖目标设备提供 `DeskTopExtensionKit.statusBarManager`，主要面向桌面/2-in-1 环境，不保证所有设备支持。
-- 使用 `register_icon_click_sender`、`register_menu_click_sender` 注入业务持有的 crossbeam channel；首次注册生效，消费方自行保留 receiver。
+- 通过 `StatusBarClient::set_event_sender` 或 `StatusBarClient::subscribe_events` 订阅图标与菜单点击事件（`StatusBarEvent`）；sender 归属当前 `StatusBarBridgePlugin` 实例，并在 `AbilityDestroyed` 时清空。
 - Rust crate 和 ArkTS HAR 都依赖 menu 包共享菜单行为；如还要使用独立窗口菜单能力，另行注册 menu 插件。
 - 平台添加、移除和资源处理留在 ArkTS，不能在 Rust 中保存状态栏平台对象。
 

@@ -13,30 +13,12 @@ impl From<ClipboardError> for napi_ohos::Error {
 }
 
 use mime::{Entry, NativeEntry};
-use napi_derive_ohos::napi;
 use ohos_pasteboard_binding::Pasteboard;
 use ohos_udmf_binding::{UdmfData, UdmfRecord, UdsHtml, UdsPlainText};
-use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeContextRequirement, BridgePlugin, OpenHarmonyApp,
-};
+use openharmony_ability::{AsyncBridge, BridgeContextRequirement, BridgePlugin, OpenHarmonyApp};
 
 #[derive(Default)]
 pub struct ClipboardBridgePlugin;
-
-impl ClipboardBridgePlugin {
-    /// Pulls the native counter, not a subscription. Requires the `api-18`
-    /// feature and runtime API 18. Zero is an explicit error; service restarts
-    /// reset the counter. Do not treat it as a globally monotonic sequence.
-    pub fn revision(&self) -> Result<u32> {
-        #[cfg(feature = "api-18")]
-        {
-            require_api(18)?;
-            mime::revision(Pasteboard::new().change_count())
-        }
-        #[cfg(not(feature = "api-18"))]
-        Err(ClipboardError::ApiUnavailable { required: 18 })
-    }
-}
 
 impl BridgePlugin for ClipboardBridgePlugin {
     type Mode = AsyncBridge;
@@ -46,45 +28,36 @@ impl BridgePlugin for ClipboardBridgePlugin {
 }
 
 /// A convenience projection of one record. Use `read_mime` for all representations.
-#[napi(object)]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipboardRecord {
     pub text: Option<String>,
     pub metadata: Option<String>,
     pub encoded_image: Option<Vec<u8>>,
     pub uri: Option<String>,
 }
-impl_bridge_napi_type!(ClipboardRecord, "ohos.clipboard.Record");
 
 /// One exact representation. Text/HTML must be UTF-8 without embedded NUL;
 /// other formats are opaque bytes and cannot be empty on the native API.
-#[napi(object)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClipboardMimeContent {
     pub mime: String,
     pub data: Vec<u8>,
 }
-impl_bridge_napi_type!(ClipboardMimeContent, "ohos.clipboard.MimeContent");
 
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardReadMimeResponse {
+/// Native clipboard MIME read result (requested representations + optionally available MIME list).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardMimeSnapshot {
     pub contents: Vec<ClipboardMimeContent>,
     pub available: Vec<String>,
 }
-impl_bridge_napi_type!(ClipboardReadMimeResponse, "ohos.clipboard.ReadMimeResponse");
 
-#[napi(object)]
-#[derive(Clone, Debug, Default)]
-pub struct ClipboardReadContentResponse {
+/// Convenience snapshot of plain text, PNG image bytes, and file URIs on the clipboard.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardContent {
     pub text: Option<String>,
     pub png: Option<Vec<u8>>,
     pub uris: Vec<String>,
 }
-impl_bridge_napi_type!(
-    ClipboardReadContentResponse,
-    "ohos.clipboard.ReadContentResponse"
-);
 
 /// Worker-safe configuration only. Native owners are scoped to each operation;
 /// no `Env`, platform object, bridge runtime, or native handle is retained.
@@ -96,6 +69,20 @@ pub struct ClipboardClient {
 impl ClipboardClient {
     pub fn new(_app: &OpenHarmonyApp) -> Result<Self> {
         Ok(Self::default())
+    }
+
+    /// Pulls the native pasteboard change counter (not a subscription).
+    /// Requires the `api-18` feature and runtime API 18+. Zero is an explicit
+    /// error; service restarts reset the counter, so do not treat it as a
+    /// globally monotonic sequence.
+    pub fn revision(&self) -> Result<u32> {
+        #[cfg(feature = "api-18")]
+        {
+            require_api(18)?;
+            mime::revision(Pasteboard::new().change_count())
+        }
+        #[cfg(not(feature = "api-18"))]
+        Err(ClipboardError::ApiUnavailable { required: 18 })
     }
 
     /// Configures application-owned text metadata. No legacy/default MIME is
@@ -122,24 +109,17 @@ impl ClipboardClient {
         Ok(self)
     }
 
-    pub async fn read_mime(
-        &self,
-        mimes: Vec<String>,
-        list: bool,
-    ) -> Result<ClipboardReadMimeResponse> {
+    pub async fn read_mime(&self, mimes: Vec<String>, list: bool) -> Result<ClipboardMimeSnapshot> {
         mime::validate_mimes(mimes.iter().map(String::as_str))?;
         let board = native_board()?;
         if !board.has_data() {
-            return Ok(ClipboardReadMimeResponse {
-                contents: Vec::new(),
-                available: Vec::new(),
-            });
+            return Ok(ClipboardMimeSnapshot::default());
         }
         // Metadata-only requests need not read clipboard contents on API 14+.
         #[cfg(feature = "api-14")]
         if mimes.is_empty() && list {
             require_api(14)?;
-            return Ok(ClipboardReadMimeResponse {
+            return Ok(ClipboardMimeSnapshot {
                 contents: Vec::new(),
                 available: mime::available(
                     board
@@ -151,13 +131,10 @@ impl ClipboardClient {
             });
         }
         if mimes.is_empty() && !list {
-            return Ok(ClipboardReadMimeResponse {
-                contents: Vec::new(),
-                available: Vec::new(),
-            });
+            return Ok(ClipboardMimeSnapshot::default());
         }
         let snapshot = read_native(&board, Some(&mimes), list)?;
-        Ok(ClipboardReadMimeResponse {
+        Ok(ClipboardMimeSnapshot {
             contents: mime::select(&snapshot.records, &mimes)
                 .into_iter()
                 .map(|entry| ClipboardMimeContent {
@@ -196,12 +173,6 @@ impl ClipboardClient {
             .into_iter()
             .filter_map(|entries| self.project_record(entries).transpose())
             .collect()
-    }
-
-    /// No hidden platform authorization path exists. Applications must arrange
-    /// permission/temporary paste access themselves, then call `read_records`.
-    pub async fn read_authorized_records(&self) -> Result<Vec<ClipboardRecord>> {
-        Err(ClipboardError::AuthorizationRequired)
     }
 
     pub async fn write_records(&self, records: Vec<ClipboardRecord>) -> Result<()> {
@@ -260,8 +231,8 @@ impl ClipboardClient {
             .transpose()
     }
 
-    pub async fn read_content(&self) -> Result<ClipboardReadContentResponse> {
-        let mut content = ClipboardReadContentResponse::default();
+    pub async fn read_content(&self) -> Result<ClipboardContent> {
+        let mut content = ClipboardContent::default();
         let board = native_board()?;
         if !board.has_data() {
             return Ok(content);
@@ -540,27 +511,18 @@ fn validate_uri(uri: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openharmony_ability::BridgeNapiType;
 
     #[test]
-    fn retained_value_types_keep_their_names() {
-        assert_eq!(ClipboardRecord::TYPE_NAME, "ohos.clipboard.Record");
-        assert_eq!(
-            ClipboardMimeContent::TYPE_NAME,
-            "ohos.clipboard.MimeContent"
-        );
-        assert_eq!(
-            ClipboardReadMimeResponse::TYPE_NAME,
-            "ohos.clipboard.ReadMimeResponse"
-        );
-        assert_eq!(
-            ClipboardReadContentResponse::TYPE_NAME,
-            "ohos.clipboard.ReadContentResponse"
-        );
+    fn plugin_identity_and_client_revision_contract() {
         assert_eq!(ClipboardBridgePlugin::ID, "ohos.clipboard");
         assert_eq!(
             ClipboardBridgePlugin::REQUIRED_CONTEXTS,
             &[BridgeContextRequirement::Ability]
+        );
+        #[cfg(not(feature = "api-18"))]
+        assert_eq!(
+            ClipboardClient::default().revision(),
+            Err(ClipboardError::ApiUnavailable { required: 18 })
         );
     }
 

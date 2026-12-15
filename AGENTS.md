@@ -14,7 +14,6 @@ cargo check --workspace
 cargo test -p openharmony-ability-plugin-<name> --lib
 
 # Lint: oxk lint for ArkTS/TS + clippy per OHOS arch with -D warnings
-# (clippy excludes webview_example and xcomponent_example)
 pnpm run lint
 
 # Format Rust and ArkTS sources
@@ -53,20 +52,28 @@ Rust plugin facades (BridgePlugin) + application business code (run_loop)
 
 | Crate | Purpose |
 |-------|---------|
-| `crates/ability` | Core: lifecycle/`run_loop`, bridge transport (`impl_bridge_napi_type!`, `BridgeNapiType`, `BridgePlugin`, `BridgeRuntime`, `BridgeHost`), ArkUI/xcomponent/ime binding re-exports |
+| `crates/ability` | Core: lifecycle/`run_loop`, bridge transport (`impl_bridge_napi_type!`, `BridgeNapiType`, `BridgePlugin`, `BridgeRuntime`, `BridgeMainThread`), ArkUI/xcomponent/ime/window binding re-exports |
 | `crates/derive` | `#[ability]` entry macro |
-| `crates/plugin-permission` | `ohos.permission` — async permission request |
-| `crates/plugin-app-control` | `ohos.app-control` — sync main-thread terminate |
-| `crates/plugin-window` | `ohos.window` — async avoid-area and multi-window operations |
-| `crates/plugin-webview` | `ohos.webview` — WebView create, controller, custom protocol, JS proxy, callbacks; also hosts the main-thread-sync `ohos.webview-sync` (live URL) facade |
-| `crates/plugin-files` | `ohos.files` — file dialogs (open/save/folder) |
-| `crates/plugin-url` | `ohos.url` — `context.openLink` |
-| `crates/plugin-resource` | `ohos.resource` — inbound-only: ArkTS pushes `resourceManager` from Ability-scoped `onInstall`; no outbound actions |
-| `crates/plugin-fault-injection` | `ohos.fault-injection` — coverage-testing fault injection through the generic `BridgeHost` dispatch-hook seam (`registerDispatchHook`) |
-| `crates/plugin-account` | `ohos.account` — Huawei Account one-tap login (login / silentLogin / logout) |
+| `crates/plugin-accessibility` | `ohos.accessibility` — announcements, live regions, font scale, screen reader & reduced-motion observation |
+| `crates/plugin-account` | `ohos.account` — Huawei Account one-tap login (`login` / `silent-login` / `logout`) |
+| `crates/plugin-app-control` | `ohos.app-control` — sync main-thread `terminate`, `restart`, `set-color-mode`, `hide-ability`, `show-ability` |
 | `crates/plugin-audio` | `ohos.audio` — reusable `AVPlayer` media-file playback with borrowed descriptor duplication |
-| `crates/plugin-updater` | `ohos.updater` — AppGallery update check and download+install |
+| `crates/plugin-autostart` | `ohos.autostart` — PC/2in1 auto-startup query and settings entry (API 21+) |
+| `crates/plugin-clipboard` | `ohos.clipboard` — native `OH_Pasteboard` + UDMF read/write with paired registration identity |
+| `crates/plugin-deep-link` | `ohos.deep-link` — session-scoped initial/latest `want.uri` queries |
+| `crates/plugin-fault-injection` | `ohos.fault-injection` — per-session coverage-testing fault injection through `registerDispatchHook` |
+| `crates/plugin-files` | `ohos.files` — file dialogs (open/save/folder/mixed), `trash-item`, `get-file-icon` (raw `Uint8Array` PNG), `open-file`, `reveal-in-dir` |
+| `crates/plugin-menu` | `ohos.menu` — desktop menu bar (`MenuBarRegistry`), context/popup menus, and per-session menu events |
 | `crates/plugin-navigation` | `ohos.navigation` — mobile top navigation bar (back, stack, bar items) and bottom tab bar via `NavigationSlot` |
+| `crates/plugin-notification` | `ohos.notification` — system notifications (with raw `Uint8Array` image/avatar), badges, response parsing, dismiss |
+| `crates/plugin-permission` | `ohos.permission` — async permission request |
+| `crates/plugin-resource` | `ohos.resource` — inbound-only: synchronized `Arc<Mutex<NativeResourceManager>>` seeded from `initContext` and refreshed on `onInstall` |
+| `crates/plugin-statusbar` | `ohos.statusbar` — desktop status-bar tray icon & menu groups (shares `AboutMetadataData` with `plugin-menu`) |
+| `crates/plugin-system-state` | `ohos.system-state` — thermal/sleep/network/power/display/locale/proxy/now-playing state and per-session event streams |
+| `crates/plugin-updater` | `ohos.updater` — AppGallery update `check` and `download-and-install` |
+| `crates/plugin-url` | `ohos.url` — `context.openLink` (`open-url`) and `check-scheme` |
+| `crates/plugin-webview` | `ohos.webview` — WebView create, controller, custom protocol, JS proxy, callbacks; also hosts the main-thread-sync `ohos.webview-sync` (live URL) facade |
+| `crates/plugin-window` | `ohos.window` — async avoid-area, prompt dialogs, custom cursor, window icon, and multi-window operations |
 
 Every `crates/plugin-<name>` is paired with an ArkTS HAR in `plugins/<name>` that exports the matching `BridgePluginFactory`; core (`crates/ability`) never imports any `plugin-*` crate. The dependency direction is mirrored on the ArkTS side: the core HAR (`native_ability`) never imports any `@ohos-rs/ability-plugin-*` package — plugin HARs depend on `@ohos-rs/ability` and on sibling plugin HARs exactly when their Rust crates do (e.g. `plugins/statusbar` -> `plugins/menu`, matching `crates/plugin-statusbar` -> `crates/plugin-menu`), never the reverse. Cross-cutting interception (fault injection) is not a built-in: a plugin registers a `BridgeDispatchHook` via `BridgePluginContext.registerDispatchHook` during `onInstall`, and `BridgeHost` consults the session's hooks before every plugin invocation.
 
@@ -93,7 +100,8 @@ Every `crates/plugin-<name>` is paired with an ArkTS HAR in `plugins/<name>` tha
 Read `docs/plugin-development-standard.md` (the single authoritative spec, Chinese) and invoke the bundled `named-napi-contracts` skill before adding or modifying any plugin. Non-negotiable rules:
 
 - Paired packages only: `crates/plugin-<name>` + `plugins/<name>`. ID, Mode, and requires must be **identical on both sides** (`BridgeHost.configurePlugins` hard-validates). `LazyPlugin` has no module filter; each Rust registry selects its own matching factory.
-- **No JSON across the bridge, ever.** All requests/responses/platform callbacks are named N-API values. `BridgeJson`, `call_json`, `bridgeJson`, `requireBridgeJson`, `JSON.stringify/parse` are banned. Built-in scalars: `std.string`, `std.bytes`, `std.bool`, `std.i32`, `std.f64`.
+- **No JSON or Base64 binary transport across the bridge, ever.** All requests/responses/platform callbacks are named N-API values (`Uint8Array` for binary payloads like icons, images, and artwork). `BridgeJson`, `call_json`, `bridgeJson`, `requireBridgeJson`, `JSON.stringify/parse` are banned; `serde`/`serde_json` are not allowed in workspace manifests. Built-in scalars: `std.string`, `std.bytes`, `std.bool`, `std.i32`, `std.f64`.
+- **Instance-scoped state only.** Store event senders and session state on the registered `BridgePlugin` instance (cleared on `PluginLifecycleEvent::AbilityDestroyed`), never in process-global `OnceLock` event channels or `AppStorage` magic keys. Only genuinely process-global platform transitions (ArkWeb engine scheme registration before `initializeWebEngine()`) use process-wide state.
 - Actions are kebab-case verb phrases (`create`, `get-avoid-area`, `evaluate-script`); IDs/actions/typeNames match `^[A-Za-z0-9._-]+$`. Rust fields snake_case, ArkTS camelCase.
 - Never store `Env`, `napi_value`, `napi_ref`, ArkTS objects/functions in workers, statics, or long-lived caches. Sync paths never `await`; async paths never hold `Env`.
 - Platform objects live in ArkTS only. Plugins subscribe to the lifecycle chain — never replace `NativeAbility` lifecycle callbacks. `onDispose` must be idempotent and must not block other plugins' dispose.

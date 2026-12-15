@@ -46,7 +46,7 @@ export default class EntryAbility extends NativeAbility {
 }
 ```
 
-See the HAR dependencies and platform implementation in [ArkTS README](../../plugins/faultinjection/README.md).
+See the HAR dependencies and platform implementation in [ArkTS README](../../plugins/fault-injection/README.md).
 
 ## Rust usage
 
@@ -78,16 +78,16 @@ async fn fail_once(app: &OpenHarmonyApp, plugin_id: &str, action: &str) -> Resul
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `set_fault_rule` | `enable + set-rule` | Enable the registry and install one rule. |
-| `clear_fault_rules` | `clear` | Clear all rules while keeping the registry enabled. |
+| `set_fault_rule` | `set-rule` | Validate, implicitly enable the session registry, and install one rule. |
+| `clear_fault_rules` | `clear` | Clear all rules for the current session. |
+| `disable` | `disable` | Disable fault injection and clear all rules for the current session. |
 
 ## Behavior and lifecycle
 
-- Rules match `plugin_id` and optional `action`. Positive `hits` values limit matching calls; omitted `hits` persists until cleared. Register the target plugin normally.
-- The registry starts disabled. `set_fault_rule` enables it first; `clear_fault_rules` clears rules without disabling the registry.
-- `error` and `exception` apply to sync and async dispatch. `delay` and `timeout` affect async calls only; sync dispatch consumes these rules and continues without blocking.
-- ArkTS registers a generic `registerDispatchHook` during `onInstall`; the core does not depend on this test plugin. The module-level rule registry can survive Ability sessions.
-- ArkTS also exposes `disable`. The Rust convenience facade currently exposes only setting and clearing rules.
+- Rules match `plugin_id` and optional `action` (cannot target `ohos.fault-injection` itself). Positive `hits` values limit matching calls; omitted `hits` (or `-1`) persists until cleared.
+- Each `FaultInjectionPlugin` instance owns its own session-scoped rule registry. It starts disabled, enables automatically on `"set-rule"`, and clears all rules and pending delay timers on `onDispose`.
+- `error` and `exception` apply to sync and async dispatch. `delay` and `timeout` affect async calls only; sync dispatch skips them without consuming their hits.
+- ArkTS registers a generic `registerDispatchHook` during `onInstall`; the core does not depend on this test plugin.
 
 Clients bind to the bridge session active at construction; obtain a new client after that session closes. See the [Rust source](src/lib.rs) and [plugin development standard](../../docs/plugin-development-standard.md) for complete contracts.
 

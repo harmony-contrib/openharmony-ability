@@ -1,8 +1,4 @@
-//! External URL open capability plugin facade.
-//!
-//! Ports the `openURL` half of PR #65 (native platform URL service) into the pluginized
-//! bridge model. The ArkTS side resolves the system link opener (`openLink`); Rust only
-//! carries the URL string and an acknowledgement.
+//! External URL open and URL scheme verification capability plugin facade (`ohos.url`).
 
 use std::{future::Future, pin::Pin};
 
@@ -10,7 +6,7 @@ use napi_derive_ohos::napi;
 use napi_ohos::{Error, Result};
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
-    OpenHarmonyApp,
+    BridgeRuntime, OpenHarmonyApp,
 };
 
 pub struct UrlBridgePlugin;
@@ -65,36 +61,6 @@ impl UrlOpenResponse {
     }
 }
 
-/// Reveal-in-directory request.
-///
-/// `path` is the **absolute real filesystem path** of the directory to reveal
-/// (the file's parent), e.g. `/storage/media/100/local/files/Docs/IDEProjects`.
-/// NOT a `file://` URI — the ArkTS side maps the real path to the file-manager
-/// virtual uri and builds the explicit Want. Sandbox or unmappable-prefix
-/// paths are rejected ArkTS-side with a documented platform-limitation error.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct UrlRevealRequest {
-    pub path: String,
-}
-
-impl_bridge_napi_type!(UrlRevealRequest, "ohos.url.RevealRequest");
-
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct UrlOpenFileRequest {
-    pub uri: String,
-}
-
-impl_bridge_napi_type!(UrlOpenFileRequest, "ohos.url.OpenFileRequest");
-
-fn validate_path(path: &str) -> Result<()> {
-    if path.trim().is_empty() {
-        return Err(Error::from_reason("path must not be empty"));
-    }
-    Ok(())
-}
-
 fn validate_url(url: &str) -> Result<()> {
     let Some((scheme, remainder)) = url.split_once(':') else {
         return Err(Error::from_reason(
@@ -121,8 +87,63 @@ fn normalize_scheme(scheme: &str) -> Result<String> {
     Ok(scheme.to_ascii_lowercase())
 }
 
+/// Worker-safe facade for opening external URLs and checking declared URL schemes.
+#[derive(Clone)]
+pub struct UrlClient {
+    bridge: BridgeRuntime,
+}
+
+impl UrlClient {
+    pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
+        Ok(Self {
+            bridge: app.bridge()?,
+        })
+    }
+
+    pub fn from_bridge(bridge: BridgeRuntime) -> Self {
+        Self { bridge }
+    }
+
+    pub async fn open_url(&self, url: impl Into<String>) -> Result<()> {
+        let url = url.into();
+        validate_url(&url)?;
+        self.bridge
+            .call_async::<UrlBridgePlugin, UrlOpenRequest, UrlOpenResponse>(
+                "open-url",
+                UrlOpenRequest { url },
+                BridgeCallOptions::default(),
+            )
+            .await?
+            .ensure()
+    }
+
+    pub async fn check_url_scheme(&self, scheme: impl Into<String>) -> Result<()> {
+        let scheme = normalize_scheme(&scheme.into())?;
+        let response = self
+            .bridge
+            .call_async::<UrlBridgePlugin, UrlSchemeRequest, UrlSchemeResponse>(
+                "check-scheme",
+                UrlSchemeRequest {
+                    scheme: scheme.clone(),
+                },
+                BridgeCallOptions::default(),
+            )
+            .await?;
+        if response.declared {
+            Ok(())
+        } else {
+            Err(Error::from_reason(format!(
+                "URL scheme '{scheme}' is not declared for this Ability in module.json5"
+            )))
+        }
+    }
+}
+
 /// Extension trait supplied by the capability package, never by `openharmony-ability` core.
 pub trait UrlExt {
+    /// Returns the worker-safe [`UrlClient`] bound to this app session.
+    fn url(&self) -> Result<UrlClient>;
+
     /// Opens an external URL through the system link opener.
     fn open_url(&self, url: impl Into<String>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
@@ -132,21 +153,13 @@ pub trait UrlExt {
         &self,
         scheme: impl Into<String>,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-
-    fn open_file(&self, uri: impl Into<String>)
-        -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-
-    /// Reveals a directory in the system file manager. `path` must be the
-    /// absolute **real filesystem path** of the directory (the file's parent),
-    /// not a `file://` URI — the ArkTS side maps it to the file-manager
-    /// virtual uri and starts the explicit file-manager Want.
-    fn reveal_in_dir(
-        &self,
-        path: impl Into<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 }
 
 impl UrlExt for OpenHarmonyApp {
+    fn url(&self) -> Result<UrlClient> {
+        UrlClient::new(self)
+    }
+
     fn check_url_scheme(
         &self,
         scheme: impl Into<String>,
@@ -155,25 +168,8 @@ impl UrlExt for OpenHarmonyApp {
             Ok(scheme) => scheme,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
-        let bridge = self.bridge();
-        Box::pin(async move {
-            let response = bridge?
-                .call_async::<UrlBridgePlugin, UrlSchemeRequest, UrlSchemeResponse>(
-                    "check-scheme",
-                    UrlSchemeRequest {
-                        scheme: scheme.clone(),
-                    },
-                    BridgeCallOptions::default(),
-                )
-                .await?;
-            if response.declared {
-                Ok(())
-            } else {
-                Err(Error::from_reason(format!(
-                    "URL scheme '{scheme}' is not declared for this Ability in module.json5"
-                )))
-            }
-        })
+        let client = UrlClient::new(self);
+        Box::pin(async move { client?.check_url_scheme(scheme).await })
     }
 
     fn open_url(&self, url: impl Into<String>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
@@ -181,69 +177,24 @@ impl UrlExt for OpenHarmonyApp {
         if let Err(error) = validate_url(&url) {
             return Box::pin(async move { Err(error) });
         }
-        let bridge = self.bridge();
-        Box::pin(async move {
-            let response = bridge?
-                .call_async::<UrlBridgePlugin, UrlOpenRequest, UrlOpenResponse>(
-                    "open-url",
-                    UrlOpenRequest { url },
-                    BridgeCallOptions::default(),
-                )
-                .await?;
-            response.ensure()
-        })
-    }
-
-    fn open_file(
-        &self,
-        uri: impl Into<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-        let uri = uri.into();
-        if !uri.starts_with("file://") {
-            return Box::pin(async { Err(Error::from_reason("open_file requires a file:// URI")) });
-        }
-        let bridge = self.bridge();
-        Box::pin(async move {
-            let response = bridge?
-                .call_async::<UrlBridgePlugin, UrlOpenFileRequest, UrlOpenResponse>(
-                    "open-file",
-                    UrlOpenFileRequest { uri },
-                    BridgeCallOptions::default(),
-                )
-                .await?;
-            response.ensure()
-        })
-    }
-
-    fn reveal_in_dir(
-        &self,
-        path: impl Into<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-        let path = path.into();
-        if let Err(error) = validate_path(&path) {
-            return Box::pin(async move { Err(error) });
-        }
-        let bridge = self.bridge();
-        Box::pin(async move {
-            let response = bridge?
-                .call_async::<UrlBridgePlugin, UrlRevealRequest, UrlOpenResponse>(
-                    "reveal-in-dir",
-                    UrlRevealRequest { path },
-                    BridgeCallOptions::default(),
-                )
-                .await?;
-            response.ensure()
-        })
+        let client = UrlClient::new(self);
+        Box::pin(async move { client?.open_url(url).await })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_scheme, validate_url, UrlOpenRequest, UrlOpenResponse, UrlSchemeRequest,
-        UrlSchemeResponse,
+        normalize_scheme, validate_url, UrlClient, UrlOpenRequest, UrlOpenResponse,
+        UrlSchemeRequest, UrlSchemeResponse,
     };
     use openharmony_ability::BridgeNapiType;
+
+    #[test]
+    fn url_client_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<UrlClient>();
+    }
 
     #[test]
     fn url_uses_stable_named_napi_contracts() {

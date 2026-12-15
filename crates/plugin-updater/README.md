@@ -55,24 +55,23 @@ Call asynchronous functions from the application's Rust executor/worker. Do not 
 ```rust
 use napi_ohos::Result;
 use openharmony_ability::OpenHarmonyApp;
-use openharmony_ability_plugin_updater::{CheckResult, UpdaterExt};
+use openharmony_ability_plugin_updater::{UpdaterCheckResponse, UpdaterExt};
 
-async fn check_update(app: &OpenHarmonyApp) -> Result<Option<CheckResult>> {
+async fn check_update(app: &OpenHarmonyApp) -> Result<UpdaterCheckResponse> {
     app.updater()?.check().await
 }
 ```
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `check` | `check` | Query without a dialog, returning `Option<CheckResult>`. |
-| `download_and_install` | `downloadAndInstall` | Show the system update dialog; the platform drives the remaining flow. |
+| `check` | `check` | Query without a dialog, returning `UpdaterCheckResponse`. |
+| `download_and_install` | `download-and-install` | Show the system update dialog; the platform drives the remaining flow. |
 
 ## Behavior and lifecycle
 
 - The device must provide AppGallery Kit and satisfy application distribution/update-service requirements. This plugin does not install updates from arbitrary URLs.
-- `check` returns `Some` when an update exists and `None` otherwise; platform failures return errors.
-- `CheckResult` includes the current version and optional target version, body and date. The current ArkTS implementation uses `unknown` when version information is unavailable and leaves body/date absent.
-- `download_and_install` success means the system dialog opened, not that installation finished. The bridge retains the ABI spelling `downloadAndInstall`.
+- `UpdaterCheckResponse` reports `available: bool` along with optional `version` and `version_code`; platform failures return errors.
+- `download_and_install` uses `BridgeCallOptions::for_user_interaction()`. Success means the system dialog opened, not that installation finished.
 
 Clients bind to the bridge session active at construction; obtain a new client after that session closes. See the [Rust source](src/lib.rs) and [plugin development standard](../../docs/plugin-development-standard.md) for complete contracts.
 

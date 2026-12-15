@@ -1,6 +1,5 @@
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { KeyCode } from "@kit.InputKit";
-import web_webview from "@ohos.web.webview";
 import { window } from "@kit.ArkUI";
 import { common } from "@kit.AbilityKit";
 import {
@@ -14,13 +13,11 @@ import {
   BridgePluginHookContext,
   DOMAIN,
   expectBridgeRequestType,
-  isClipboardEnabled,
-  isZoomHotkeysEnabled,
-  hasWebviewKeyboardPolicy,
+  getWindowEditTarget,
   menuKeyForWindow,
+  registerWindowKeyPreImeInterceptor,
   registerWindowMenuBar,
   getMenuBarPort,
-  setPrimaryWebviewControllerCallback,
   WindowManager,
   type MenuBarPort,
   type MenuBarSlotProps,
@@ -45,10 +42,8 @@ import {
 import { MenuManager, PredefinedActionExecutor, registerWindowMenuExecutor } from "./menu";
 import type { AboutMetadataData, MenuItemData, PredefinedType } from "./menu_types";
 
-const SET_MENUBAR_REQUEST_TYPE = "ohos.menu.SetMenubarRequest";
-const SET_MENUBAR_ITEMS_REQUEST_TYPE = "ohos.menu.SetMenubarItemsRequest";
-const POPUP_REQUEST_TYPE = "ohos.menu.PopupRequest";
-const POPUP_ITEMS_REQUEST_TYPE = "ohos.menu.PopupItemsRequest";
+const SET_MENUBAR_ITEMS_REQUEST_TYPE = "ohos.menu.SetMenubarBytesRequest";
+const POPUP_ITEMS_REQUEST_TYPE = "ohos.menu.PopupBytesRequest";
 const POPUP_MENUBAR_REQUEST_TYPE = "ohos.menu.PopupMenubarRequest";
 const POPUP_COMMANDS_REQUEST_TYPE = "ohos.menu.PopupCommandsRequest";
 const SET_VISIBLE_REQUEST_TYPE = "ohos.menu.SetVisibleRequest";
@@ -112,7 +107,7 @@ class CoreMenuBarPort implements MenuBarPort {
     this.win = win;
   }
 
-  onKeyPreIme(event: KeyEvent, windowId: number): boolean {
+  onKeyPreIme(event: KeyEvent, _windowId: number): boolean {
     if (!this.handleKeyboardShortcuts) {
       return false;
     }
@@ -121,16 +116,17 @@ class CoreMenuBarPort implements MenuBarPort {
     if (event.type !== KeyType.Down) {
       return false;
     }
-    // WebView restrictions precede application accelerators. Native windows
-    // have no WebView policy, so their registered clipboard actions work too.
-    if (hasWebviewKeyboardPolicy(windowId, this.win)) {
-      if (matcher.matchesClipboardShortcut(event) && !isClipboardEnabled(windowId, this.win)) {
+    // Edit-target restrictions precede application accelerators. Windows without
+    // a registered edit target let registered menu clipboard actions run freely.
+    const editTarget = getWindowEditTarget(this.win);
+    if (editTarget !== undefined) {
+      if (matcher.matchesClipboardShortcut(event) && editTarget.isClipboardAllowed?.() === false) {
         return true;
       }
-      if (matcher.matchesZoomShortcut(event) && !isZoomHotkeysEnabled(windowId, this.win)) {
+      if (matcher.matchesZoomShortcut(event) && editTarget.isZoomAllowed?.() === false) {
         return true;
       }
-      // Let ArkWeb handle ordinary editing shortcuts, including undo/redo.
+      // Let the editable surface handle ordinary editing shortcuts, including undo/redo.
       if (matcher.matchesNativeClipboardShortcut(event)) {
         return false;
       }
@@ -169,14 +165,9 @@ class CoreMenuBarPort implements MenuBarPort {
     cb?.onMenuShown?.(shown);
   }
 
-  onWindowFocusLost(windowId: number): void {
+  onWindowFocusLost(_windowId: number): void {
     resetAcceleratorModifiers(this.menuKey);
   }
-}
-
-interface SetMenubarRequest {
-  jsonData: string;
-  windowId: string;
 }
 
 interface SetMenubarItemsRequest {
@@ -197,13 +188,6 @@ interface PopupMenubarRequest {
   x: number;
   y: number;
   restoreFocusId?: string;
-}
-
-interface PopupRequest {
-  jsonData: string;
-  x?: number;
-  y?: number;
-  windowId: string;
 }
 
 interface PopupItemsRequest {
@@ -230,7 +214,25 @@ interface WindowMenuBinding {
   release: () => boolean;
   executor: PredefinedActionExecutor;
   releaseExecutor: () => void;
-  releaseController: () => void;
+  releaseKeyInterceptor: () => void;
+}
+
+function validateMenuItemIcons(items: MenuItemData[]): void {
+  const queue: MenuItemData[] = [...items];
+  while (queue.length > 0) {
+    const item = queue.shift()!;
+    if (
+      item &&
+      item.icon !== undefined &&
+      item.icon !== null &&
+      !(item.icon instanceof Uint8Array)
+    ) {
+      throw new Error("Menu item icon must be a Uint8Array");
+    }
+    if (item && Array.isArray(item.submenuItems)) {
+      queue.push(...item.submenuItems);
+    }
+  }
 }
 
 /** Window-owned menu UI and instance-scoped native callbacks. */
@@ -263,7 +265,7 @@ export class MenuPlugin extends AsyncPluginBase {
   }
 
   private releaseBinding(binding: WindowMenuBinding): void {
-    binding.releaseController();
+    binding.releaseKeyInterceptor();
     binding.releaseExecutor();
     if (binding.release()) {
       cancelMenuDataWaiters(binding.key);
@@ -283,20 +285,37 @@ export class MenuPlugin extends AsyncPluginBase {
     }
   }
 
-  private resolveWindow(windowId: string, context: BridgePluginContext): window.Window {
+  private assertCallActive(context: BridgeCallContext): void {
+    if (!context.isActive() || context.isCancelled()) {
+      throw new Error("Menu action was cancelled");
+    }
+  }
+
+  private async resolveWindow(
+    windowId: string,
+    context: BridgeCallContext,
+  ): Promise<window.Window> {
+    this.assertCallActive(context);
     if (windowId === "main" || windowId === "0") return context.getWindow();
     const id = Number(windowId);
-    const win =
-      Number.isSafeInteger(id) && id > 0 ? WindowManager.getInstance().getWindow(id) : undefined;
-    if (!win) throw new Error(`No menu window '${windowId}'`);
-    return win;
+    if (Number.isSafeInteger(id) && id > 0) {
+      const manager = WindowManager.getInstance();
+      await manager.waitForWindowCreation(id);
+      if (!context.isActive() || context.isCancelled()) {
+        throw new Error("Menu attachment was cancelled");
+      }
+      const win = manager.getWindow(id);
+      if (win) return win;
+    }
+    throw new Error(`No menu window '${windowId}'`);
   }
 
   private async menuCallback(
     windowId: string,
     context: BridgeCallContext,
   ): Promise<MenuDataCallback> {
-    const win = this.resolveWindow(windowId, context);
+    const win = await this.resolveWindow(windowId, context);
+    this.assertCallActive(context);
     const binding = this.bindWindow(
       windowId === "main" ? 0 : Number(windowId),
       win,
@@ -333,6 +352,9 @@ export class MenuPlugin extends AsyncPluginBase {
       }
     }, key);
     const emitMenuEventFn: (menuId: string, windowId?: string) => void = (menuId, windowId) => {
+      if (!context.isActive()) {
+        return;
+      }
       hilog.info(
         DOMAIN,
         "MenuPlugin",
@@ -351,11 +373,14 @@ export class MenuPlugin extends AsyncPluginBase {
       }
     };
 
-    const executor = new PredefinedActionExecutor((code: number) => {
-      context.abilityContext.terminateSelf();
-    });
+    const hostContext =
+      (mainWindow.getUIContext().getHostContext() as common.UIAbilityContext | undefined) ??
+      context.abilityContext;
+    const executor = new PredefinedActionExecutor(
+      (_code: number): Promise<void> => hostContext.terminateSelf(),
+    );
     executor.setWindow(mainWindow);
-    executor.setContext(mainWindow.getUIContext().getHostContext() as common.UIAbilityContext);
+    executor.setContext(hostContext);
     executor.setShowAboutFn((metadata: AboutMetadataData) => {
       const appName = metadata.name ?? "";
       const appVersion = metadata.version ?? "";
@@ -415,17 +440,19 @@ export class MenuPlugin extends AsyncPluginBase {
         });
     });
 
-    const releaseController = setPrimaryWebviewControllerCallback((controller: ESObject) => {
-      executor.setController(controller as web_webview.WebviewController);
-    }, mainWindow);
-
     const port = new CoreMenuBarPort(this.options.handleKeyboardShortcuts ?? true, key, mainWindow);
+    const releaseKeyInterceptor = registerWindowKeyPreImeInterceptor(
+      mainWindow,
+      100,
+      (event: KeyEvent, wid: number): boolean =>
+        getMenuBarPort(mainWindow) === port && port.onKeyPreIme(event, wid),
+    );
     const binding: WindowMenuBinding = {
       key,
       window: mainWindow,
       port,
       executor,
-      releaseController,
+      releaseKeyInterceptor,
       releaseExecutor: registerWindowMenuExecutor(mainWindow, executor),
       release: registerWindowMenuBar(
         mainWindow,
@@ -448,24 +475,6 @@ export class MenuPlugin extends AsyncPluginBase {
       throw new Error("Menu bridge session is no longer active");
     }
 
-    if (action === "set-menubar") {
-      const request = expectBridgeRequestType(
-        payload,
-        "ohos.menu",
-        action,
-        SET_MENUBAR_REQUEST_TYPE,
-      ) as SetMenubarRequest;
-      if (typeof request.jsonData !== "string") {
-        throw new Error("set-menubar.jsonData must be a string");
-      }
-      if (typeof request.windowId !== "string") {
-        throw new Error("set-menubar.windowId must be a string");
-      }
-      const cb = await this.menuCallback(request.windowId, context);
-      cb.onMenubarJson?.(request.jsonData);
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-    }
-
     if (action === "set-menubar-items") {
       const request = expectBridgeRequestType(
         payload,
@@ -476,10 +485,12 @@ export class MenuPlugin extends AsyncPluginBase {
       if (!Array.isArray(request.items)) {
         throw new Error("set-menubar-items.items must be an array");
       }
+      validateMenuItemIcons(request.items);
       if (typeof request.windowId !== "string") {
         throw new Error("set-menubar-items.windowId must be a string");
       }
       const cb = await this.menuCallback(request.windowId, context);
+      this.assertCallActive(context);
       cb.onMenubarItems?.(request.items);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -506,6 +517,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("popup-menubar requires a window, optional menu name and finite position");
       }
       const callback = (await this.menuCallback(request.windowId, context)).onApplicationMenu;
+      this.assertCallActive(context);
       if (!callback) {
         throw new Error(
           `popup-menubar: no menu callback registered for window '${request.windowId}'`,
@@ -558,6 +570,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("Invalid command menu window, items or position");
       }
       const callback = (await this.menuCallback(request.windowId, context)).onMenuCommands;
+      this.assertCallActive(context);
       if (!callback) {
         throw new Error(
           `popup-commands: no menu callback registered for window '${request.windowId}'`,
@@ -575,35 +588,6 @@ export class MenuPlugin extends AsyncPluginBase {
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
-    if (action === "popup") {
-      const request = expectBridgeRequestType(
-        payload,
-        "ohos.menu",
-        action,
-        POPUP_REQUEST_TYPE,
-      ) as PopupRequest;
-      hilog.info(
-        DOMAIN,
-        "MenuPlugin",
-        "popup windowId=%{public}s x=%{public}d y=%{public}d jsonLen=%{public}d",
-        request.windowId,
-        request.x ?? 0,
-        request.y ?? 0,
-        request.jsonData.length,
-      );
-      if (typeof request.jsonData !== "string") {
-        throw new Error("popup.jsonData must be a string");
-      }
-      if (typeof request.windowId !== "string") {
-        throw new Error("popup.windowId must be a string");
-      }
-      const x = request.x ?? 0;
-      const y = request.y ?? 0;
-      const cb = await this.menuCallback(request.windowId, context);
-      cb.onMenuPopup?.(request.jsonData, x, y);
-      return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-    }
-
     if (action === "popup-items") {
       const request = expectBridgeRequestType(
         payload,
@@ -614,6 +598,7 @@ export class MenuPlugin extends AsyncPluginBase {
       if (!Array.isArray(request.items)) {
         throw new Error("popup-items.items must be an array");
       }
+      validateMenuItemIcons(request.items);
       if (typeof request.windowId !== "string") {
         throw new Error("popup-items.windowId must be a string");
       }
@@ -623,6 +608,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("Menu coordinates must be finite");
       }
       const cb = await this.menuCallback(request.windowId, context);
+      this.assertCallActive(context);
       cb.onMenuPopupItems?.(request.items, x, y);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -641,6 +627,7 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("set-menubar-visible.windowId must be a string");
       }
       const cb = await this.menuCallback(request.windowId, context);
+      this.assertCallActive(context);
       cb.onMenubarVisible?.(request.visible);
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
@@ -656,9 +643,11 @@ export class MenuPlugin extends AsyncPluginBase {
         throw new Error("execute-predefined.action must be a non-empty string");
       }
       const windowId = request.windowId ?? "main";
+      const win = await this.resolveWindow(windowId, context);
+      this.assertCallActive(context);
       const executor = this.bindWindow(
         windowId === "main" ? 0 : Number(windowId),
-        this.resolveWindow(windowId, context),
+        win,
         this.ownerContext ?? context,
       ).executor;
       const actionType = request.action as PredefinedType;

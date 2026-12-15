@@ -58,23 +58,24 @@ no ArkTS object reference is retained across threads.
    use openharmony_ability_plugin_resource::ResourceExt;
 
    if let Some(manager) = app.resource_manager() {
-       let dir = manager.open_dir("");
+       let dir = manager.with(|rm| rm.open_dir("", false));
        // ...
    }
    ```
 
 ## Timing
 
-The push occurs in `onInstall`, after the inbound event sink is attached and Rust receives
-`AbilityCreated`. It needs neither WindowStage nor DefaultXComponent. Ability-only plugins
-can receive events before rendering; UI plugins such as WebView still wait for their contexts.
+`OpenHarmonyApp` seeds its synchronized native resource manager during `module.init`, so
+`app.resource_manager()` is already populated during `Event::Create` (as soon as
+`ResourceBridgePlugin` is registered). The ArkTS wrapper also refreshes the handle in `onInstall`
+after `AbilityCreated`, without needing WindowStage or DefaultXComponent.
 
 ## Thread safety
 
-Native resource-manager reads are not thread-safe, as documented by
-`ohos-resource-manager-binding`. A `ResourceManager` can be cloned across threads, but callers
-must serialize concurrent reads (for example with `Mutex<ResourceManager>`).
-Ability reconstruction clears the old manager before accepting the new wrapper's handle.
+Native resource-manager reads are not thread-safe in the underlying C API, so `ResourceManager`
+wraps `Arc<Mutex<NativeResourceManager>>` and serializes all reads automatically through
+`lock()`, `with(...)`, and `read_raw_file_into(...)`. Ability reconstruction clears the old
+manager before accepting the new wrapper's handle.
 
 ## License
 

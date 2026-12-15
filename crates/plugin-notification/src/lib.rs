@@ -1,6 +1,9 @@
 //! Typed system notification bridge for OpenHarmony consumers.
 
+use std::fmt;
+
 use napi_derive_ohos::napi;
+use napi_ohos::bindgen_prelude::Uint8Array;
 use napi_ohos::{Error, Result};
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
@@ -46,7 +49,6 @@ pub struct NotificationAction {
 /// identity); `slot = "social"` routes to `SlotType.SOCIAL_COMMUNICATION`; `silent = true`
 /// disables sound and vibration on API 23+.
 #[napi(object)]
-#[derive(Clone, Debug)]
 pub struct ShowNotificationRequest {
     pub tag: String,
     pub title: String,
@@ -55,12 +57,52 @@ pub struct ShowNotificationRequest {
     pub silent: Option<bool>,
     pub group: Option<String>,
     pub sender_name: Option<String>,
-    pub image: Option<Vec<u8>>,
-    pub avatar: Option<Vec<u8>>,
+    pub image: Option<Uint8Array>,
+    pub avatar: Option<Uint8Array>,
     pub slot: Option<String>,
 }
 
-impl_bridge_napi_type!(ShowNotificationRequest, "ohos.notification.ShowRequest");
+impl Clone for ShowNotificationRequest {
+    fn clone(&self) -> Self {
+        Self {
+            tag: self.tag.clone(),
+            title: self.title.clone(),
+            body: self.body.clone(),
+            actions: self.actions.clone(),
+            silent: self.silent,
+            group: self.group.clone(),
+            sender_name: self.sender_name.clone(),
+            image: self
+                .image
+                .as_ref()
+                .map(|bytes| Uint8Array::with_data_copied(bytes.as_ref())),
+            avatar: self
+                .avatar
+                .as_ref()
+                .map(|bytes| Uint8Array::with_data_copied(bytes.as_ref())),
+            slot: self.slot.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for ShowNotificationRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShowNotificationRequest")
+            .field("tag", &self.tag)
+            .field("title", &self.title)
+            .field("body", &self.body)
+            .field("actions", &self.actions)
+            .field("silent", &self.silent)
+            .field("group", &self.group)
+            .field("sender_name", &self.sender_name)
+            .field("image_bytes", &self.image.as_ref().map(|b| b.len()))
+            .field("avatar_bytes", &self.avatar.as_ref().map(|b| b.len()))
+            .field("slot", &self.slot)
+            .finish()
+    }
+}
+
+impl_bridge_napi_type!(ShowNotificationRequest, "ohos.notification.PublishRequest");
 
 impl ShowNotificationRequest {
     pub fn new(tag: impl Into<String>, title: impl Into<String>, body: impl Into<String>) -> Self {
@@ -98,13 +140,13 @@ impl ShowNotificationRequest {
         self
     }
 
-    pub fn image(mut self, image: Vec<u8>) -> Self {
-        self.image = Some(image);
+    pub fn image(mut self, image: impl Into<Uint8Array>) -> Self {
+        self.image = Some(image.into());
         self
     }
 
-    pub fn avatar(mut self, avatar: Vec<u8>) -> Self {
-        self.avatar = Some(avatar);
+    pub fn avatar(mut self, avatar: impl Into<Uint8Array>) -> Self {
+        self.avatar = Some(avatar.into());
         self
     }
 
@@ -278,6 +320,17 @@ impl NotificationClient {
     }
 }
 
+/// Extension trait providing the `notification()` client on [`OpenHarmonyApp`].
+pub trait NotificationExt {
+    fn notification(&self) -> Result<NotificationClient>;
+}
+
+impl NotificationExt for OpenHarmonyApp {
+    fn notification(&self) -> Result<NotificationClient> {
+        NotificationClient::new(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -300,7 +353,7 @@ mod tests {
         );
         assert_eq!(
             ShowNotificationRequest::TYPE_NAME,
-            "ohos.notification.ShowRequest"
+            "ohos.notification.PublishRequest"
         );
         assert_eq!(
             DismissNotificationRequest::TYPE_NAME,

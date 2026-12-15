@@ -46,17 +46,16 @@ Merge the factory into the existing Ability and retain native-module/page config
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `check` | `check` | Query without a dialog, returning `Option<CheckResult>`. |
-| `download_and_install` | `downloadAndInstall` | Show the system update dialog; the platform drives the remaining flow. |
+| `check` | `check` | Query without a dialog, returning `UpdaterCheckResponse`. |
+| `download_and_install` | `download-and-install` | Show the system update dialog; the platform drives the remaining flow. |
 
 Call through the Rust facade. The host dispatches named N-API requests/responses; platform objects remain in ArkTS.
 
 ## Runtime constraints
 
 - The device must provide AppGallery Kit and satisfy application distribution/update-service requirements. This plugin does not install updates from arbitrary URLs.
-- `check` returns `Some` when an update exists and `None` otherwise; platform failures return errors.
-- `CheckResult` includes the current version and optional target version, body and date. The current ArkTS implementation uses `unknown` when version information is unavailable and leaves body/date absent.
-- `download_and_install` success means the system dialog opened, not that installation finished. The bridge retains the ABI spelling `downloadAndInstall`.
+- `UpdaterCheckResponse` reports `available: bool` along with optional `version` and `version_code`; platform failures return errors.
+- `download_and_install` uses `BridgeCallOptions::for_user_interaction()`. Success means the system dialog opened, not that installation finished.
 
 See the [plugin source](src/main/ets/UpdaterPlugin.ets) and the [plugin development standard](../../docs/plugin-development-standard.md).
 

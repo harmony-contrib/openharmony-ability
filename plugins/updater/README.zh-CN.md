@@ -46,17 +46,16 @@ export default class EntryAbility extends NativeAbility {
 
 | Rust API | action | 行为 |
 | --- | --- | --- |
-| `check` | `check` | 查询更新，返回 `Option<CheckResult>`，不弹框。 |
-| `download_and_install` | `downloadAndInstall` | 显示系统更新面板，后续流程由平台驱动。 |
+| `check` | `check` | 查询更新，返回 `UpdaterCheckResponse`，不弹框。 |
+| `download_and_install` | `download-and-install` | 显示系统更新面板，后续流程由平台驱动。 |
 
 业务通过 Rust facade 调用，Host 分发具名 N-API 请求和响应；平台对象留在 ArkTS。
 
 ## 运行限制
 
 - 需要目标设备提供 AppGallery Kit，并满足应用分发和更新服务的运行条件；该插件不是任意 URL 的更新器。
-- `check` 返回 `Some` 表示有新版本，`None` 表示无更新；平台调用失败会返回错误。
-- `CheckResult` 提供当前版本和可选目标版本、正文、日期；当前 ArkTS 实现缺少版本时使用 `unknown`，正文和日期未提供时为空。
-- `download_and_install` 的成功表示系统面板已显示，不代表应用已完成安装；桥接 action 保持 `downloadAndInstall` 的现有 ABI 拼写。
+- `UpdaterCheckResponse` 返回 `available: bool` 及可选的 `version`、`version_code`；平台调用失败会返回错误。
+- `download_and_install` 使用 `BridgeCallOptions::for_user_interaction()`；成功表示系统面板已显示，不代表应用已完成安装。
 
 当前实现见 [插件源码](src/main/ets/UpdaterPlugin.ets)，完整规范见 [插件开发规范](../../docs/plugin-development-standard.md)。
 

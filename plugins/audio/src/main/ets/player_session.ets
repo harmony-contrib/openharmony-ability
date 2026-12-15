@@ -7,28 +7,46 @@ export class PlayerSession {
   private player?: media.AVPlayer;
   private closed: boolean = false;
   private sourceClosed: boolean = false;
-  private requested: number = 0;
-  private applied: number = 0;
-  private volume: number = 1;
+  private desiredVolume: number = 1;
+  private appliedVolume?: number = undefined;
+  private desiredPlaying: boolean = false;
+  private playRequested: number = 0;
+  private playApplied: number = 0;
+  private pausePending: boolean = false;
   private preparing: boolean = false;
   private flushing: boolean = false;
   private startTask?: Promise<void>;
   private closeTask?: Promise<void>;
+  private stateChangeHandler?: (state: string) => void;
+  private errorHandler?: (failure: Error) => void;
   private source: fs.File;
   private report: (message: string) => void;
+  private onFailed?: (session: PlayerSession, closeTask: Promise<void>) => void;
 
-  constructor(source: fs.File, report: (message: string) => void) {
+  constructor(
+    source: fs.File,
+    report: (message: string) => void,
+    onFailed?: (session: PlayerSession, closeTask: Promise<void>) => void,
+  ) {
     this.source = source;
     this.report = report;
+    this.onFailed = onFailed;
   }
 
   update(volume: number, play: boolean): void {
     if (this.closed) {
       return;
     }
-    this.volume = volume;
+    const wasPlaying = this.desiredPlaying;
+    this.desiredVolume = volume;
+    this.desiredPlaying = play;
     if (play) {
-      this.requested++;
+      this.pausePending = false;
+      if (!wasPlaying || this.player?.state === "completed") {
+        this.playRequested++;
+      }
+    } else {
+      this.pausePending = true;
     }
     this.flush();
   }
@@ -48,7 +66,7 @@ export class PlayerSession {
       if (this.closed) {
         return;
       }
-      player.on("stateChange", (state: string): void => {
+      const onStateChange = (state: string): void => {
         try {
           if (this.closed) {
             return;
@@ -64,16 +82,20 @@ export class PlayerSession {
                 this.fail(String(error));
               });
             }
-          } else if (state === "prepared") {
+          } else if (state === "prepared" || state === "playing" || state === "paused") {
             this.flush();
           }
         } catch (failure) {
           this.fail(String(failure));
         }
-      });
-      player.on("error", (failure: Error): void => {
+      };
+      const onError = (failure: Error): void => {
         this.fail(String(failure));
-      });
+      };
+      this.stateChangeHandler = onStateChange;
+      this.errorHandler = onError;
+      player.on("stateChange", onStateChange);
+      player.on("error", onError);
       player.fdSrc = { fd: this.source.fd };
     } catch (error) {
       this.fail(String(error));
@@ -83,7 +105,9 @@ export class PlayerSession {
   private fail(message: string): void {
     if (!this.closed) {
       this.report(message);
-      this.close().catch((error: Error): void => {
+      const task = this.close();
+      this.onFailed?.(this, task);
+      task.catch((error: Error): void => {
         this.report(`close: ${String(error)}`);
       });
     }
@@ -91,7 +115,7 @@ export class PlayerSession {
 
   private flush(): void {
     const player = this.player;
-    if (this.closed || player === undefined || this.flushing || this.applied === this.requested) {
+    if (this.closed || player === undefined || this.flushing) {
       return;
     }
     const state = player.state;
@@ -103,13 +127,34 @@ export class PlayerSession {
     ) {
       return;
     }
-    this.applied = this.requested;
+    const volumeDirty = this.appliedVolume !== this.desiredVolume;
+    const needsPlay = this.desiredPlaying && this.playApplied !== this.playRequested;
+    const needsPause = !this.desiredPlaying && this.pausePending && state === "playing";
+    if (!volumeDirty && !needsPlay && !needsPause) {
+      if (!this.desiredPlaying) {
+        this.pausePending = false;
+      }
+      return;
+    }
+
     this.flushing = true;
     try {
-      player.setVolume(this.volume);
-      player.seek(0);
-      const playing = state === "playing" ? Promise.resolve() : player.play();
-      playing
+      if (volumeDirty) {
+        this.appliedVolume = this.desiredVolume;
+        player.setVolume(this.desiredVolume);
+      }
+      let transition: Promise<void> = Promise.resolve();
+      if (needsPlay) {
+        this.playApplied = this.playRequested;
+        if (state !== "playing") {
+          player.seek(0);
+          transition = player.play();
+        }
+      } else if (needsPause) {
+        this.pausePending = false;
+        transition = player.pause();
+      }
+      transition
         .catch((error: Error): void => {
           this.fail(String(error));
         })
@@ -138,6 +183,18 @@ export class PlayerSession {
       // the descriptor valid until all native users end.
       await this.startTask;
       if (this.player !== undefined) {
+        if (this.stateChangeHandler !== undefined) {
+          try {
+            this.player.off("stateChange", this.stateChangeHandler);
+          } catch {}
+          this.stateChangeHandler = undefined;
+        }
+        if (this.errorHandler !== undefined) {
+          try {
+            this.player.off("error", this.errorHandler);
+          } catch {}
+          this.errorHandler = undefined;
+        }
         await this.player.release();
       }
     } catch (error) {
@@ -145,7 +202,11 @@ export class PlayerSession {
     } finally {
       if (!this.sourceClosed) {
         this.sourceClosed = true;
-        fs.closeSync(this.source);
+        try {
+          fs.closeSync(this.source);
+        } catch (error) {
+          this.report(`closeSync: ${String(error)}`);
+        }
       }
       this.player = undefined;
     }

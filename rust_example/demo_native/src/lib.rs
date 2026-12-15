@@ -113,7 +113,7 @@ fn ensure_demo_webview_bindings(client: &WebviewClient) -> Result<()> {
             .on_title_change(|event| {
                 hilog_info!(format!("WebView title => {}", event.title).as_str());
             })
-            .build()?;
+            .build(client)?;
         bindings.callbacks = true;
     }
 
@@ -122,7 +122,7 @@ fn ensure_demo_webview_bindings(client: &WebviewClient) -> Result<()> {
             .add_method("test", |_tag, arguments| {
                 hilog_info!(format!("WebView window.test.test => {arguments:?}").as_str());
             })
-            .build()?;
+            .build(client)?;
         bindings.proxy = true;
     }
 
@@ -155,7 +155,7 @@ pub fn demo_resource_manager_ready() -> bool {
 pub fn demo_resource_raw_dir_count() -> i32 {
     match current_app().ok().and_then(|app| app.resource_manager()) {
         Some(manager) => manager
-            .open_dir("", false)
+            .with(|rm| rm.open_dir("", false))
             .map(|dir| dir.files.len() as i32)
             .unwrap_or(-1),
         None => -1,
@@ -483,7 +483,7 @@ fn openharmony_app(app: OpenHarmonyApp) {
     .expect("demo Accessibility facade must be registered");
     app.register_plugin(PermissionBridgePlugin)
         .expect("demo permission facade must be registered");
-    app.register_plugin(AppControlBridgePlugin)
+    app.register_plugin(AppControlBridgePlugin::new())
         .expect("demo app-control facade must be registered");
     app.register_plugin(WebviewBridgePlugin::new())
         .expect("demo WebView facade must be registered");
@@ -573,6 +573,12 @@ fn openharmony_app(app: OpenHarmonyApp) {
         },
         Event::WindowRedraw(_) => {
             hilog_info!("ohos-rs window_redraw");
+        }
+        Event::Destroy => {
+            hilog_info!("ohos-rs: destroy");
+            *WEBVIEW_BINDINGS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = DemoWebviewBindings::default();
         }
         event => {
             hilog_info!(format!("ohos-rs: {}", event.as_str()).as_str());

@@ -46,8 +46,8 @@ Merge the factory into the existing Ability and retain native-module/page config
 
 | Rust API | action | Behavior |
 | --- | --- | --- |
-| `login` | `login` | Show the login panel and return AccountInfo. |
-| `silent_login` | `silentLogin` | Log in without showing a panel. |
+| `login` | `login` | Show the login panel and return `AccountLoginResponse`. |
+| `silent_login` | `silent-login` | Log in without showing a panel. |
 | `logout` | `logout` | Revoke this application's Huawei Account authorization. |
 
 Call through the Rust facade. The host dispatches named N-API requests/responses; platform objects remain in ArkTS.
@@ -55,9 +55,9 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 ## Runtime constraints
 
 - The target device and application must support Huawei Account Kit. Configure the application's account service separately.
-- Interactive login allows five minutes for user verification. Silent login shows no UI and can fail when device login or application authorization requirements are not met.
-- `AccountInfo` contains `uid`, `open_id`, `union_id`, `display_name`, `avatar_uri`, `authorization_code` and optional `access_token`. String fields may be empty when omitted by the platform.
-- `logout` revokes application authorization; it does not sign the device out of its system account. The bridge action retains its existing ABI spelling, `silentLogin`.
+- Interactive login uses `BridgeCallOptions::for_user_interaction()`. Silent login shows no UI and fails when device login or application authorization requirements are not met.
+- `AccountLoginResponse` contains `open_id`, `union_id`, `authorization_code`, and optional `id_token`.
+- `logout` revokes application authorization; it does not sign the device out of its system account.
 
 See the [plugin source](src/main/ets/AccountPlugin.ets) and the [plugin development standard](../../docs/plugin-development-standard.md).
 

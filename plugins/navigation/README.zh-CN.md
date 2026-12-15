@@ -71,7 +71,7 @@ export default class EntryAbility extends NativeAbility {
 - 系统返回键与顶部返回按钮会优先弹出已压栈的子窗口，其次弹出当前窗口的路由栈页面。
 - 顶部栏与底部栏监听 `avoidAreaChange`（`TYPE_SYSTEM` 和 `TYPE_NAVIGATION_INDICATOR`），仅补偿与系统栏实际重叠的安全区高度。
 - 可选 PNG 图标字节（`iconPng`）在 ArkTS 侧解码为 `image.PixelMap`，并在条目替换、关闭或 `onDispose` 时释放。
-- 入站 UI 事件通过 `invokeNativeSync` 同步送入 Rust 的 `navigation_event_receiver()` 通道，请在工作线程中消费该 receiver，避免阻塞主线程。
+- 入站 UI 事件通过 `invokeNativeSync` 同步路由到 Rust 侧当前 `NavigationBridgePlugin` 实例的通道（通过 `NavigationClient::set_event_sender` / `subscribe_events` 订阅），请在工作线程中消费该 receiver，避免阻塞主线程。
 
 当前实现见 [插件源码](src/main/ets/NavigationPlugin.ets)，完整规范见 [插件开发规范](../../docs/plugin-development-standard.md)。
 

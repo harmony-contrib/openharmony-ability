@@ -42,6 +42,7 @@ impl WindowClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::MAX_SAFE_JAVASCRIPT_INTEGER;
     use openharmony_ability::BridgeNapiType;
     #[test]
     fn status_bar_ids_are_nonnegative_javascript_safe_integers() {
@@ -52,16 +53,11 @@ mod tests {
             background: Some(u32::MAX),
             animated: false,
         };
-        for id in [0, 1, super::super::MAX_SAFE_JAVASCRIPT_INTEGER] {
+        for id in [0, 1, MAX_SAFE_JAVASCRIPT_INTEGER] {
             request.window_id = id;
             assert!(request.validate().is_ok());
         }
-        for id in [
-            -1,
-            i64::MIN,
-            super::super::MAX_SAFE_JAVASCRIPT_INTEGER + 1,
-            i64::MAX,
-        ] {
+        for id in [-1, i64::MIN, MAX_SAFE_JAVASCRIPT_INTEGER + 1, i64::MAX] {
             request.window_id = id;
             assert!(request.validate().is_err());
         }
