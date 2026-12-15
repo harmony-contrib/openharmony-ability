@@ -197,12 +197,14 @@ export async function applyWindowInputRegion(
     const windowRect = win.getWindowProperties().windowRect;
     const areas: window.Rect[] = request.reset
       ? [{ left: 0, top: 0, width: windowRect.width, height: windowRect.height }]
-      : request.rects.map((r: InputRawRect): window.Rect => ({
-          left: r.left,
-          top: r.top,
-          width: r.width,
-          height: r.height,
-        }));
+      : request.rects.map(
+          (r: InputRawRect): window.Rect => ({
+            left: r.left,
+            top: r.top,
+            width: r.width,
+            height: r.height,
+          }),
+        );
     try {
       await touchAreasApi.setTouchableAreas(areas);
       assertCallActive(context);
@@ -244,12 +246,14 @@ export async function applyWindowInputRegion(
       regions = [{ x: 0, y: 0, width: "100%", height: "100%" }];
     } else {
       const uiCtx = win.getUIContext();
-      regions = request.rects.map((r: InputRawRect): Rectangle => ({
-        x: uiCtx.px2vp(r.left),
-        y: uiCtx.px2vp(r.top),
-        width: uiCtx.px2vp(r.width),
-        height: uiCtx.px2vp(r.height),
-      }));
+      regions = request.rects.map(
+        (r: InputRawRect): Rectangle => ({
+          x: uiCtx.px2vp(r.left),
+          y: uiCtx.px2vp(r.top),
+          width: uiCtx.px2vp(r.width),
+          height: uiCtx.px2vp(r.height),
+        }),
+      );
     }
     rootNode.commonAttribute.responseRegion(regions).mouseResponseRegion(regions);
     return true;

@@ -92,10 +92,12 @@ export function readWindowAvoidAreas(
     if (!includeInactive) {
       return [];
     }
-    return areaTypes.map((type: window.AvoidAreaType): WindowAvoidAreaSnapshot => ({
-      type,
-      area: createEmptyAvoidArea(),
-    }));
+    return areaTypes.map(
+      (type: window.AvoidAreaType): WindowAvoidAreaSnapshot => ({
+        type,
+        area: createEmptyAvoidArea(),
+      }),
+    );
   }
   const snapshots: Array<WindowAvoidAreaSnapshot> = [];
   for (const areaType of areaTypes) {

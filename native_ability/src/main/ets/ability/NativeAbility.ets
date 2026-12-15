@@ -552,11 +552,13 @@ export class NativeAbility extends UIAbility {
         sessionId,
         MAIN_WINDOW_ID,
         mainNativeWindowId,
-        this.moduleRuntimes.map((runtime: NativeModuleRuntime): MainWindowStageTarget => ({
-          moduleName: runtime.moduleName,
-          onWindowStageCreate: (nativeWindowId: number): boolean | void =>
-            runtime.lifecycle.windowStageEventCallback.onWindowStageCreate(nativeWindowId),
-        })),
+        this.moduleRuntimes.map(
+          (runtime: NativeModuleRuntime): MainWindowStageTarget => ({
+            moduleName: runtime.moduleName,
+            onWindowStageCreate: (nativeWindowId: number): boolean | void =>
+              runtime.lifecycle.windowStageEventCallback.onWindowStageCreate(nativeWindowId),
+          }),
+        ),
         (error: Error): void => this.logLifecycleCallbackError(error),
       );
       this.windowStageActive = true;

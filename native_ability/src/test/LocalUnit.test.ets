@@ -2236,15 +2236,17 @@ export default function localUnitTest() {
     });
 
     it("createSubWindowSupportsParentStageFloatInFlightAndRejectsInvalidParents", 0, async () => {
-      const mainStageTracker = new StubTrackedSubWindowStage((): Promise<window.Window> =>
-        Promise.resolve(new StubFloatWindow() as object as window.Window),
+      const mainStageTracker = new StubTrackedSubWindowStage(
+        (): Promise<window.Window> =>
+          Promise.resolve(new StubFloatWindow() as object as window.Window),
       );
       const mainStage = mainStageTracker as object as window.WindowStage;
       const stubHost = createStubSubWindowHost(new Set(), [], mainStage);
 
       // (a) Parent targeting an independent Ability stage.
-      const parentStageTracker = new StubTrackedSubWindowStage((): Promise<window.Window> =>
-        Promise.resolve(new StubFloatWindow() as object as window.Window),
+      const parentStageTracker = new StubTrackedSubWindowStage(
+        (): Promise<window.Window> =>
+          Promise.resolve(new StubFloatWindow() as object as window.Window),
       );
       stubHost.stages.set(101, parentStageTracker as object as window.WindowStage);
       const stageChildId = await stubHost.creator.createSubWindow({
@@ -2383,8 +2385,9 @@ export default function localUnitTest() {
       );
 
       // Closing stage parent (destroying: true on its WindowEntry) must reject before createSubWindow*.
-      const closingStageTracker = new StubTrackedSubWindowStage((): Promise<window.Window> =>
-        Promise.resolve(new StubFloatWindow() as object as window.Window),
+      const closingStageTracker = new StubTrackedSubWindowStage(
+        (): Promise<window.Window> =>
+          Promise.resolve(new StubFloatWindow() as object as window.Window),
       );
       stubHost.stages.set(408, closingStageTracker as object as window.WindowStage);
       stubHost.windows.set(408, {
@@ -2857,8 +2860,8 @@ export default function localUnitTest() {
 
         // Simulate HarmonyOS NEXT phone SceneBoard where Window.createSubWindowWithOptions on a
         // Float sub-window resolves to `undefined` without throwing.
-        const phoneParentFloat = new StubNestedParentFloatWindow((): Promise<window.Window> =>
-          Promise.resolve(missingHandles[0]),
+        const phoneParentFloat = new StubNestedParentFloatWindow(
+          (): Promise<window.Window> => Promise.resolve(missingHandles[0]),
         );
         stubHost.windows.set(501, {
           window: phoneParentFloat as object as window.Window,
