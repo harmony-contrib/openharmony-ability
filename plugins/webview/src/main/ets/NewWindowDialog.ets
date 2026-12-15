@@ -1,10 +1,26 @@
+import common from "@ohos.app.ability.common";
 import web_webview from "@ohos.web.webview";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { ComponentContent, PromptAction } from "@kit.ArkUI";
+import { ComponentContent, PromptAction, UIContext, window } from "@kit.ArkUI";
 import { BusinessError } from "@kit.BasicServicesKit";
 import { DOMAIN } from "@ohos-rs/ability";
+import { handleWebviewFileSelector } from "./WebviewFileSelector";
+import {
+  handleWebviewAlert,
+  handleWebviewBeforeUnload,
+  handleWebviewConfirm,
+  handleWebviewPrompt,
+} from "./WebviewJsDialogs";
+import { WebviewPendingHandlers } from "./WebviewPendingHandlers";
+
+const DISPOSE_FALLBACK_DELAY_MS = 500;
 
 interface NewWindowDialogParams {
+  uiContext: UIContext;
+  fallbackAbilityContext: common.UIAbilityContext;
+  getHostWindow: () => window.Window;
+  windowId: number;
+  pending: WebviewPendingHandlers;
   controller: web_webview.WebviewController;
   url: string;
   onClose: () => void;
@@ -97,6 +113,31 @@ export function newWindowDialogBuilder(params: NewWindowDialogParams) {
       .javaScriptAccess(true)
       .domStorageAccess(true)
       .multiWindowAccess(false)
+      .onPageBegin(() => {
+        params.pending.clearNavigationPending();
+      })
+      .onAlert((event: OnAlertEvent): boolean =>
+        handleWebviewAlert(params.uiContext, params.pending, event),
+      )
+      .onConfirm((event: OnConfirmEvent): boolean =>
+        handleWebviewConfirm(params.uiContext, params.pending, event),
+      )
+      .onBeforeUnload((event: OnBeforeUnloadEvent): boolean =>
+        handleWebviewBeforeUnload(params.uiContext, params.pending, event),
+      )
+      .onPrompt((event: OnPromptEvent): boolean =>
+        handleWebviewPrompt(params.uiContext, params.pending, event),
+      )
+      .onShowFileSelector((event: OnShowFileSelectorEvent): boolean =>
+        handleWebviewFileSelector(
+          params.uiContext,
+          params.fallbackAbilityContext,
+          params.getHostWindow,
+          params.windowId,
+          params.pending,
+          event,
+        ),
+      )
       .onWindowExit(() => {
         hilog.info(DOMAIN, "NewWindowDialog", "onWindowExit fired, closing dialog");
         params.onClose();
@@ -121,13 +162,51 @@ export function newWindowDialogBuilder(params: NewWindowDialogParams) {
 export class NewWindowDialogHost {
   private currentPrompt: PromptAction | null = null;
   private currentNode: ComponentContent<NewWindowDialogParams> | null = null;
+  private currentPending: WebviewPendingHandlers | null = null;
+  private currentOpened = false;
+  private readonly disposedNodes: WeakSet<ComponentContent<NewWindowDialogParams>> = new WeakSet();
+  private readonly disposeTimers: WeakMap<ComponentContent<NewWindowDialogParams>, number> =
+    new WeakMap();
   private disposed = false;
 
-  private disposeDialogNode(node: ComponentContent<NewWindowDialogParams>): void {
+  private cancelFallbackDispose(node: ComponentContent<NewWindowDialogParams>): void {
+    const timer = this.disposeTimers.get(node);
+    if (timer !== undefined) {
+      this.disposeTimers.delete(node);
+      clearTimeout(timer);
+    }
+  }
+
+  private scheduleFallbackDispose(
+    node: ComponentContent<NewWindowDialogParams>,
+    pending: WebviewPendingHandlers,
+  ): void {
+    if (this.disposedNodes.has(node) || this.disposeTimers.has(node)) {
+      return;
+    }
+    const timer = setTimeout((): void => {
+      this.disposeTimers.delete(node);
+      this.disposeDialogNode(node, pending);
+    }, DISPOSE_FALLBACK_DELAY_MS);
+    this.disposeTimers.set(node, timer);
+  }
+
+  private disposeDialogNode(
+    node: ComponentContent<NewWindowDialogParams>,
+    pending?: WebviewPendingHandlers,
+  ): void {
+    this.cancelFallbackDispose(node);
     if (this.currentNode === node) {
       this.currentNode = null;
       this.currentPrompt = null;
+      this.currentPending = null;
+      this.currentOpened = false;
     }
+    pending?.clearAll();
+    if (this.disposedNodes.has(node)) {
+      return;
+    }
+    this.disposedNodes.add(node);
     try {
       node.dispose();
     } catch {}
@@ -136,48 +215,74 @@ export class NewWindowDialogHost {
   close(): void {
     const prompt = this.currentPrompt;
     const node = this.currentNode;
+    const pending = this.currentPending;
+    const wasOpened = this.currentOpened;
     this.currentPrompt = null;
     this.currentNode = null;
+    this.currentPending = null;
+    this.currentOpened = false;
+    pending?.clearAll();
     if (prompt && node) {
-      prompt
-        .closeCustomDialog(node)
-        .then(() => {
-          try {
-            node.dispose();
-          } catch {}
-        })
-        .catch((e: BusinessError) => {
-          hilog.warn(DOMAIN, "NewWindowDialog", "closeCustomDialog failed: %{public}s", String(e));
-          try {
-            node.dispose();
-          } catch {}
-        });
+      if (wasOpened) {
+        try {
+          prompt.closeCustomDialog(node).catch((e: BusinessError) => {
+            hilog.warn(
+              DOMAIN,
+              "NewWindowDialog",
+              "closeCustomDialog failed: %{public}s",
+              String(e),
+            );
+            this.disposeDialogNode(node, pending ?? undefined);
+          });
+        } catch (e) {
+          hilog.warn(DOMAIN, "NewWindowDialog", "closeCustomDialog threw: %{public}s", String(e));
+          this.disposeDialogNode(node, pending ?? undefined);
+        }
+      }
     } else if (node) {
-      try {
-        node.dispose();
-      } catch {}
+      this.disposeDialogNode(node, pending ?? undefined);
     }
   }
 
-  open(uiContext: UIContext, controller: web_webview.WebviewController, url: string): void {
+  open(
+    uiContext: UIContext,
+    fallbackAbilityContext: common.UIAbilityContext,
+    getHostWindow: () => window.Window,
+    windowId: number,
+    controller: web_webview.WebviewController,
+    url: string,
+  ): void {
     if (this.disposed) {
       return;
     }
     this.close();
+    const pending = new WebviewPendingHandlers();
     const params: NewWindowDialogParams = {
+      uiContext,
+      fallbackAbilityContext,
+      getHostWindow,
+      windowId,
+      pending,
       controller,
       url,
-      onClose: (): void => this.close(),
+      onClose: (): void => {
+        if (this.currentPending === pending) {
+          this.close();
+        }
+      },
     };
     const contentNode = new ComponentContent(
       uiContext,
       wrapBuilder(newWindowDialogBuilder),
       params,
     );
+    let disappearing = false;
     try {
       const prompt = uiContext.getPromptAction();
       this.currentPrompt = prompt;
       this.currentNode = contentNode;
+      this.currentPending = pending;
+      this.currentOpened = false;
 
       prompt
         .openCustomDialog(contentNode, {
@@ -185,19 +290,57 @@ export class NewWindowDialogHost {
           maskColor: $r("sys.color.mask_secondary"),
           autoCancel: true,
           alignment: DialogAlignment.Center,
+          onWillDisappear: () => {
+            disappearing = true;
+            if (this.currentNode === contentNode) {
+              this.currentNode = null;
+              this.currentPrompt = null;
+              this.currentPending = null;
+              this.currentOpened = false;
+            }
+            pending.clearAll();
+            this.scheduleFallbackDispose(contentNode, pending);
+          },
           onDidDisappear: () => {
-            this.disposeDialogNode(contentNode);
+            disappearing = true;
+            this.disposeDialogNode(contentNode, pending);
           },
         })
         .then(() => {
+          if (disappearing || this.disposedNodes.has(contentNode)) {
+            return;
+          }
+          if (this.currentNode !== contentNode || this.disposed) {
+            try {
+              prompt.closeCustomDialog(contentNode).catch((e: BusinessError) => {
+                hilog.warn(
+                  DOMAIN,
+                  "NewWindowDialog",
+                  "closeCustomDialog failed: %{public}s",
+                  String(e),
+                );
+                this.disposeDialogNode(contentNode, pending);
+              });
+            } catch (e) {
+              hilog.warn(
+                DOMAIN,
+                "NewWindowDialog",
+                "closeCustomDialog threw: %{public}s",
+                String(e),
+              );
+              this.disposeDialogNode(contentNode, pending);
+            }
+            return;
+          }
+          this.currentOpened = true;
           hilog.info(DOMAIN, "NewWindowDialog", "Dialog opened successfully");
         })
         .catch((err: BusinessError) => {
-          this.disposeDialogNode(contentNode);
+          this.disposeDialogNode(contentNode, pending);
           hilog.error(DOMAIN, "NewWindowDialog", "Failed to open dialog: %{public}s", String(err));
         });
     } catch (e) {
-      this.disposeDialogNode(contentNode);
+      this.disposeDialogNode(contentNode, pending);
       hilog.error(DOMAIN, "NewWindowDialog", "Exception opening dialog: %{public}s", String(e));
     }
   }

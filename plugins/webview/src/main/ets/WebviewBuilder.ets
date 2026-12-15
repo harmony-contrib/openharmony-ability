@@ -1,3 +1,4 @@
+import common from "@ohos.app.ability.common";
 import { window, AttributeUpdater } from "@kit.ArkUI";
 import { BuilderNode, FrameNode } from "@ohos.arkui.node";
 import { UIContext } from "@ohos.arkui.UIContext";
@@ -29,6 +30,13 @@ import {
   NATIVE_KEY_PROXY_NAME,
   NativeKeyJsProxy,
 } from "./WebviewKeyForwarding";
+import { handleWebviewFileSelector } from "./WebviewFileSelector";
+import {
+  handleWebviewAlert,
+  handleWebviewBeforeUnload,
+  handleWebviewConfirm,
+  handleWebviewPrompt,
+} from "./WebviewJsDialogs";
 import { WebviewPendingHandlers } from "./WebviewPendingHandlers";
 import { WebviewPointerEvents } from "./WebviewPointerEvents";
 
@@ -43,6 +51,8 @@ export interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData 
   pending: WebviewPendingHandlers;
   asyncEvaluator: WebviewAsyncEvaluator;
   viewport?: WebviewViewportRequest;
+  uiContext: UIContext;
+  fallbackAbilityContext: common.UIAbilityContext;
   getHostWindow: () => window.Window;
   onWindowControllerAttached?: (controller: webview.WebviewController) => void;
   onFocusChanged?: (focused: boolean) => void;
@@ -788,6 +798,28 @@ function managedWebviewAttributes(data: ManagedWebview) {
   .onWindowNew((e) => {
     handleWebviewWindowNew(data, e);
   })
+  .onAlert((event: OnAlertEvent): boolean =>
+    handleWebviewAlert(data.uiContext, data.pending, event),
+  )
+  .onConfirm((event: OnConfirmEvent): boolean =>
+    handleWebviewConfirm(data.uiContext, data.pending, event),
+  )
+  .onBeforeUnload((event: OnBeforeUnloadEvent): boolean =>
+    handleWebviewBeforeUnload(data.uiContext, data.pending, event),
+  )
+  .onPrompt((event: OnPromptEvent): boolean =>
+    handleWebviewPrompt(data.uiContext, data.pending, event),
+  )
+  .onShowFileSelector((event: OnShowFileSelectorEvent): boolean =>
+    handleWebviewFileSelector(
+      data.uiContext,
+      data.fallbackAbilityContext,
+      data.getHostWindow,
+      data.windowId ?? 0,
+      data.pending,
+      event,
+    ),
+  )
   .onDragEnter((dragEvent: DragEvent) => {
     if (data.dragDropOverlay !== true) {
       dispatchWebviewDragEnter(data, dragEvent);

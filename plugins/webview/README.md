@@ -132,6 +132,15 @@ On Ability/session disposal, the HAR removes its nodes and controller state thro
   page-to-Rust method calls.
 - Creation preserves `transparent(true)`: use a transparent background when no explicit color
   was supplied.
+- Built-in JavaScript dialogs (`window.alert`, `window.confirm`, `window.prompt`, and
+  `beforeunload`) are presented with localized HarmonyOS dialogs (`autoCancel: false`), concise
+  origin titles, and teardown cancellation via `WebviewPendingHandlers` across both managed
+  WebViews and `NewWindowDialog` popups so navigation or view removal never deadlocks the
+  renderer.
+- Built-in `<input type="file">` (`onShowFileSelector`) opens `DocumentViewPicker` for single,
+  multiple, and folder (`webkitdirectory`, gated on `FolderSelection` SysCap) selections, bound to
+  the hosting window's `UIAbilityContext` and window instance, mapping `accept` extensions into
+  `fileSuffixFilters` and deferring live media `capture` inputs to ArkWeb's default handler.
 
 See the [plugin development standard](../../docs/plugin-development-standard.md) for reverse
 type names, threading, lifecycle, node cleanup and acceptance criteria.
