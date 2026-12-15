@@ -260,7 +260,9 @@ export class AcceleratorMatcher {
 
   /**
    * Returns true if the key event is a zoom hotkey (Ctrl+=/-/0, incl. KEYCODE_* forms).
-   * Used by onKeyPreIme to block native zoom when with_zoom_hotkeys(false).
+   * Used by onKeyPreIme to consume the zoom shortcuts before the page when
+   * with_zoom_hotkeys(false); the engine's own combo zoom is pinned off
+   * (zoomControlAccess(false)) so the JS polyfill is the only zoom executor.
    * See ohos-webview-flag-zoom-hotkeys spec.
    */
   matchesZoomShortcut(event: KeyEvent): boolean {
