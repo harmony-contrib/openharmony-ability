@@ -514,9 +514,11 @@ fn openharmony_app(app: OpenHarmonyApp) {
         hilog_info!(format!("failed to register resource facade: {error}").as_str());
     }
     hilog_info!(format!(
-        "init context => module={:?}, base={:?}, pref={:?}, locales={:?}",
+        "init context => module={:?}, base={:?}, cache={:?}, temp={:?}, pref={:?}, locales={:?}",
         app.module_name(),
         app.base_path(),
+        app.cache_path(),
+        app.temp_path(),
         app.pref_path(),
         app.preferred_locales()
     )

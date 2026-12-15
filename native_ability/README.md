@@ -43,6 +43,9 @@ Notes:
 5. The module bridge transport is opened during `NativeAbility.onCreate`, independently from its
    optional component render. Ability-only plugins therefore work before appearance and across a
    component disappear/reappear cycle; UI plugins still wait for `ui-context-ready`.
+6. `AbilityInitContext` passes the HAP-module-scoped `UIAbilityContext` sandbox directories into
+   native code: `basePath` (`filesDir`), `cachePath` (`cacheDir`), `tempPath` (`tempDir`), and
+   `prefPath` (`preferencesDir`), normalizing empty or missing paths to `undefined`.
 
 ### `loadMode`
 

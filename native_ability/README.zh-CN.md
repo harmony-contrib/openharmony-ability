@@ -39,6 +39,8 @@ export default class EntryAbility extends NativeAbility {
 4. 每个 `DefaultXComponent` 使用一个独立 module；同一 module 不能同时绑定两个组件或两个活动 Ability session。
 5. module bridge 在 `NativeAbility.onCreate` 期间建立，独立于可选组件渲染。
    Ability-only 插件可在组件 appearance 前和消失/重现期间工作；UI 插件仍需等待 `ui-context-ready`。
+6. `AbilityInitContext` 会把 HAP 模块作用域的 `UIAbilityContext` 沙箱目录传给 native：`basePath`（`filesDir`）、
+   `cachePath`（`cacheDir`）、`tempPath`（`tempDir`）与 `prefPath`（`preferencesDir`），缺失或空字符串会归一化为 `undefined`。
 
 ### `loadMode`
 

@@ -34,7 +34,8 @@ fn openharmony_app(app: OpenHarmonyApp) {
 旧 teardown 也不能清除替代 session。这些参数由 `NativeAbility` 驱动，不由业务直接调用。
 
 `context` 把 ArkTS 初始化数据传入 native。使用 `app.init_context()`、`app.module_name()`、
-`app.base_path()`、`app.pref_path()`、`app.preferred_locales()` 读取。
+`app.base_path()`（`filesDir`）、`app.cache_path()`（`cacheDir`）、`app.temp_path()`（`tempDir`）、
+`app.pref_path()`（`preferencesDir`）、`app.preferred_locales()` 读取。
 资源管理器属于插件能力：在 `#[ability]` 中注册
 `openharmony_ability_plugin_resource::ResourceBridgePlugin::new()`，
 再通过 `ResourceExt`（`app.resource_manager()`）读取。

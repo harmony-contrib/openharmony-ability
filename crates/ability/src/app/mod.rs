@@ -46,7 +46,13 @@ pub struct WantParameterEntry {
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
 pub struct AbilityInitContext {
+    /// HAP-module-scoped sandbox files directory (`UIAbilityContext.filesDir`).
     pub base_path: Option<String>,
+    /// HAP-module-scoped sandbox cache directory (`UIAbilityContext.cacheDir`).
+    pub cache_path: Option<String>,
+    /// HAP-module-scoped sandbox temporary directory (`UIAbilityContext.tempDir`).
+    pub temp_path: Option<String>,
+    /// HAP-module-scoped sandbox preferences directory (`UIAbilityContext.preferencesDir`).
     pub pref_path: Option<String>,
     pub preferred_locales: Option<String>,
     pub module_name: Option<String>,
@@ -88,8 +94,12 @@ impl AbilityInitContext {
         }
 
         let init_context = Self {
-            base_path: context.get("basePath")?,
-            pref_path: context.get("prefPath")?,
+            base_path: context.get::<String>("basePath")?.filter(|s| !s.is_empty()),
+            cache_path: context
+                .get::<String>("cachePath")?
+                .filter(|s| !s.is_empty()),
+            temp_path: context.get::<String>("tempPath")?.filter(|s| !s.is_empty()),
+            pref_path: context.get::<String>("prefPath")?.filter(|s| !s.is_empty()),
             preferred_locales: context.get("preferredLocales")?,
             module_name: context.get("moduleName")?,
             hap_module_name: context.get("hapModuleName")?,

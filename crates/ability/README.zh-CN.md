@@ -9,8 +9,9 @@
 ## 运行时上下文
 
 `NativeAbility` 在任何组件渲染前打开 module/session 桥接，并向 native 传入 ArkTS init context。
-Rust 的 `OpenHarmonyApp` 通过 `init_context()`、`module_name()`、`base_path()`、`pref_path()`、
-`preferred_locales()` 读取 `moduleName`、`basePath`、`prefPath`、`preferredLocales`。
+Rust 的 `OpenHarmonyApp` 通过 `init_context()`、`module_name()`、`base_path()`、`cache_path()`、
+`temp_path()`、`pref_path()`、`preferred_locales()` 读取 `moduleName`、`basePath`（`filesDir`）、
+`cachePath`（`cacheDir`）、`tempPath`（`tempDir`）、`prefPath`（`preferencesDir`）、`preferredLocales`。
 Harmony `resourceManager` 属于插件能力：当前 registry 注册的 `ResourceBridgePlugin` 持有 native
 指针，应用通过 `OpenHarmonyApp` 上的 `ResourceExt` 访问。
 

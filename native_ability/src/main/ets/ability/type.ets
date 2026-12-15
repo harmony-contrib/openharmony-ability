@@ -116,7 +116,13 @@ export interface NormalizedConfiguration {
 }
 
 export interface AbilityInitContext {
+  /** HAP-module-scoped sandbox files directory (`UIAbilityContext.filesDir`). */
   basePath?: string;
+  /** HAP-module-scoped sandbox cache directory (`UIAbilityContext.cacheDir`). */
+  cachePath?: string;
+  /** HAP-module-scoped sandbox temporary directory (`UIAbilityContext.tempDir`). */
+  tempPath?: string;
+  /** HAP-module-scoped sandbox preferences directory (`UIAbilityContext.preferencesDir`). */
   prefPath?: string;
   preferredLocales?: string;
   moduleName?: string;

@@ -1430,16 +1430,37 @@ export default function localUnitTest() {
 
       const initContext = createInitContext(
         {
-          filesDir: "/data/storage/el2/base/files",
+          filesDir: "/data/storage/el2/base/haps/entry/files",
+          cacheDir: "/data/storage/el2/base/haps/entry/cache",
+          tempDir: "/data/storage/el2/base/haps/entry/temp",
+          preferencesDir: "/data/storage/el2/base/haps/entry/preferences",
           config: fallback,
         } as common.UIAbilityContext,
         "entry",
       );
+      expect(initContext.basePath).assertEqual("/data/storage/el2/base/haps/entry/files");
+      expect(initContext.cachePath).assertEqual("/data/storage/el2/base/haps/entry/cache");
+      expect(initContext.tempPath).assertEqual("/data/storage/el2/base/haps/entry/temp");
+      expect(initContext.prefPath).assertEqual("/data/storage/el2/base/haps/entry/preferences");
       expect(initContext.preferredLocales).assertEqual("zh-Hans");
       expect(initContext.configuration?.colorMode).assertEqual(
         ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,
       );
       expect(initContext.configuration?.displayId).assertEqual(2);
+
+      const emptyPathsContext = createInitContext(
+        {
+          filesDir: "",
+          cacheDir: "",
+          preferencesDir: "",
+          config: fallback,
+        } as common.UIAbilityContext,
+        "entry",
+      );
+      expect(emptyPathsContext.basePath).assertUndefined();
+      expect(emptyPathsContext.cachePath).assertUndefined();
+      expect(emptyPathsContext.tempPath).assertUndefined();
+      expect(emptyPathsContext.prefPath).assertUndefined();
     });
     it("nativeMouseTrackingSkipsTrackedModuleWhileDeliveringToUntrackedModule", 0, async () => {
       const modules = ["cursor_module_a", "cursor_module_b"];

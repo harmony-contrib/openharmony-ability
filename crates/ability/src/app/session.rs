@@ -140,10 +140,22 @@ impl OpenHarmonyApp {
         self.init_context().hap_module_name
     }
 
+    /// HAP-module-scoped sandbox files directory (`UIAbilityContext.filesDir`).
     pub fn base_path(&self) -> Option<String> {
         self.init_context().base_path
     }
 
+    /// HAP-module-scoped sandbox cache directory (`UIAbilityContext.cacheDir`).
+    pub fn cache_path(&self) -> Option<String> {
+        self.init_context().cache_path
+    }
+
+    /// HAP-module-scoped sandbox temporary directory (`UIAbilityContext.tempDir`).
+    pub fn temp_path(&self) -> Option<String> {
+        self.init_context().temp_path
+    }
+
+    /// HAP-module-scoped sandbox preferences directory (`UIAbilityContext.preferencesDir`).
     pub fn pref_path(&self) -> Option<String> {
         self.init_context().pref_path
     }
@@ -657,5 +669,39 @@ mod tests {
         assert_eq!(changed.color_mode, ColorMode::Dark);
         assert_eq!(app.config().color_mode, ColorMode::Dark);
         assert!(app.apply_init_context_configuration().is_none());
+    }
+
+    #[test]
+    fn set_init_context_exposes_sandbox_directories() {
+        let app = OpenHarmonyApp::new();
+        assert_eq!(app.base_path(), None);
+        assert_eq!(app.cache_path(), None);
+        assert_eq!(app.temp_path(), None);
+        assert_eq!(app.pref_path(), None);
+
+        app.set_init_context(AbilityInitContext {
+            base_path: Some("/data/storage/el2/base/haps/entry/files".to_string()),
+            cache_path: Some("/data/storage/el2/base/haps/entry/cache".to_string()),
+            temp_path: Some("/data/storage/el2/base/haps/entry/temp".to_string()),
+            pref_path: Some("/data/storage/el2/base/haps/entry/preferences".to_string()),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            app.base_path().as_deref(),
+            Some("/data/storage/el2/base/haps/entry/files")
+        );
+        assert_eq!(
+            app.cache_path().as_deref(),
+            Some("/data/storage/el2/base/haps/entry/cache")
+        );
+        assert_eq!(
+            app.temp_path().as_deref(),
+            Some("/data/storage/el2/base/haps/entry/temp")
+        );
+        assert_eq!(
+            app.pref_path().as_deref(),
+            Some("/data/storage/el2/base/haps/entry/preferences")
+        );
     }
 }

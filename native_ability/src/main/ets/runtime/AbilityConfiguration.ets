@@ -30,14 +30,20 @@ export function normalizeConfiguration(
   };
 }
 
+function nonEmptyString(value: string | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 export function createInitContext(
   context: common.UIAbilityContext,
   moduleName: string,
 ): AbilityInitContext {
   const configuration = normalizeConfiguration(context?.config);
   return {
-    basePath: context?.filesDir ?? "",
-    prefPath: context?.filesDir ?? "",
+    basePath: nonEmptyString(context?.filesDir),
+    cachePath: nonEmptyString(context?.cacheDir),
+    tempPath: nonEmptyString(context?.tempDir),
+    prefPath: nonEmptyString(context?.preferencesDir),
     preferredLocales: configuration.language,
     moduleName,
     hapModuleName: context?.currentHapModuleInfo?.name ?? "",
