@@ -337,18 +337,21 @@ interface WebviewCreatePayload {
   transparent?: boolean | null;
   /** Enable ArkWeb native clipboard (Ctrl+C/V/X/A/Z/Y). Defaults to true. */
   clipboard?: boolean | null;
-  /** Zoom-hotkey policy (Ctrl+/-/0), keyboard ONLY. The only Rust caller (wry's
-   *  `zoom_hotkeys_enabled` attribute) always sends an explicit value,
-   *  defaulting to FALSE — the ArkTS accelerator matcher then consumes the
-   *  shortcuts, suppressing the engine zoom. `true` makes the matcher stop
-   *  consuming: Ctrl+=/- page zoom is ArkWeb-engine-native (on by default), so
-   *  unblocked keys zoom the engine directly; Ctrl+0 has no native engine
-   *  binding and reaches the page as a plain key event. Keyboard-only flag:
-   *  `zoomAccess` is pinned `true` at webview build and is unrelated;
-   *  pinch/Ctrl+wheel zoom are not controlled by this flag. The absent-field
-   *  (unset) default lives in the ability helper's per-window flag store:
-   *  `isZoomHotkeysEnabled` in `native_ability/src/main/ets/helper/window_flags.ets`
-   *  returns `true` for a window without an explicit value; both it and
+  /** Zoom-hotkey policy (Ctrl+/-/0), keyboard + Ctrl+mouse-wheel. The only
+   *  Rust caller (wry's `zoom_hotkeys_enabled` attribute) always sends an
+   *  explicit value, defaulting to FALSE — the ArkTS accelerator matcher then
+   *  consumes the shortcuts, so nothing zooms. `true` makes the matcher stop
+   *  consuming; the unblocked keys then reach the page, where tauri's
+   *  `zoom-hotkey.js` polyfill (`set_webview_zoom`) applies the zoom step —
+   *  including Ctrl+0 (reset) and Ctrl+mouse-wheel. The engine's own
+   *  keyboard/wheel combo zoom is pinned off at webview build
+   *  (`zoomControlAccess(false)`), because it applied relative steps late and
+   *  asynchronously, double-stacking with the polyfill (M27-08 bounce).
+   *  Keyboard-only flag: `zoomAccess` is pinned `true` for gesture and
+   *  programmatic zoom and is unrelated. The absent-field (unset) default
+   *  lives in the ability helper's per-window flag store: `isZoomHotkeysEnabled`
+   *  in `native_ability/src/main/ets/helper/window_flags.ets` returns `true`
+   *  for a window without an explicit value; both it and
    *  `setZoomHotkeysEnabled` are re-exported from the ability package index. */
   zoomHotkeys?: boolean | null;
   /** Use a transparent Stack overlay to receive drag events. Defaults to false. */
@@ -1995,12 +1998,24 @@ function managedWebviewAttributes(data: ManagedWebview) {
   // gating it on zoom_hotkeys (a keyboard-only concern on other
   // platforms) wrongly rejects programmatic zoom with "Function not
   // enabled". Pinned true, always.
-  // Keyboard Ctrl+=/- page zoom is ArkWeb-engine-native and not gated
-  // by this switch (a JS-free page with no host synthesis still zooms);
-  // zoom_hotkeys controls it solely through the accelerator matcher
-  // consuming the shortcuts (MainPage/FloatPage). Ctrl+0 has no native
-  // engine binding.
   .zoomAccess(true)
+  // Keyboard/mouse-wheel zoom combos (Ctrl+=/-/0, Ctrl+wheel) are owned
+  // by the tauri/JS layer, not the engine. The engine's native hotkey
+  // handling (`HandleZoomEventWithInput`) applies RELATIVE steps and only
+  // lands later, asynchronously, after a subsequent scale change — when
+  // the `zoom_hotkeys_enabled` polyfill (zoom-hotkey.js) also applies a
+  // step for the same keys, the engine's delayed step stacks on top of
+  // the polyfill's absolute target and the page ends up at 144% or
+  // bounces back to 120% after Ctrl+- (manual case M27-08, reproduced
+  // 3/8 rounds: scale lines "100 -> 120 ... 120 -> 100 ... 100 -> 120"
+  // where the trailing 100 -> 120 has NO set-zoom bridge call). Without
+  // the engine switching a key off it also stays pending: five real
+  // Ctrl+= presses with no polyfill produced only `HandleZoomEventWithInput`
+  // log lines and zero applied zoom. Pin the engine keyboard/wheel combo
+  // path off so exactly one handler (the polyfill when zoom-hotkeys is
+  // enabled, the onKeyPreIme matcher when disabled) applies zoom.
+  // zoomAccess(true) above keeps gesture and programmatic zoom working.
+  .zoomControlAccess(false)
   .multiWindowAccess(data.eventOptions.newWindow === true)
   .allowWindowOpenMethod(data.eventOptions.newWindow === true)
   .onControllerAttached(() => {
