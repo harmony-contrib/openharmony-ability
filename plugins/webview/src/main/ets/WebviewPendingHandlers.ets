@@ -107,8 +107,21 @@ export class WebviewPendingHandlers {
   private readonly permissions: Map<string, PermissionRequest> = new Map();
   private readonly httpAuth: Map<string, HttpAuthHandler> = new Map();
   private readonly sslErrors: Map<string, SslErrorHandler> = new Map();
+  private readonly jsDialogs: Set<() => void> = new Set();
+  private readonly fileSelectors: Set<() => void> = new Set();
+  private closed = false;
+
+  isClosed(): boolean {
+    return this.closed;
+  }
 
   trackDownload(downloadId: string, item: webview.WebDownloadItem): void {
+    if (this.closed) {
+      try {
+        item.cancel();
+      } catch {}
+      return;
+    }
     this.downloads.set(downloadId, item);
     this.downloadKeysByItem.set(item, downloadId);
   }
@@ -147,8 +160,15 @@ export class WebviewPendingHandlers {
     }
   }
 
-  trackPermission(requestId: string, request: PermissionRequest): void {
+  trackPermission(requestId: string, request: PermissionRequest): boolean {
+    if (this.closed) {
+      try {
+        request.deny();
+      } catch {}
+      return false;
+    }
     this.permissions.set(requestId, request);
+    return true;
   }
 
   deletePermission(requestId: string): void {
@@ -176,8 +196,12 @@ export class WebviewPendingHandlers {
     }
   }
 
-  trackHttpAuth(requestId: string, handler: HttpAuthHandler): void {
+  trackHttpAuth(requestId: string, handler: HttpAuthHandler): boolean {
+    if (this.closed) {
+      return false;
+    }
     this.httpAuth.set(requestId, handler);
+    return true;
   }
 
   deleteHttpAuth(requestId: string): void {
@@ -203,8 +227,15 @@ export class WebviewPendingHandlers {
     }
   }
 
-  trackSslError(requestId: string, handler: SslErrorHandler): void {
+  trackSslError(requestId: string, handler: SslErrorHandler): boolean {
+    if (this.closed) {
+      try {
+        handler.handleCancel();
+      } catch {}
+      return false;
+    }
     this.sslErrors.set(requestId, handler);
+    return true;
   }
 
   deleteSslError(requestId: string): void {
@@ -230,30 +261,75 @@ export class WebviewPendingHandlers {
     }
   }
 
+  trackJsDialog(cancel: () => void): () => void {
+    if (this.closed) {
+      try {
+        cancel();
+      } catch {}
+      return (): void => {};
+    }
+    this.jsDialogs.add(cancel);
+    return (): void => {
+      this.jsDialogs.delete(cancel);
+    };
+  }
+
+  trackFileSelector(cancel: () => void): () => void {
+    if (this.closed) {
+      try {
+        cancel();
+      } catch {}
+      return (): void => {};
+    }
+    this.fileSelectors.add(cancel);
+    return (): void => {
+      this.fileSelectors.delete(cancel);
+    };
+  }
+
   /** Cancels navigation-scoped handlers left unresolved when a new page starts loading. */
   clearNavigationPending(): void {
-    for (const req of this.permissions.values()) {
+    const permissions = Array.from(this.permissions.values());
+    this.permissions.clear();
+    const httpAuth = Array.from(this.httpAuth.values());
+    this.httpAuth.clear();
+    const sslErrors = Array.from(this.sslErrors.values());
+    this.sslErrors.clear();
+    const jsDialogs = Array.from(this.jsDialogs);
+    this.jsDialogs.clear();
+    const fileSelectors = Array.from(this.fileSelectors);
+    this.fileSelectors.clear();
+
+    for (const req of permissions) {
       try {
         req.deny();
       } catch {}
     }
-    this.permissions.clear();
-    for (const handler of this.httpAuth.values()) {
+    for (const handler of httpAuth) {
       try {
         handler.cancel();
       } catch {}
     }
-    this.httpAuth.clear();
-    for (const handler of this.sslErrors.values()) {
+    for (const handler of sslErrors) {
       try {
         handler.handleCancel();
       } catch {}
     }
-    this.sslErrors.clear();
+    for (const cancel of jsDialogs) {
+      try {
+        cancel();
+      } catch {}
+    }
+    for (const cancel of fileSelectors) {
+      try {
+        cancel();
+      } catch {}
+    }
   }
 
   /** Cancels every pending handler, including deferred downloads, on WebView teardown. */
   clearAll(): void {
+    this.closed = true;
     for (const item of this.downloads.values()) {
       try {
         item.cancel();

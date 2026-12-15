@@ -172,6 +172,8 @@ export function buildManagedWebview(
     didInitialLoad: false,
     beginControllerAttach: (): boolean => false,
     notifyNativeControllerAttached: (): void => {},
+    uiContext: dialogUiCtx,
+    fallbackAbilityContext: pluginContext.abilityContext,
     getHostWindow: (): window.Window => {
       const host =
         windowId > 0 ? WindowManager.getInstance().getWindow(windowId) : pluginContext.getWindow();
@@ -264,7 +266,9 @@ export function buildManagedWebview(
     },
     onPermissionRequest: (request: PermissionRequest): void => {
       const requestId = nextBridgeRequestId("perm");
-      data.pending.trackPermission(requestId, request);
+      if (!data.pending.trackPermission(requestId, request)) {
+        return;
+      }
       try {
         notifyNative(
           pluginContext,
@@ -288,7 +292,9 @@ export function buildManagedWebview(
     },
     onHttpAuthRequest: (host: string, realm: string, handler: HttpAuthHandler): boolean => {
       const requestId = nextBridgeRequestId("auth");
-      data.pending.trackHttpAuth(requestId, handler);
+      if (!data.pending.trackHttpAuth(requestId, handler)) {
+        return false;
+      }
       try {
         notifyNative(
           pluginContext,
@@ -311,7 +317,9 @@ export function buildManagedWebview(
     },
     onSslError: (event: SslErrorEvent): void => {
       const requestId = nextBridgeRequestId("ssl");
-      data.pending.trackSslError(requestId, event.handler);
+      if (!data.pending.trackSslError(requestId, event.handler)) {
+        return;
+      }
       const errorCode = Number(event.error ?? 0);
       const errorName =
         errorCode === 1
@@ -458,7 +466,14 @@ export function buildManagedWebview(
         return;
       }
       try {
-        factoryCtx.newWindowDialog.open(dialogUiCtx, popupCtrl, targetUrl);
+        factoryCtx.newWindowDialog.open(
+          dialogUiCtx,
+          pluginContext.abilityContext,
+          data.getHostWindow,
+          data.windowId ?? 0,
+          popupCtrl,
+          targetUrl,
+        );
       } catch (err) {
         console.error("[NEWWIN] show dialog failed: " + String(err));
       }

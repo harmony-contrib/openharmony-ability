@@ -128,6 +128,12 @@ Ability/session dispose 时，HAR 必须卸载自己创建的节点与 controlle
 - URL custom protocol 与 `window.<object>.<method>()` JavaScript proxy 是不同机制；前者处理资源请求，
   后者处理页面到 Rust 的方法调用。
 - `.transparent(true)` 的创建语义由 `CreateRequest` 保留：没有显式 background color 时使用透明背景。
+- 内置处理 JavaScript 模态对话框（`window.alert`、`window.confirm`、`window.prompt` 与 `beforeunload`），
+  在常规 WebView 与 `NewWindowDialog` 弹窗中均以系统本地化弹窗呈现（`autoCancel: false`）、提取简洁的
+  origin 标题，并由 `WebviewPendingHandlers` 在导航或销毁时自动取消，避免渲染进程死锁。
+- 内置处理 `<input type="file">`（`onShowFileSelector`），基于宿主窗口自己的 `UIAbilityContext` 与窗口实例拉起
+  `DocumentViewPicker`，支持单选、多选与目录选择（`webkitdirectory`，校验 `FolderSelection` SysCap），并将
+  `accept` 扩展名映射为 `fileSuffixFilters`；带 `capture` 的实时采集输入仍交回 ArkWeb 默认处理。
 
 完整的反向 typeName、线程、生命周期、节点清理与验收条件见
 [插件开发规范](../../docs/plugin-development-standard.md)。
