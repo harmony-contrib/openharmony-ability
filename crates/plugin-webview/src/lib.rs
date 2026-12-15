@@ -705,11 +705,14 @@ pub struct WebviewCreateRequest {
     /// shortcuts before the page. `true` only makes the matcher stop blocking:
     /// the key events reach the page and the host layer executes the zoom (in
     /// tauri, the injected `zoom-hotkey.js` calls `set_webview_zoom`). ArkWeb's
-    /// own keyboard/mouse-wheel combo zoom is pinned OFF on the Web component
+    /// own keyboard combo zoom is pinned OFF on the Web component
     /// (`zoomControlAccess(false)`) because the engine applies those combos as
     /// delayed relative steps that stack on top of the host's absolute targets
     /// (observed 144% / bounce-back on device); with the engine path off,
-    /// Ctrl+0 is handled by the host polyfill as well. This flag does NOT
+    /// Ctrl+0 is handled by the host polyfill as well. The pin relies on the
+    /// `zoomControlAccess` attribute (OpenHarmony API 22+); older compatible
+    /// SDKs get a compile-time warning and the engine path is not guaranteed
+    /// to be off there. This flag does NOT
     /// control gesture (pinch) or programmatic zoom: ArkWeb `zoomAccess` is
     /// pinned `true` when the webview is built, so those are always enabled.
     /// See the ETS side (`isZoomHotkeysEnabled`) for the absent-field
@@ -1058,8 +1061,8 @@ pub struct WebviewTitleChangeEvent {
 /// source (programmatic `zoom()` — including host polyfill calls such as
 /// tauri's `set_webview_zoom` — and pinch gesture) and exposes no getter, so
 /// this event is the only way to observe the actual zoom level. The engine's
-/// own keyboard (Ctrl+=/-/0) and mouse-wheel combo zoom are pinned off via
-/// `zoomControlAccess(false)`, so they no longer appear as sources.
+/// own keyboard (Ctrl+=/-/0) combo zoom is pinned off via
+/// `zoomControlAccess(false)`, so it no longer appears as a source.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct WebviewScaleChangeEvent {

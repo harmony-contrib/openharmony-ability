@@ -344,7 +344,7 @@ interface WebviewCreatePayload {
    *  consuming; the unblocked keys then reach the page, where tauri's
    *  `zoom-hotkey.js` polyfill (`set_webview_zoom`) applies the zoom step —
    *  including Ctrl+0 (reset) and Ctrl+mouse-wheel. The engine's own
-   *  keyboard/wheel combo zoom is pinned off at webview build
+   *  keyboard combo zoom is pinned off at webview build
    *  (`zoomControlAccess(false)`), because it applied relative steps late and
    *  asynchronously, double-stacking with the polyfill (M27-08 bounce).
    *  Keyboard-only flag: `zoomAccess` is pinned `true` for gesture and
@@ -423,10 +423,11 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
   onCloseWindow?: () => void;
   onTitleChange: (title: string) => void;
   /** Page-zoom notification (ArkWeb `onScaleChange`): every real zoom change
-   *  fires it — programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when
-   *  the zoom-hotkeys policy lets the keys through), and Ctrl+mouse-wheel
-   *  (a default ArkWeb zoom source; whether the wheel path fires this event
-   *  on the reference device is unverified). */
+   *  fires it — programmatic `zoom()` (including host polyfill calls routed
+   *  through it, e.g. tauri's `set_webview_zoom`, whether key- or
+   *  Ctrl+mouse-wheel-triggered) and pinch gesture. The engine's own keyboard
+   *  combo zoom (Ctrl+=/-/0) is pinned off at webview build
+   *  (`zoomControlAccess(false)`), so it no longer fires it. */
   onScaleChange: (oldScale: number, newScale: number) => void;
   onDownloadStart: (
     url: string,
@@ -2011,7 +2012,7 @@ function managedWebviewAttributes(data: ManagedWebview) {
   // where the trailing 100 -> 120 has NO set-zoom bridge call). Without
   // the engine switching a key off it also stays pending: five real
   // Ctrl+= presses with no polyfill produced only `HandleZoomEventWithInput`
-  // log lines and zero applied zoom. Pin the engine keyboard/wheel combo
+  // log lines and zero applied zoom. Pin the engine's own Ctrl combo zoom
   // path off so exactly one handler (the polyfill when zoom-hotkeys is
   // enabled, the onKeyPreIme matcher when disabled) applies zoom.
   // zoomAccess(true) above keeps gesture and programmatic zoom working.
@@ -2852,7 +2853,10 @@ class WebviewSurface {
       style.blurRadius = pendingBlur;
     }
     // Apply per-window clipboard / zoom-hotkey intercept flags from the create payload.
-    // payload values are boolean|null; null → undefined → keep default (true = ArkWeb native).
+    // payload values are boolean|null; null → undefined → keep the per-window defaults:
+    // clipboard true = ArkWeb native clipboard; zoomHotkeys true = let the keys through to
+    // the page, where the host's polyfill (tauri's zoom-hotkey.js) performs the zoom
+    // (the engine's own Ctrl combo zoom is pinned off, see the Web build below).
     // See ohos-webview-flag-clipboard / ohos-webview-flag-zoom-hotkeys specs.
     if (nativeTarget === null) {
       WindowManager.getInstance().setWebviewFlags(

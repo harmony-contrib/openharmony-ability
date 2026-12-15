@@ -11,8 +11,10 @@ const nativeWindowFlags: WeakMap<window.Window, WindowKeyboardFlags> = new WeakM
 // (WebviewWindowBuilder::with_clipboard / with_zoom_hotkeys), not menu behavior,
 // so it stays with the core window layer: WindowManager.setWebviewFlags is the
 // only setter, and it must not depend on the menu plugin package. The menu
-// plugin's key port reads the flags to decide whether clipboard / zoom
-// shortcuts are forwarded to ArkWeb native handling.
+// plugin's key port reads the flags to decide whether clipboard shortcuts are
+// forwarded to ArkWeb's native clipboard and whether zoom shortcuts are
+// consumed before the page (with the flag on, the host polyfill performs the
+// zoom; the engine's own Ctrl combo zoom is pinned off at webview build).
 //
 // rs<->ets correspondence: consumed on the Rust side by the window creation
 // path in crates/ability (webview flag payload), mirrored here.
@@ -43,7 +45,8 @@ export function clearClipboardEnabled(windowId: number, win?: window.Window): vo
   } else clipboardEnabledMap.delete(windowId);
 }
 
-// Per-window zoom-hotkeys flag: windowId -> enabled (default true = ArkWeb native).
+// Per-window zoom-hotkeys flag: windowId -> enabled (default true = keys are let
+// through to the page, where the host polyfill performs the zoom).
 // Set by WindowManager.setWebviewFlags (from WebviewPlugin.create's payload.zoomHotkeys); read
 // by the menu plugin's key port to decide whether to block zoom hotkeys.
 // See ohos-webview-flag-zoom-hotkeys spec.
@@ -73,7 +76,8 @@ export function setZoomHotkeysEnabled(
 }
 
 export function isZoomHotkeysEnabled(windowId: number, win?: window.Window): boolean {
-  // Default true (ArkWeb native zoom) when not explicitly set.
+  // Default true (keys let through; the host polyfill performs the zoom) when
+  // not explicitly set.
   return (
     (win ? nativeWindowFlags.get(win)?.zoomHotkeys : zoomHotkeysEnabledMap.get(windowId)) ?? true
   );

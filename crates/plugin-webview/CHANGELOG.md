@@ -74,13 +74,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent window.
 - `zoomAccess` is pinned `true`: the keyboard-only `zoom_hotkeys` policy no
   longer gates programmatic zoom APIs.
-- ArkWeb's keyboard/mouse-wheel combo zoom (Ctrl+= / Ctrl+- / Ctrl+0) is
-  pinned off via `zoomControlAccess(false)` on the Web component. The engine
-  applies these combos as delayed relative steps that stack on top of the
-  absolute targets set by the JS zoom polyfill (occasional 144% / bounce-back
+- ArkWeb's own keyboard combo zoom (Ctrl+= / Ctrl+- / Ctrl+0) is pinned off
+  via `zoomControlAccess(false)` on the Web component. The engine applies
+  these combos as delayed relative steps that stack on top of the absolute
+  targets set by the host's JS zoom polyfill (occasional 144% / bounce-back
   on device). Hosts that enable `zoom_hotkeys` keep full zoom behavior through
-  their own `set_webview_zoom` calls; pinch gesture and programmatic
-  `zoom()/zoomIn()/zoomOut()` are unaffected.
+  their own `set_webview_zoom` calls (tauri's polyfill also handles
+  Ctrl+mouse-wheel through the same call); pinch gesture and programmatic
+  `zoom()/zoomIn()/zoomOut()` are unaffected. Note: `zoomControlAccess` is an
+  API 22 attribute — builds whose compatible SDK is older get a compile-time
+  compatibility warning and the engine path is not guaranteed to be off.
 - Print / create-pdf bridge waits are bounded by explicit timeouts, and print
   task removal is owner-checked so cleaning up one task cannot drop another.
 

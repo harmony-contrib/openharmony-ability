@@ -200,10 +200,10 @@ impl WebviewCallbacksBuilder {
 
     /// Receives page zoom updates (`onScaleChange`: oldScale/newScale) on the active N-API
     /// callback and should return promptly. Fires for every real ArkWeb zoom change source —
-    /// programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when the zoom-hotkeys
-    /// policy lets the keys through), and Ctrl+mouse-wheel (a default ArkWeb zoom
-    /// source; whether the wheel path fires this event on the reference device is
-    /// unverified).
+    /// programmatic `zoom()` (including host polyfill calls that route through it, such as
+    /// tauri's `set_webview_zoom`, whether key- or Ctrl+mouse-wheel-triggered) and pinch
+    /// gesture. The engine's own keyboard combo zoom (Ctrl+=/-/0) is pinned off at webview
+    /// build (`zoomControlAccess(false)`), so it no longer appears as a source.
     /// This is the only read path for the current zoom level (ArkWeb exposes no getter).
     ///
     /// Invoked synchronously while ArkWeb's `onScaleChange` handler is still
