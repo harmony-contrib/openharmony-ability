@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Raster images copied by the plugin are also published as a typed PixelMap
+  UDMF record (`openharmony.pixel-map`) so ArkWeb paste can read them; the
+  recorded PixelMaps stay alive until `set_data`. The internal UTD id is
+  filtered out of `available()` so the advertised MIME list is unchanged.
+
 ## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-clipboard-v1.0.0-beta.7...openharmony-ability-plugin-clipboard-v1.0.0-beta.8) - 2026-12-16
 
 ### Other

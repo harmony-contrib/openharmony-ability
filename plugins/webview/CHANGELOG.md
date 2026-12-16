@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`zoomControlAccess(false)`) so the page's zoom polyfill is the only
   executor for `Ctrl+=/-/0`; gesture and programmatic zoom stay enabled.
   Hosts that leave the flag unset or `false` keep the base engine path.
-  APIs below 22 keep the engine combo path.
-
-
+  On APIs below 22 the attribute does not exist, so even with an explicit
+  `true` the engine combo zoom stays enabled and may stack on top of the
+  polyfill's targets (known limitation).
 
 ## [1.0.0-beta.11] - 2026-12-16
 

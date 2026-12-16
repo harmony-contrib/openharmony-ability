@@ -173,8 +173,10 @@ pub struct WebviewCreateRequest {
     /// absolute zoom targets and the engine's own combo zoom is pinned off on
     /// API 22+ (`zoomControlAccess(false)`). When `false` the chords are
     /// consumed; when unset the base behavior is kept (keys reach the page
-    /// and the engine combo zoom stays active). Older APIs keep the engine
-    /// combo path.
+    /// and the engine combo zoom stays active). On APIs below 22 the
+    /// `zoomControlAccess` attribute does not exist, so even with an explicit
+    /// `true` the engine combo zoom stays enabled and may stack on top of the
+    /// polyfill's targets (known limitation).
     pub zoom_hotkeys: Option<bool>,
     /// Use a transparent Stack overlay to receive drag events. Defaults to false.
     pub drag_drop_overlay: Option<bool>,

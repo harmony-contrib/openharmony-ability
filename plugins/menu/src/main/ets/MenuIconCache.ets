@@ -201,7 +201,7 @@ export const NATIVE_ICON_FONT_COLOR: Map<string, string> = new Map([
 ]);
 
 /**
- * Maps a `nativeIcon` string (e.g. `"sys.symbol.ohos_star"`) to a raw symbol `Resource`.
+ * Maps a `nativeIcon` string (e.g. `"sys.symbol.plus"`) to a raw symbol `Resource`.
  * `$r()` requires compile-time string literals, so known variants are dispatched via switch.
  * 54 of 56 NativeIcon variants are mapped (issue Eulogizethesun/tauri#112) — keep this
  * switch in sync with native_icon_to_ohos in muda/src/platform_impl/ohos/mod.rs.

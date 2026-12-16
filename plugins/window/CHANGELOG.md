@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
 
+- `set-title` resolves its target window inside the tracked error wrapper so
+  unknown targets keep the `set-title failed: ...` rejection shape.
+- Already-visible sub-windows are restacked on show (`raiseToAppTop` on API
+  14+) and focus changes update the tray-target window.
 
 ## [1.0.0-beta.10] - 2026-12-16
 

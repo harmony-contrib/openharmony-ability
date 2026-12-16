@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
 
+- `ManagedWindowCreatorHost.clientDrawableFor` is an optional hook; hosts that
+  do not provide it keep the raw system `drawableRect`. When provided, the
+  CSD Float client drawable replaces the system rect and delayed re-pushes
+  skip rect events identical to the last emitted one.
+- `requestWindowClose` catches per-handler failures instead of aborting the
+  interceptor chain, and the close-request decision is logged from the sync
+  `onPrepareToTerminate`.
 
 ## [1.0.0-beta.10] - 2026-12-16
 

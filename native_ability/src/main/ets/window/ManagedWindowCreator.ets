@@ -91,7 +91,12 @@ export interface ManagedWindowCreatorHost {
   registerEntryFocusTracking: (win: window.Window, windowId: number, entry: WindowEntry) => void;
   registerEntryCloseListener: (win: window.Window, windowId: number, entry: WindowEntry) => void;
   onSystemWindowRecover: (win: window.Window) => boolean;
-  clientDrawableFor: (win: window.Window, drawable: window.Rect) => window.Rect | undefined;
+  /**
+   * Optional override of the system drawableRect (returns the client drawable for
+   * CSD Float windows, or undefined while the bar is not measurable). When the
+   * host does not provide it, the raw system drawableRect is used unchanged.
+   */
+  clientDrawableFor?: (win: window.Window, drawable: window.Rect) => window.Rect | undefined;
   hasRectChangeListeners: () => boolean;
   emitRectChange: (event: WindowRectEventWrap) => void;
   emitAvoidAreaChange: (event: WindowAvoidAreaEventWrap) => void;
@@ -145,7 +150,10 @@ export class ManagedWindowCreator {
     win: window.Window,
     snapshot: WindowRectSnapshot,
   ): WindowRectSnapshot | undefined {
-    const drawable = this.host.clientDrawableFor(win, snapshot.drawable);
+    const drawable =
+      this.host.clientDrawableFor !== undefined
+        ? this.host.clientDrawableFor(win, snapshot.drawable)
+        : snapshot.drawable;
     if (drawable === undefined) {
       return undefined;
     }
