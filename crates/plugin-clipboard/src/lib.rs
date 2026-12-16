@@ -14,8 +14,9 @@ impl From<ClipboardError> for napi_ohos::Error {
 
 use mime::{Entry, NativeEntry};
 use napi_derive_ohos::napi;
+use ohos_image_native_binding::{DecodingOptions, ImageSource};
 use ohos_pasteboard_binding::Pasteboard;
-use ohos_udmf_binding::{UdmfData, UdmfRecord, UdsHtml, UdsPlainText};
+use ohos_udmf_binding::{UdmfData, UdmfRecord, UdsHtml, UdsPixelMap, UdsPlainText};
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeContextRequirement, BridgePlugin, OpenHarmonyApp,
 };
@@ -434,6 +435,18 @@ fn write_native(records: Vec<Vec<NativeEntry>>) -> Result<()> {
                     record
                         .add_general_entry(&entry.format, &entry.bytes)
                         .map_err(native_error)?;
+                    // ArkWeb paste only materializes images from the typed
+                    // PixelMap UDS (the pre-#94 ArkTS writer stored exactly
+                    // that); an ApplicationDefined general entry alone is
+                    // invisible to the web paste event. Decode the encoded
+                    // image and publish an additional PixelMap record so both
+                    // native readers (general.<image>) and ArkWeb see it.
+                    if raster_image_format(&entry.format) {
+                        if let Some(pixel_record) = pixel_map_record(&entry.bytes) {
+                            data.add_record(&pixel_record).map_err(native_error)?;
+                            owners.push(pixel_record);
+                        }
+                    }
                 }
             }
         }
@@ -441,6 +454,38 @@ fn write_native(records: Vec<Vec<NativeEntry>>) -> Result<()> {
         owners.push(record);
     }
     board.set_data(&data).map_err(native_error)
+}
+
+/// Encoded raster image formats that the native decoder can turn into a
+/// PixelMap. SVG is excluded on purpose: it is not a raster format and the
+/// image decoder rejects it.
+fn raster_image_format(native: &str) -> bool {
+    matches!(
+        native,
+        "general.png"
+            | "general.jpeg"
+            | "general.gif"
+            | "general.webp"
+            | "com.microsoft.bmp"
+            | "general.tiff"
+    )
+}
+
+/// Builds one UDMF record holding only the typed PixelMap UDS, mirroring what
+/// `pasteboard.createData(pasteboard.MIMETYPE_PIXELMAP, pixelMap)` produced
+/// before the native transport replaced the ArkTS clipboard writer.
+///
+/// Best effort by design: undecodable bytes keep the opaque general entry
+/// (the pre-existing behavior) instead of failing the whole write.
+fn pixel_map_record(encoded: &[u8]) -> Option<UdmfRecord> {
+    let source = ImageSource::create_from_data(encoded).ok()?;
+    let mut options = DecodingOptions::new().ok()?;
+    let pixel_map = source.create_pixelmap(&mut options).ok()?;
+    let uds = UdsPixelMap::try_new().ok()?;
+    uds.set_pixel_map(&pixel_map.handle()).ok()?;
+    let record = UdmfRecord::try_new().ok()?;
+    record.add(uds.into()).ok()?;
+    Some(record)
 }
 
 struct NativeSnapshot {

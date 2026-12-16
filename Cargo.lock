@@ -848,6 +848,7 @@ version = "1.0.0-beta.6"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
+ "ohos-image-native-binding",
  "ohos-pasteboard-binding",
  "ohos-udmf-binding",
  "openharmony-ability",
