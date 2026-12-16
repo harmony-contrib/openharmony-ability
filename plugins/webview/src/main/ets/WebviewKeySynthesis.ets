@@ -252,6 +252,32 @@ export class KeySynthesisSession {
     this.modState.meta = false;
   }
 
+  /**
+   * Clear held-key and modifier state when the window loses focus: the
+   * key-up for a key held across the focus change is delivered to the newly
+   * focused window, so without this reset the key stays in pressedKeys
+   * (repeat misdetection) and modState keeps reporting ctrlKey/shiftKey:true
+   * on later synthetic events — the page's zoom polyfill would then treat a
+   * plain `=` as Ctrl+= and zoom.
+   *
+   * dispatchedKeys is deliberately kept: when this window regains focus
+   * while the key is still held and the key is then released inside this
+   * window, the Up must still pair with the keydown the page already
+   * received (dropping the entry would leave the page believing the key is
+   * still down — most visible for modifiers). Two accepted one-sided
+   * effects: auto-repeat Downs for a key still held synthesize with
+   * repeat=false until the next physical press, and a retained entry lets
+   * that key's next Up emit a synthetic keyup pairing with the earlier
+   * keydown rather than with a fresh keydown inside this window.
+   */
+  resetHeldKeys(): void {
+    this.pressedKeys.clear();
+    this.modState.ctrl = false;
+    this.modState.shift = false;
+    this.modState.alt = false;
+    this.modState.meta = false;
+  }
+
   synthesize(
     event: KeyEvent,
     controller: web_webview.WebviewController,

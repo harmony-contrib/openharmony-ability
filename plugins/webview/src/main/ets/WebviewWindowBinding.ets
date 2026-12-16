@@ -82,6 +82,29 @@ export class WebviewWindowBinding implements WindowEditTarget {
   private releaseEditTarget: () => void = (): void => {};
   private releaseKeyInterceptor: () => void;
 
+  /**
+   * Key-up events for keys held when this window loses focus are delivered to
+   * the newly focused window, so the synthesizer's held-key and modifier
+   * state would otherwise stay stuck: a plain `=` would synthesize with a
+   * stale ctrlKey and the page's zoom polyfill would treat it as Ctrl+=.
+   * Reset on WINDOW_INACTIVE; WINDOW_ACTIVE repeats the reset as a harmless
+   * fallback (leaving the app and returning delivers the presses outside the
+   * app, and an outage in the INACTIVE delivery — e.g. during startup —
+   * would otherwise leave the state stuck for good). Keys pressed after the
+   * reset send fresh key-down events and are tracked normally; a modifier
+   * still physically held across the focus change stays untracked until it
+   * is pressed again — the accepted tradeoff, since no key-up reaches us and
+   * the synthesizer deliberately does not poll the modifier state.
+   */
+  private readonly onHostWindowEvent = (eventType: window.WindowEventType): void => {
+    if (
+      eventType === window.WindowEventType.WINDOW_INACTIVE ||
+      eventType === window.WindowEventType.WINDOW_ACTIVE
+    ) {
+      this.keySynthesis.resetHeldKeys();
+    }
+  };
+
   constructor(
     windowId: number,
     hostWindow: window.Window,
@@ -139,6 +162,17 @@ export class WebviewWindowBinding implements WindowEditTarget {
         return false;
       },
     );
+
+    try {
+      hostWindow.on("windowEvent", this.onHostWindowEvent);
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "WebviewWindowBinding",
+        "windowEvent subscribe failed: %{public}s",
+        String(error),
+      );
+    }
   }
 
   private applyPolicy(policy: WebviewShortcutPolicy): void {
@@ -362,6 +396,9 @@ export class WebviewWindowBinding implements WindowEditTarget {
     this.focusedEntry = undefined;
     this.entryPolicies.clear();
     this.keySynthesis.reset();
+    try {
+      this.hostWindow.off("windowEvent", this.onHostWindowEvent);
+    } catch {}
     try {
       this.releaseKeyInterceptor();
     } catch {}
