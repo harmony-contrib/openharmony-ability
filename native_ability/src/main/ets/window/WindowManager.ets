@@ -120,6 +120,8 @@ export class WindowManager {
         entry: WindowEntry,
       ): void => this.registerEntryCloseListener(win, windowId, entry),
       onSystemWindowRecover: (win: window.Window): boolean => this.onSystemWindowRecover(win),
+      clientDrawableFor: (win: window.Window, drawable: window.Rect): window.Rect | undefined =>
+        this.clientDrawableFor(win, drawable),
       hasRectChangeListeners: (): boolean => this.events.rectChange.size > 0,
       emitRectChange: (event: WindowRectEventWrap): void =>
         this.events.emit(this.events.rectChange, event),
@@ -195,10 +197,34 @@ export class WindowManager {
       ) {
         continue;
       }
-      if (entry.handler(windowId, win)) {
-        return true;
+      try {
+        if (entry.handler(windowId, win)) {
+          hilog.info(
+            DOMAIN,
+            "WindowManager",
+            "window close intercepted windowId=%{public}d handlers=%{public}d",
+            windowId,
+            this.closeInterceptors.size,
+          );
+          return true;
+        }
+      } catch (error) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "close interceptor failed windowId=%{public}d: %{public}s",
+          windowId,
+          String(error),
+        );
       }
     }
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      "window close not intercepted windowId=%{public}d handlers=%{public}d",
+      windowId,
+      this.closeInterceptors.size,
+    );
     return false;
   }
 
@@ -211,8 +237,15 @@ export class WindowManager {
       return;
     }
     const listener = async (): Promise<boolean> => {
+      hilog.info(DOMAIN, "WindowManager", "windowWillClose fired windowId=%{public}d", windowId);
       const current = this.windows.get(windowId);
       if (current !== registeredEntry || current.window !== win || current.destroying) {
+        hilog.info(
+          DOMAIN,
+          "WindowManager",
+          "windowWillClose ignored windowId=%{public}d (entry mismatch)",
+          windowId,
+        );
         return false;
       }
       return this.requestWindowClose(windowId, win);
@@ -503,6 +536,63 @@ export class WindowManager {
     return measureFloatTitleBarHeightPx(win, managedId, entry.storage);
   }
 
+  /**
+   * Converts a system drawableRect into the CLIENT rect used by the unified
+   * geometry (#148, computeClientGeometry in the window plugin): CSD Float
+   * windows draw their own title bar INSIDE the system drawable area, so the
+   * raw drawableRect still covers the bar and is treated as chrome
+   * (client = drawable − bar). Folding the measured bar in here keeps the
+   * setter side (resize-inner / set-limits, which already subtract the bar)
+   * and the getter side (innerSize / innerPosition / Resized via the Rust
+   * outer/drawable cache) on the same client rect — otherwise innerSize() on a
+   * decorated Float window reports the full outer size, one title-bar too tall
+   * (manual case §36.5 setInnerSize read-back drift).
+   *
+   * Returns undefined when the bar height is not measurable yet (title bar
+   * FrameNode not mounted/laid out): callers omit the drawable rather than
+   * publish a full-window (wrong) client rect; the Rust cache keeps its
+   * previous chrome-adjusted value.
+   */
+  clientDrawableFor(win: window.Window, drawable: window.Rect): window.Rect | undefined {
+    let bar = 0;
+    try {
+      bar = this.resolveClientTitleBarHeightPx(win);
+    } catch (e) {
+      hilog.debug(
+        DOMAIN,
+        "WindowManager",
+        "clientDrawableFor: title bar height unavailable: %{public}s",
+        String(e),
+      );
+      return undefined;
+    }
+    let client: window.Rect | undefined;
+    if (!Number.isInteger(bar) || bar < 0) {
+      client = undefined;
+    } else if (bar === 0) {
+      client = drawable;
+    } else if (bar >= drawable.height) {
+      client = undefined;
+    } else {
+      client = {
+        left: drawable.left,
+        top: drawable.top + bar,
+        width: drawable.width,
+        height: drawable.height - bar,
+      };
+    }
+    // Local test instrumentation (manual suite M36-09 greps this).
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      "rectSample %{public}d: raw=%{public}s client=%{public}s",
+      this.findManagedWindowId(win) ?? -1,
+      JSON.stringify(drawable),
+      JSON.stringify(client),
+    );
+    return client;
+  }
+
   onSystemWindowRecover(win: window.Window): boolean {
     if (!this.modeResolver.onSystemWindowRecover(win)) {
       return false;
@@ -628,6 +718,14 @@ export class WindowManager {
     if (eventType === window.WindowEventType.WINDOW_ACTIVE) {
       this.lastFocusedWindow = win;
       this.lastFocusedWindowId = windowId;
+      // Keep tray-menu window targeting in sync with activation. Clicks inside
+      // the web content area are consumed by the embedded webview surface before
+      // ArkUI bubbles them (MainPage/FloatPage root onTouch only sees title-bar /
+      // non-web clicks), so onTouch alone can miss every interaction with a
+      // window whose user focus came via the web page. WINDOW_ACTIVE is the
+      // platform-level signal that this window is the one the user brought
+      // forward; tray predefined actions (copy/cut/selectAll/...) then target it.
+      this.setUserInteractedWindow(windowId, win);
       hilog.info(DOMAIN, "WindowManager", "Last focused window updated: id=%{public}d", windowId);
       this.events.emit<WindowFocusEventWrap>(this.events.focusChange, {
         windowId,
@@ -860,7 +958,20 @@ export class WindowManager {
       maxWidth: maxWidth === 0 ? 0x7fffffff : maxWidth,
       maxHeight: maxHeight === 0 ? 0x7fffffff : maxHeight,
     };
-    await win.setWindowLimits(limits);
+    const actual = await win.setWindowLimits(limits);
+    // Local test instrumentation (manual suite M36 min-size family greps this
+    // OK echo to prove the call reached the system; the echo values are the
+    // system's post-clamp result, not the dispatched contract).
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      "setWindowLimits %{public}d OK: min=%{public}dx%{public}d max=%{public}dx%{public}d",
+      this.resolveManagedWindowId(win, 0) ?? 0,
+      actual.minWidth,
+      actual.minHeight,
+      actual.maxWidth,
+      actual.maxHeight,
+    );
   }
 
   restoreWindow(windowId: number, options: WindowRestoreOptions = {}): Promise<void> {

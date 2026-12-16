@@ -7,7 +7,11 @@ import * as FloatPage from "../components/FloatPage";
 import { getMenuBarPort } from "../components/MenuBarRegistry";
 import { DOMAIN } from "../helper/constants";
 import { SubWindowOptions } from "../ability/type";
-import { WindowAvoidAreaEventWrap, WindowRectEventWrap } from "./WindowEventTypes";
+import {
+  WindowAvoidAreaEventWrap,
+  WindowRectEventWrap,
+  WindowRectSnapshot,
+} from "./WindowEventTypes";
 import {
   buildRectEventWrapFromSnapshot,
   readActiveWindowAvoidAreas,
@@ -87,6 +91,7 @@ export interface ManagedWindowCreatorHost {
   registerEntryFocusTracking: (win: window.Window, windowId: number, entry: WindowEntry) => void;
   registerEntryCloseListener: (win: window.Window, windowId: number, entry: WindowEntry) => void;
   onSystemWindowRecover: (win: window.Window) => boolean;
+  clientDrawableFor: (win: window.Window, drawable: window.Rect) => window.Rect | undefined;
   hasRectChangeListeners: () => boolean;
   emitRectChange: (event: WindowRectEventWrap) => void;
   emitAvoidAreaChange: (event: WindowAvoidAreaEventWrap) => void;
@@ -128,6 +133,23 @@ export class ManagedWindowCreator {
 
   constructor(host: ManagedWindowCreatorHost) {
     this.host = host;
+  }
+
+  /**
+   * Replaces the raw system drawableRect with the CLIENT drawable (bar
+   * subtracted for CSD Float windows; unchanged elsewhere). Returns undefined
+   * when the bar is not measurable yet so callers omit the drawable and the
+   * Rust rect cache keeps its previous chrome-adjusted value.
+   */
+  private clientSnapshot(
+    win: window.Window,
+    snapshot: WindowRectSnapshot,
+  ): WindowRectSnapshot | undefined {
+    const drawable = this.host.clientDrawableFor(win, snapshot.drawable);
+    if (drawable === undefined) {
+      return undefined;
+    }
+    return { id: snapshot.id, rect: snapshot.rect, drawable };
   }
 
   private async waitForWindowIntakeInternal(windowId: number): Promise<WindowIntakeResult> {
@@ -969,6 +991,19 @@ export class ManagedWindowCreator {
       return current === registeredEntry && current.window === win && !current.destroying;
     };
     const checkEntryLive = isEntryLive;
+    // Content of the last rect event emitted for this window (rect + client
+    // drawable), so delayed re-pushes of unchanged geometry can be skipped.
+    let lastEmittedRectKey: string | undefined = undefined;
+    const rectEventKey = (rect: window.Rect, drawable?: window.Rect): string =>
+      JSON.stringify([
+        rect.left,
+        rect.top,
+        rect.width,
+        rect.height,
+        drawable !== undefined
+          ? [drawable.left, drawable.top, drawable.width, drawable.height]
+          : null,
+      ]);
 
     let rectChangeHandler: ((options: window.RectChangeOptions) => void) | undefined = (
       options: window.RectChangeOptions,
@@ -979,6 +1014,8 @@ export class ManagedWindowCreator {
       try {
         const hasListeners = this.host.hasRectChangeListeners();
         const sample = hasListeners ? readWindowRectSample(win) : undefined;
+        const snapshot =
+          sample?.snapshot !== undefined ? this.clientSnapshot(win, sample.snapshot) : undefined;
         if (
           options.reason === window.RectChangeReason.RECOVER &&
           this.host.onSystemWindowRecover(win)
@@ -994,11 +1031,23 @@ export class ManagedWindowCreator {
           windowId,
           options.reason,
           options.rect,
-          sample?.snapshot,
+          snapshot,
+        );
+        // Local test instrumentation (manual suite M36-09 greps this).
+        hilog.info(
+          DOMAIN,
+          "WindowManager",
+          "rectEvt %{public}d: evt=%{public}s snapRect=%{public}s snapDrawable=%{public}s wrappedDrawable=%{public}s",
+          windowId,
+          JSON.stringify(options.rect),
+          JSON.stringify(sample?.snapshot?.rect),
+          JSON.stringify(sample?.snapshot?.drawable),
+          JSON.stringify(wrapped.drawable),
         );
         if (!checkEntryLive()) {
           return;
         }
+        lastEmittedRectKey = rectEventKey(wrapped.rect, wrapped.drawable);
         this.host.emitRectChange(wrapped);
       } catch (e) {
         hilog.warn(
@@ -1073,8 +1122,19 @@ export class ManagedWindowCreator {
 
       try {
         if (checkEntryLive() && this.host.hasRectChangeListeners()) {
-          const snapshot = readWindowRectSnapshot(win);
+          const sample = readWindowRectSnapshot(win);
+          const snapshot = sample !== undefined ? this.clientSnapshot(win, sample) : undefined;
+          // Local test instrumentation (manual suite M36-09 greps this).
+          hilog.info(
+            DOMAIN,
+            "WindowManager",
+            "rectSeed %{public}d: snapRect=%{public}s snapDrawable=%{public}s",
+            windowId,
+            JSON.stringify(snapshot?.rect),
+            JSON.stringify(snapshot?.drawable),
+          );
           if (snapshot && checkEntryLive()) {
+            lastEmittedRectKey = rectEventKey(snapshot.rect, snapshot.drawable);
             this.host.emitRectChange({
               windowId,
               reason: window.RectChangeReason.UNDEFINED,
@@ -1237,6 +1297,39 @@ export class ManagedWindowCreator {
       await applyPosition();
       ensureCreationActive();
       hilog.info(DOMAIN, "WindowManager", "Window initialized: %{public}d", windowId);
+      // The first post-show windowRectChange can fire before the CSD title bar
+      // has been laid out (getFrameNodeById().getMeasuredSize() not available
+      // yet), which makes the client-drawable conversion unavailable and leaves
+      // the Rust inner-rect cache empty (innerSize() then reports the outer
+      // size). Re-push one fresh snapshot after ArkUI has laid the page out;
+      // pushes matching the last emitted rect event are skipped so unchanged
+      // geometry does not generate duplicate content-rect events.
+      if (opts.show !== false && !this.host.isUIAbilityMainWindow(windowId)) {
+        const pushClientSample = (): void => {
+          try {
+            if (!checkEntryLive() || !this.host.hasRectChangeListeners()) {
+              return;
+            }
+            const sample = readWindowRectSnapshot(win);
+            const snapshot = sample !== undefined ? this.clientSnapshot(win, sample) : undefined;
+            if (snapshot) {
+              const key = rectEventKey(snapshot.rect, snapshot.drawable);
+              if (key === lastEmittedRectKey) {
+                return;
+              }
+              lastEmittedRectKey = key;
+              this.host.emitRectChange({
+                windowId,
+                reason: window.RectChangeReason.UNDEFINED,
+                rect: snapshot.rect,
+                drawable: snapshot.drawable,
+              });
+            }
+          } catch {}
+        };
+        setTimeout(pushClientSample, 120);
+        setTimeout(pushClientSample, 400);
+      }
     } catch (err) {
       hilog.error(
         DOMAIN,

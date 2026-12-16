@@ -702,6 +702,13 @@ export class NativeAbility extends UIAbility {
   }
 
   async onPrepareToTerminateAsync(): Promise<boolean> {
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onPrepareToTerminateAsync: enter accepting=%{public}s stage=%{public}s",
+      String(this.acceptingLifecycle),
+      String(this.windowStageActive),
+    );
     if (!this.acceptingLifecycle || !this.windowStageActive) {
       return false;
     }
@@ -726,6 +733,12 @@ export class NativeAbility extends UIAbility {
         }
       }
     });
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onPrepareToTerminateAsync: probes prevent=%{public}s",
+      String(prevent),
+    );
     return prevent;
   }
 
@@ -737,7 +750,17 @@ export class NativeAbility extends UIAbility {
     if (typeof wm.requestWindowClose !== "function") {
       return false;
     }
-    return wm.requestWindowClose(MAIN_WINDOW_ID, this.windowObserver.getObservedMainWindow());
+    const handled = wm.requestWindowClose(
+      MAIN_WINDOW_ID,
+      this.windowObserver.getObservedMainWindow(),
+    );
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onPrepareToTerminate: requestWindowClose handled=%{public}s",
+      String(handled),
+    );
+    return handled;
   }
 
   onDestroy(): Promise<void> {
