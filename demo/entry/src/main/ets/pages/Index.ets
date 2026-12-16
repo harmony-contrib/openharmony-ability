@@ -44,7 +44,7 @@ const DEMO_WEBVIEW_TAG = "demo_webview";
 @Component
 struct Index {
   @State currentDemo: number = 0;
-  @State nativeWebviewContent: NodeContent = new NodeContent();
+  @State nativeWebviewContent: NodeContent | undefined = undefined;
   @State busyKey: string = "";
   @State interceptEnabled: boolean = true;
   @State webviewVisible: boolean = true;
@@ -231,6 +231,7 @@ struct Index {
     this.webviewStatus = "";
     try {
       await createDemoWebview();
+      this.webviewVisible = true;
       this.webviewStatus = "✓ WebView mounted into demo_native's component root";
     } catch (error) {
       this.webviewStatus = `✗ ${String(error)}`;
@@ -781,21 +782,18 @@ struct Index {
     Column({ space: 12 }) {
       this.Header()
       this.TabBar()
-      Stack() {
-        Button("Native WebView (API 20)")
-          .onClick(() => {
-            this.nativeWebviewContent = demoNativeWebview();
-          })
-        Button("Remove native WebView")
-          .onClick(async () => {
-            await demoRemoveNativeWebview();
-            this.nativeWebviewContent = new NodeContent();
-            demoReleaseNativeWebview();
-          })
-        ContentSlot(this.nativeWebviewContent)
+      if (this.nativeWebviewContent === undefined) {
+        Button("Native WebView (API 20)").onClick(() => {
+          this.nativeWebviewContent = demoNativeWebview();
+        });
+      } else {
+        Button("Remove native WebView").onClick(async () => {
+          await demoRemoveNativeWebview();
+          this.nativeWebviewContent = undefined;
+          demoReleaseNativeWebview();
+        });
+        ContentSlot(this.nativeWebviewContent);
       }
-      .width(320)
-      .height(48)
       Row({ space: 8 }) {
         Button("Announce")
           .onClick(async (): Promise<void> => {

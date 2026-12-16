@@ -7,9 +7,10 @@ mod tsfn_sync_bridge;
 
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     sync::{
         atomic::{AtomicBool, Ordering},
-        LazyLock, Mutex, RwLock,
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -41,19 +42,15 @@ use openharmony_ability_plugin_webview::{
 };
 use openharmony_ability_plugin_window::{WindowBridgePlugin, WindowClient, WindowStatusBarRequest};
 
-static INNER_APP: LazyLock<RwLock<Option<OpenHarmonyApp>>> = LazyLock::new(|| RwLock::new(None));
-static MAIN_THREAD_DEMO_REQUESTED: AtomicBool = AtomicBool::new(false);
-static BACK_PRESS_INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(true);
-
-#[derive(Default)]
-struct DemoWebviewBindings {
-    callbacks: bool,
-    proxy: bool,
-    protocol: bool,
+struct DemoSession {
+    app: OpenHarmonyApp,
+    bound_webviews: Mutex<BTreeSet<&'static str>>,
+    composed_container: napi_ohos::tokio::sync::Mutex<Option<u32>>,
 }
 
-static WEBVIEW_BINDINGS: LazyLock<Mutex<DemoWebviewBindings>> =
-    LazyLock::new(|| Mutex::new(DemoWebviewBindings::default()));
+static SESSION: RwLock<Option<Arc<DemoSession>>> = RwLock::new(None);
+static MAIN_THREAD_DEMO_REQUESTED: AtomicBool = AtomicBool::new(false);
+static BACK_PRESS_INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(true);
 
 const WEB_TAG: &str = "demo_webview";
 const COMPOSED_WEB_TAG: &str = "demo_composed_webview";
@@ -62,13 +59,17 @@ const WEB_SCHEME: &str = "demoweb";
 const WEB_URL: &str = "demoweb://index";
 const INDEX: &str = include_str!("index.html");
 
-fn current_app() -> Result<OpenHarmonyApp> {
-    INNER_APP
+fn current_session() -> Result<Arc<DemoSession>> {
+    SESSION
         .read()
         .unwrap()
         .as_ref()
         .cloned()
         .ok_or_else(|| Error::from_reason("OpenHarmony app not initialized"))
+}
+
+fn current_app() -> Result<OpenHarmonyApp> {
+    Ok(current_session()?.app.clone())
 }
 
 #[napi]
@@ -78,53 +79,43 @@ pub async fn demo_set_status_bar(request: WindowStatusBarRequest) -> Result<()> 
         .await
 }
 
-/// Installs each persistent demo declaration only after that declaration succeeds. The mutex
-/// prevents two rapid UI clicks from enqueueing duplicate proxies while still allowing a failed
-/// protocol declaration to be retried on the next click.
-fn ensure_demo_webview_bindings(client: &WebviewClient) -> Result<()> {
-    let mut bindings = WEBVIEW_BINDINGS
-        .lock()
-        .map_err(|_| Error::from_reason("Failed to lock demo WebView binding state"))?;
-
-    if !bindings.callbacks {
-        WebviewCallbacksBuilder::new(WEB_TAG)
-            .on_navigation_request(|request| {
-                hilog_info!(format!("WebView navigation request => {}", request.url).as_str());
-                false
-            })
-            .on_download_start(|request| {
-                hilog_info!(format!(
-                    "WebView download start => url={}, temp_path={:?}",
-                    request.url, request.temp_path
-                )
-                .as_str());
-                WebviewDownloadStartResponse::allow(request.temp_path)
-            })
-            .on_download_end(|event| {
-                hilog_info!(format!(
-                    "WebView download end => url={}, temp_path={:?}, success={}",
-                    event.url, event.temp_path, event.success
-                )
-                .as_str());
-            })
-            .on_title_change(|event| {
-                hilog_info!(format!("WebView title => {}", event.title).as_str());
-            })
-            .build(client)?;
-        bindings.callbacks = true;
-    }
-
-    if !bindings.proxy {
-        WebviewJavascriptProxyBuilder::new(WEB_TAG, "test")
-            .add_method("test", |_tag, arguments| {
-                hilog_info!(format!("WebView window.test.test => {arguments:?}").as_str());
-            })
-            .build(client)?;
-        bindings.proxy = true;
-    }
-
-    if !bindings.protocol {
-        client.custom_protocol(WEB_TAG, WEB_SCHEME, |_url, _request, _is_main_frame| {
+impl DemoSession {
+    fn webview(&self, tag: &'static str) -> Result<WebviewClient> {
+        let client = self.app.webview()?;
+        let mut bound = self
+            .bound_webviews
+            .lock()
+            .map_err(|_| Error::from_reason("Failed to lock demo WebView binding state"))?;
+        if bound.contains(tag) {
+            return Ok(client);
+        }
+        if tag == WEB_TAG {
+            WebviewCallbacksBuilder::new(WEB_TAG)
+                .on_navigation_request(|request| {
+                    hilog_info!(format!("WebView navigation request => {}", request.url).as_str());
+                    false
+                })
+                .on_download_start(|request| {
+                    hilog_info!(format!(
+                        "WebView download start => url={}, temp_path={:?}",
+                        request.url, request.temp_path
+                    )
+                    .as_str());
+                    WebviewDownloadStartResponse::allow(request.temp_path)
+                })
+                .on_download_end(|event| {
+                    hilog_info!(format!(
+                        "WebView download end => url={}, temp_path={:?}, success={}",
+                        event.url, event.temp_path, event.success
+                    )
+                    .as_str());
+                })
+                .on_title_change(|event| {
+                    hilog_info!(format!("WebView title => {}", event.title).as_str());
+                })
+                .build(&client)?;
+        }
+        client.custom_protocol(tag, WEB_SCHEME, |_url, _request, _is_main_frame| {
             let body: Cow<'static, [u8]> = Cow::Borrowed(INDEX.as_bytes());
             http::Response::builder()
                 .status(200)
@@ -132,9 +123,16 @@ fn ensure_demo_webview_bindings(client: &WebviewClient) -> Result<()> {
                 .body(body)
                 .ok()
         })?;
-        bindings.protocol = true;
+        // Proxies append declarations. Add the proxy last so retrying a failed
+        // protocol binding never queues a second copy for this controller.
+        WebviewJavascriptProxyBuilder::new(tag, "test")
+            .add_method("test", |_tag, arguments| {
+                hilog_info!(format!("WebView window.test.test => {arguments:?}").as_str());
+            })
+            .build(&client)?;
+        bound.insert(tag);
+        Ok(client)
     }
-    Ok(())
 }
 
 /// Demo: reports whether the `ohos.resource` wrapper has pushed the native resource manager
@@ -357,8 +355,7 @@ pub fn toggle_back_press_intercept() -> bool {
 /// DefaultXComponent internals.
 #[napi]
 pub async fn create_demo_webview() -> Result<()> {
-    let client = current_app()?.webview()?;
-    ensure_demo_webview_bindings(&client)?;
+    let client = current_session()?.webview(WEB_TAG)?;
     client
         .create(
             WebviewCreateRequest::new(WEB_TAG)
@@ -374,19 +371,32 @@ pub async fn create_demo_webview() -> Result<()> {
 /// `parent_node(...)`, and the whole tree is mounted into the module/component root.
 #[napi]
 pub async fn create_composed_demo_webview() -> Result<()> {
-    let client = current_app()?.webview()?;
-    ensure_demo_webview_bindings(&client)?;
-    let node_surface = current_app()?.node()?;
-    let container = node_surface.create_container().await?;
-    client
-        .create(
-            WebviewCreateRequest::new(COMPOSED_WEB_TAG)
-                .parent_node(container)
-                .transparent(true)
-                .url(WEB_URL),
-        )
-        .await?;
-    node_surface.mount_into_root(container).await?;
+    let session = current_session()?;
+    let mut previous = session.composed_container.lock().await;
+    let client = session.webview(COMPOSED_WEB_TAG)?;
+    let nodes = session.app.node()?;
+    let container = nodes.create_container().await?;
+    let mounted = async {
+        client
+            .create(
+                WebviewCreateRequest::new(COMPOSED_WEB_TAG)
+                    .parent_node(container)
+                    .transparent(true)
+                    .url(WEB_URL),
+            )
+            .await?;
+        // Replacing a controller removes its WebView, not its caller-owned parent.
+        if let Some(old) = *previous {
+            nodes.dispose(old).await?;
+        }
+        nodes.mount_into_root(container).await
+    }
+    .await;
+    if let Err(error) = mounted {
+        let _ = nodes.dispose(container).await;
+        return Err(error);
+    }
+    *previous = Some(container);
     hilog_info!(format!(
         "composed WebView mounted: container handle {container}, tag {COMPOSED_WEB_TAG}"
     )
@@ -399,8 +409,7 @@ pub async fn create_composed_demo_webview() -> Result<()> {
 /// explicit style. This proves the normalized model gives the caller full layout control.
 #[napi]
 pub async fn create_bottom_demo_webview() -> Result<()> {
-    let client = current_app()?.webview()?;
-    ensure_demo_webview_bindings(&client)?;
+    let client = current_session()?.webview(BOTTOM_WEB_TAG)?;
     client
         .create(
             WebviewCreateRequest::new(BOTTOM_WEB_TAG)
@@ -450,7 +459,6 @@ pub async fn set_visible(visible: bool) -> Result<()> {
 
 #[ability]
 fn openharmony_app(app: OpenHarmonyApp) {
-    INNER_APP.write().unwrap().replace(app.clone());
     if let Err(error) = app.set_touch_input_delivery(TouchInputDelivery::Both) {
         hilog_info!(format!("failed to configure demo touch input: {error}").as_str());
     }
@@ -529,6 +537,13 @@ fn openharmony_app(app: OpenHarmonyApp) {
 
     let permission_requested = AtomicBool::new(false);
     app.clone().run_loop(move |event| match event {
+        Event::Create => {
+            *SESSION.write().unwrap() = Some(Arc::new(DemoSession {
+                app: app.clone(),
+                bound_webviews: Mutex::default(),
+                composed_container: Default::default(),
+            }));
+        }
         Event::SurfaceCreate => {
             hilog_info!("ohos-rs surface_create");
             if !permission_requested.swap(true, Ordering::SeqCst) {
@@ -576,9 +591,7 @@ fn openharmony_app(app: OpenHarmonyApp) {
         }
         Event::Destroy => {
             hilog_info!("ohos-rs: destroy");
-            *WEBVIEW_BINDINGS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = DemoWebviewBindings::default();
+            *SESSION.write().unwrap() = None;
         }
         event => {
             hilog_info!(format!("ohos-rs: {}", event.as_str()).as_str());
