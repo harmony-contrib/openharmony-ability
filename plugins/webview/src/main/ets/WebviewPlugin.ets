@@ -437,7 +437,8 @@ interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData {
    *  through it, e.g. tauri's `set_webview_zoom`, whether key- or
    *  Ctrl+mouse-wheel-triggered) and pinch gesture. The engine's own keyboard
    *  combo zoom (Ctrl+=/-/0) is pinned off at webview build
-   *  (`zoomControlAccess(false)`), so it no longer fires it. */
+   *  (`zoomControlAccess(false)` on API 22+, where the attribute exists;
+   *  older APIs keep the engine path), so it no longer fires it. */
   onScaleChange: (oldScale: number, newScale: number) => void;
   onDownloadStart: (
     url: string,
@@ -2896,13 +2897,15 @@ class WebviewSurface {
     // payload values are boolean|null; null → undefined → keep the per-window defaults:
     // clipboard true = ArkWeb native clipboard; zoomHotkeys true = let the keys through to
     // the page, where the host's polyfill (tauri's zoom-hotkey.js) performs the zoom
-    // (the engine's own Ctrl combo zoom is pinned off, see the Web build below).
+    // (on API 22+ the engine's own Ctrl combo zoom is pinned off, see the Web build below;
+    // older APIs keep the engine combo path).
     // See ohos-webview-flag-clipboard / ohos-webview-flag-zoom-hotkeys specs.
     // Flags are recorded only for window-managed mounts (`nativeTarget === null`).
     // A foreign-tree mount (`create-native` with a native targetId) has no reliable
     // target window to key the per-window policy on, so it keeps the map-miss
     // defaults (zoom keys are let through). That is acceptable: the engine's own
-    // Ctrl combo zoom is pinned off, so the combos do not zoom there unless the host
+    // Ctrl combo zoom is pinned off on API 22+ (older APIs keep it), so the combos do not zoom
+    // there unless the host
     // injected its own polyfill; wry/tauri create through the plain `create` path,
     // so their payload flag is always recorded. See the spec's "foreign-tree /
     // native-target mounts" note.
