@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+
+## [1.0.0-beta.10] - 2026-12-16
+
+- Align the package version to `1.0.0-beta.10` and resolve internal HAR dependencies through `workspace:*`.
+
 ## [1.0.0-beta.9] - 2026-12-15
 
 - Refuse `enable`/`disable` on devices other than 2-in-1 / PC: the
