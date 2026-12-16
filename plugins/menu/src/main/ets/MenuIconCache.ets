@@ -5,6 +5,7 @@ import { image } from "@kit.ImageKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN } from "@ohos-rs/ability";
 import { MenuItemData } from "./menu_types";
+import { stripMnemonics } from "./mnemonic";
 
 interface CachedIconFile {
   path: string;
@@ -187,20 +188,132 @@ export class MenuIconCache {
 
 /**
  * Maps a `nativeIcon` string (e.g. `"sys.symbol.ohos_star"`) to a raw symbol `Resource`.
- * `$r()` requires compile-time string literals, so known variants are dispatched via switch.
+ * `$r()` requires compile-time string literals, so known API 12+ symbols are dispatched via switch.
  */
 export function nativeIconResource(nativeIcon: string): Resource | null {
   switch (nativeIcon) {
     case "sys.symbol.ohos_star":
       return $r("sys.symbol.ohos_star");
-    case "sys.symbol.ohos_lock":
-      return $r("sys.symbol.ohos_lock");
-    case "sys.symbol.ohos_wifi":
-      return $r("sys.symbol.ohos_wifi");
+    case "sys.symbol.plus":
+      return $r("sys.symbol.plus");
+    case "sys.symbol.slider_horizontal_2_1":
+      return $r("sys.symbol.slider_horizontal_2_1");
+    case "sys.symbol.bluetooth":
+      return $r("sys.symbol.bluetooth");
+    case "sys.symbol.bookmark":
+      return $r("sys.symbol.bookmark");
+    case "sys.symbol.exclamationmark_triangle":
+      return $r("sys.symbol.exclamationmark_triangle");
+    case "sys.symbol.paintbrush_pointed":
+      return $r("sys.symbol.paintbrush_pointed");
+    case "sys.symbol.rectangle_split_3x1":
+      return $r("sys.symbol.rectangle_split_3x1");
+    case "sys.symbol.monitor_fill":
+      return $r("sys.symbol.monitor_fill");
+    case "sys.symbol.fullscreen":
+      return $r("sys.symbol.fullscreen");
+    case "sys.symbol.arrow_down_right_and_arrow_up_left":
+      return $r("sys.symbol.arrow_down_right_and_arrow_up_left");
+    case "sys.symbol.square_stack_3d":
+      return $r("sys.symbol.square_stack_3d");
     case "sys.symbol.folder":
       return $r("sys.symbol.folder");
+    case "sys.symbol.flame":
+      return $r("sys.symbol.flame");
+    case "sys.symbol.folder_badge_eye":
+      return $r("sys.symbol.folder_badge_eye");
+    case "sys.symbol.link":
+      return $r("sys.symbol.link");
+    case "sys.symbol.textformat":
+      return $r("sys.symbol.textformat");
+    case "sys.symbol.chevron_left":
+      return $r("sys.symbol.chevron_left");
+    case "sys.symbol.chevron_right":
+      return $r("sys.symbol.chevron_right");
+    case "sys.symbol.house":
+      return $r("sys.symbol.house");
+    case "sys.symbol.video_fill":
+      return $r("sys.symbol.video_fill");
+    case "sys.symbol.square_grid_2x2":
+      return $r("sys.symbol.square_grid_2x2");
+    case "sys.symbol.info_circle":
+      return $r("sys.symbol.info_circle");
+    case "sys.symbol.nosign":
+      return $r("sys.symbol.nosign");
+    case "sys.symbol.triangleshape_left":
+      return $r("sys.symbol.triangleshape_left");
+    case "sys.symbol.list_bullet":
+      return $r("sys.symbol.list_bullet");
+    case "sys.symbol.ohos_lock":
+      return $r("sys.symbol.ohos_lock");
+    case "sys.symbol.lock_open":
+      return $r("sys.symbol.lock_open");
+    case "sys.symbol.minus":
+      return $r("sys.symbol.minus");
+    case "sys.symbol.checkmark":
+      return $r("sys.symbol.checkmark");
+    case "sys.symbol.cloud":
+      return $r("sys.symbol.cloud");
+    case "sys.symbol.rectangle_stack":
+      return $r("sys.symbol.rectangle_stack");
+    case "sys.symbol.ohos_wifi":
+      return $r("sys.symbol.ohos_wifi");
+    case "sys.symbol.route":
+      return $r("sys.symbol.route");
+    case "sys.symbol.gearshape":
+      return $r("sys.symbol.gearshape");
+    case "sys.symbol.eye":
+      return $r("sys.symbol.eye");
+    case "sys.symbol.arrow_clockwise":
+      return $r("sys.symbol.arrow_clockwise");
+    case "sys.symbol.minus_circle":
+      return $r("sys.symbol.minus_circle");
+    case "sys.symbol.magnifyingglass":
+      return $r("sys.symbol.magnifyingglass");
+    case "sys.symbol.triangleshape_fill":
+      return $r("sys.symbol.triangleshape_fill");
+    case "sys.symbol.share":
+      return $r("sys.symbol.share");
+    case "sys.symbol.play_video":
+      return $r("sys.symbol.play_video");
+    case "sys.symbol.wand_and_stars":
+      return $r("sys.symbol.wand_and_stars");
+    case "sys.symbol.circle":
+      return $r("sys.symbol.circle");
+    case "sys.symbol.circle_lefthalf_inset_filled":
+      return $r("sys.symbol.circle_lefthalf_inset_filled");
+    case "sys.symbol.xmark_circle":
+      return $r("sys.symbol.xmark_circle");
+    case "sys.symbol.onehand":
+      return $r("sys.symbol.onehand");
+    case "sys.symbol.ohos_trash":
+      return $r("sys.symbol.ohos_trash");
+    case "sys.symbol.trash_fill":
+      return $r("sys.symbol.trash_fill");
+    case "sys.symbol.person":
+      return $r("sys.symbol.person");
+    case "sys.symbol.person_badge_checkmark":
+      return $r("sys.symbol.person_badge_checkmark");
+    case "sys.symbol.person_2":
+      return $r("sys.symbol.person_2");
+    case "sys.symbol.person_badge_nosign":
+      return $r("sys.symbol.person_badge_nosign");
     default:
       return null;
+  }
+}
+
+/**
+ * Returns the foreground tint color for a `nativeIcon` symbol.
+ */
+export function nativeIconColor(nativeIcon: string): ResourceColor {
+  switch (nativeIcon) {
+    case "sys.symbol.circle_lefthalf_inset_filled":
+      return "#FFCC00";
+    case "sys.symbol.xmark_circle":
+      return "#FF3B30";
+    default:
+      return $r("sys.color.icon_primary");
   }
 }
 
@@ -210,7 +323,7 @@ export function nativeIconResource(nativeIcon: string): Resource | null {
 export function nativeIconSymbol(nativeIcon: string): SymbolGlyphModifier | null {
   const resource = nativeIconResource(nativeIcon);
   return resource
-    ? new SymbolGlyphModifier(resource).fontSize(16).fontColor([$r("sys.color.icon_primary")])
+    ? new SymbolGlyphModifier(resource).fontSize(16).fontColor([nativeIconColor(nativeIcon)])
     : null;
 }
 
@@ -224,7 +337,7 @@ export function estimateMenuWidth(items: MenuItemData[]): number {
     ) {
       continue;
     }
-    const label = item.text ?? item.predefinedType ?? "";
+    const label = stripMnemonics(item.text ?? item.predefinedType ?? "");
     let rowWidth = 48;
     if (item.icon || item.nativeIcon || item.type === "check") {
       rowWidth += 28;

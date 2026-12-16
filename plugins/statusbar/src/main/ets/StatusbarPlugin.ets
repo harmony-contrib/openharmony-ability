@@ -226,21 +226,50 @@ export class StatusbarPlugin extends AsyncPluginBase {
         return existing;
       }
     }
-    let targetContext: common.UIAbilityContext = context.abilityContext;
+    let resolvedHostCtx: common.UIAbilityContext | undefined = undefined;
     if (targetWindow !== undefined) {
       try {
         const hostContext = targetWindow.getUIContext().getHostContext() as
           | common.UIAbilityContext
           | undefined;
         if (hostContext !== undefined && hostContext !== null) {
-          targetContext = hostContext;
+          resolvedHostCtx = hostContext;
         }
       } catch {}
+      if (resolvedHostCtx === undefined) {
+        resolvedHostCtx = wm.getAbilityContextForWindow(targetWindow);
+      }
+      if (resolvedHostCtx === undefined) {
+        const managedId = wm.findManagedWindowId(targetWindow);
+        if (managedId !== undefined) {
+          resolvedHostCtx = wm.getAbilityContext(managedId);
+        } else if (targetWindow === wm.getWindow(MAIN_WINDOW_ID)) {
+          resolvedHostCtx = wm.getAbilityContext(MAIN_WINDOW_ID);
+        }
+      }
     }
-    const executor = new PredefinedActionExecutor(
-      (_code: number): Promise<void> => targetContext.terminateSelf(),
-    );
-    executor.setContext(targetContext);
+    let targetContext: common.UIAbilityContext | undefined = resolvedHostCtx;
+    if (targetContext === undefined) {
+      let ownMainWindow: window.Window | undefined = undefined;
+      if (targetWindow !== undefined) {
+        try {
+          ownMainWindow = context.getWindowStage().getMainWindowSync();
+        } catch {}
+      }
+      if (targetWindow === undefined || targetWindow === ownMainWindow) {
+        targetContext = context.abilityContext;
+      }
+    }
+    const resolvedContext = targetContext;
+    const executor = new PredefinedActionExecutor(async (_code: number): Promise<void> => {
+      if (resolvedContext === undefined) {
+        throw new Error("quit: unable to resolve Ability context for target window");
+      }
+      await resolvedContext.terminateSelf();
+    });
+    if (resolvedContext !== undefined) {
+      executor.setContext(resolvedContext);
+    }
     if (targetWindow !== undefined) {
       const boundWindow = targetWindow;
       executor.setWindow(boundWindow);

@@ -29,18 +29,106 @@ interface TargetWindow {
   windowId: number;
 }
 
+function resolveWindowAbilityContext(
+  win: window.Window,
+  manager: WindowManager,
+): common.UIAbilityContext | undefined {
+  try {
+    const hostCtx = win.getUIContext()?.getHostContext() as common.UIAbilityContext | undefined;
+    if (hostCtx !== undefined && hostCtx !== null) {
+      return hostCtx;
+    }
+  } catch {}
+  const byWin = manager.getAbilityContextForWindow(win);
+  if (byWin !== undefined) {
+    return byWin;
+  }
+  const wid = manager.findManagedWindowId(win);
+  if (wid !== undefined) {
+    return manager.getAbilityContext(wid);
+  }
+  return undefined;
+}
+
+function createTargetScopedExecutor(
+  target: window.Window,
+  targetCtx: common.UIAbilityContext,
+): PredefinedActionExecutor {
+  const scoped = new PredefinedActionExecutor(
+    (_code: number): Promise<void> => targetCtx.terminateSelf(),
+  );
+  scoped.setContext(targetCtx);
+  scoped.setWindow(target);
+  scoped.setPinnedTargetWindow(target);
+  scoped.setShowAboutFn((metadata: AboutMetadataData): void => {
+    showFallbackAboutDialog(target, metadata);
+  });
+  return scoped;
+}
+
+function showFallbackAboutDialog(win: window.Window, metadata: AboutMetadataData): boolean {
+  const lines: string[] = [];
+  if (metadata.version) lines.push(`Version: ${metadata.version}`);
+  if (metadata.copyright) lines.push(metadata.copyright);
+  if (metadata.authors && metadata.authors.length > 0) {
+    lines.push(`Authors: ${metadata.authors.join(", ")}`);
+  }
+  if (metadata.comments) lines.push(metadata.comments);
+  if (metadata.website) lines.push(metadata.website);
+  const title = metadata.name || "About";
+  const message = lines.length > 0 ? lines.join("\n") : title;
+  try {
+    win.getUIContext().showAlertDialog({
+      title,
+      message,
+      autoCancel: true,
+      confirm: {
+        value: "OK",
+        action: (): void => {},
+      },
+    });
+    return true;
+  } catch (error) {
+    hilog.warn(DOMAIN, "Menu", "Show about dialog failed: %{public}s", String(error));
+    return false;
+  }
+}
+
 export function getPredefinedActionExecutor(
   targetWindow?: window.Window,
 ): PredefinedActionExecutor | null {
-  if (targetWindow !== undefined) {
-    return windowExecutors.get(menuKeyForWindow(targetWindow)) ?? null;
-  }
   const manager = WindowManager.getInstance();
-  const target =
+  const defaultTarget =
     manager.getLastInteractedWindow() ??
     manager.getFocusedWindow() ??
     manager.getWindow(MAIN_WINDOW_ID);
-  return (target ? windowExecutors.get(menuKeyForWindow(target)) : undefined) ?? null;
+  const target = targetWindow ?? defaultTarget;
+  if (!target) {
+    return null;
+  }
+  const direct = windowExecutors.get(menuKeyForWindow(target));
+  if (direct !== undefined) {
+    return targetWindow !== undefined ? direct.forTargetWindow(targetWindow) : direct;
+  }
+  const mainWindow = manager.getWindow(MAIN_WINDOW_ID);
+  const mainExec = mainWindow ? windowExecutors.get(menuKeyForWindow(mainWindow)) : undefined;
+  const targetCtx = resolveWindowAbilityContext(target, manager);
+  const mainCtx =
+    (mainWindow ? resolveWindowAbilityContext(mainWindow, manager) : undefined) ??
+    manager.getAbilityContext(MAIN_WINDOW_ID);
+  if (targetCtx !== undefined && mainCtx !== undefined && targetCtx !== mainCtx) {
+    return createTargetScopedExecutor(target, targetCtx);
+  }
+  if (
+    target === mainWindow ||
+    (targetCtx !== undefined && mainCtx !== undefined && targetCtx === mainCtx)
+  ) {
+    if (mainExec === undefined) {
+      return targetCtx !== undefined ? createTargetScopedExecutor(target, targetCtx) : null;
+    }
+    return targetWindow !== undefined ? mainExec.forTargetWindow(targetWindow) : mainExec;
+  }
+  return targetCtx !== undefined ? createTargetScopedExecutor(target, targetCtx) : null;
 }
 
 export class PredefinedActionExecutor {
@@ -48,6 +136,7 @@ export class PredefinedActionExecutor {
   private context: common.UIAbilityContext | null = null;
   private exitFn: (code: number) => void | Promise<void>;
   private showAboutFn: ((metadata: AboutMetadataData) => void) | null = null;
+  private pinnedTargetWindow: window.Window | null = null;
 
   constructor(exitFn: (code: number) => void | Promise<void>) {
     this.exitFn = exitFn;
@@ -65,21 +154,45 @@ export class PredefinedActionExecutor {
     this.showAboutFn = fn;
   }
 
+  setPinnedTargetWindow(win: window.Window | null): void {
+    this.pinnedTargetWindow = win;
+  }
+
+  forTargetWindow(win: window.Window): PredefinedActionExecutor {
+    const scoped = new PredefinedActionExecutor(this.exitFn);
+    if (this.context !== null) {
+      scoped.setContext(this.context);
+    }
+    if (this.win !== null) {
+      scoped.setWindow(this.win);
+    }
+    if (win !== this.win) {
+      const fallbackShowAbout = this.showAboutFn;
+      scoped.setShowAboutFn((metadata: AboutMetadataData): void => {
+        if (!showFallbackAboutDialog(win, metadata) && fallbackShowAbout !== null) {
+          fallbackShowAbout(metadata);
+        }
+      });
+    } else if (this.showAboutFn !== null) {
+      scoped.setShowAboutFn(this.showAboutFn);
+    }
+    scoped.setPinnedTargetWindow(win);
+    return scoped;
+  }
+
   /** Hide the target window's owning Ability; other Abilities retain their state. */
   private async hideAbility(targetWin?: window.Window): Promise<void> {
     const win = targetWin ?? this.win ?? undefined;
     let owningContext: common.UIAbilityContext | undefined =
       win === this.win ? (this.context ?? undefined) : undefined;
     if (owningContext === undefined && win !== undefined) {
-      try {
-        const hostCtx = win.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-        if (hostCtx !== undefined && hostCtx !== null) {
-          owningContext = hostCtx;
-        }
-      } catch {}
+      owningContext = resolveWindowAbilityContext(win, WindowManager.getInstance());
     }
     if (owningContext === undefined) {
       owningContext = this.context ?? undefined;
+    }
+    if (owningContext === undefined) {
+      throw new Error("hideAbility: Ability context is unavailable");
     }
     await WindowManager.getInstance().hideAbility(win, owningContext);
   }
@@ -153,12 +266,15 @@ export class PredefinedActionExecutor {
    *
    * Strategy depends on call source:
    * - Window Menu Bar (targetWindowId has value): Use the menu's parent window directly
-   * - Tray Menu (targetWindowId is undefined): Use lastUserInteractedWindow (onTouch-based)
+   * - Explicit targetWindow binding: Use pinnedTargetWindow
+   * - Tray Menu (targetWindowId is undefined): Use lastUserInteractedWindow / focusedWindow
    *
    * Fallback chain:
    * 1. targetWindowId (if provided) — Window Menu Bar path
-   * 2. WindowManager.getLastInteractedWindow() — last physically touched window (Tray path)
-   * 3. Main window (this.win) — final fallback
+   * 2. pinnedTargetWindow (if explicitly scoped)
+   * 3. WindowManager.getLastInteractedWindow() — last physically touched window (Tray path)
+   * 4. WindowManager.getFocusedWindow() — focused window fallback
+   * 5. Main window (this.win) — final fallback
    */
   private getTargetWindow(targetWindowId?: number): TargetWindow {
     const wm = WindowManager.getInstance();
@@ -176,7 +292,14 @@ export class PredefinedActionExecutor {
       }
     }
 
-    // Strategy 2: Use lastUserInteractedWindow (onTouch-based window targeting)
+    // Strategy 2: Use pinnedTargetWindow if explicitly scoped to a window
+    if (this.pinnedTargetWindow !== null) {
+      const managedId = wm.findManagedWindowId(this.pinnedTargetWindow) ?? MAIN_WINDOW_ID;
+      hilog.info(DOMAIN, "Menu", "Using pinnedTargetWindow: id=%{public}d", managedId);
+      return { win: this.pinnedTargetWindow, windowId: managedId };
+    }
+
+    // Strategy 3: Use lastUserInteractedWindow (onTouch-based window targeting)
     // Unlike WINDOW_ACTIVE, onTouch is immune to cascade broadcasts and system events
     const lastInteracted = wm.getLastInteractedWindow();
     if (lastInteracted) {
@@ -185,7 +308,15 @@ export class PredefinedActionExecutor {
       return { win: lastInteracted, windowId: lastInteractedId };
     }
 
-    // Strategy 3: Fallback to main window
+    // Strategy 4: Use focused window when interaction tracking is absent
+    const focused = wm.getFocusedWindow();
+    if (focused) {
+      const focusedId = wm.findManagedWindowId(focused) ?? MAIN_WINDOW_ID;
+      hilog.info(DOMAIN, "Menu", "Using focusedWindow: id=%{public}d", focusedId);
+      return { win: focused, windowId: focusedId };
+    }
+
+    // Strategy 5: Fallback to main window
     hilog.info(DOMAIN, "Menu", "Using main window fallback");
     const fallbackManagedId = this.win ? wm.findManagedWindowId(this.win) : undefined;
     return { win: this.win, windowId: fallbackManagedId ?? MAIN_WINDOW_ID };
@@ -311,8 +442,8 @@ export class PredefinedActionExecutor {
           await this.minimizeWindow(target);
           break;
         case "hide":
-          // Hide this menu's owning Ability.
-          await this.hideAbility();
+          // Hide the target window's owning Ability.
+          await this.hideAbility(win ?? undefined);
           break;
         case "close":
           // Close the target window — equivalent to macOS Cmd+W (window-level)
@@ -358,9 +489,17 @@ export class PredefinedActionExecutor {
         case "bringAllToFront":
           await this.restoreAll();
           break;
-        case "about":
-          this.showAboutFn?.(aboutMetadata ?? ({} as AboutMetadataData));
+        case "about": {
+          const metadata = aboutMetadata ?? ({} as AboutMetadataData);
+          if (this.pinnedTargetWindow === null && win !== null && win !== this.win) {
+            if (!showFallbackAboutDialog(win, metadata)) {
+              this.showAboutFn?.(metadata);
+            }
+          } else {
+            this.showAboutFn?.(metadata);
+          }
           break;
+        }
         case "restore":
           break;
       }

@@ -95,7 +95,7 @@ function menuPopupBuilder(props: MenuBarSlotProps) {
  * visibility notifications WindowManager/NativeAbility emit through
  * getMenuBarPort() into this package's MenuDataCallback registry.
  */
-class CoreMenuBarPort implements MenuBarPort {
+export class CoreMenuBarPort implements MenuBarPort {
   onHostDisappear?: () => void;
   private readonly handleKeyboardShortcuts: boolean;
   private readonly menuKey: string;
@@ -123,8 +123,9 @@ class CoreMenuBarPort implements MenuBarPort {
       if (matcher.matchesClipboardShortcut(event) && editTarget.isClipboardAllowed?.() === false) {
         return true;
       }
-      if (matcher.matchesZoomShortcut(event) && editTarget.isZoomAllowed?.() === false) {
-        return true;
+      const zoomAllowed = editTarget.isZoomAllowed?.();
+      if (zoomAllowed !== undefined && matcher.matchesZoomShortcut(event)) {
+        return !zoomAllowed;
       }
       // Let the editable surface handle ordinary editing shortcuts, including undo/redo.
       if (matcher.matchesNativeClipboardShortcut(event)) {
