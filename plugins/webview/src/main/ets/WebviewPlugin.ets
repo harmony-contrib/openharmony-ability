@@ -337,15 +337,25 @@ interface WebviewCreatePayload {
   transparent?: boolean | null;
   /** Enable ArkWeb native clipboard (Ctrl+C/V/X/A/Z/Y). Defaults to true. */
   clipboard?: boolean | null;
-  /** Zoom-hotkey policy (Ctrl+/-/0), keyboard + Ctrl+mouse-wheel. The only
-   *  Rust caller (wry's `zoom_hotkeys_enabled` attribute) always sends an
-   *  explicit value, defaulting to FALSE — the ArkTS accelerator matcher then
-   *  consumes the shortcuts, so nothing zooms. `true` makes the matcher stop
+  /** Zoom-hotkey policy (Ctrl+/-/0), keyboard only — this per-window key
+   *  policy never consumes wheel events; Ctrl+wheel (desktop) is handled by
+   *  the host polyfill's own listener, which the host enables together with
+   *  these keys. The
+   *  only Rust caller (wry's `zoom_hotkeys_enabled` attribute) always sends an
+   *  explicit value, defaulting to FALSE — the ArkTS key policy then
+   *  consumes the shortcuts, so nothing zooms. `true` makes the policy stop
    *  consuming; the unblocked keys then reach the page, where tauri's
    *  `zoom-hotkey.js` polyfill (`set_webview_zoom`) applies the zoom step —
-   *  including Ctrl+0 (reset) and Ctrl+mouse-wheel. The engine's own
+   *  including Ctrl+0 (reset). The menu plugin resolves the same chords
+   *  before menu accelerator matching (`AcceleratorMatcher.matchesZoomShortcut`):
+   *  with `true`, a menu accelerator bound to Ctrl+= is deliberately skipped
+   *  so the page polyfill owns the chord; with `false`, the chord is consumed
+   *  before any such accelerator can fire. That polyfill is OHOS-desktop-only: on OHOS
+   *  mobile tauri injects no polyfill and registers no `set_webview_zoom`
+   *  command, so let-through keys zoom nothing there. The engine's own
    *  keyboard combo zoom is pinned off at webview build
-   *  (`zoomControlAccess(false)`), because it applied relative steps late and
+   *  (`zoomControlAccess(false)` on API 22+, where the attribute exists),
+   *  because it applied relative steps late and
    *  asynchronously, double-stacking with the polyfill (M27-08 bounce).
    *  Keyboard-only flag: `zoomAccess` is pinned `true` for gesture and
    *  programmatic zoom and is unrelated. The absent-field (unset) default
@@ -2000,8 +2010,9 @@ function managedWebviewAttributes(data: ManagedWebview) {
   // platforms) wrongly rejects programmatic zoom with "Function not
   // enabled". Pinned true, always.
   .zoomAccess(true)
-  // Keyboard/mouse-wheel zoom combos (Ctrl+=/-/0, Ctrl+wheel) are owned
-  // by the tauri/JS layer, not the engine. The engine's native hotkey
+  // Keyboard zoom combos (Ctrl+=/-/0) are owned by the tauri/JS layer, not
+  // the engine (Ctrl+wheel is the host polyfill's own listener, outside this
+  // key policy). The engine's native hotkey
   // handling (`HandleZoomEventWithInput`) applies RELATIVE steps and only
   // lands later, asynchronously, after a subsequent scale change — when
   // the `zoom_hotkeys_enabled` polyfill (zoom-hotkey.js) also applies a
@@ -2015,8 +2026,10 @@ function managedWebviewAttributes(data: ManagedWebview) {
   // log lines and zero applied zoom. Pin the engine's own Ctrl combo zoom
   // path off so exactly one handler (the polyfill when zoom-hotkeys is
   // enabled, the onKeyPreIme matcher when disabled) applies zoom.
-  // zoomAccess(true) above keeps gesture and programmatic zoom working.
-  .zoomControlAccess(false)
+  // zoomControlAccess is @since 22, so the builders apply it only on
+  // API >= 22; on older devices the engine combo path stays enabled (known
+  // limitation: M27-08 stacking can reappear there) while zoomAccess(true)
+  // above keeps gesture and programmatic zoom working.
   .multiWindowAccess(data.eventOptions.newWindow === true)
   .allowWindowOpenMethod(data.eventOptions.newWindow === true)
   .onControllerAttached(() => {
@@ -2153,7 +2166,20 @@ function managedWebviewDragEvents(data: ManagedWebview) {
 // before managedWebviewAttributes installs onControllerAttached / first navigation.
 @Builder
 function BuildOverlayWebview(data: ManagedWebview) {
-  if (deviceInfo.sdkApiVersion >= 15) {
+  if (deviceInfo.sdkApiVersion >= 22) {
+    Web({
+      src: "",
+      controller: data.controller as webview.WebviewController,
+      renderMode:
+        data.nativeTarget !== null || data.transparent === true
+          ? RenderMode.SYNC_RENDER
+          : RenderMode.ASYNC_RENDER,
+      incognitoMode: data.incognito === true,
+    })
+      .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
+      .managedWebviewAttributes(data)
+      .zoomControlAccess(false);
+  } else if (deviceInfo.sdkApiVersion >= 15) {
     Web({
       src: "",
       controller: data.controller as webview.WebviewController,
@@ -2182,7 +2208,21 @@ function BuildOverlayWebview(data: ManagedWebview) {
 
 @Builder
 function BuildDirectWebview(data: ManagedWebview) {
-  if (deviceInfo.sdkApiVersion >= 15) {
+  if (deviceInfo.sdkApiVersion >= 22) {
+    Web({
+      src: "",
+      controller: data.controller as webview.WebviewController,
+      renderMode:
+        data.nativeTarget !== null || data.transparent === true
+          ? RenderMode.SYNC_RENDER
+          : RenderMode.ASYNC_RENDER,
+      incognitoMode: data.incognito === true,
+    })
+      .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
+      .managedWebviewAttributes(data)
+      .zoomControlAccess(false)
+      .managedWebviewDragEvents(data);
+  } else if (deviceInfo.sdkApiVersion >= 15) {
     Web({
       src: "",
       controller: data.controller as webview.WebviewController,
