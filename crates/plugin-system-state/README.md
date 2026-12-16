@@ -67,6 +67,7 @@ async fn displays(app: &OpenHarmonyApp) -> Result<Vec<DisplaySnapshot>> {
 | `thermal_level` | `get-thermal-level` | Query the platform thermal level. |
 | `bundle_code_dir` | `get-bundle-code-dir` | Query the bundle code directory. |
 | `available_area` | `get-available-area` | Query the default display's available area. |
+| `network_status` | `get-network-status` | Query network status. Declare `ohos.permission.GET_NETWORK_INFO` in the application module’s `module.json5` under `requestPermissions`. |
 | `displays` | `get-displays` | Query display size, density and available-area snapshots. |
 
 ## Behavior and lifecycle
