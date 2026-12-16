@@ -67,7 +67,7 @@ export default class EntryAbility extends NativeAbility {
 
 ## 运行限制
 
-- `NavigationPlugin` 在 `onInstall` 时向当前宿主窗口的 `NavigationSlot` 注册表挂载 `NavigationTopBarComponent` 和 `NavigationBottomTabBarComponent`（由 `MainPage` 中的 `NavigationTopSlotHost` / `NavigationBottomSlotHost` 承接），core HAR 不反向依赖本插件。
+- `NavigationPlugin` 在 `onInstall` 时向当前宿主窗口的 `NavigationSlot` 注册表挂载 `NavigationTopBarComponent` 和 `NavigationBottomTabBarComponent`（由 `MainPage` 与 `FloatPage` 中的 `NavigationSlotHost` 承接），core HAR 不反向依赖本插件。
 - 系统返回键与顶部返回按钮会优先弹出已压栈的子窗口，其次弹出当前窗口的路由栈页面。
 - 顶部栏与底部栏监听 `avoidAreaChange`（`TYPE_SYSTEM` 和 `TYPE_NAVIGATION_INDICATOR`），仅补偿与系统栏实际重叠的安全区高度。
 - 可选 PNG 图标字节（`iconPng`）在 ArkTS 侧解码为 `image.PixelMap`，并在条目替换、关闭或 `onDispose` 时释放。

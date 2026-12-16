@@ -67,7 +67,7 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 
 ## Runtime constraints
 
-- On `onInstall`, `NavigationPlugin` registers `NavigationTopBarComponent` and `NavigationBottomTabBarComponent` into the host window's `NavigationSlot` registry (`NavigationTopSlotHost` / `NavigationBottomSlotHost` in `MainPage`) so the core HAR never depends on this plugin.
+- On `onInstall`, `NavigationPlugin` registers `NavigationTopBarComponent` and `NavigationBottomTabBarComponent` into the host window's `NavigationSlot` registry (rendered by `NavigationSlotHost` in `MainPage` and `FloatPage`) so the core HAR never depends on this plugin.
 - System back presses and top-bar back taps pop pushed windows before popping router stack screens.
 - Top and bottom bars dynamically observe `avoidAreaChange` (`TYPE_SYSTEM` and `TYPE_NAVIGATION_INDICATOR`) and only apply the inset portion actually overlapping the system bars.
 - Optional PNG icon payloads (`iconPng`) are decoded to `image.PixelMap` in ArkTS and released when tabs/items are replaced, closed, or when `onDispose` runs.

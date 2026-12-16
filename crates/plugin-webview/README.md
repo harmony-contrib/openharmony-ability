@@ -57,14 +57,14 @@ fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> 
 }
 ```
 
-`ohos.webview-sync` uses `ohos.webview_sync.UrlGetRequest { id }` →
-`ohos.webview_sync.UrlGetResponse { url }`. `WebviewPlugin` maintains the live-controller index
-per bridge session: entries are keyed by `${sessionId}:${id}`, registered on controller attach,
-and dropped on attach failure, removal, and `onClosing` of the owning surface. Because one
-Ability session covers every native module bound to that Ability, WebView IDs must be unique
-**within an Ability session** (across modules); separate Abilities get separate sessions and
-may reuse IDs. Registering a second live controller under the same `${sessionId}:${id}` key
-overwrites the first (a warning is logged) and makes `get-url` resolve the newer controller.
+`ohos.webview-sync` uses `ohos.webview-sync.UrlGetRequest { id }` →
+`ohos.webview-sync.UrlGetResponse { url }`. `WebviewPlugin` maintains the live-controller index in a
+`WeakMap` keyed by each host module's root `FrameNode` (`context.getRootFrameNode()`): entries are
+keyed by WebView `id`, registered on controller attach, and dropped on attach failure, removal,
+`onClosing`, and disposal of the owning surface. Because each native module owns its own component
+root `FrameNode`, sibling modules in the same Ability session never collide on WebView IDs; IDs
+only need to be unique within one module/component. Registering a second live controller under the
+same ID in that root overwrites the first and makes `get-url` resolve the newer controller.
 
 All synchronous cookie operations go through the native `CookieManager` as well:
 `WebviewHandle::{cookies_with_url, set_cookie, clear_cookies, clear_all_browsing_data}` and
@@ -75,11 +75,9 @@ flag together with its process-unique ArkWeb native tag (`ohos.webview.<sessionI
 the controller attaches, so those calls never ask ArkTS for the store back. Both values live in
 the same per-id entry, so a delayed removal of a controller that a same-id replacement already
 superseded matches nothing and cannot erase the mode recorded for the replacement. The registry
-that resolves ids to controllers is a static inside the loaded native library: it is process-wide within that library and keyed by
-the WebView id. Per-Ability isolation comes from the platform rule that one native module never
-serves two Abilities at once — each Ability loads its own module (sharing one is rejected when
-the second session claims it) — so Abilities may reuse ids; only a configuration that shared one
-module would need process-wide unique ids. Handle-based cookie calls first resolve the live controller and fail
+that resolves ids to controllers lives in instance-scoped session state owned by the registered
+`WebviewBridgePlugin` (keyed by WebView `id`, cleared on `UiContextDestroyed` and
+`AbilityDestroyed`), never in a process-global static. Handle-based cookie calls first resolve the live controller and fail
 when it is gone (removed, or never attached) instead of silently falling back to the persistent
 jar; the registry entry is dropped on `controller-removed`/`native-controller-removed` and at
 Ability teardown. `set_cookie` passes `includeHttpOnly` only on API 14+, matching the former
