@@ -1,4 +1,5 @@
 import { MenuItemData } from "./menu_types";
+import { stripMnemonics } from "./mnemonic";
 import {
   AcceleratorMatcher,
   getAcceleratorMatcher,
@@ -42,6 +43,20 @@ interface MenuRenderData {
   revision: number;
   menubarId?: string;
 }
+
+// --- Status icon tint (macOS green/clear/yellow/red semantics) ---
+// circle_fill = StatusAvailable (green), circle_lefthalf_inset_filled =
+// StatusPartiallyAvailable (yellow), xmark_circle = StatusUnavailable (red);
+// the hollow circle (clear semantic) stays untinted.
+// Note: the `circle_fill` entry is currently a dead key — StatusAvailable's case
+// is dropped from nativeIconResource (issue tauri#120, symbol absent from min
+// SDK 5.0.0(12)); re-add the case AND this tint once compatibleSdkVersion
+// reaches API 20.
+const NATIVE_ICON_FONT_COLOR: Map<string, string> = new Map([
+  ["sys.symbol.circle_fill", "#34C759"],
+  ["sys.symbol.circle_lefthalf_inset_filled", "#FFCC00"],
+  ["sys.symbol.xmark_circle", "#FF3B30"],
+]);
 @Component
 export struct MenuBarComponent {
   @Prop windowId: number = 0;
@@ -215,21 +230,123 @@ export struct MenuBarComponent {
   // --- Native icon resolution ---
 
   /**
-   * Maps a nativeIcon string (e.g. "sys.symbol.ohos_star") to the raw symbol Resource.
-   * $r() requires compile-time string literals, so we use a switch/case for known-valid variants
-   * (names validated against the SDK's sysResource.js symbol table).
-   * Returns null for unmapped icons, which renders as no icon (consistent with Windows/Linux).
+   * Maps a nativeIcon string to the raw symbol Resource.
+   * $r() requires compile-time string literals, so we use a switch/case for
+   * known-valid variants (names validated against the SDK's sysResource.js
+   * symbol table). 54 of 56 NativeIcon variants are mapped (issue
+   * Eulogizethesun/tauri#112) — keep this switch in sync with
+   * native_icon_to_ohos in muda/src/platform_impl/ohos/mod.rs.
+   * person_3 (Everyone) and circle_fill (StatusAvailable) are omitted because
+   * their symbols do not exist below API 20; they fall through to `default`
+   * → null (no icon) instead of failing the ArkTS build for 5.x-era SDKs.
+   * Returns null for unknown strings, which renders as no icon.
    */
   private nativeIconResource(nativeIcon: string): Resource | null {
     switch (nativeIcon) {
-      case "sys.symbol.ohos_star":
-        return $r("sys.symbol.ohos_star");
-      case "sys.symbol.ohos_lock":
-        return $r("sys.symbol.ohos_lock");
-      case "sys.symbol.ohos_wifi":
-        return $r("sys.symbol.ohos_wifi");
+      case "sys.symbol.plus":
+        return $r("sys.symbol.plus");
+      case "sys.symbol.slider_horizontal_2_1":
+        return $r("sys.symbol.slider_horizontal_2_1");
+      case "sys.symbol.bluetooth":
+        return $r("sys.symbol.bluetooth");
+      case "sys.symbol.bookmark":
+        return $r("sys.symbol.bookmark");
+      case "sys.symbol.exclamationmark_triangle":
+        return $r("sys.symbol.exclamationmark_triangle");
+      case "sys.symbol.paintbrush_pointed":
+        return $r("sys.symbol.paintbrush_pointed");
+      case "sys.symbol.rectangle_split_3x1":
+        return $r("sys.symbol.rectangle_split_3x1");
+      case "sys.symbol.monitor_fill":
+        return $r("sys.symbol.monitor_fill");
+      case "sys.symbol.fullscreen":
+        return $r("sys.symbol.fullscreen");
+      case "sys.symbol.arrow_down_right_and_arrow_up_left":
+        return $r("sys.symbol.arrow_down_right_and_arrow_up_left");
+      case "sys.symbol.square_stack_3d":
+        return $r("sys.symbol.square_stack_3d");
       case "sys.symbol.folder":
         return $r("sys.symbol.folder");
+      case "sys.symbol.flame":
+        return $r("sys.symbol.flame");
+      case "sys.symbol.folder_badge_eye":
+        return $r("sys.symbol.folder_badge_eye");
+      case "sys.symbol.link":
+        return $r("sys.symbol.link");
+      case "sys.symbol.textformat":
+        return $r("sys.symbol.textformat");
+      case "sys.symbol.chevron_left":
+        return $r("sys.symbol.chevron_left");
+      case "sys.symbol.chevron_right":
+        return $r("sys.symbol.chevron_right");
+      case "sys.symbol.house":
+        return $r("sys.symbol.house");
+      case "sys.symbol.video_fill":
+        return $r("sys.symbol.video_fill");
+      case "sys.symbol.square_grid_2x2":
+        return $r("sys.symbol.square_grid_2x2");
+      case "sys.symbol.info_circle":
+        return $r("sys.symbol.info_circle");
+      case "sys.symbol.nosign":
+        return $r("sys.symbol.nosign");
+      case "sys.symbol.triangleshape_left":
+        return $r("sys.symbol.triangleshape_left");
+      case "sys.symbol.list_bullet":
+        return $r("sys.symbol.list_bullet");
+      case "sys.symbol.ohos_lock":
+        return $r("sys.symbol.ohos_lock");
+      case "sys.symbol.lock_open":
+        return $r("sys.symbol.lock_open");
+      case "sys.symbol.minus":
+        return $r("sys.symbol.minus");
+      case "sys.symbol.checkmark":
+        return $r("sys.symbol.checkmark");
+      case "sys.symbol.cloud":
+        return $r("sys.symbol.cloud");
+      case "sys.symbol.rectangle_stack":
+        return $r("sys.symbol.rectangle_stack");
+      case "sys.symbol.ohos_wifi":
+        return $r("sys.symbol.ohos_wifi");
+      case "sys.symbol.route":
+        return $r("sys.symbol.route");
+      case "sys.symbol.gearshape":
+        return $r("sys.symbol.gearshape");
+      case "sys.symbol.eye":
+        return $r("sys.symbol.eye");
+      case "sys.symbol.arrow_clockwise":
+        return $r("sys.symbol.arrow_clockwise");
+      case "sys.symbol.minus_circle":
+        return $r("sys.symbol.minus_circle");
+      case "sys.symbol.magnifyingglass":
+        return $r("sys.symbol.magnifyingglass");
+      case "sys.symbol.triangleshape_fill":
+        return $r("sys.symbol.triangleshape_fill");
+      case "sys.symbol.share":
+        return $r("sys.symbol.share");
+      case "sys.symbol.play_video":
+        return $r("sys.symbol.play_video");
+      case "sys.symbol.wand_and_stars":
+        return $r("sys.symbol.wand_and_stars");
+      case "sys.symbol.circle":
+        return $r("sys.symbol.circle");
+      case "sys.symbol.circle_lefthalf_inset_filled":
+        return $r("sys.symbol.circle_lefthalf_inset_filled");
+      case "sys.symbol.xmark_circle":
+        return $r("sys.symbol.xmark_circle");
+      case "sys.symbol.onehand":
+        return $r("sys.symbol.onehand");
+      case "sys.symbol.ohos_trash":
+        return $r("sys.symbol.ohos_trash");
+      case "sys.symbol.trash_fill":
+        return $r("sys.symbol.trash_fill");
+      case "sys.symbol.person":
+        return $r("sys.symbol.person");
+      case "sys.symbol.person_badge_checkmark":
+        return $r("sys.symbol.person_badge_checkmark");
+      case "sys.symbol.person_2":
+        return $r("sys.symbol.person_2");
+      case "sys.symbol.person_badge_nosign":
+        return $r("sys.symbol.person_badge_nosign");
       default:
         return null;
     }
@@ -237,12 +354,18 @@ export struct MenuBarComponent {
 
   /**
    * Maps a nativeIcon string to a SymbolGlyphModifier (for MenuItem symbolStartIcon).
+   * Status symbols get their macOS-semantic tint (see NATIVE_ICON_FONT_COLOR).
    */
   private nativeIconSymbol(nativeIcon: string): SymbolGlyphModifier | null {
     const resource = this.nativeIconResource(nativeIcon);
-    return resource
-      ? new SymbolGlyphModifier(resource).fontSize(16).fontColor([$r("sys.color.icon_primary")])
-      : null;
+    if (!resource) {
+      return null;
+    }
+    const modifier = new SymbolGlyphModifier(resource).fontSize(16);
+    const tint = NATIVE_ICON_FONT_COLOR.get(nativeIcon);
+    return tint !== undefined
+      ? modifier.fontColor([tint])
+      : modifier.fontColor([$r("sys.color.icon_primary")]);
   }
 
   /**
@@ -271,7 +394,7 @@ export struct MenuBarComponent {
   RenderStandardMenuItem(item: MenuItemData, data: MenuRenderData) {
     if (item.type === "submenu") {
       MenuItem({
-        content: item.text ?? "",
+        content: stripMnemonics(item.text ?? ""),
         // ArkUI MenuItemOptions.startIcon only accepts ResourceStr (not PixelMap).
         startIcon: item.icon ? "data:image/png;base64," + item.icon : undefined,
         builder: (): void =>
@@ -284,7 +407,7 @@ export struct MenuBarComponent {
       }).enabled(item.enabled ?? true);
     } else if (item.type === "check") {
       MenuItem({
-        content: item.text ?? "",
+        content: stripMnemonics(item.text ?? ""),
         startIcon: item.icon ? "data:image/png;base64," + item.icon : undefined,
         labelInfo: item.accelerator,
         symbolStartIcon: item.nativeIcon ? this.nativeIconSymbol(item.nativeIcon) : undefined,
@@ -307,7 +430,7 @@ export struct MenuBarComponent {
             .height(20)
             .objectFit(ImageFit.Contain)
             .margin({ right: 8 })
-          Text(item.text ?? "")
+          Text(stripMnemonics(item.text ?? ""))
             .fontSize($r("sys.float.Body_L"))
             .fontWeight(FontWeight.Regular)
             .fontColor($r("sys.color.font_primary"))
@@ -340,7 +463,7 @@ export struct MenuBarComponent {
       });
     } else {
       MenuItem({
-        content: item.text ?? item.predefinedType ?? "",
+        content: stripMnemonics(item.text ?? item.predefinedType ?? ""),
         labelInfo: item.accelerator,
         symbolStartIcon: item.nativeIcon ? this.nativeIconSymbol(item.nativeIcon) : undefined,
       })
@@ -365,58 +488,78 @@ export struct MenuBarComponent {
   @Builder
   RenderPasteMenuItem(item: MenuItemData) {
     // MenuItem is a focus leaf; a nested button cannot receive keyboard authorization,
-    // and MenuItemGroup only allows MenuItem children. Render the accelerator above a
-    // full-width PasteButton with HitTestMode.None directly inside Menu so hover/press/focus
-    // states and click authorization cover the entire row while keeping shortcut text crisp.
-    Stack({ alignContent: Alignment.End }) {
-      PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-        .id(`native-paste-${this.windowId}-${item.id}`)
-        .width("100%")
-        .height($r("sys.float.option_min_height"))
-        .align(Alignment.Start)
-        .fontSize($r("sys.float.Body_L"))
-        .fontWeight(FontWeight.Regular)
-        .fontColor($r("sys.color.font_primary"))
-        // Lower alpha values are forced opaque by the security component.
-        .backgroundColor(this.pasteButtonBackgroundColor())
-        .borderRadius($r("sys.float.inner_border_radius_token"))
-        .padding({
-          left: $r("sys.float.padding_level6"),
-          right: $r("sys.float.padding_level6"),
-          top: $r("sys.float.padding_level2"),
-          bottom: $r("sys.float.padding_level2"),
-        })
-        .enabled(item.enabled ?? true)
-        .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-          if (result !== PasteButtonOnClickResult.SUCCESS) {
-            hilog.warn(0x1999, "MenuBar", "Native paste authorization failed: %{public}d", result);
-            try {
-              this.getUIContext()
-                .getPromptAction()
-                .showToast({ message: "Clipboard access was denied" });
-            } catch (error) {
-              hilog.warn(0x1999, "MenuBar", "Cannot show paste error: %{public}s", String(error));
+    // and MenuItemGroup only allows MenuItem children, so the PasteButton is rendered
+    // directly inside Menu. SecurityComponent rejects every click (even real user taps)
+    // while any other component covers it, so the accelerator hint must sit beside the
+    // button in a Row; overlaying it in a Stack fails the coverage check.
+    Row() {
+      Column() {
+        PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+          .id(`native-paste-${this.windowId}-${item.id}`)
+          .width("100%")
+          .height($r("sys.float.option_min_height"))
+          .align(Alignment.Start)
+          .fontSize($r("sys.float.Body_L"))
+          .fontWeight(FontWeight.Regular)
+          .fontColor($r("sys.color.font_primary"))
+          // Lower alpha values are forced opaque by the security component.
+          .backgroundColor(this.pasteButtonBackgroundColor())
+          .borderRadius($r("sys.float.inner_border_radius_token"))
+          .padding({
+            left: $r("sys.float.padding_level6"),
+            right: $r("sys.float.padding_level6"),
+            top: $r("sys.float.padding_level2"),
+            bottom: $r("sys.float.padding_level2"),
+          })
+          .enabled(item.enabled ?? true)
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+            if (result !== PasteButtonOnClickResult.SUCCESS) {
+              hilog.warn(
+                0x1999,
+                "MenuBar",
+                "Native paste authorization failed: %{public}d",
+                result,
+              );
+              try {
+                this.getUIContext()
+                  .getPromptAction()
+                  .showToast({ message: "Clipboard access was denied" });
+              } catch (error) {
+                hilog.warn(0x1999, "MenuBar", "Cannot show paste error: %{public}s", String(error));
+              }
+              return;
             }
-            return;
-          }
-          this.menuShown = false;
-          this.activeDropdownShown = false;
-          const handler = getMenuClickHandler(this.registryKey());
-          if (handler) {
-            handler(item);
-          }
-        })
+            hilog.info(
+              0x1999,
+              "MenuBar",
+              "native paste authorized id=%{public}s windowId=%{public}d",
+              item.id,
+              this.windowId,
+            );
+            this.menuShown = false;
+            this.activeDropdownShown = false;
+            const handler = getMenuClickHandler(this.registryKey());
+            if (handler) {
+              handler(item);
+            }
+          })
+      }
+      .layoutWeight(1)
+      .height($r("sys.float.option_min_height"))
       if (item.accelerator) {
         Text(item.accelerator)
           .fontSize($r("sys.float.Body_L"))
           .fontWeight(FontWeight.Regular)
           .fontColor($r("sys.color.font_secondary"))
           .textAlign(TextAlign.End)
-          .margin({ right: $r("sys.float.padding_level6") })
+          .margin({ left: 16, right: $r("sys.float.padding_level6") })
           .opacity((item.enabled ?? true) ? 1.0 : $r("sys.float.interactive_disable"))
           .hitTestBehavior(HitTestMode.None);
       }
-    }.width("100%");
+    }
+    .width("100%")
+    .height($r("sys.float.option_min_height"))
+    .alignItems(VerticalAlign.Center);
   }
 
   private estimateMenuWidth(items: MenuItemData[]): number {
@@ -429,7 +572,7 @@ export struct MenuBarComponent {
       ) {
         continue;
       }
-      const label = item.text ?? item.predefinedType ?? "";
+      const label = stripMnemonics(item.text ?? item.predefinedType ?? "");
       let rowWidth = 48;
       if (item.icon || item.nativeIcon || item.type === "check") {
         rowWidth += 28;
@@ -584,10 +727,13 @@ export struct MenuBarComponent {
                   ) as Resource,
                 )
                   .fontSize(16)
-                  .fontColor([$r("sys.color.icon_primary")])
+                  .fontColor([
+                    NATIVE_ICON_FONT_COLOR.get(this.getMenubarItem(itemId)?.nativeIcon ?? "") ??
+                      $r("sys.color.icon_primary"),
+                  ])
                   .margin({ right: 4 });
               }
-              Text(this.getMenubarItem(itemId)?.text ?? "")
+              Text(stripMnemonics(this.getMenubarItem(itemId)?.text ?? ""))
                 .fontSize($r("sys.float.Body_M"))
                 .fontColor($r("sys.color.font_primary"))
                 .maxLines(1)
