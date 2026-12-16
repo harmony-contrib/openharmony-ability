@@ -191,6 +191,9 @@ impl WebviewCallbacksBuilder {
         self
     }
 
+    /// Subscribes to ArkWeb `onScaleChange` notifications (triggered by pinch-to-zoom,
+    /// programmatic `set_zoom`, and—on pre-API-22 devices where `zoomControlAccess(false)` is
+    /// unavailable—engine-handled `Ctrl` combo zoom).
     pub fn on_scale_change<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewScaleChangeEvent) + Send + Sync + 'static,

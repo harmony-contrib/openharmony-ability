@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Pin ArkWeb's built-in `Ctrl` combo zoom off on API 22+ via `zoomControlAccess(false)` while
+  keeping `zoomAccess(true)` enabled for pinch-to-zoom and programmatic `set_zoom` (pre-API-22
+  devices retain the engine `Ctrl` combo zoom path when `zoom_hotkeys` is enabled).
+
 ## [1.0.0-beta.11](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.10...openharmony-ability-plugin-webview-v1.0.0-beta.11) - 2026-12-16
 
 ### Other

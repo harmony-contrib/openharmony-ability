@@ -693,6 +693,8 @@ function managedWebviewAttributes(data: ManagedWebview) {
   .domStorageAccess(data.domStorageAccess ?? true)
   .fileAccess(data.allowedFileUrl !== null)
   .mediaPlayGestureAccess(data.autoplay === true ? false : true)
+  // Keep pinch-to-zoom and programmatic `controller.zoom(...)` enabled; on API 22+,
+  // ArkWeb's built-in Ctrl combo zoom is pinned off separately via `zoomControlAccess(false)`.
   .zoomAccess(true)
   .multiWindowAccess(data.eventOptions.newWindow === true)
   .allowWindowOpenMethod(data.eventOptions.newWindow === true)
@@ -846,12 +848,27 @@ function managedWebviewAttributes(data: ManagedWebview) {
 // before managedWebviewAttributes installs onControllerAttached / first navigation.
 /**
  * Unified declarative WebView builder (single `@Builder` for both direct and
- * drag-overlay modes, with declarative API 12+/15+ document-start scripts).
+ * drag-overlay modes, with declarative API 12+/15+ document-start scripts and
+ * API 22+ `zoomControlAccess(false)` to pin off ArkWeb's built-in Ctrl combo
+ * zoom while keeping `zoomAccess(true)` active for pinch and programmatic zoom).
  */
 @Builder
 function BuildWebview(data: ManagedWebview) {
   Stack() {
-    if (deviceInfo.sdkApiVersion >= 15) {
+    if (deviceInfo.sdkApiVersion >= 22) {
+      Web({
+        src: "",
+        controller: data.controller as webview.WebviewController,
+        renderMode:
+          data.nativeTarget !== null || data.transparent === true
+            ? RenderMode.SYNC_RENDER
+            : RenderMode.ASYNC_RENDER,
+        incognitoMode: data.incognito === true,
+      })
+        .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
+        .managedWebviewAttributes(data)
+        .zoomControlAccess(false);
+    } else if (deviceInfo.sdkApiVersion >= 15) {
       Web({
         src: "",
         controller: data.controller as webview.WebviewController,

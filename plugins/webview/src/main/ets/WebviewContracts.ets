@@ -153,6 +153,13 @@ export interface WebviewCreatePayload {
   headers?: Record<string, string> | null;
   transparent?: boolean | null;
   clipboard?: boolean | null;
+  /**
+   * Keyboard zoom-hotkey policy (`Ctrl+=`/`-`/`0`). Defaults to `true`.
+   * On API 22+, `zoomControlAccess(false)` disables ArkWeb's built-in `Ctrl`+key and
+   * `Ctrl`+wheel/touchpad input zoom path while `zoomAccess(true)` keeps pinch gesture and
+   * programmatic `zoom()` active; pre-API-22 devices retain the engine's built-in Ctrl combo
+   * zoom path when zoom hotkeys are enabled.
+   */
   zoomHotkeys?: boolean | null;
   dragDropOverlay?: boolean | null;
   underlay?: boolean | null;
