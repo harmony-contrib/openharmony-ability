@@ -12,7 +12,7 @@ impl From<ClipboardError> for napi_ohos::Error {
     }
 }
 
-use mime::{Entry, NativeEntry};
+use mime::{is_raster_image_format, Entry, NativeEntry};
 use ohos_image_native_binding::{DecodingOptions, ImageSource, PixelMap};
 use ohos_pasteboard_binding::Pasteboard;
 use ohos_udmf_binding::{UdmfData, UdmfRecord, UdsHtml, UdsPixelMap, UdsPlainText};
@@ -376,22 +376,9 @@ fn native_board() -> Result<Pasteboard> {
     Ok(Pasteboard::new())
 }
 
-const RASTER_IMAGE_FORMATS: &[&str] = &[
-    "general.png",
-    "general.jpeg",
-    "general.gif",
-    "general.webp",
-    "com.microsoft.bmp",
-    "general.tiff",
-];
-
 const MAX_PIXEL_MAP_DIMENSION: u32 = 8192;
 const MAX_PIXEL_MAP_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TOTAL_PIXELMAP_BYTES: usize = 128 * 1024 * 1024;
-
-fn is_raster_image_format(native_format: &str) -> bool {
-    RASTER_IMAGE_FORMATS.contains(&native_format)
-}
 
 fn check_pixel_map_decode_budget(width: u32, height: u32, remaining_budget: &mut usize) -> bool {
     if width == 0

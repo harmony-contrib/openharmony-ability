@@ -97,6 +97,12 @@ Base data operations require API 13. Feature `api-14` enables metadata-only nati
 MIME listing; `api-18` includes it. Without `api-14`, listing uses the native data
 snapshot and therefore needs read access. All feature defaults are off.
 
+On API 14+, `read_mime(vec![], true)` reports the system's `pixelMap` name when
+no raster image is listed. With a raster image, the metadata cannot distinguish
+a generated companion from an explicit entry, so the list hides `pixelMap`.
+To check for explicit bytes, request `pixelMap` and `openharmony.pixel-map`
+with read authorization. A full read verifies each entry against its record.
+
 ## Breaking migration
 
 Remove ArkTS constructor options and `ClipboardPluginOptions`. Move configuration

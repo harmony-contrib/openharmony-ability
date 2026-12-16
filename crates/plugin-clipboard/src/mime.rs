@@ -158,6 +158,19 @@ pub fn select(records: &[Vec<Entry>], requested: &[String]) -> Vec<Entry> {
         .collect()
 }
 
+const RASTER_IMAGE_FORMATS: &[&str] = &[
+    "general.png",
+    "general.jpeg",
+    "general.gif",
+    "general.webp",
+    "com.microsoft.bmp",
+    "general.tiff",
+];
+
+pub fn is_raster_image_format(native_format: &str) -> bool {
+    RASTER_IMAGE_FORMATS.contains(&native_format)
+}
+
 pub fn available_with_verified_opaque<'a>(
     formats: impl IntoIterator<Item = &'a str>,
     mut has_opaque_entry: impl FnMut(&str) -> bool,
@@ -175,8 +188,16 @@ pub fn available_with_verified_opaque<'a>(
         .collect()
 }
 
-pub fn available<'a>(formats: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    available_with_verified_opaque(formats, |_| false)
+/// The API 14 metadata query reports both typed and opaque entries as pixelMap.
+/// Only a raster image can have a generated companion. Never read the pasteboard
+/// contents to disambiguate a metadata-only request.
+#[cfg(any(feature = "api-14", test))]
+pub fn available<'a>(formats: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
+    let has_raster = formats
+        .clone()
+        .into_iter()
+        .any(|format| is_raster_image_format(native_type(format)));
+    available_with_verified_opaque(formats, |_| !has_raster)
 }
 
 /// Typed UDS content and opaque general entries are different native layouts.
@@ -468,7 +489,7 @@ mod tests {
             ]),
             ["image/png", "text/plain"]
         );
-        assert!(available(["openharmony.pixel-map", "pixelMap"]).is_empty());
+        assert_eq!(available(["image/jpeg", "pixelMap"]), ["image/jpeg"]);
 
         // Exact selection does not synthesize image/png from non-PNG formats.
         let general_png = b"\x89PNG\r\n\x1a\nGENERAL";
@@ -478,6 +499,20 @@ mod tests {
             [entry("image/png", general_png)]
         );
         assert!(select(&records, &["openharmony.pixel-map".into()]).is_empty());
+    }
+
+    #[test]
+    fn metadata_keeps_standalone_pixel_map_without_reading_contents() {
+        for name in [PIXEL_MAP_UTD, PASTEBOARD_PIXEL_MAP_MIME] {
+            assert_eq!(available([name]), [name]);
+            assert_eq!(
+                available(["general.plain-text", name, name]),
+                ["text/plain", name]
+            );
+            for raster in RASTER_IMAGE_FORMATS {
+                assert_eq!(available([name, raster]), [mime_type(raster)]);
+            }
+        }
     }
 
     #[test]
