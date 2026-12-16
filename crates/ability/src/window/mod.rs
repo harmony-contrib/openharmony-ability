@@ -804,6 +804,20 @@ mod tests {
             app.input_queue.pop().unwrap(),
             Some(crate::input::queue::Delivery::Wake)
         ));
+
+        // OpenHarmonyApp::unregister_window_pending drops a pending entry,
+        // marks the id ready, and wakes an attached waker.
+        app.window_creation.register_pending(C);
+        app.set_window_waker(C, app.create_waker());
+        app.unregister_window_pending(C);
+        assert!(app.is_window_ready(C));
+        assert!(!app.window_creation.is_intake_pending(C));
+        assert!(matches!(
+            app.input_queue.pop().unwrap(),
+            Some(crate::input::queue::Delivery::Wake)
+        ));
+        // Idempotent for unknown ids.
+        app.unregister_window_pending(C);
     }
 
     #[test]

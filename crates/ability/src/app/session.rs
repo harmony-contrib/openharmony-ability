@@ -257,6 +257,18 @@ impl OpenHarmonyApp {
         self.window_creation.clear_waker(id);
     }
 
+    /// Removes a pending window-creation entry without settling it.
+    ///
+    /// Used when the embedding runtime drops a window handle whose creation
+    /// handshake never completed: the queued waiters are woken (matching the
+    /// former process-global `unregister_pending_float` behavior) and later
+    /// settlement notifications for `id` become no-ops. Idempotent for unknown
+    /// ids.
+    #[cfg(feature = "window")]
+    pub fn unregister_window_pending(&self, id: i64) {
+        self.window_creation.unregister_pending(id);
+    }
+
     // ─── Bridge runtime & plugin registry ────────────────────────────────────
 
     /// Returns the generic ArkTS bridge for this native module.
