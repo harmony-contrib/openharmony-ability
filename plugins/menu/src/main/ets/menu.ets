@@ -38,7 +38,20 @@ export function getPredefinedActionExecutor(): PredefinedActionExecutor | null {
     manager.getUserInteractedWindow() ??
     manager.getFocusedWindow() ??
     manager.getWindow(MAIN_WINDOW_ID);
-  return (target ? windowExecutors.get(menuKeyForWindow(target)) : undefined) ?? globalExecutor;
+  const fromTarget =
+    (target ? windowExecutors.get(menuKeyForWindow(target)) : undefined) ?? globalExecutor;
+  if (fromTarget) {
+    return fromTarget;
+  }
+  // Tray menus can target windows that never bound a menu: registerWindowMenuExecutor
+  // runs from MenuPlugin.bindWindow, which only fires for windows with a menubar / menu
+  // attachment. execute() resolves the real target window itself at call time
+  // (targetWindowId=undefined → getUserInteractedWindow), so the main window's executor
+  // is the correct fallback for those windows. Without it, every tray predefined action
+  // (copy/cut/selectAll/hide/showAll/...) issued after interacting with an unbound sub
+  // window was dropped with "PredefinedActionExecutor not initialized" (M14-01/02/03/10/11/13).
+  const mainWindow = manager.getWindow(MAIN_WINDOW_ID);
+  return mainWindow ? (windowExecutors.get(menuKeyForWindow(mainWindow)) ?? null) : null;
 }
 
 export class PredefinedActionExecutor {
