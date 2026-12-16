@@ -4,6 +4,7 @@ import { fileIo, fileUri } from "@kit.CoreFileKit";
 import { image } from "@kit.ImageKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN } from "@ohos-rs/ability";
+import { stripMnemonics } from "./mnemonic";
 import { MenuItemData } from "./menu_types";
 
 interface CachedIconFile {
@@ -185,20 +186,136 @@ export class MenuIconCache {
   }
 }
 
+// --- Status icon tint (macOS green/clear/yellow/red semantics) ---
+// circle_fill = StatusAvailable (green), circle_lefthalf_inset_filled =
+// StatusPartiallyAvailable (yellow), xmark_circle = StatusUnavailable (red);
+// the hollow circle (clear semantic) stays untinted.
+// Note: the `circle_fill` entry is currently a dead key — StatusAvailable's case
+// is dropped from nativeIconResource (issue tauri#120, symbol absent from min
+// SDK 5.0.0(12)); re-add the case AND this tint once compatibleSdkVersion
+// reaches API 20.
+export const NATIVE_ICON_FONT_COLOR: Map<string, string> = new Map([
+  ["sys.symbol.circle_fill", "#34C759"],
+  ["sys.symbol.circle_lefthalf_inset_filled", "#FFCC00"],
+  ["sys.symbol.xmark_circle", "#FF3B30"],
+]);
+
 /**
  * Maps a `nativeIcon` string (e.g. `"sys.symbol.ohos_star"`) to a raw symbol `Resource`.
  * `$r()` requires compile-time string literals, so known variants are dispatched via switch.
+ * 54 of 56 NativeIcon variants are mapped (issue Eulogizethesun/tauri#112) — keep this
+ * switch in sync with native_icon_to_ohos in muda/src/platform_impl/ohos/mod.rs.
+ * person_3 (Everyone) and circle_fill (StatusAvailable) are omitted because their
+ * symbols do not exist below API 20; they fall through to `default` → null (no icon)
+ * instead of failing the ArkTS build for 5.x-era SDKs. Returns null for unknown
+ * strings, which renders as no icon.
  */
 export function nativeIconResource(nativeIcon: string): Resource | null {
   switch (nativeIcon) {
-    case "sys.symbol.ohos_star":
-      return $r("sys.symbol.ohos_star");
-    case "sys.symbol.ohos_lock":
-      return $r("sys.symbol.ohos_lock");
-    case "sys.symbol.ohos_wifi":
-      return $r("sys.symbol.ohos_wifi");
+    case "sys.symbol.plus":
+      return $r("sys.symbol.plus");
+    case "sys.symbol.slider_horizontal_2_1":
+      return $r("sys.symbol.slider_horizontal_2_1");
+    case "sys.symbol.bluetooth":
+      return $r("sys.symbol.bluetooth");
+    case "sys.symbol.bookmark":
+      return $r("sys.symbol.bookmark");
+    case "sys.symbol.exclamationmark_triangle":
+      return $r("sys.symbol.exclamationmark_triangle");
+    case "sys.symbol.paintbrush_pointed":
+      return $r("sys.symbol.paintbrush_pointed");
+    case "sys.symbol.rectangle_split_3x1":
+      return $r("sys.symbol.rectangle_split_3x1");
+    case "sys.symbol.monitor_fill":
+      return $r("sys.symbol.monitor_fill");
+    case "sys.symbol.fullscreen":
+      return $r("sys.symbol.fullscreen");
+    case "sys.symbol.arrow_down_right_and_arrow_up_left":
+      return $r("sys.symbol.arrow_down_right_and_arrow_up_left");
+    case "sys.symbol.square_stack_3d":
+      return $r("sys.symbol.square_stack_3d");
     case "sys.symbol.folder":
       return $r("sys.symbol.folder");
+    case "sys.symbol.flame":
+      return $r("sys.symbol.flame");
+    case "sys.symbol.folder_badge_eye":
+      return $r("sys.symbol.folder_badge_eye");
+    case "sys.symbol.link":
+      return $r("sys.symbol.link");
+    case "sys.symbol.textformat":
+      return $r("sys.symbol.textformat");
+    case "sys.symbol.chevron_left":
+      return $r("sys.symbol.chevron_left");
+    case "sys.symbol.chevron_right":
+      return $r("sys.symbol.chevron_right");
+    case "sys.symbol.house":
+      return $r("sys.symbol.house");
+    case "sys.symbol.video_fill":
+      return $r("sys.symbol.video_fill");
+    case "sys.symbol.square_grid_2x2":
+      return $r("sys.symbol.square_grid_2x2");
+    case "sys.symbol.info_circle":
+      return $r("sys.symbol.info_circle");
+    case "sys.symbol.nosign":
+      return $r("sys.symbol.nosign");
+    case "sys.symbol.triangleshape_left":
+      return $r("sys.symbol.triangleshape_left");
+    case "sys.symbol.list_bullet":
+      return $r("sys.symbol.list_bullet");
+    case "sys.symbol.ohos_lock":
+      return $r("sys.symbol.ohos_lock");
+    case "sys.symbol.lock_open":
+      return $r("sys.symbol.lock_open");
+    case "sys.symbol.minus":
+      return $r("sys.symbol.minus");
+    case "sys.symbol.checkmark":
+      return $r("sys.symbol.checkmark");
+    case "sys.symbol.cloud":
+      return $r("sys.symbol.cloud");
+    case "sys.symbol.rectangle_stack":
+      return $r("sys.symbol.rectangle_stack");
+    case "sys.symbol.ohos_wifi":
+      return $r("sys.symbol.ohos_wifi");
+    case "sys.symbol.route":
+      return $r("sys.symbol.route");
+    case "sys.symbol.gearshape":
+      return $r("sys.symbol.gearshape");
+    case "sys.symbol.eye":
+      return $r("sys.symbol.eye");
+    case "sys.symbol.arrow_clockwise":
+      return $r("sys.symbol.arrow_clockwise");
+    case "sys.symbol.minus_circle":
+      return $r("sys.symbol.minus_circle");
+    case "sys.symbol.magnifyingglass":
+      return $r("sys.symbol.magnifyingglass");
+    case "sys.symbol.triangleshape_fill":
+      return $r("sys.symbol.triangleshape_fill");
+    case "sys.symbol.share":
+      return $r("sys.symbol.share");
+    case "sys.symbol.play_video":
+      return $r("sys.symbol.play_video");
+    case "sys.symbol.wand_and_stars":
+      return $r("sys.symbol.wand_and_stars");
+    case "sys.symbol.circle":
+      return $r("sys.symbol.circle");
+    case "sys.symbol.circle_lefthalf_inset_filled":
+      return $r("sys.symbol.circle_lefthalf_inset_filled");
+    case "sys.symbol.xmark_circle":
+      return $r("sys.symbol.xmark_circle");
+    case "sys.symbol.onehand":
+      return $r("sys.symbol.onehand");
+    case "sys.symbol.ohos_trash":
+      return $r("sys.symbol.ohos_trash");
+    case "sys.symbol.trash_fill":
+      return $r("sys.symbol.trash_fill");
+    case "sys.symbol.person":
+      return $r("sys.symbol.person");
+    case "sys.symbol.person_badge_checkmark":
+      return $r("sys.symbol.person_badge_checkmark");
+    case "sys.symbol.person_2":
+      return $r("sys.symbol.person_2");
+    case "sys.symbol.person_badge_nosign":
+      return $r("sys.symbol.person_badge_nosign");
     default:
       return null;
   }
@@ -206,12 +323,18 @@ export function nativeIconResource(nativeIcon: string): Resource | null {
 
 /**
  * Maps a `nativeIcon` string to a `SymbolGlyphModifier` for `MenuItem.symbolStartIcon`.
+ * Status symbols get their macOS-semantic tint (see NATIVE_ICON_FONT_COLOR).
  */
 export function nativeIconSymbol(nativeIcon: string): SymbolGlyphModifier | null {
   const resource = nativeIconResource(nativeIcon);
-  return resource
-    ? new SymbolGlyphModifier(resource).fontSize(16).fontColor([$r("sys.color.icon_primary")])
-    : null;
+  if (!resource) {
+    return null;
+  }
+  const modifier = new SymbolGlyphModifier(resource).fontSize(16);
+  const tint = NATIVE_ICON_FONT_COLOR.get(nativeIcon);
+  return tint !== undefined
+    ? modifier.fontColor([tint])
+    : modifier.fontColor([$r("sys.color.icon_primary")]);
 }
 
 export function estimateMenuWidth(items: MenuItemData[]): number {
@@ -224,7 +347,7 @@ export function estimateMenuWidth(items: MenuItemData[]): number {
     ) {
       continue;
     }
-    const label = item.text ?? item.predefinedType ?? "";
+    const label = stripMnemonics(item.text ?? item.predefinedType ?? "");
     let rowWidth = 48;
     if (item.icon || item.nativeIcon || item.type === "check") {
       rowWidth += 28;

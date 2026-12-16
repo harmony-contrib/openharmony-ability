@@ -7,7 +7,13 @@ import {
   getAcceleratorMatcher,
   unregisterAcceleratorMatcher,
 } from "./accelerator_matcher";
-import { estimateMenuWidth, MenuIconCache, nativeIconResource } from "./MenuIconCache";
+import {
+  estimateMenuWidth,
+  MenuIconCache,
+  NATIVE_ICON_FONT_COLOR,
+  nativeIconResource,
+} from "./MenuIconCache";
+import { stripMnemonics } from "./mnemonic";
 import { renderMenuItems } from "./MenuItemsView";
 import { MenuItemData } from "./menu_types";
 import {
@@ -253,10 +259,13 @@ export struct MenuBarComponent {
                   nativeIconResource(this.getMenubarItem(itemId)?.nativeIcon ?? "") as Resource,
                 )
                   .fontSize(16)
-                  .fontColor([$r("sys.color.icon_primary")])
+                  .fontColor([
+                    NATIVE_ICON_FONT_COLOR.get(this.getMenubarItem(itemId)?.nativeIcon ?? "") ??
+                      $r("sys.color.icon_primary"),
+                  ])
                   .margin({ right: 4 });
               }
-              Text(this.getMenubarItem(itemId)?.text ?? "")
+              Text(stripMnemonics(this.getMenubarItem(itemId)?.text ?? ""))
                 .fontSize($r("sys.float.Body_M"))
                 .fontColor($r("sys.color.font_primary"))
                 .maxLines(1)
