@@ -41,6 +41,7 @@ export interface BridgeContextHost {
   dispatchKeyEvent(event: KeyEventPayload): void;
   getInitialWantUri(): string;
   getLatestWantUri(): string;
+  ownsManagedWindowId(windowId: number): boolean;
 }
 
 /**
@@ -142,6 +143,9 @@ export class BaseBridgePluginContext implements BridgePluginContext {
   readonly getInitialWantUri = (): string => this.host.getInitialWantUri();
 
   readonly getLatestWantUri = (): string => this.host.getLatestWantUri();
+
+  readonly ownsManagedWindowId = (windowId: number): boolean =>
+    this.host.ownsManagedWindowId(windowId);
 }
 
 /**

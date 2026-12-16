@@ -217,6 +217,9 @@ export class WindowPlugin extends AsyncPluginBase {
           if (!context.isActive()) {
             return false;
           }
+          if (windowId > 0 && context.ownsManagedWindowId?.(windowId) === false) {
+            return false;
+          }
           if (windowId === 0 && targetWindow !== undefined) {
             try {
               if (context.getWindow() !== targetWindow) {
@@ -584,9 +587,9 @@ export class WindowPlugin extends AsyncPluginBase {
 
     if (action === "set-title") {
       const request = parseTitleRequest(payload);
-      const target = await this.resolveTargetWindow(request.windowId, context);
-      this.assertCallActive(context);
       try {
+        const target = await this.resolveTargetWindow(request.windowId, context);
+        this.assertCallActive(context);
         await WindowManager.getInstance().setWindowTitleForWindow(
           target.window,
           target.targetWindowId,
@@ -922,6 +925,20 @@ export class WindowPlugin extends AsyncPluginBase {
               await win.showWindow({ focusOnShow: true });
             } else {
               await win.showWindow();
+            }
+            this.assertCallActive(context);
+            if (deviceInfo.sdkApiVersion >= 14) {
+              try {
+                await win.raiseToAppTop();
+              } catch (error) {
+                hilog.debug(
+                  DOMAIN,
+                  TAG,
+                  "focus: raiseToAppTop unavailable for %{public}d: %{public}s",
+                  target.targetWindowId,
+                  String(error),
+                );
+              }
             }
           },
           win,

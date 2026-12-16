@@ -5,6 +5,9 @@ import { hilog } from "@kit.PerformanceAnalysisKit";
 import { windowTitleBarNodeId } from "../components/WindowTitleBar";
 import { DOMAIN } from "../helper/constants";
 import { WindowRectEventWrap, WindowRectSnapshot } from "./WindowEventTypes";
+import { WindowManager } from "./WindowManager";
+
+export type TitleBarHeightSampler = (win: window.Window) => number | undefined;
 
 export interface WindowRectSample {
   id?: number;
@@ -168,16 +171,104 @@ function sameRect(a: window.Rect, b: window.Rect): boolean {
   return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
 }
 
-export function readWindowRectSample(win: window.Window): WindowRectSample {
+export function undefinedRectChangeReason(): window.RectChangeReason {
+  try {
+    return window.RectChangeReason.UNDEFINED;
+  } catch {
+    return 0 as window.RectChangeReason;
+  }
+}
+
+export function cloneRect(rect: window.Rect): window.Rect {
+  return {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+export function cloneWindowRectSnapshot(
+  rect: window.Rect,
+  drawable?: window.Rect,
+  id?: number,
+): WindowRectSnapshot {
+  return {
+    id,
+    rect: cloneRect(rect),
+    drawable: drawable !== undefined ? cloneRect(drawable) : undefined,
+  };
+}
+
+export function sameOptionalRect(a?: window.Rect, b?: window.Rect): boolean {
+  if (a === undefined && b === undefined) {
+    return true;
+  }
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+  return sameRect(a, b);
+}
+
+export function hasWindowRectSnapshotChanged(
+  previous: WindowRectSnapshot | undefined,
+  next: WindowRectSnapshot,
+): boolean {
+  if (previous === undefined) {
+    return true;
+  }
+  return !sameRect(previous.rect, next.rect) || !sameOptionalRect(previous.drawable, next.drawable);
+}
+
+export function shouldEmitWindowRectLayoutRefresh(
+  previous: WindowRectSnapshot | undefined,
+  next: WindowRectSnapshot,
+): boolean {
+  if (!hasWindowRectSnapshotChanged(previous, next)) {
+    return false;
+  }
+  if (previous !== undefined && next.drawable === undefined && sameRect(previous.rect, next.rect)) {
+    return false;
+  }
+  return true;
+}
+
+function defaultSampleClientTitleBarHeightPx(win: window.Window): number | undefined {
+  const manager = WindowManager.tryGetInstance();
+  return manager !== null ? manager.sampleClientTitleBarHeightPx(win) : 0;
+}
+
+export function readWindowRectSample(
+  win: window.Window,
+  sampleTitleBarHeightPx: TitleBarHeightSampler = defaultSampleClientTitleBarHeightPx,
+): WindowRectSample {
   try {
     const props = win.getWindowProperties();
     const id = typeof props?.id === "number" ? props.id : undefined;
     const outer = copyValidRect(props?.windowRect, true);
-    const drawable = copyValidRect(props?.drawableRect, true);
-    if (outer && drawable && isDrawableContainedInOuter(outer, drawable)) {
-      return { id, snapshot: { id, rect: outer, drawable } };
+    if (!outer) {
+      return { id };
     }
-    return { id };
+    const rawDrawable = copyValidRect(props?.drawableRect, true);
+    let drawable: window.Rect | undefined;
+    if (rawDrawable !== undefined && isDrawableContainedInOuter(outer, rawDrawable)) {
+      const bar = sampleTitleBarHeightPx(win);
+      if (bar !== undefined && Number.isInteger(bar) && bar >= 0 && bar < rawDrawable.height) {
+        const candidate: window.Rect =
+          bar === 0
+            ? rawDrawable
+            : {
+                left: rawDrawable.left,
+                top: rawDrawable.top + bar,
+                width: rawDrawable.width,
+                height: rawDrawable.height - bar,
+              };
+        if (isDrawableContainedInOuter(outer, candidate)) {
+          drawable = candidate;
+        }
+      }
+    }
+    return { id, snapshot: { id, rect: outer, drawable } };
   } catch (e) {
     hilog.debug(
       DOMAIN,
@@ -189,8 +280,11 @@ export function readWindowRectSample(win: window.Window): WindowRectSample {
   }
 }
 
-export function readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
-  return readWindowRectSample(win).snapshot;
+export function readWindowRectSnapshot(
+  win: window.Window,
+  sampleTitleBarHeightPx?: TitleBarHeightSampler,
+): WindowRectSnapshot | undefined {
+  return readWindowRectSample(win, sampleTitleBarHeightPx).snapshot;
 }
 
 export function buildRectEventWrapFromSnapshot(
@@ -206,7 +300,9 @@ export function buildRectEventWrapFromSnapshot(
     height: 0,
   };
   const drawable =
-    snapshot !== undefined && sameRect(snapshot.rect, rect) ? snapshot.drawable : undefined;
+    snapshot !== undefined && snapshot.drawable !== undefined && sameRect(snapshot.rect, rect)
+      ? snapshot.drawable
+      : undefined;
   return {
     windowId,
     reason,

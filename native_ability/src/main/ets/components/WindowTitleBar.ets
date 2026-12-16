@@ -1,4 +1,5 @@
 import { LengthMetrics } from "@kit.ArkUI";
+import { WindowManager } from "../window/WindowManager";
 
 // Match OpenHarmony's container-modal title and control-button layout:
 // frameworks/core/components_ng/pattern/container_modal/interfaces/customtitle.js
@@ -107,6 +108,12 @@ export struct WindowTitleBar {
   onMaximize: () => void = () => {};
   onClose: () => void = () => {};
 
+  aboutToDisappear(): void {
+    if (this.windowId > 0) {
+      WindowManager.tryGetInstance()?.notifyFloatTitleBarLayout(this.windowId);
+    }
+  }
+
   build() {
     Row() {
       Row() {
@@ -173,6 +180,11 @@ export struct WindowTitleBar {
     )
     .border({ width: { bottom: "1px" }, color: $r("sys.color.comp_divider") })
     .id(windowTitleBarNodeId(this.windowId))
+    .onAreaChange((_oldArea: Area, _newArea: Area): void => {
+      if (this.windowId > 0) {
+        WindowManager.tryGetInstance()?.notifyFloatTitleBarLayout(this.windowId);
+      }
+    })
     .focusable(false);
   }
 }

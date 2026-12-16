@@ -11,6 +11,7 @@ import {
   BridgeSurfaceRegion,
   KeyEventPayload,
 } from "../ability/type";
+import { WindowRectSnapshot } from "../window/WindowEventTypes";
 import { isBridgeIdentifier } from "./BridgeValidator";
 import { ComponentWindowBindingInfo, ComponentWindowChannel } from "./BridgeComponentHost";
 import {
@@ -44,6 +45,7 @@ export class BridgeHostRegistry {
     abilityContext: common.UIAbilityContext,
     factories: BridgePluginFactory[],
     initialWantUri: string = "",
+    findWindow?: (name: string) => window.Window,
   ): string {
     const sessionId = `bridge-${Date.now()}-${BridgeHostRegistry.nextSession++}`;
     const hosts: Map<string, BridgeSessionHost> = new Map();
@@ -97,6 +99,7 @@ export class BridgeHostRegistry {
           processWideSync,
           initialWantUri,
           windowIdBase,
+          findWindow,
         ),
       );
     }
@@ -389,6 +392,46 @@ export class BridgeHostRegistry {
       return { bound: false, hasChannel: (_channel: ComponentWindowChannel): boolean => false };
     }
     return host.getComponentWindowBindingInfo();
+  }
+
+  static hasComponentBoundToWindow(targetWindow: window.Window): boolean {
+    for (const hosts of BridgeHostRegistry.sessions.values()) {
+      for (const host of hosts.values()) {
+        if (host.isComponentBoundToWindow(targetWindow)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static needsComponentWindowRectRefresh(
+    targetWindow: window.Window,
+    snapshot: WindowRectSnapshot,
+  ): boolean {
+    for (const hosts of BridgeHostRegistry.sessions.values()) {
+      for (const host of hosts.values()) {
+        if (host.needsComponentWindowRectRefresh(targetWindow, snapshot)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static refreshComponentWindowRect(
+    targetWindow: window.Window,
+    snapshot?: WindowRectSnapshot,
+    isCurrent?: () => boolean,
+  ): void {
+    for (const hosts of BridgeHostRegistry.sessions.values()) {
+      for (const host of hosts.values()) {
+        if (isCurrent !== undefined && !isCurrent()) {
+          return;
+        }
+        host.refreshComponentWindowRect(targetWindow, snapshot);
+      }
+    }
   }
 
   static async emitLifecycle(

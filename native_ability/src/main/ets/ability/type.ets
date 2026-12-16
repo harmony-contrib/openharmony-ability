@@ -408,6 +408,11 @@ export interface BridgePluginContext {
   getInitialWantUri: () => string;
   /** Returns the latest `want.uri` captured on `onCreate` / `onNewWant` for this session (or `""`). */
   getLatestWantUri: () => string;
+  /**
+   * Returns whether a managed sub-window ID (`windowId > 0`) belongs to this native module's
+   * allocated window ID stride.
+   */
+  ownsManagedWindowId?: (windowId: number) => boolean;
 }
 
 /**

@@ -5,7 +5,8 @@ import pointer from "@ohos.multimodalInput.pointer";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { getMenuBarPort } from "../components/MenuBarRegistry";
-import { DOMAIN } from "../helper/constants";
+import { windowTitleBarNodeId } from "../components/WindowTitleBar";
+import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { clearWindowNativeMouseTracked } from "../helper/cursor_feed";
 import { BridgeHostRegistry } from "../bridge/BridgeHost";
 import { BridgeSurfaceRegion, SubWindowOptions } from "../ability/type";
@@ -16,7 +17,14 @@ import {
   WindowRectEventWrap,
 } from "./WindowEventTypes";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
-import { measureFloatTitleBarHeightPx } from "./WindowRectSampler";
+import {
+  cloneRect,
+  cloneWindowRectSnapshot,
+  measureFloatTitleBarHeightPx,
+  readWindowRectSnapshot,
+  shouldEmitWindowRectLayoutRefresh,
+  undefinedRectChangeReason,
+} from "./WindowRectSampler";
 import {
   WindowModeResolver,
   applySystemWindowDecorations,
@@ -46,6 +54,14 @@ type CloseRequestInterceptor = (windowId: number, targetWindow?: window.Window) 
 interface CloseRequestInterceptorEntry {
   handler: CloseRequestInterceptor;
   sessionId?: string;
+}
+
+function formatCloseError(error: Object | null | undefined): string {
+  try {
+    return String(error);
+  } catch {
+    return "<unformattable error>";
+  }
 }
 
 export class WindowManager {
@@ -79,6 +95,8 @@ export class WindowManager {
         this.stages.getStage(windowId),
       getStageContext: (windowId: number): common.UIAbilityContext | undefined =>
         this.stages.getContext(windowId),
+      findStageContext: (stage: window.WindowStage): common.UIAbilityContext | undefined =>
+        this.stages.getContextForStage(stage),
       hasStage: (windowId: number): boolean => this.stages.hasStage(windowId),
       hasWindow: (windowId: number): boolean => this.windows.has(windowId),
       getWindow: (windowId: number): window.Window | undefined => this.getWindow(windowId),
@@ -156,6 +174,10 @@ export class WindowManager {
     return WindowManager.instance;
   }
 
+  static tryGetInstance(): WindowManager | null {
+    return WindowManager.instance;
+  }
+
   getContext(): common.UIAbilityContext {
     return this.context;
   }
@@ -166,7 +188,16 @@ export class WindowManager {
       ? (this.stages.getContext(0) ?? this.context)
       : this.isUIAbilityMainWindow(wid)
         ? this.stages.getContext(wid)
-        : undefined;
+        : this.windows.get(wid)?.ownerContext;
+  }
+
+  getAbilityContextForWindow(win: window.Window): common.UIAbilityContext | undefined {
+    for (const entry of this.windows.values()) {
+      if (entry.window === win) {
+        return entry.ownerContext;
+      }
+    }
+    return this.stages.getContextForWindow(win);
   }
 
   // ─── Close Interception ───
@@ -195,8 +226,18 @@ export class WindowManager {
       ) {
         continue;
       }
-      if (entry.handler(windowId, win)) {
-        return true;
+      try {
+        if (entry.handler(windowId, win)) {
+          return true;
+        }
+      } catch (error) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Close interceptor failed for window %{public}d: %{public}s",
+          windowId,
+          formatCloseError(error),
+        );
       }
     }
     return false;
@@ -503,6 +544,123 @@ export class WindowManager {
     return measureFloatTitleBarHeightPx(win, managedId, entry.storage);
   }
 
+  sampleClientTitleBarHeightPx(win: window.Window): number | undefined {
+    if (this.isWindowObjDestroying(win)) {
+      return undefined;
+    }
+    if (this.isUIAbilityWindow(win)) {
+      return 0;
+    }
+    let managedId: number | undefined;
+    let entry: WindowEntry | undefined;
+    for (const pair of this.windows.entries()) {
+      if (pair[1].window === win) {
+        managedId = pair[0];
+        entry = pair[1];
+        break;
+      }
+    }
+    if (managedId === undefined || entry === undefined) {
+      return 0;
+    }
+    if (entry.destroying) {
+      return undefined;
+    }
+    if (this.isUIAbilityMainWindow(managedId)) {
+      return 0;
+    }
+    const decorations = entry.storage?.get<boolean>("decorations") ?? true;
+    const fullscreen = entry.storage?.get<boolean>("fullscreen") ?? false;
+    if (!(decorations && !fullscreen)) {
+      return 0;
+    }
+    try {
+      const uiContext = win.getUIContext();
+      if (uiContext === undefined || uiContext === null) {
+        return undefined;
+      }
+      const node = uiContext.getFrameNodeById(windowTitleBarNodeId(managedId));
+      if (node !== null && node !== undefined && node.getUniqueId() > 0) {
+        const rawHeight = node.getMeasuredSize().height;
+        const barPx = Math.round(rawHeight);
+        if (Number.isFinite(rawHeight) && barPx > 0) {
+          return barPx;
+        }
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  notifyFloatTitleBarLayout(windowId: number): void {
+    const wid = Number(windowId);
+    if (!Number.isSafeInteger(wid) || wid <= 0) {
+      return;
+    }
+    const entry = this.windows.get(wid);
+    if (entry === undefined || entry.destroying || this.isUIAbilityWindow(entry.window, wid)) {
+      return;
+    }
+    const hasManagerListeners = this.events.rectChange.size > 0;
+    const hasBoundComponent = BridgeHostRegistry.hasComponentBoundToWindow(entry.window);
+    if (!hasManagerListeners && !hasBoundComponent) {
+      return;
+    }
+    const snapshot = readWindowRectSnapshot(entry.window);
+    if (snapshot === undefined) {
+      return;
+    }
+    const shouldEmitManager =
+      hasManagerListeners && shouldEmitWindowRectLayoutRefresh(entry.lastRectSnapshot, snapshot);
+    const shouldEmitComponent =
+      hasBoundComponent &&
+      BridgeHostRegistry.needsComponentWindowRectRefresh(entry.window, snapshot);
+    if (!shouldEmitManager && !shouldEmitComponent) {
+      return;
+    }
+    const shouldBumpRevision = shouldEmitManager || !hasManagerListeners;
+    const rev = shouldBumpRevision
+      ? (entry.rectLayoutRevision ?? 0) + 1
+      : (entry.rectLayoutRevision ?? 0);
+    if (shouldBumpRevision) {
+      entry.rectLayoutRevision = rev;
+    }
+    const isCurrent = (): boolean =>
+      this.windows.get(wid) === entry &&
+      !entry.destroying &&
+      (entry.rectLayoutRevision ?? 0) === rev;
+    if (shouldEmitManager) {
+      entry.lastRectSnapshot = cloneWindowRectSnapshot(
+        snapshot.rect,
+        snapshot.drawable,
+        snapshot.id,
+      );
+      const event: WindowRectEventWrap = {
+        windowId: wid,
+        reason: undefinedRectChangeReason(),
+        rect: cloneRect(snapshot.rect),
+        drawable: snapshot.drawable !== undefined ? cloneRect(snapshot.drawable) : undefined,
+        isCurrent,
+      };
+      for (const cb of Array.from(this.events.rectChange)) {
+        if (!this.events.rectChange.has(cb)) {
+          continue;
+        }
+        if (!isCurrent()) {
+          return;
+        }
+        try {
+          cb(event);
+        } catch {}
+      }
+    }
+    if (!shouldEmitComponent || !isCurrent()) {
+      return;
+    }
+    BridgeHostRegistry.refreshComponentWindowRect(entry.window, snapshot, isCurrent);
+  }
+
   onSystemWindowRecover(win: window.Window): boolean {
     if (!this.modeResolver.onSystemWindowRecover(win)) {
       return false;
@@ -628,6 +786,10 @@ export class WindowManager {
     if (eventType === window.WindowEventType.WINDOW_ACTIVE) {
       this.lastFocusedWindow = win;
       this.lastFocusedWindowId = windowId;
+      // Web content clicks are consumed by ArkWeb before page onTouch; sync interaction
+      // tracking on WINDOW_ACTIVE as well so tray/menu actions follow focused web windows.
+      this.lastUserInteractedWindowId = windowId;
+      this.lastUserInteractedWindowObj = win;
       hilog.info(DOMAIN, "WindowManager", "Last focused window updated: id=%{public}d", windowId);
       this.events.emit<WindowFocusEventWrap>(this.events.focusChange, {
         windowId,
@@ -643,7 +805,8 @@ export class WindowManager {
     }
     if (
       eventType === window.WindowEventType.WINDOW_INACTIVE ||
-      eventType === window.WindowEventType.WINDOW_HIDDEN
+      eventType === window.WindowEventType.WINDOW_HIDDEN ||
+      eventType === window.WindowEventType.WINDOW_ACTIVE
     ) {
       getMenuBarPort(win)?.onWindowFocusLost?.(windowId);
     }
@@ -672,6 +835,43 @@ export class WindowManager {
 
   getFocusedWindow(): window.Window | null {
     return this.lastFocusedWindow ?? this.getLastInteractedWindow();
+  }
+
+  notifyUnmanagedComponentWindowEvent(win: window.Window, eventType: window.WindowEventType): void {
+    if (win === this.getWindow(MAIN_WINDOW_ID) || this.findManagedWindowId(win) !== undefined) {
+      return;
+    }
+    if (eventType === window.WindowEventType.WINDOW_ACTIVE) {
+      this.lastFocusedWindow = win;
+      this.lastFocusedWindowId = MAIN_WINDOW_ID;
+      this.lastUserInteractedWindowId = MAIN_WINDOW_ID;
+      this.lastUserInteractedWindowObj = win;
+      getMenuBarPort(win)?.onWindowFocusLost?.(MAIN_WINDOW_ID);
+    } else if (
+      eventType === window.WindowEventType.WINDOW_INACTIVE ||
+      eventType === window.WindowEventType.WINDOW_HIDDEN
+    ) {
+      if (this.lastFocusedWindow === win) {
+        this.lastFocusedWindow = null;
+      }
+      getMenuBarPort(win)?.onWindowFocusLost?.(MAIN_WINDOW_ID);
+    }
+  }
+
+  notifyUnmanagedComponentWindowDetached(win: window.Window): void {
+    if (BridgeHostRegistry.hasComponentBoundToWindow(win)) {
+      return;
+    }
+    if (win === this.getWindow(MAIN_WINDOW_ID) || this.findManagedWindowId(win) !== undefined) {
+      return;
+    }
+    if (this.lastFocusedWindow === win) {
+      this.lastFocusedWindow = null;
+    }
+    if (this.lastUserInteractedWindowObj === win) {
+      this.lastUserInteractedWindowObj = null;
+      this.lastUserInteractedWindowId = MAIN_WINDOW_ID;
+    }
   }
 
   setUserInteractedWindow(windowId: number, win?: window.Window): void {
@@ -976,8 +1176,9 @@ export class WindowManager {
           options.beforeRun,
         );
         options.beforeRun?.();
-        if (floatEntry?.window === win) {
+        if (floatEntry?.window === win && managedId !== undefined) {
           floatEntry.storage?.setOrCreate("fullscreen", on);
+          this.notifyFloatTitleBarLayout(managedId);
         }
         try {
           const menuPort = getMenuBarPort(win, sampledId, false);
@@ -1152,6 +1353,15 @@ export class WindowManager {
           ctx = hostCtx;
         }
       } catch {}
+      if (ctx === undefined) {
+        ctx = this.getAbilityContextForWindow(win);
+      }
+      if (ctx === undefined) {
+        const wid = this.findManagedWindowId(win);
+        if (wid !== undefined) {
+          ctx = this.getAbilityContext(wid);
+        }
+      }
     }
     if (ctx === undefined) {
       ctx = this.context ?? undefined;
@@ -1259,6 +1469,7 @@ export class WindowManager {
           throw new Error(`setDecorations: Float window ${managedId} storage unavailable`);
         }
         entry.storage.setOrCreate("decorations", decorations);
+        this.notifyFloatTitleBarLayout(managedId);
         hilog.info(
           DOMAIN,
           "WindowManager",
