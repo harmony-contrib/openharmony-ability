@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+
+## [1.0.0-beta.10] - 2026-12-16
+
+- refactor: remove dead code, unused files, and duplicate window state (#157)
+
 ## [1.0.0-beta.9] - 2026-12-15
 
 - `WindowManager.setWindowLimits` clamps a zero minimum width/height to 1 px.

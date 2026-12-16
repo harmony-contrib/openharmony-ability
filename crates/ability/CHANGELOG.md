@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.7...openharmony-ability-v1.0.0-beta.8) - 2026-12-16
+
+### Fixed
+- *(ability)* preserve 2-in-1 touchpad gestures while isolating mouse input ([#155](https://github.com/harmony-contrib/openharmony-ability/pull/155)) ([#155](https://github.com/harmony-contrib/openharmony-ability/issues/155) [#155](https://github.com/harmony-contrib/openharmony-ability/issues/155) )
+
+### Other
+- remove dead code, unused files, and duplicate window state ([#157](https://github.com/harmony-contrib/openharmony-ability/pull/157))
+
 ## [1.0.0-beta.7](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.6...openharmony-ability-v1.0.0-beta.7) - 2026-12-15
 
 ### Added
