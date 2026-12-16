@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- On API 22+, when the host explicitly enables zoom hotkeys
+  (`zoom_hotkeys: true`), the engine's own keyboard combo zoom is pinned off
+  (`zoomControlAccess(false)`) so the page's zoom polyfill is the only
+  executor for `Ctrl+=/-/0`; `zoomAccess(true)` keeps gesture and programmatic
+  zoom. Hosts that leave the flag unset or `false` keep the base engine path.
+  APIs below 22 do not have the attribute and keep the engine combo path
+  (known limitation: its relative delayed steps can stack with the polyfill's
+  absolute targets there).
+
 ## [1.0.0-beta.11](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-webview-v1.0.0-beta.10...openharmony-ability-plugin-webview-v1.0.0-beta.11) - 2026-12-16
 
 ### Other

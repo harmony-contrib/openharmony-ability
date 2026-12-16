@@ -191,6 +191,11 @@ impl WebviewCallbacksBuilder {
         self
     }
 
+    /// Page-zoom changes reported by ArkWeb. On API 22+ with `zoom_hotkeys`
+    /// explicitly `true`, the engine's own keyboard combo zoom is pinned off
+    /// (`zoomControlAccess(false)`), so these events come from gestures,
+    /// programmatic zoom, or the page's zoom polyfill; on older APIs, or when
+    /// the flag is unset, the engine combo path also reports here.
     pub fn on_scale_change<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewScaleChangeEvent) + Send + Sync + 'static,

@@ -258,7 +258,12 @@ export class AcceleratorMatcher {
 
   /**
    * Returns true if the key event is a zoom hotkey (Ctrl+=/-/0, incl. KEYCODE_* forms).
-   * Used by onKeyPreIme to block native zoom when with_zoom_hotkeys(false).
+   * Used by onKeyPreIme to consume the chords when isZoomAllowed() is false;
+   * when the window explicitly opted into zoom hotkeys (`zoom_hotkeys: true`)
+   * the menu port returns before accelerator matching so the page polyfill
+   * owns them, while an unset flag keeps the base accelerator precedence. The
+   * engine's own combo zoom is pinned off on API 22+ (`zoomControlAccess(false)`)
+   * only in that explicit-opt-in case; otherwise it keeps the base engine path.
    * See ohos-webview-flag-zoom-hotkeys spec.
    */
   matchesZoomShortcut(event: KeyEvent): boolean {

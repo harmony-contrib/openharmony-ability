@@ -693,6 +693,12 @@ function managedWebviewAttributes(data: ManagedWebview) {
   .domStorageAccess(data.domStorageAccess ?? true)
   .fileAccess(data.allowedFileUrl !== null)
   .mediaPlayGestureAccess(data.autoplay === true ? false : true)
+  // Gesture and programmatic zoom stay enabled. When the host explicitly
+  // opts into keyboard zoom hotkeys (`zoomHotkeys === true`), BuildWebview
+  // pins the engine's own keyboard/mouse-wheel combo zoom off on API 22+
+  // (`zoomControlAccess(false)`), because it applies relative steps late
+  // and asynchronously, double-stacking with the page polyfill that executes
+  // the Ctrl+=/-/0 targets.
   .zoomAccess(true)
   .multiWindowAccess(data.eventOptions.newWindow === true)
   .allowWindowOpenMethod(data.eventOptions.newWindow === true)
@@ -846,12 +852,33 @@ function managedWebviewAttributes(data: ManagedWebview) {
 // before managedWebviewAttributes installs onControllerAttached / first navigation.
 /**
  * Unified declarative WebView builder (single `@Builder` for both direct and
- * drag-overlay modes, with declarative API 12+/15+ document-start scripts).
+ * drag-overlay modes, with declarative API 12+/15+/22+ variants).
  */
 @Builder
 function BuildWebview(data: ManagedWebview) {
   Stack() {
-    if (deviceInfo.sdkApiVersion >= 15) {
+    if (deviceInfo.sdkApiVersion >= 22) {
+      Web({
+        src: "",
+        controller: data.controller as webview.WebviewController,
+        renderMode:
+          data.nativeTarget !== null || data.transparent === true
+            ? RenderMode.SYNC_RENDER
+            : RenderMode.ASYNC_RENDER,
+        incognitoMode: data.incognito === true,
+      })
+        .runJavaScriptOnDocumentStart(keySynthesisScripts(data))
+        .managedWebviewAttributes(data)
+        // The engine's own Ctrl combo zoom applies relative steps late and
+        // asynchronously, stacking on the page polyfill's absolute targets.
+        // Pin it off only when the host explicitly enables the keyboard zoom
+        // hotkeys (`zoomHotkeys === true`), the only case where the page
+        // polyfill also runs; the default/false hosts keep the base engine
+        // path (the attribute's default is true). `zoomAccess(true)` above
+        // keeps gesture and programmatic zoom. On older APIs the attribute
+        // does not exist and the engine combo path stays enabled.
+        .zoomControlAccess(data.zoomHotkeys !== true);
+    } else if (deviceInfo.sdkApiVersion >= 15) {
       Web({
         src: "",
         controller: data.controller as webview.WebviewController,

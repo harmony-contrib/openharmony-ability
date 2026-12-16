@@ -153,6 +153,15 @@ export interface WebviewCreatePayload {
   headers?: Record<string, string> | null;
   transparent?: boolean | null;
   clipboard?: boolean | null;
+  /**
+   * Keyboard zoom-hotkey policy (Ctrl+=/-/0). When explicitly `true` the
+   * chords are let through to the page, where the host polyfill applies the
+   * absolute zoom targets and the engine's own combo zoom is pinned off on
+   * API 22+ (`zoomControlAccess(false)`). When `false` the chords are
+   * consumed; when unset the base behavior is kept (keys reach the page and
+   * the engine combo zoom stays active). Older APIs keep the engine combo
+   * path.
+   */
   zoomHotkeys?: boolean | null;
   dragDropOverlay?: boolean | null;
   underlay?: boolean | null;
