@@ -13,8 +13,8 @@ use napi_derive_ohos::napi;
 use napi_ohos::{Error, Result};
 
 use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
-    BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
+    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
+    BridgeRuntime, OpenHarmonyApp,
 };
 
 // ── Plugin identity ────────────────────────────────────────────────────────
@@ -89,58 +89,42 @@ impl AccountClient {
     /// Uses [`BridgeCallOptions::for_user_interaction`] so credential/SMS entry
     /// never races a short wall-clock timeout while still cancelling on session teardown.
     pub async fn login(&self) -> Result<AccountLoginResponse> {
-        self.call_with_options::<AccountLoginRequest, AccountLoginResponse>(
-            "login",
-            AccountLoginRequest {},
-            BridgeCallOptions::for_user_interaction(),
-        )
-        .await
+        self.bridge
+            .call_async::<AccountBridgePlugin, _, _>(
+                "login",
+                AccountLoginRequest {},
+                BridgeCallOptions::for_user_interaction(),
+            )
+            .await
     }
 
     /// Silent login — no UI (`forceLogin = false`). Succeeds only when the device is
     /// already logged in and the app is already authorized.
     pub async fn silent_login(&self) -> Result<AccountLoginResponse> {
-        self.call::<AccountLoginRequest, AccountLoginResponse>(
-            "silent-login",
-            AccountLoginRequest {},
-        )
-        .await
+        self.bridge
+            .call_async::<AccountBridgePlugin, _, _>(
+                "silent-login",
+                AccountLoginRequest {},
+                BridgeCallOptions::default(),
+            )
+            .await
     }
 
     /// Logout — cancels the app's Huawei account authorization on this device.
     pub async fn logout(&self) -> Result<()> {
-        let response = self
-            .call::<AccountLogoutRequest, AccountLogoutResponse>("logout", AccountLogoutRequest {})
+        let response: AccountLogoutResponse = self
+            .bridge
+            .call_async::<AccountBridgePlugin, _, _>(
+                "logout",
+                AccountLogoutRequest {},
+                BridgeCallOptions::default(),
+            )
             .await?;
         if response.accepted {
             Ok(())
         } else {
             Err(Error::from_reason("account logout rejected by plugin"))
         }
-    }
-
-    async fn call<Request, Response>(&self, action: &str, request: Request) -> Result<Response>
-    where
-        Request: BridgeNapiType,
-        Response: BridgeNapiType,
-    {
-        self.call_with_options(action, request, BridgeCallOptions::default())
-            .await
-    }
-
-    async fn call_with_options<Request, Response>(
-        &self,
-        action: &str,
-        request: Request,
-        options: BridgeCallOptions,
-    ) -> Result<Response>
-    where
-        Request: BridgeNapiType,
-        Response: BridgeNapiType,
-    {
-        self.bridge
-            .call_async::<AccountBridgePlugin, Request, Response>(action, request, options)
-            .await
     }
 }
 
@@ -158,6 +142,7 @@ impl AccountExt for OpenHarmonyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openharmony_ability::BridgeNapiType;
 
     #[test]
     fn account_client_is_send_sync() {

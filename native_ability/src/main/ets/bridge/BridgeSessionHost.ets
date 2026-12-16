@@ -45,7 +45,7 @@ export type BridgeMainThreadEventSink = (
 
 export type BridgeLifecycleSink = (kind: string) => void;
 
-export type ProcessWideSyncDispatcher = (
+type ProcessWideSyncDispatcher = (
   pluginId: string,
   event: string,
   requestTypeName: string,
@@ -92,7 +92,6 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
 
   private mainThreadEventSink?: BridgeMainThreadEventSink;
   private lifecycleSink?: BridgeLifecycleSink;
-  private eventSinkToken: number = 0;
   private windowStage?: window.WindowStage;
   private windowStageGeneration: number = 0;
   private windowStageClearPromise?: Promise<void>;
@@ -663,18 +662,10 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
   attachEventSink(
     mainThreadSink: BridgeMainThreadEventSink | undefined,
     lifecycleSink: BridgeLifecycleSink | undefined,
-  ): number {
+  ): void {
     this.assertActive();
     this.mainThreadEventSink = mainThreadSink;
     this.lifecycleSink = lifecycleSink;
-    this.eventSinkToken += 1;
-    return this.eventSinkToken;
-  }
-
-  detachEventSink(token?: number): void {
-    if (token !== undefined && token !== this.eventSinkToken) return;
-    this.mainThreadEventSink = undefined;
-    this.lifecycleSink = undefined;
   }
 
   beginClosing(): void {

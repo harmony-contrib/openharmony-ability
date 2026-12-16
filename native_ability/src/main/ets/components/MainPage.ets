@@ -2,11 +2,7 @@ import { DefaultXComponent } from "./DefaultXComponent";
 import { window } from "@kit.ArkUI";
 import { Module } from "../ability/type";
 import { MenuBarSlotHost } from "./MenuBarSlot";
-import {
-  getNavigationPort,
-  NavigationBottomSlotHost,
-  NavigationTopSlotHost,
-} from "./NavigationSlot";
+import { getNavigationPort, NavigationSlotHost } from "./NavigationSlot";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { feedCursorFromMouse } from "../helper/cursor_feed";
@@ -64,7 +60,7 @@ struct MainPage {
     Stack() {
       Column() {
         MenuBarSlotHost({ windowId: this.windowId })
-        NavigationTopSlotHost({ windowId: this.windowId })
+        NavigationSlotHost({ windowId: this.windowId, slotPosition: "top" })
         Stack({ alignContent: Alignment.Center }) {
           if (this.resolvedModuleName !== "") {
             DefaultXComponent({
@@ -82,7 +78,7 @@ struct MainPage {
         }
         .layoutWeight(1)
         .width("100%")
-        NavigationBottomSlotHost({ windowId: this.windowId })
+        NavigationSlotHost({ windowId: this.windowId, slotPosition: "bottom" })
       }
       .width("100%")
       .height("100%")

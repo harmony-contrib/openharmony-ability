@@ -150,7 +150,7 @@ fn on_native_tree_event<'env>(
             let receipt = event.decode::<NativeWebviewControllerEvent>()?;
             let incognito = receipt.incognito == Some(true);
             if receipt.incognito.is_none() {
-                log::warn!(
+                openharmony_ability::warn!(
                     "[webview] controller '{}' attached without a cookie store mode; \
                      falling back to the persistent store",
                     receipt.native_tag
@@ -193,7 +193,7 @@ fn handle_native_controller_removed(
     match NativeAttachment::dispatch(target_id, || session.retire_controller(&id, &tag)) {
         Ok(result) => result?,
         Err(dispatch_error) => {
-            log::debug!(
+            openharmony_ability::debug!(
                 "[webview] native attachment target {target_id} already retired on \
                  native-controller-removed for '{id}': {dispatch_error}; retiring controller"
             );
@@ -212,7 +212,7 @@ fn on_controller_event<'env>(
             let controller = event.decode::<WebviewControllerEvent>()?;
             let incognito = controller.incognito == Some(true);
             if controller.incognito.is_none() {
-                log::warn!(
+                openharmony_ability::warn!(
                     "[webview] WebView '{}' attached without a cookie store mode; \
                      falling back to the persistent store",
                     controller.id

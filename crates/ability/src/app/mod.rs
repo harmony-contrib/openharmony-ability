@@ -19,7 +19,6 @@ use napi_ohos::{
 };
 use ohos_ime_binding::IME;
 use ohos_resource_manager_binding::ResourceManager as NativeResourceManager;
-use ohos_xcomponent_binding::RawWindow;
 
 use crate::{
     bridge::MainThreadBridgeEndpoint, ui_thread::UiThreadState, AbilityInitConfiguration,
@@ -28,7 +27,7 @@ use crate::{
 };
 
 pub(crate) use session::ActiveBridgeSession;
-pub(crate) use surfaces::{SubRenderSurface, UiRenderSurface};
+pub(crate) use surfaces::{RenderSurface, UiRenderSurface};
 
 static ID: AtomicI64 = AtomicI64::new(0);
 const SAVED_STATE_HEX_PREFIX: &str = "ohos.rs.state.hex.v1:";
@@ -110,20 +109,16 @@ impl AbilityInitContext {
 }
 
 pub struct OpenHarmonyAppInner {
-    pub(crate) raw_window: Option<RawWindow>,
-    /// Owner token of this native module's one active DefaultXComponent render.
-    pub(crate) render_owner: Option<String>,
+    /// Active render surfaces keyed by `windowId` (`0` = main window, `>0` = sub-windows).
+    pub(crate) surfaces: HashMap<i64, RenderSurface>,
     pub(crate) touch_input_delivery: TouchInputDelivery,
     pub(crate) frame_input_delivery: HashMap<i64, crate::render::FrameDeliveryState>,
     pub(crate) keyboard_input_delivery: KeyboardInputDelivery,
-    pub(crate) surface_active: bool,
-    pub(crate) sub_surfaces: HashMap<i64, SubRenderSurface>,
 
     pub(crate) state: Vec<u8>,
     pub(crate) save_state: bool,
     pub(crate) id: i64,
     pub(crate) configuration: Configuration,
-    pub(crate) rect: Rect,
     /// Per-window outer (WM) rect cache keyed by `windowId` (`0` = main window,
     /// `>0` = sub-window or independent `NativeWindowAbility` window).
     pub(crate) window_rects: HashMap<i64, Rect>,
@@ -192,18 +187,14 @@ impl OpenHarmonyAppInner {
     pub fn new() -> Self {
         let id = ID.fetch_add(1, Ordering::SeqCst);
         OpenHarmonyAppInner {
-            raw_window: None,
-            render_owner: None,
+            surfaces: HashMap::new(),
             touch_input_delivery: TouchInputDelivery::default(),
             frame_input_delivery: HashMap::new(),
             keyboard_input_delivery: KeyboardInputDelivery::default(),
-            surface_active: false,
-            sub_surfaces: HashMap::new(),
             state: vec![],
             save_state: false,
             id,
             configuration: Default::default(),
-            rect: Default::default(),
             window_rects: HashMap::new(),
             inner_rects: HashMap::new(),
             avoid_areas: HashMap::new(),

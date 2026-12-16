@@ -8,8 +8,8 @@ use napi_derive_ohos::napi;
 use napi_ohos::{Error, Result};
 pub use openharmony_ability::WantParameterEntry;
 use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
-    BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
+    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
+    BridgeRuntime, OpenHarmonyApp,
 };
 
 // ── Bridge plugin declaration ─────────────────────────────────────────────────
@@ -77,26 +77,14 @@ impl DeepLinkClient {
         })
     }
 
-    async fn call<Request, Response>(&self, action: &str, request: Request) -> Result<Response>
-    where
-        Request: BridgeNapiType,
-        Response: BridgeNapiType,
-    {
-        self.bridge
-            .call_async::<DeepLinkBridgePlugin, Request, Response>(
-                action,
-                request,
-                BridgeCallOptions::default(),
-            )
-            .await
-    }
-
     /// Returns the cold-start `want.uri` captured on this Ability session's `onCreate`.
     pub async fn get_initial_uri(&self) -> Result<Option<String>> {
-        let response = self
-            .call::<DeepLinkGetUriRequest, DeepLinkUriResponse>(
+        let response: DeepLinkUriResponse = self
+            .bridge
+            .call_async::<DeepLinkBridgePlugin, _, _>(
                 "get-initial-uri",
                 DeepLinkGetUriRequest {},
+                BridgeCallOptions::default(),
             )
             .await?;
         Ok(normalize_uri(response.uri))
@@ -104,10 +92,12 @@ impl DeepLinkClient {
 
     /// Returns the latest `want.uri` captured on `onCreate` / `onNewWant` for this session.
     pub async fn get_latest_uri(&self) -> Result<Option<String>> {
-        let response = self
-            .call::<DeepLinkGetUriRequest, DeepLinkUriResponse>(
+        let response: DeepLinkUriResponse = self
+            .bridge
+            .call_async::<DeepLinkBridgePlugin, _, _>(
                 "get-latest-uri",
                 DeepLinkGetUriRequest {},
+                BridgeCallOptions::default(),
             )
             .await?;
         Ok(normalize_uri(response.uri))
@@ -142,6 +132,7 @@ impl DeepLinkExt for OpenHarmonyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openharmony_ability::BridgeNapiType;
 
     #[test]
     fn deep_link_plugin_targets_ability_context() {

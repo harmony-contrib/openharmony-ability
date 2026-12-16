@@ -75,15 +75,16 @@ there rather than in a new plugin:
 
 | Plugin id | Action | Contract |
 | --- | --- | --- |
-| `ohos.webview-sync` | `get-url` | `ohos.webview_sync.UrlGetRequest { id }` → `ohos.webview_sync.UrlGetResponse { url }` |
+| `ohos.webview-sync` | `get-url` | `ohos.webview-sync.UrlGetRequest { id }` → `ohos.webview-sync.UrlGetResponse { url }` |
 
-`WebviewSyncPlugin` resolves the controller from a per-session live-controller index that
-`WebviewPlugin` maintains: entries are keyed by `${sessionId}:${id}`, registered on attach, and
-dropped on attach failure, removal, and `onClosing` of the owning surface. One Ability session
-covers every native module bound to that Ability, so WebView IDs must be unique within an
-Ability session (across modules); separate Abilities get separate sessions and may reuse IDs.
-A second live controller registered under the same key replaces the first (with a warning),
-and `get-url` then resolves the newer controller.
+`WebviewSyncPlugin` resolves the controller from a per-module live-controller index that
+`WebviewPlugin` maintains in a `WeakMap` keyed by each host module's root `FrameNode`
+(`context.getRootFrameNode()`): entries are keyed by WebView `id`, registered on attach, and
+dropped on attach failure, removal, `onClosing`, and disposal of the owning surface. Because each
+native module owns its own component root `FrameNode`, sibling modules in the same Ability session
+never collide on WebView IDs; IDs only need to be unique within one module/component. A second live
+controller registered under the same ID in that root replaces the first, and `get-url` then resolves
+the newer controller.
 
 ## Mounting and mixed layouts
 
@@ -106,7 +107,7 @@ Each component needs a distinct native module, including components in different
 There are no `windowKey`/`surfaceKey` routes. A module/component may host multiple WebViews by ID.
 IDs are opaque facade-local business identifiers, not node keys or process-global ArkWeb tags.
 The HAR combines session identity with a process counter for unique native tags, so a business ID
-may be reused once its previous controller is gone; within one Ability session the uniqueness
+may be reused once its previous controller is gone; within one module/component the uniqueness
 rule above still applies.
 
 No timer is required for mounting: the module root exists before `ui-context-ready`.

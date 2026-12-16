@@ -14,22 +14,9 @@ import {
   WindowEventHub,
   WindowFocusEventWrap,
   WindowRectEventWrap,
-  WindowRectSnapshot,
 } from "./WindowEventTypes";
 import { WindowAttachmentRegistry } from "./WindowAttachmentRegistry";
-import {
-  WindowAvoidAreaSnapshot,
-  WindowPosition,
-  WindowRectSample,
-  buildRectEventWrap,
-  buildRectEventWrapFromSnapshot,
-  measureFloatTitleBarHeightPx,
-  readActiveWindowAvoidAreas,
-  readWindowAvoidAreas,
-  readWindowRectSample,
-  readWindowRectSnapshot,
-  resolveWindowPosition,
-} from "./WindowRectSampler";
+import { measureFloatTitleBarHeightPx } from "./WindowRectSampler";
 import {
   WindowModeResolver,
   applySystemWindowDecorations,
@@ -38,18 +25,6 @@ import {
 } from "./WindowModeResolver";
 import { AbilityStageRegistry, StageWindowHandlers, WindowKind } from "./AbilityStageRegistry";
 import { ManagedWindowCreator, WindowEntry, WindowOwner } from "./ManagedWindowCreator";
-
-export { SubWindowOptions } from "../ability/type";
-export {
-  WindowAvoidAreaEventWrap,
-  WindowFocusEventWrap,
-  WindowRectEventWrap,
-  WindowRectSnapshot,
-  WindowSizeEventWrap,
-} from "./WindowEventTypes";
-export { WindowAvoidAreaSnapshot, WindowPosition, WindowRectSample } from "./WindowRectSampler";
-export { WindowKind } from "./AbilityStageRegistry";
-export { INDEPENDENT_WINDOW_ID_PARAMETER, WindowOwner } from "./ManagedWindowCreator";
 
 export interface WindowOperationOptions {
   window?: window.Window;
@@ -547,15 +522,6 @@ export class WindowManager {
     return inactiveContainerColor(win, color);
   }
 
-  resolveWindowPosition(
-    win: window.Window,
-    x: number,
-    y: number,
-    displayId?: number,
-  ): Promise<WindowPosition> {
-    return resolveWindowPosition(win, x, y, displayId);
-  }
-
   // ─── Per-Window Operation Serialization ───
 
   serializeOp(
@@ -721,10 +687,6 @@ export class WindowManager {
         ? (this.getWindow(this.lastUserInteractedWindowId) ?? null)
         : null)
     );
-  }
-
-  getUserInteractedWindow(): window.Window | null {
-    return this.getLastInteractedWindow();
   }
 
   getUserInteractedWindowId(): number {
@@ -1209,10 +1171,6 @@ export class WindowManager {
 
   // ─── Sub-Window & Independent Ability Window Creation (delegated to ManagedWindowCreator) ───
 
-  waitForWindowIntake(windowId: number): Promise<void> {
-    return this.creator.waitForWindowIntake(windowId);
-  }
-
   notifyWindowIntake(windowId: number): void {
     this.creator.notifyWindowIntake(windowId);
   }
@@ -1287,14 +1245,6 @@ export class WindowManager {
       }
     }
     return ids;
-  }
-
-  applySystemWindowDecorations(
-    win: window.Window,
-    decorations: boolean,
-    allowUnsupported: boolean = false,
-  ): void {
-    applySystemWindowDecorations(win, decorations, allowUnsupported);
   }
 
   setDecorationsForWindow(win: window.Window, hintWindowId: number, decorations: boolean): void {
@@ -1380,50 +1330,7 @@ export class WindowManager {
     this.events.emitStatusChange(windowId, status);
   }
 
-  // ─── Rect Sampling Facades (delegated to WindowRectSampler) ───
-
-  static readWindowRectSample(win: window.Window): WindowRectSample {
-    return readWindowRectSample(win);
-  }
-
-  static readWindowRectSnapshot(win: window.Window): WindowRectSnapshot | undefined {
-    return readWindowRectSnapshot(win);
-  }
-
-  static readWindowAvoidAreas(
-    win: window.Window,
-    includeInactive: boolean = false,
-  ): Array<WindowAvoidAreaSnapshot> {
-    return readWindowAvoidAreas(win, includeInactive);
-  }
-
-  static readActiveWindowAvoidAreas(win: window.Window): Array<WindowAvoidAreaSnapshot> {
-    return readActiveWindowAvoidAreas(win);
-  }
-
-  static buildRectEventWrapFromSnapshot(
-    windowId: number,
-    reason: window.RectChangeReason,
-    outerRect: window.Rect,
-    snapshot?: WindowRectSnapshot,
-  ): WindowRectEventWrap {
-    return buildRectEventWrapFromSnapshot(windowId, reason, outerRect, snapshot);
-  }
-
-  static buildRectEventWrap(
-    windowId: number,
-    reason: window.RectChangeReason,
-    outerRect: window.Rect,
-    win: window.Window,
-  ): WindowRectEventWrap {
-    return buildRectEventWrap(windowId, reason, outerRect, win);
-  }
-
   // ─── Per-Window Attachment & Blur Facades (delegated to WindowAttachmentRegistry) ───
-
-  getPendingBlur(windowId: number): number {
-    return this.attachments.getBlurRadius(windowId);
-  }
 
   getPendingSurfaceBlur(windowId: number, hostWindow?: window.Window): number {
     return this.attachments.getPendingSurfaceBlur(windowId, hostWindow);
@@ -1447,18 +1354,6 @@ export class WindowManager {
     );
   }
 
-  registerBlurRefreshCallback(windowId: number, cb: (radius: number) => void): void {
-    this.attachments.registerBlurRefreshCallback(windowId, cb);
-  }
-
-  unregisterBlurRefreshCallback(windowId: number): void {
-    this.attachments.unregisterBlurRefreshCallback(windowId);
-  }
-
-  registerSurfaceBlurCallback(windowId: number, cb: (radius: number) => void): () => void {
-    return this.attachments.registerSurfaceBlurCallback(windowId, cb);
-  }
-
   registerUIContext(windowId: number, ctx: UIContext): void {
     this.attachments.registerUIContext(windowId, ctx);
   }
@@ -1473,10 +1368,6 @@ export class WindowManager {
 
   unregisterComponentRoot(windowId: number): void {
     this.attachments.unregisterComponentRoot(windowId);
-  }
-
-  static onComponentRootRegistered(windowId: number, callback: () => void): void {
-    WindowAttachmentRegistry.onComponentRootRegistered(windowId, callback);
   }
 
   waitForComponentRoot(
@@ -1523,16 +1414,6 @@ export class WindowManager {
 
   clearWindowSurfaceHitExclusions(windowId: number, key: string): void {
     this.attachments.clearSurfaceHitExclusions(windowId, key);
-  }
-
-  removeControllerAndUIContext(windowId: number): void {
-    this.attachments.removeControllerAndUIContext(windowId);
-    hilog.info(
-      DOMAIN,
-      "WindowManager",
-      "Controller and UIContext removed for windowId: %{public}d",
-      windowId,
-    );
   }
 
   removeWindow(

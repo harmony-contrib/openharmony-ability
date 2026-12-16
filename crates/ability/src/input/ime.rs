@@ -44,10 +44,6 @@ impl InputCallback {
         }
     }
 
-    pub(crate) fn defer_on_ui_thread(&self, event: InputEvent) {
-        self.send(event);
-    }
-
     pub(crate) fn complete_mouse_on_ui_thread(
         &self,
         app: &OpenHarmonyApp,

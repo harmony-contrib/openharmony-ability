@@ -6,7 +6,6 @@
   "author": "",
   "license": "",
   "dependencies": {
-    "libentry.so": "file:./src/main/cpp/types/libentry",
     "libdemo_native.so": "file:./src/main/cpp/types/libdemo_native",
     "libdemo_sub_native.so": "file:./src/main/cpp/types/libdemo_sub_native",
     "@ohos-rs/ability": "workspace:*",

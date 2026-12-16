@@ -2,13 +2,19 @@ import { deviceInfo } from "@kit.BasicServicesKit";
 import { FrameNode } from "@ohos.arkui.node";
 import { UIContext } from "@ohos.arkui.UIContext";
 import window from "@ohos.window";
+import { WindowManager } from "../window/WindowManager";
 import {
-  WindowManager,
-  WindowSizeEventWrap,
-  WindowRectEventWrap,
-  WindowFocusEventWrap,
   WindowAvoidAreaEventWrap,
-} from "../window/WindowManager";
+  WindowFocusEventWrap,
+  WindowRectEventWrap,
+  WindowSizeEventWrap,
+} from "../window/WindowEventTypes";
+import {
+  buildRectEventWrapFromSnapshot,
+  readWindowAvoidAreas,
+  readWindowRectSample,
+  readWindowRectSnapshot,
+} from "../window/WindowRectSampler";
 import { getMenuBarPort } from "../components/MenuBarRegistry";
 import { ApplicationLifecycle, BridgeSurfaceRegion } from "../ability/type";
 import { isBridgeIdentifier } from "./BridgeValidator";
@@ -54,7 +60,7 @@ interface ComponentWindowBinding {
 }
 
 /** Node & window-observer state for this module's one attached `DefaultXComponent`. */
-export interface HostComponentState {
+interface HostComponentState {
   owner: string;
   uiContext?: UIContext;
   rootFrameNode?: FrameNode;
@@ -68,7 +74,7 @@ export interface HostComponentState {
   windowBinding?: ComponentWindowBinding;
 }
 
-export interface PendingComponentAttachment {
+interface PendingComponentAttachment {
   state: HostComponentState;
   cancelled: boolean;
 }
@@ -572,7 +578,7 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     binding.onRectChange = (options: window.RectChangeOptions): void => {
       if (!isLive()) return;
       try {
-        const sample = WindowManager.readWindowRectSample(componentWindow);
+        const sample = readWindowRectSample(componentWindow);
         if (options.reason === window.RectChangeReason.RECOVER) {
           let recovered = true;
           let hasOwner = false;
@@ -587,7 +593,7 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
             } catch {}
           }
         }
-        const wrapped = WindowManager.buildRectEventWrapFromSnapshot(
+        const wrapped = buildRectEventWrapFromSnapshot(
           0,
           options.reason,
           options.rect,
@@ -709,7 +715,7 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
       return;
     }
     try {
-      const snapshot = WindowManager.readWindowRectSnapshot(binding.componentWindow);
+      const snapshot = readWindowRectSnapshot(binding.componentWindow);
       if (
         snapshot !== undefined &&
         this.component === state &&
@@ -739,7 +745,7 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
       return;
     }
     try {
-      const snapshots = WindowManager.readWindowAvoidAreas(binding.componentWindow, true);
+      const snapshots = readWindowAvoidAreas(binding.componentWindow, true);
       for (const snap of snapshots) {
         if (this.component !== state || state.windowBinding !== binding || !this.owner.isLive()) {
           return;

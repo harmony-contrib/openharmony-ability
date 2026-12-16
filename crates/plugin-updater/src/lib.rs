@@ -12,8 +12,8 @@ use napi_derive_ohos::napi;
 use napi_ohos::{Error, Result};
 
 use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
-    BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
+    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
+    BridgeRuntime, OpenHarmonyApp,
 };
 
 // ── Plugin identity ────────────────────────────────────────────────────────
@@ -91,20 +91,22 @@ impl UpdaterClient {
 
     /// Checks for app updates via AppGallery. Pure query — no dialog is shown.
     pub async fn check(&self) -> Result<UpdaterCheckResponse> {
-        self.call_with_options::<UpdaterCheckRequest, UpdaterCheckResponse>(
-            "check",
-            UpdaterCheckRequest {},
-            BridgeCallOptions::default(),
-        )
-        .await
+        self.bridge
+            .call_async::<UpdaterBridgePlugin, _, _>(
+                "check",
+                UpdaterCheckRequest {},
+                BridgeCallOptions::default(),
+            )
+            .await
     }
 
     /// Shows the AppGallery update dialog, which drives the download + install flow.
     /// Uses [`BridgeCallOptions::for_user_interaction`] so user interaction never
     /// hits a short wall-clock timeout while still cancelling on session teardown.
     pub async fn download_and_install(&self) -> Result<()> {
-        let response = self
-            .call_with_options::<UpdaterDownloadAndInstallRequest, UpdaterDownloadAndInstallResponse>(
+        let response: UpdaterDownloadAndInstallResponse = self
+            .bridge
+            .call_async::<UpdaterBridgePlugin, _, _>(
                 "download-and-install",
                 UpdaterDownloadAndInstallRequest {},
                 BridgeCallOptions::for_user_interaction(),
@@ -117,21 +119,6 @@ impl UpdaterClient {
                 "updater download-and-install rejected by plugin",
             ))
         }
-    }
-
-    async fn call_with_options<Request, Response>(
-        &self,
-        action: &str,
-        request: Request,
-        options: BridgeCallOptions,
-    ) -> Result<Response>
-    where
-        Request: BridgeNapiType,
-        Response: BridgeNapiType,
-    {
-        self.bridge
-            .call_async::<UpdaterBridgePlugin, Request, Response>(action, request, options)
-            .await
     }
 }
 
@@ -149,6 +136,7 @@ impl UpdaterExt for OpenHarmonyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openharmony_ability::BridgeNapiType;
 
     #[test]
     fn updater_client_is_send_sync() {

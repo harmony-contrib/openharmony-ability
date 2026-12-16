@@ -38,7 +38,6 @@ import {
 import {
   allocateWebviewNativeTag,
   clearLiveWebviewControllers,
-  enableWebDebuggingIfAvailable,
   ensureWebEngineInitialized,
   notifyNative,
   setWebDebuggingAccessIfAvailable,
@@ -372,7 +371,7 @@ export class WebviewSurface {
 
     ensureWebEngineInitialized(callContext);
     if (payload.devtools) {
-      enableWebDebuggingIfAvailable();
+      setWebDebuggingAccessIfAvailable(true);
     }
 
     const node = new BuilderNode<[ManagedWebview]>(builderUiCtx);

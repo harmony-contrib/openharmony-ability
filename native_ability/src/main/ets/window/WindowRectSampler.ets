@@ -123,7 +123,7 @@ export function readActiveWindowAvoidAreas(win: window.Window): Array<WindowAvoi
   return readWindowAvoidAreas(win, false);
 }
 
-export function copyValidRect(
+function copyValidRect(
   rect: window.Rect | undefined,
   requirePositiveSize: boolean,
 ): window.Rect | undefined {
@@ -153,7 +153,7 @@ export function copyValidRect(
   };
 }
 
-export function isDrawableContainedInOuter(outer: window.Rect, drawable: window.Rect): boolean {
+function isDrawableContainedInOuter(outer: window.Rect, drawable: window.Rect): boolean {
   return (
     drawable.left >= 0 &&
     drawable.top >= 0 &&
@@ -164,7 +164,7 @@ export function isDrawableContainedInOuter(outer: window.Rect, drawable: window.
   );
 }
 
-export function sameRect(a: window.Rect, b: window.Rect): boolean {
+function sameRect(a: window.Rect, b: window.Rect): boolean {
   return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
 }
 
@@ -213,15 +213,6 @@ export function buildRectEventWrapFromSnapshot(
     rect,
     drawable,
   };
-}
-
-export function buildRectEventWrap(
-  windowId: number,
-  reason: window.RectChangeReason,
-  outerRect: window.Rect,
-  win: window.Window,
-): WindowRectEventWrap {
-  return buildRectEventWrapFromSnapshot(windowId, reason, outerRect, readWindowRectSnapshot(win));
 }
 
 /** Bound phone-local placement using the resized window's physical dimensions. */

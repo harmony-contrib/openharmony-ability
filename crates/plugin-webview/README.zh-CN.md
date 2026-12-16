@@ -55,13 +55,13 @@ fn read(env: &Env, app: &OpenHarmonyApp) -> napi_ohos::Result<(String, String)> 
 }
 ```
 
-`ohos.webview-sync` 使用 `ohos.webview_sync.UrlGetRequest { id }` →
-`ohos.webview_sync.UrlGetResponse { url }`。`WebviewPlugin` 按 bridge session 维护存活 controller
-索引：键为 `${sessionId}:${id}`，在 controller 挂载成功时登记，在挂载失败、移除以及所属 surface
-的 `onClosing` 时删除。一个 Ability session 覆盖绑定到该 Ability 的所有 native module，因此
-WebView ID 必须在**同一 Ability session 内**唯一（跨 module 也不得重复）；不同 Ability 各自
-拥有独立 session，可以复用 ID。同一 `${sessionId}:${id}` 键登记第二个存活 controller 时会覆盖
-前一个（并打印 warning），`get-url` 此后解析到较新的 controller。
+`ohos.webview-sync` 使用 `ohos.webview-sync.UrlGetRequest { id }` →
+`ohos.webview-sync.UrlGetResponse { url }`。`WebviewPlugin` 按宿主模块根 `FrameNode`
+（`context.getRootFrameNode()`）在 `WeakMap` 中维护存活 controller 索引：表内直接以 WebView `id`
+为键，在 controller 挂载成功时登记，在挂载失败、移除、所属 surface 的 `onClosing` 及销毁时删除。由于每个
+native module 各自持有独立的组件根 `FrameNode`，同一 Ability session 内的兄弟 module 不会在 WebView ID
+上发生冲突，WebView ID 只需在同一 module/component 内唯一。同一根下以相同 ID 登记第二个存活 controller
+时会覆盖前一个，`get-url` 此后解析到较新的 controller。
 
 所有同步 Cookie 操作同样走原生 `CookieManager`：`WebviewHandle::{cookies_with_url, set_cookie,
 clear_cookies, clear_all_browsing_data}` 与 `WebviewDefaultStoreClient::{set_cookie,
@@ -70,10 +70,8 @@ clear_cookies}` 通过 `BridgeRuntime::main_thread()` 把 `fetch_cookie_sync` /
 controller attach 时把进程内唯一的 ArkWeb native tag（`ohos.webview.<sessionId>.<n>`）与该
 controller 的 `incognito` 一起记录在同一按 ID 索引的条目里，因此 Cookie 调用无需回查 ArkTS；
 同 ID 替换后，旧 controller 的滞后移除匹配不到任何条目，不会抹掉新 controller 已记录的模式。
-id 到 controller 的登记表是加载后 native 库内的 static：在该库内进程全局、按 WebView ID 索引。Ability
-之间的隔离来自平台规则——一个 native module 不会同时服务两个 Ability，每个 Ability 加载自己的
-module（共享同一 module 会在第二个 session 认领时被拒）——因此各 Ability 可以复用 ID；只有共享
-同一 module 的配置才需要进程内唯一 ID。基于 handle 的 Cookie
+id 到 controller 的登记表保存在当前 `WebviewBridgePlugin` 实例持有的会话级状态中（按 WebView ID
+索引，在 `UiContextDestroyed` 与 `AbilityDestroyed` 时清除），不使用进程级全局 static。基于 handle 的 Cookie
 调用会先解析存活 controller；controller 已移除或从未 attach 时直接报错，不会静默回落到持久存储。
 对应登记项在 `controller-removed`/`native-controller-removed` 事件与 Ability 销毁时清除。
 `set_cookie` 仅在 API 14+ 传入 `includeHttpOnly`，与旧 ArkTS 重载边界一致。

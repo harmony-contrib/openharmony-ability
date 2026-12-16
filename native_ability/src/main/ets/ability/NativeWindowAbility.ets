@@ -2,7 +2,8 @@ import { UIAbility, Want } from "@kit.AbilityKit";
 import window from "@ohos.window";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { ProcessInitializer } from "./ProcessInitializer";
-import { WindowManager, INDEPENDENT_WINDOW_ID_PARAMETER } from "../window/WindowManager";
+import { WindowManager } from "../window/WindowManager";
+import { INDEPENDENT_WINDOW_ID_PARAMETER } from "../window/ManagedWindowCreator";
 import { DOMAIN } from "../helper/constants";
 
 export class NativeWindowAbility extends UIAbility {

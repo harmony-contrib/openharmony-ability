@@ -74,15 +74,14 @@ controller attach、delegate/protocol/proxy 安装和首次 load 启动；它不
 
 | 插件 ID             | action    | 契约                                                                               |
 | ------------------- | --------- | ---------------------------------------------------------------------------------- |
-| `ohos.webview-sync`  | `get-url` | `ohos.webview_sync.UrlGetRequest { id }` → `ohos.webview_sync.UrlGetResponse { url }` |
+| `ohos.webview-sync`  | `get-url` | `ohos.webview-sync.UrlGetRequest { id }` → `ohos.webview-sync.UrlGetResponse { url }` |
 
-`WebviewSyncPlugin` 从 `WebviewPlugin` 按 session 维护的存活 controller 索引解析 controller：
-键为 `${sessionId}:${id}`，attach 成功后登记，attach 失败、remove 以及所属 surface 的
-`onClosing` 时移除。一个 Ability session 覆盖绑定到该 Ability 的所有 native module，因此 WebView
-ID 必须在同一 Ability session 内唯一（跨 module 也不得重复）；不同 Ability 各有独立 session，
-可以复用 ID。同一键
-登记第二个存活 controller 时会覆盖前一个（并打印 warning），`get-url` 此后解析到较新的
-controller。
+`WebviewSyncPlugin` 从 `WebviewPlugin` 按宿主模块根 `FrameNode`（`context.getRootFrameNode()`）维护的
+`WeakMap` 存活 controller 索引解析 controller：表内直接以 WebView `id` 为键，attach 成功后登记，
+attach 失败、remove、所属 surface 的 `onClosing` 及销毁时移除。由于每个 native module 各自持有独立的
+组件根 `FrameNode`，同一 Ability session 内的兄弟 module 不会在 WebView ID 上发生冲突，WebView ID
+只需在同一 module/component 内唯一。同一根下以相同 ID 登记第二个存活 controller 时会覆盖前一个，
+`get-url` 此后解析到较新的 controller。
 
 ## 挂载与混合布局
 
@@ -104,7 +103,7 @@ Stack() {
 `windowKey`/`surfaceKey`。同一 module/component 可按不同 ID 同时持有多个 WebView。WebView ID 是
 不透明、facade-local 的业务标识，不会直接拼接成节点 key 或进程级 ArkWeb tag；HAR 会用
 session + 进程计数器生成内部唯一 native tag，因此旧 controller 移除后可以复用同一业务 ID；
-但同一 Ability session 内仍须遵守上述唯一性要求。
+但同一 module/component 内仍须遵守上述唯一性要求。
 
 节点挂载没有计时等待：module 根在 `ui-context-ready` 前已存在，`onInstall` 后即可挂载。
 Ability/session dispose 时，HAR 必须卸载自己创建的节点与 controller 状态（`remove` 走

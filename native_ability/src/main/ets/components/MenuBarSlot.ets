@@ -6,9 +6,6 @@ import {
   MenuBarSlotBuilder,
 } from "./MenuBarRegistry";
 
-export { menuKeyForWindow, registerWindowMenuBar, getMenuBarPort } from "./MenuBarRegistry";
-export type { MenuBarSlotProps, MenuBarSlotBuilder, MenuBarPort } from "./MenuBarRegistry";
-
 /**
  * Renders the registered menubar builder slot for one window.
  *

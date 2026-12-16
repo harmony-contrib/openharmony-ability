@@ -25,20 +25,12 @@ export class WindowAttachmentRegistry {
   private surfaceHitExclusionCallbacks: Map<number, Set<(regions: BridgeSurfaceRegion[]) => void>> =
     new Map();
   private windowBlurRadii: Map<number, number> = new Map();
-  private blurRefreshCallbacks: Map<number, (radius: number) => void> = new Map();
   private surfaceBlurCallbacks: Map<number, Set<(radius: number) => void>> = new Map();
   private windowSurfaceBlurRadii: WeakMap<window.Window, number> = new WeakMap();
   private windowSurfaceBlurCallbacks: WeakMap<window.Window, Set<(radius: number) => void>> =
     new WeakMap();
   private componentRootWaiters: Map<number, PendingComponentRootWaiter[]> = new Map();
   private windowCleanupCallbacks: Map<number, Set<() => void>> = new Map();
-  private static pendingComponentRootCallbacks: Map<number, Array<() => void>> = new Map();
-
-  static onComponentRootRegistered(windowId: number, callback: () => void): void {
-    const list = WindowAttachmentRegistry.pendingComponentRootCallbacks.get(windowId) ?? [];
-    list.push(callback);
-    WindowAttachmentRegistry.pendingComponentRootCallbacks.set(windowId, list);
-  }
 
   // ─── UIContext / component root ───
 
@@ -65,7 +57,6 @@ export class WindowAttachmentRegistry {
         waiter.resolve(root);
       }
     }
-    this.flushPendingComponentRootCallbacks(wid);
   }
 
   /**
@@ -242,24 +233,6 @@ export class WindowAttachmentRegistry {
     }
   }
 
-  private flushPendingComponentRootCallbacks(windowId: number): void {
-    const callbacks = WindowAttachmentRegistry.pendingComponentRootCallbacks.get(windowId);
-    if (callbacks === undefined || callbacks.length === 0) {
-      return;
-    }
-    WindowAttachmentRegistry.pendingComponentRootCallbacks.delete(windowId);
-    hilog.info(
-      DOMAIN,
-      "WindowManager",
-      "Flushing %{public}d pending componentRoot callbacks for window %{public}d",
-      callbacks.length,
-      windowId,
-    );
-    for (const cb of callbacks) {
-      cb();
-    }
-  }
-
   // ─── Vibrancy (blur) ───
 
   // Persist the blur radius for a window; read by WebviewPlugin's BuildWebview at
@@ -272,17 +245,7 @@ export class WindowAttachmentRegistry {
     return this.windowBlurRadii.get(Number(windowId)) ?? 0;
   }
 
-  /** Register a runtime blur refresh callback for a window (WebviewPlugin path). Called
-   *  by WebviewSurface when a webview is created so later set-blur commands reach it. */
-  registerBlurRefreshCallback(windowId: number, cb: (radius: number) => void): void {
-    this.blurRefreshCallbacks.set(Number(windowId), cb);
-  }
-
-  unregisterBlurRefreshCallback(windowId: number): void {
-    this.blurRefreshCallbacks.delete(Number(windowId));
-  }
-
-  registerSurfaceBlurCallback(windowId: number, cb: (radius: number) => void): () => void {
+  private registerSurfaceBlurCallback(windowId: number, cb: (radius: number) => void): () => void {
     const wid = Number(windowId);
     let callbacks = this.surfaceBlurCallbacks.get(wid);
     if (!callbacks) {
@@ -318,36 +281,6 @@ export class WindowAttachmentRegistry {
           String(error),
         );
       }
-    }
-  }
-
-  // Fire the registered refresh callback so a live webview's backdropBlur updates.
-  fireBlurRefresh(windowId: number, radius: number): void {
-    const refreshCb = this.blurRefreshCallbacks.get(Number(windowId));
-    if (refreshCb) {
-      hilog.info(
-        DOMAIN,
-        "WindowManager",
-        "applyWindowBlur: blurRefreshCb FOUND, invoking id=%{public}d",
-        windowId,
-      );
-      try {
-        refreshCb(radius);
-      } catch (e) {
-        hilog.warn(
-          DOMAIN,
-          "WindowManager",
-          "applyWindowBlur refresh callback failed: %{public}s",
-          String(e),
-        );
-      }
-    } else {
-      hilog.warn(
-        DOMAIN,
-        "WindowManager",
-        "applyWindowBlur: NO blurRefreshCb registered id=%{public}d (webview not created yet, or path mismatch)",
-        windowId,
-      );
     }
   }
 
@@ -407,7 +340,6 @@ export class WindowAttachmentRegistry {
     this.fireWindowSurfaceBlurCallbacks(win, radius);
     if (id >= 0 && matchesWindow) {
       this.setBlurRadius(id, radius);
-      this.fireBlurRefresh(id, radius);
       this.fireSurfaceBlurRefresh(id, radius);
     }
   }
@@ -418,16 +350,6 @@ export class WindowAttachmentRegistry {
   }
 
   // ─── Cleanup ───
-
-  // Clean up controller and UIContext only (used by DefaultXComponent aboutToDisappear).
-  // Does NOT clear blur state (persists for the window's lifetime) or pending
-  // componentRoot callbacks (the window itself still exists).
-  removeControllerAndUIContext(windowId: number): void {
-    const wid = Number(windowId);
-    this.uiContexts.delete(wid);
-    this.componentRoots.delete(wid);
-    this.underlayComponentRoots.delete(wid);
-  }
 
   registerWindowCleanupCallback(windowId: number, cb: () => void): () => void {
     const wid = Number(windowId);
@@ -473,9 +395,7 @@ export class WindowAttachmentRegistry {
     this.surfaceHitExclusions.delete(wid);
     this.surfaceHitExclusionCallbacks.delete(wid);
     this.windowBlurRadii.delete(wid);
-    this.blurRefreshCallbacks.delete(wid);
     this.surfaceBlurCallbacks.delete(wid);
-    WindowAttachmentRegistry.pendingComponentRootCallbacks.delete(wid);
     const waiters = this.componentRootWaiters.get(wid);
     if (waiters !== undefined) {
       this.componentRootWaiters.delete(wid);
@@ -484,9 +404,5 @@ export class WindowAttachmentRegistry {
         waiter.reject(reason);
       }
     }
-  }
-
-  get blurRefreshCallbackCount(): number {
-    return this.blurRefreshCallbacks.size;
   }
 }

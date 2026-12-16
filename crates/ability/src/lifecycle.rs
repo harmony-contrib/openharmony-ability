@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use napi_derive_ohos::napi;
 use napi_ohos::{
-    bindgen_prelude::{FnArgs, Function, FunctionCallContext, JsObjectValue, Object},
+    bindgen_prelude::{FnArgs, Function, JsObjectValue, Object},
     Env, Result,
 };
 
@@ -90,10 +90,6 @@ fn parse_rect(rect: Object<'_>) -> Result<Rect> {
         width,
         height,
     })
-}
-
-fn window_id_arg(ctx: &FunctionCallContext<'_>, index: usize) -> i64 {
-    ctx.get::<Option<i64>>(index).ok().flatten().unwrap_or(0)
 }
 
 fn is_empty_rect(rect: Rect) -> bool {
@@ -252,9 +248,7 @@ pub fn create_lifecycle_handle<'a>(
     let avoid_area_change_app = app.clone();
     let avoid_area_change = env.create_function_from_closure("avoid_area_change", move |ctx| {
         let options = ctx.first_arg::<Object>()?;
-        let window_id = options
-            .get_named_property::<i64>("windowId")
-            .unwrap_or_else(|_| window_id_arg(&ctx, 1));
+        let window_id = options.get_named_property::<i64>("windowId").unwrap_or(0);
         let area_type = AvoidAreaType::from(options.get_named_property::<i32>("type")?);
         let area = options.get_named_property::<Object>("area")?;
         let visible = area.get_named_property::<bool>("visible")?;
@@ -401,7 +395,7 @@ pub fn create_lifecycle_handle<'a>(
     let on_window_stage_destroy_app = app.clone();
     let on_window_stage_destroy =
         env.create_function_from_closure("on_window_stage_destroy", move |ctx| {
-            let window_id = window_id_arg(&ctx, 0);
+            let window_id = ctx.get::<Option<i64>>(0).ok().flatten().unwrap_or(0);
             on_window_stage_destroy_app.dispatch_window_stage_destroyed(window_id);
             Ok(())
         })?;

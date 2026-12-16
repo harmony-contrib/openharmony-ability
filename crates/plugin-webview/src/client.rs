@@ -277,7 +277,7 @@ impl WebviewClient {
         let callbacks_removed = callbacks::remove(&self.session, webview_id)?;
         let proxies_dropped = js_proxy::remove_declarations(&self.session, webview_id)?;
         let schemes_dropped = protocol::remove_declarations(&self.session, webview_id)?;
-        log::debug!(
+        openharmony_ability::debug!(
             "[webview] rolled back registrations for failed create of '{}': \
              callbacks={}, proxy declarations={}, protocol schemes={}",
             webview_id,

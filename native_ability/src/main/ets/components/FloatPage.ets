@@ -1,11 +1,7 @@
 import { DefaultXComponent } from "./DefaultXComponent";
 import { WINDOW_TITLE_BAR_HEIGHT, WindowTitleBar } from "./WindowTitleBar";
 import { MenuBarSlotHost } from "./MenuBarSlot";
-import {
-  getNavigationPort,
-  NavigationBottomSlotHost,
-  NavigationTopSlotHost,
-} from "./NavigationSlot";
+import { getNavigationPort, NavigationSlotHost } from "./NavigationSlot";
 import { pointer } from "@kit.InputKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
@@ -452,7 +448,7 @@ struct FloatPage {
         if (this.nativeModuleName.length > 0 || (this.isDesktop && this.decorations)) {
           MenuBarSlotHost({ windowId: this.windowId });
         }
-        NavigationTopSlotHost({ windowId: this.windowId })
+        NavigationSlotHost({ windowId: this.windowId, slotPosition: "top" })
         Stack() {
           DefaultXComponent({
             moduleName: this.nativeModuleName,
@@ -464,7 +460,7 @@ struct FloatPage {
         }
         .layoutWeight(1)
         .width("100%")
-        NavigationBottomSlotHost({ windowId: this.windowId })
+        NavigationSlotHost({ windowId: this.windowId, slotPosition: "bottom" })
       }
       .width("100%")
       .height("100%")

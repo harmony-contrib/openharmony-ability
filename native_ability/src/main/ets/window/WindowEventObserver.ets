@@ -5,13 +5,19 @@ import { ComponentWindowChannel } from "../bridge/BridgeComponentHost";
 import { getMenuBarPort } from "../components/MenuBarRegistry";
 import { clearWindowNativeMouseTracked } from "../helper/cursor_feed";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
+import { WindowManager } from "./WindowManager";
 import {
-  WindowManager,
   WindowSizeEventWrap,
   WindowRectEventWrap,
   WindowFocusEventWrap,
   WindowAvoidAreaEventWrap,
-} from "./WindowManager";
+} from "./WindowEventTypes";
+import {
+  buildRectEventWrapFromSnapshot,
+  readActiveWindowAvoidAreas,
+  readWindowRectSample,
+  readWindowRectSnapshot,
+} from "./WindowRectSampler";
 
 export interface WindowObserverHost {
   getSessionId: () => string;
@@ -213,9 +219,9 @@ export class WindowEventObserver {
         if (options.reason === window.RectChangeReason.RECOVER) notifyRecover();
         return;
       }
-      const sample = WindowManager.readWindowRectSample(win);
+      const sample = readWindowRectSample(win);
       if (options.reason === window.RectChangeReason.RECOVER) notifyRecover(sample.id);
-      const wrapped = WindowManager.buildRectEventWrapFromSnapshot(
+      const wrapped = buildRectEventWrapFromSnapshot(
         0,
         options.reason,
         options.rect,
@@ -322,7 +328,7 @@ export class WindowEventObserver {
     if (recipients.length === 0) {
       return;
     }
-    const snapshot = WindowManager.readWindowRectSnapshot(seedWindow);
+    const snapshot = readWindowRectSnapshot(seedWindow);
     if (!snapshot) {
       return;
     }
@@ -356,7 +362,7 @@ export class WindowEventObserver {
     if (recipients.length === 0) {
       return;
     }
-    const snapshots = WindowManager.readActiveWindowAvoidAreas(seedWindow);
+    const snapshots = readActiveWindowAvoidAreas(seedWindow);
     if (snapshots.length === 0) {
       return;
     }

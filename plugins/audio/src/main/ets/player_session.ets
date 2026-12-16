@@ -6,7 +6,6 @@ import media from "@ohos.multimedia.media";
 export class PlayerSession {
   private player?: media.AVPlayer;
   private closed: boolean = false;
-  private sourceClosed: boolean = false;
   private desiredVolume: number = 1;
   private appliedVolume?: number = undefined;
   private desiredPlaying: boolean = false;
@@ -107,9 +106,6 @@ export class PlayerSession {
       this.report(message);
       const task = this.close();
       this.onFailed?.(this, task);
-      task.catch((error: Error): void => {
-        this.report(`close: ${String(error)}`);
-      });
     }
   }
 
@@ -200,13 +196,10 @@ export class PlayerSession {
     } catch (error) {
       this.report(`release: ${String(error)}`);
     } finally {
-      if (!this.sourceClosed) {
-        this.sourceClosed = true;
-        try {
-          fs.closeSync(this.source);
-        } catch (error) {
-          this.report(`closeSync: ${String(error)}`);
-        }
+      try {
+        fs.closeSync(this.source);
+      } catch (error) {
+        this.report(`closeSync: ${String(error)}`);
       }
       this.player = undefined;
     }

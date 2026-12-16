@@ -9,8 +9,6 @@ import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { DOMAIN } from "../helper/constants";
 import { WindowManager } from "../window/WindowManager";
 
-export const RouteName = "NativeAbility";
-
 let nextRenderOwnerId: number = 1;
 
 interface ComponentAttachment {

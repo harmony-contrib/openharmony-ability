@@ -25,7 +25,7 @@ impl MotionRegistration {
     pub(crate) fn retire(&self) {
         let removed = {
             let mut handlers = self.owner.handlers.write().unwrap_or_else(|error| {
-                log::error!("motion observer lock poisoned during retirement");
+                openharmony_ability::error!("motion observer lock poisoned during retirement");
                 error.into_inner()
             });
             handlers.remove(&self.id)

@@ -42,10 +42,6 @@ export function setWebDebuggingAccessIfAvailable(enabled: boolean): void {
   debuggingApi.setWebDebuggingAccess(enabled);
 }
 
-export function enableWebDebuggingIfAvailable(): void {
-  setWebDebuggingAccessIfAvailable(true);
-}
-
 /**
  * Custom schemes must be registered by Rust before this call. The handshake seals every
  * active module's scheme declarations, flushes them to ArkWeb, initializes the process-global
