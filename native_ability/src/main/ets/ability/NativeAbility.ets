@@ -1305,14 +1305,28 @@ export class NativeAbility extends UIAbility {
   }
 
   async onPrepareToTerminateAsync(): Promise<boolean> {
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onPrepareToTerminateAsync: enter accepting=%{public}s stage=%{public}s",
+      String(this.acceptingLifecycle),
+      String(this.windowStageActive),
+    );
     if (!this.acceptingLifecycle || !this.windowStageActive) {
       return false;
     }
     const wm = WindowManager.getInstance();
-    if (
-      typeof wm.requestWindowClose === "function" &&
-      wm.requestWindowClose(MAIN_WINDOW_ID, this.observedMainWindow)
-    ) {
+    let handled = false;
+    if (typeof wm.requestWindowClose === "function") {
+      handled = wm.requestWindowClose(MAIN_WINDOW_ID, this.observedMainWindow);
+    }
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onPrepareToTerminateAsync: requestWindowClose handled=%{public}s",
+      String(handled),
+    );
+    if (handled) {
       return true;
     }
     let prevent = false;
@@ -1333,6 +1347,12 @@ export class NativeAbility extends UIAbility {
         }
       }
     });
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onPrepareToTerminateAsync: probes prevent=%{public}s",
+      String(prevent),
+    );
     return prevent;
   }
 

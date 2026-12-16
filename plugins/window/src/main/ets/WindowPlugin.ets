@@ -1447,12 +1447,30 @@ export class WindowPlugin extends AsyncPluginBase {
             target.hintWindowId,
             async (): Promise<void> => {
               this.assertCallActive(context);
-              // showWindow also raises independent child windows and restores hidden ones.
-              // raiseToAppTop does not change their stacking when the parent constraint is loosened.
+              // showWindow restores hidden windows and raises independent child
+              // windows. For an already-visible sub-window it does not restack
+              // (verified on device: setFocus left the window below a
+              // later-created sibling), so follow it with raiseToAppTop, which
+              // the SDK documents for child windows of the same type under the
+              // same parent. Windows whose parent constraint is loosened
+              // (independent multi-UIAbility windows) reject it — best-effort.
               if (deviceInfo.sdkApiVersion >= 20) {
                 await win.showWindow({ focusOnShow: true });
               } else {
                 await win.showWindow();
+              }
+              if (deviceInfo.sdkApiVersion >= 14) {
+                try {
+                  await win.raiseToAppTop();
+                } catch (error) {
+                  hilog.debug(
+                    DOMAIN,
+                    TAG,
+                    "focus: raiseToAppTop unavailable for %{public}d: %{public}s",
+                    target.hintWindowId,
+                    String(error),
+                  );
+                }
               }
             },
             win,
@@ -1738,6 +1756,15 @@ export class WindowPlugin extends AsyncPluginBase {
           request.maxHeight === 0
         ) {
           // Clearing all limits skips geometry reads (§4.2).
+          // Local test instrumentation (manual suite M36 min-size family greps
+          // this dispatch line as the product contract; the OK echo logged by
+          // WindowManager is the system's post-clamp result).
+          hilog.info(
+            DOMAIN,
+            TAG,
+            "set-client-limits %{public}d: clearing all limits -> outer min=0x0 max=0x0",
+            request.windowId,
+          );
           await manager.setWindowLimitsForWindow(target.window, 0, 0, 0, 0);
         } else {
           const geom = computeClientGeometry(
@@ -1760,6 +1787,25 @@ export class WindowPlugin extends AsyncPluginBase {
               `computed outer limits (${minW}x${minH}..${maxW}x${maxH}) exceed i32::MAX`,
             );
           }
+          // Local test instrumentation (manual suite M36 min-size family greps
+          // this dispatch line as the product contract; the OK echo logged by
+          // WindowManager is the system's post-clamp result).
+          hilog.info(
+            DOMAIN,
+            TAG,
+            "set-client-limits %{public}d: inner min=%{public}dx%{public}d max=%{public}dx%{public}d chrome=%{public}dx%{public}d -> outer min=%{public}dx%{public}d max=%{public}dx%{public}d",
+            request.windowId,
+            request.minWidth,
+            request.minHeight,
+            request.maxWidth,
+            request.maxHeight,
+            geom.extraWidth,
+            geom.extraHeight,
+            minW,
+            minH,
+            maxW,
+            maxH,
+          );
           await manager.setWindowLimitsForWindow(target.window, minW, minH, maxW, maxH);
         }
         this.assertCallActive(context);
