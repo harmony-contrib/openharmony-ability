@@ -261,8 +261,13 @@ export class AcceleratorMatcher {
   /**
    * Returns true if the key event is a zoom hotkey (Ctrl+=/-/0, incl. KEYCODE_* forms).
    * Used by onKeyPreIme to consume the zoom shortcuts before the page when
-   * with_zoom_hotkeys(false); the engine's own combo zoom is pinned off
-   * (zoomControlAccess(false)) so the JS polyfill is the only zoom executor.
+   * with_zoom_hotkeys(false), and to let them through when it is true —
+   * MenuPlugin resolves this match before menu accelerator matching, so a
+   * menu item bound to the same chord cannot steal the key from the page.
+   * The engine's own combo zoom is pinned off (`zoomControlAccess(false)`,
+   * API 22+; older devices keep the engine combo path), so
+   * with the flag on the host JS polyfill is the only zoom executor and with
+   * the flag off the consumed keys zoom nothing.
    * See ohos-webview-flag-zoom-hotkeys spec.
    */
   matchesZoomShortcut(event: KeyEvent): boolean {

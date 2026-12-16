@@ -127,8 +127,14 @@ class CoreMenuBarPort implements MenuBarPort {
       if (matcher.matchesClipboardShortcut(event) && !isClipboardEnabled(windowId, this.win)) {
         return true;
       }
-      if (matcher.matchesZoomShortcut(event) && !isZoomHotkeysEnabled(windowId, this.win)) {
-        return true;
+      if (matcher.matchesZoomShortcut(event)) {
+        // Zoom hotkeys belong to the page when the flag is on: the host
+        // polyfill (zoom-hotkey.js) performs the zoom through
+        // set_webview_zoom, so an accelerator on the same chord must not
+        // steal the key — return false here and skip the menu match below,
+        // mirroring the native clipboard branch. With the flag off, consume
+        // so nothing zooms (the engine's combo zoom is pinned off).
+        return !isZoomHotkeysEnabled(windowId, this.win);
       }
       // Let ArkWeb handle ordinary editing shortcuts, including undo/redo.
       if (matcher.matchesNativeClipboardShortcut(event)) {
