@@ -23,4 +23,6 @@ import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
 new LazyPlugin(() => new ClipboardPlugin());
 ```
 
+写入光栅图片时，插件还会在同一条 UDMF 记录上按内存上限尽力附加一个 `UdsPixelMap` 条目以兼容 ArkWeb 与系统粘贴消费端，读取侧表示保持原样不变。
+
 完整接口与错误类型说明见 [English README](README.md)。

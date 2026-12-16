@@ -4,6 +4,8 @@ use std::{collections::HashSet, fmt};
 
 pub const MAX_REPRESENTATIONS: usize = 512;
 pub const MAX_MIME_BYTES: usize = 1024;
+pub const PIXEL_MAP_UTD: &str = "openharmony.pixel-map";
+pub const PASTEBOARD_PIXEL_MAP_MIME: &str = "pixelMap";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardError {
@@ -156,14 +158,25 @@ pub fn select(records: &[Vec<Entry>], requested: &[String]) -> Vec<Entry> {
         .collect()
 }
 
-pub fn available<'a>(formats: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+pub fn available_with_verified_opaque<'a>(
+    formats: impl IntoIterator<Item = &'a str>,
+    mut has_opaque_entry: impl FnMut(&str) -> bool,
+) -> Vec<String> {
     let mut seen = HashSet::new();
     formats
         .into_iter()
+        .filter(|format| {
+            (*format != PIXEL_MAP_UTD && *format != PASTEBOARD_PIXEL_MAP_MIME)
+                || has_opaque_entry(format)
+        })
         .map(mime_type)
         .filter(|format| seen.insert((*format).to_owned()))
         .map(str::to_owned)
         .collect()
+}
+
+pub fn available<'a>(formats: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    available_with_verified_opaque(formats, |_| false)
 }
 
 /// Typed UDS content and opaque general entries are different native layouts.
@@ -431,6 +444,68 @@ mod tests {
             Err(ClipboardError::EmptyBinaryUnsupported {
                 mime: "image/*".into()
             })
+        );
+    }
+
+    #[test]
+    fn available_filters_companion_pixel_map_identifiers_without_synthesizing_mime() {
+        assert_eq!(native_type("image/png"), "general.png");
+        assert_eq!(
+            native_type("openharmony.pixel-map"),
+            "openharmony.pixel-map"
+        );
+        assert_eq!(mime_type("openharmony.pixel-map"), "openharmony.pixel-map");
+        assert_eq!(mime_type("pixelMap"), "pixelMap");
+
+        // Companion UdsPixelMap entries from UDMF (`openharmony.pixel-map`) or API-14
+        // pasteboard MIME queries (`pixelMap`) never leak into `available`.
+        assert_eq!(
+            available([
+                "general.png",
+                "openharmony.pixel-map",
+                "pixelMap",
+                "general.plain-text",
+            ]),
+            ["image/png", "text/plain"]
+        );
+        assert!(available(["openharmony.pixel-map", "pixelMap"]).is_empty());
+
+        // Exact selection does not synthesize image/png from non-PNG formats.
+        let general_png = b"\x89PNG\r\n\x1a\nGENERAL";
+        let records = vec![vec![entry("image/png", general_png)]];
+        assert_eq!(
+            select(&records, &["image/png".into()]),
+            [entry("image/png", general_png)]
+        );
+        assert!(select(&records, &["openharmony.pixel-map".into()]).is_empty());
+    }
+
+    #[test]
+    fn available_with_verified_opaque_keeps_explicit_pixel_map_and_drops_companion() {
+        let formats = [
+            "general.png",
+            PIXEL_MAP_UTD,
+            PASTEBOARD_PIXEL_MAP_MIME,
+            "general.plain-text",
+        ];
+        // Companion UdsPixelMap entries have no readable general entry and are excluded.
+        assert_eq!(
+            available_with_verified_opaque(formats, |_| false),
+            ["image/png", "text/plain"]
+        );
+        // Explicit opaque general entries for openharmony.pixel-map or pixelMap are preserved.
+        assert_eq!(
+            available_with_verified_opaque(formats, |fmt| fmt == PIXEL_MAP_UTD),
+            ["image/png", PIXEL_MAP_UTD, "text/plain"]
+        );
+        assert_eq!(
+            available_with_verified_opaque(formats, |fmt| fmt == PASTEBOARD_PIXEL_MAP_MIME),
+            ["image/png", PASTEBOARD_PIXEL_MAP_MIME, "text/plain"]
+        );
+        // Repeated opaque pixel-map entries remain deduplicated.
+        assert_eq!(
+            available_with_verified_opaque([PIXEL_MAP_UTD, PIXEL_MAP_UTD], |_| true),
+            [PIXEL_MAP_UTD]
         );
     }
 }
