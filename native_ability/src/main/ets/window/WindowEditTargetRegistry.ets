@@ -17,6 +17,13 @@ export interface WindowEditTarget {
   redo(): Promise<void> | void;
   isClipboardAllowed?(): boolean;
   isZoomAllowed?(): boolean;
+  /**
+   * Whether the window explicitly opted into keyboard zoom hotkeys
+   * (`zoom_hotkeys: true`). When unset, `isZoomAllowed()` resolves to true
+   * for compatibility but the menu keeps the base accelerator precedence for
+   * zoom chords.
+   */
+  isZoomHotkeysExplicit?(): boolean;
 }
 
 const editTargets: WeakMap<window.Window, WindowEditTarget> = new WeakMap();

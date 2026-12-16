@@ -22,6 +22,7 @@ interface FocusedWebviewEntry {
 export interface WebviewShortcutPolicy {
   clipboard: boolean;
   zoomHotkeys: boolean;
+  zoomHotkeysExplicit?: boolean;
 }
 
 export function resolveShortcutPolicy(
@@ -31,6 +32,7 @@ export function resolveShortcutPolicy(
   return {
     clipboard: clipboard ?? true,
     zoomHotkeys: zoomHotkeys ?? true,
+    zoomHotkeysExplicit: zoomHotkeys === true,
   };
 }
 
@@ -75,6 +77,7 @@ export class WebviewWindowBinding implements WindowEditTarget {
   private readonly keySynthesis: KeySynthesisSession = new KeySynthesisSession();
   private clipboard: boolean = true;
   private zoomHotkeys: boolean = true;
+  private zoomHotkeysExplicit: boolean = false;
   private disposed: boolean = false;
   private releaseEditTarget: () => void = (): void => {};
   private releaseKeyInterceptor: () => void;
@@ -141,6 +144,7 @@ export class WebviewWindowBinding implements WindowEditTarget {
   private applyPolicy(policy: WebviewShortcutPolicy): void {
     this.clipboard = policy.clipboard;
     this.zoomHotkeys = policy.zoomHotkeys;
+    this.zoomHotkeysExplicit = policy.zoomHotkeysExplicit === true;
   }
 
   attachController(
@@ -221,6 +225,10 @@ export class WebviewWindowBinding implements WindowEditTarget {
 
   isZoomAllowed(): boolean {
     return this.zoomHotkeys;
+  }
+
+  isZoomHotkeysExplicit(): boolean {
+    return this.zoomHotkeysExplicit;
   }
 
   private activeEditController(): webview.WebviewController | undefined {

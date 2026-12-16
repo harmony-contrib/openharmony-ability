@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
 
+- When a window explicitly enables zoom hotkeys (`zoom_hotkeys: true`), the
+  menu accelerator matcher yields `Ctrl+=/-/0` to the page zoom polyfill
+  instead of matching a menu accelerator on the same chord; windows that
+  leave the flag unset keep the base accelerator precedence.
 
 ## [1.0.0-beta.10] - 2026-12-16
 

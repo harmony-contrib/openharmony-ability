@@ -123,8 +123,19 @@ class CoreMenuBarPort implements MenuBarPort {
       if (matcher.matchesClipboardShortcut(event) && editTarget.isClipboardAllowed?.() === false) {
         return true;
       }
-      if (matcher.matchesZoomShortcut(event) && editTarget.isZoomAllowed?.() === false) {
-        return true;
+      if (matcher.matchesZoomShortcut(event)) {
+        if (editTarget.isZoomAllowed?.() === false) {
+          // Zoom is disallowed: consume the chord so nothing zooms.
+          return true;
+        }
+        if (editTarget.isZoomHotkeysExplicit?.() === true) {
+          // The window explicitly opted into zoom hotkeys: the page polyfill
+          // performs the zoom through set_webview_zoom, so a menu accelerator
+          // on the same chord must not steal the key — return false and skip
+          // the menu match below. With the flag unset, fall through to the
+          // base accelerator precedence.
+          return false;
+        }
       }
       // Let the editable surface handle ordinary editing shortcuts, including undo/redo.
       if (matcher.matchesNativeClipboardShortcut(event)) {
