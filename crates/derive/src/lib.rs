@@ -41,7 +41,7 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             if render_owner.is_empty() {
                 return Err(napi_ohos::Error::from_reason("renderOwner must not be empty"));
             }
-            if ROOT_NODE.with(|node| node.borrow().is_some()) {
+            if ROOT_NODES.with(|nodes| nodes.borrow().contains_key(&0)) {
                 return Err(napi_ohos::Error::from_reason(
                     "This native module is already rendered by another DefaultXComponent; use a distinct native module for every active component",
                 ));
@@ -53,7 +53,9 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 (*APP).clone(),
                 native_window_id.unwrap_or(0),
             )?;
-            ROOT_NODE.with(|node| *node.borrow_mut() = Some((render_owner, root)));
+            ROOT_NODES.with(|nodes| {
+                nodes.borrow_mut().insert(0, (render_owner, root));
+            });
             Ok(())
         }
 
@@ -68,65 +70,58 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             if window_id == 0 || render_owner.is_empty() {
                 return Err(napi_ohos::Error::from_reason("A sub-window needs a positive window ID and render owner"));
             }
-            if SUB_ROOT_NODES.with(|nodes| nodes.borrow().contains_key(&window_id)) {
+            if ROOT_NODES.with(|nodes| nodes.borrow().contains_key(&window_id)) {
                 return Err(napi_ohos::Error::from_reason("This sub-window is already rendered"));
             }
             let root = ::openharmony_ability::render_for_window(
                 env, slot, render_owner.clone(), (*APP).clone(), i64::from(window_id), native_window_id.unwrap_or(0),
             )?;
-            SUB_ROOT_NODES.with(|nodes| { nodes.borrow_mut().insert(window_id, (render_owner, root)); });
+            ROOT_NODES.with(|nodes| {
+                nodes.borrow_mut().insert(window_id, (render_owner, root));
+            });
             Ok(())
         }
 
         #[napi_derive_ohos::napi]
         pub fn dispose_render(render_owner: String) {
-            ROOT_NODE.with(|node| {
-                let owns_render = node
-                    .borrow()
-                    .as_ref()
-                    .map(|(owner, _)| owner == &render_owner)
-                    .unwrap_or(false);
-                if owns_render {
-                    let root = node.borrow_mut().take();
-                    // Release native render state BEFORE dropping the root: `RootNode::drop`
-                    // unmounts and disposes the XComponent ArkUI node, so calling
-                    // `release_render` afterwards would remove gestures / unregister
-                    // callbacks on freed memory (SEGV in GestureEventHub::RemoveGesture,
-                    // observed on DefaultXComponent teardown).
-                    (*APP).release_render(&render_owner);
-                    drop(root);
-                }
+            let removed = ROOT_NODES.with(|nodes| {
+                let mut nodes = nodes.borrow_mut();
+                let mut ids: Vec<u32> = nodes
+                    .iter()
+                    .filter_map(|(&id, (owner, _))| (owner == &render_owner).then_some(id))
+                    .collect();
+                ids.sort_unstable();
+                ids.into_iter()
+                    .filter_map(|id| nodes.remove(&id))
+                    .collect::<Vec<_>>()
             });
-            SUB_ROOT_NODES.with(|nodes| {
-                let id = nodes.borrow().iter().find_map(|(id, (owner, _))|
-                    (owner == &render_owner).then_some(*id));
-                if let Some(id) = id {
-                    let root = nodes.borrow_mut().remove(&id);
-                    // Same ordering as the main-window branch: release before root drop.
-                    (*APP).release_render(&render_owner);
-                    drop(root);
-                }
-            });
+            for (owner, root) in removed {
+                // Release native render state BEFORE dropping the root: `RootNode::drop`
+                // unmounts and disposes the XComponent ArkUI node, so calling
+                // `release_render` afterwards would remove gestures / unregister
+                // callbacks on freed memory (SEGV in GestureEventHub::RemoveGesture,
+                // observed on DefaultXComponent teardown).
+                (*APP).release_render(&owner);
+                drop(root);
+            }
         }
 
         #[napi_derive_ohos::napi]
         pub fn dispose_all_renders() {
-            ROOT_NODE.with(|node| {
-                let root = node.borrow_mut().take();
-                if let Some((owner, root)) = root {
-                    // Release before root drop — see dispose_render for the UAF rationale.
-                    (*APP).release_render(&owner);
-                    drop(root);
+            let removed = ROOT_NODES.with(|nodes| {
+                let mut nodes = nodes.borrow_mut();
+                let mut removed = Vec::with_capacity(nodes.len());
+                if let Some(main) = nodes.remove(&0) {
+                    removed.push(main);
                 }
+                removed.extend(nodes.drain().map(|(_, entry)| entry));
+                removed
             });
-            SUB_ROOT_NODES.with(|nodes| {
-                let roots: Vec<_> = nodes.borrow_mut().drain().collect();
-                for (_, (owner, root)) in roots {
-                    // Release before root drop — see dispose_render for the UAF rationale.
-                    (*APP).release_render(&owner);
-                    drop(root);
-                }
-            });
+            for (owner, root) in removed {
+                // Release before root drop — see dispose_render for the UAF rationale.
+                (*APP).release_render(&owner);
+                drop(root);
+            }
         }
     };
 
@@ -167,8 +162,7 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
 
             thread_local! {
-                pub static ROOT_NODE: std::cell::RefCell<Option<(String, ::openharmony_ability::arkui::RootNode)>> = std::cell::RefCell::new(None);
-                pub static SUB_ROOT_NODES: std::cell::RefCell<std::collections::HashMap<u32, (String, ::openharmony_ability::arkui::RootNode)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+                static ROOT_NODES: std::cell::RefCell<std::collections::HashMap<u32, (String, ::openharmony_ability::arkui::RootNode)>> = std::cell::RefCell::new(std::collections::HashMap::new());
             }
 
             #[napi_derive_ohos::napi]

@@ -38,7 +38,6 @@ interface WindowNavigation {
   topBuilder: NavigationSlotBuilder | null;
   bottomBuilder: NavigationSlotBuilder | null;
   port: NavigationPort;
-  windowId: number;
 }
 
 const NAV_SLOT_VERSION_KEY = "__openharmony_ability_nav_slot_version__";
@@ -55,9 +54,9 @@ export function registerWindowNavigation(
   topBuilder: NavigationSlotBuilder | null,
   bottomBuilder: NavigationSlotBuilder | null,
   port: NavigationPort,
-  windowId: number = 0,
+  _windowId: number = 0,
 ): () => boolean {
-  return windowNavigations.register(win, { topBuilder, bottomBuilder, port, windowId });
+  return windowNavigations.register(win, { topBuilder, bottomBuilder, port });
 }
 
 /** Subscribe to per-window navigation slot registration/removal changes. */
@@ -81,10 +80,11 @@ export function getNavigationPort(win?: window.Window): NavigationPort | null {
   return win && windowNavigations.size > 0 ? (windowNavigations.find(win)?.port ?? null) : null;
 }
 
-/** Renders the registered top navigation bar slot (internal to MainPage / FloatPage). */
+/** Renders the registered top or bottom navigation slot (internal to MainPage / FloatPage). */
 @Component
-export struct NavigationTopSlotHost {
+export struct NavigationSlotHost {
   @Prop windowId: number = 0;
+  @Prop slotPosition: "top" | "bottom" = "top";
   @StorageLink("__openharmony_ability_nav_slot_version__")
   @Watch("onSlotRegistered")
   slotVersion: number = 0;
@@ -104,58 +104,21 @@ export struct NavigationTopSlotHost {
 
   onSlotRegistered(): void {
     const win = this.hostWindow;
-    this.slot =
+    const reg =
       win && windowNavigations.size > 0
-        ? (windowNavigations.find(win, this.navKey, undefined, false)?.topBuilder ?? null)
-        : null;
+        ? windowNavigations.find(win, this.navKey, undefined, false)
+        : undefined;
+    this.slot =
+      reg !== undefined ? (this.slotPosition === "top" ? reg.topBuilder : reg.bottomBuilder) : null;
   }
 
   aboutToDisappear(): void {
-    const reg = windowNavigations.getByKey(this.navKey);
-    if (reg !== undefined && reg.topBuilder === this.slot) {
-      reg.port.onHostDisappear?.();
+    if (this.slotPosition === "top") {
+      const reg = windowNavigations.getByKey(this.navKey);
+      if (reg !== undefined && reg.topBuilder === this.slot) {
+        reg.port.onHostDisappear?.();
+      }
     }
-    this.slot = null;
-    this.hostWindow = undefined;
-  }
-
-  build() {
-    if (this.slot) {
-      this.slot.builder({ windowId: this.windowId, navKey: this.navKey });
-    }
-  }
-}
-
-/** Renders the registered bottom tab bar slot (internal to MainPage / FloatPage). */
-@Component
-export struct NavigationBottomSlotHost {
-  @Prop windowId: number = 0;
-  @StorageLink("__openharmony_ability_nav_slot_version__")
-  @Watch("onSlotRegistered")
-  slotVersion: number = 0;
-  @State private slot: NavigationSlotBuilder | null = null;
-  private navKey: string = "";
-  private hostWindow?: window.Window;
-
-  aboutToAppear(): void {
-    try {
-      this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
-      this.navKey = this.hostWindow ? navKeyForWindow(this.hostWindow) : "";
-    } catch {
-      this.navKey = "";
-    }
-    this.onSlotRegistered();
-  }
-
-  onSlotRegistered(): void {
-    const win = this.hostWindow;
-    this.slot =
-      win && windowNavigations.size > 0
-        ? (windowNavigations.find(win, this.navKey, undefined, false)?.bottomBuilder ?? null)
-        : null;
-  }
-
-  aboutToDisappear(): void {
     this.slot = null;
     this.hostWindow = undefined;
   }

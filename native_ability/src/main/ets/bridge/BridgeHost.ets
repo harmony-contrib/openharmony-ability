@@ -404,15 +404,8 @@ export class BridgeHostRegistry {
     moduleName: string,
     mainThreadSink: BridgeMainThreadEventSink | undefined,
     lifecycleSink?: BridgeLifecycleSink,
-  ): number {
-    return BridgeHostRegistry.host(sessionId, moduleName).attachEventSink(
-      mainThreadSink,
-      lifecycleSink,
-    );
-  }
-
-  static detachEventSink(sessionId: string, moduleName: string, token?: number): void {
-    BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.detachEventSink(token);
+  ): void {
+    BridgeHostRegistry.host(sessionId, moduleName).attachEventSink(mainThreadSink, lifecycleSink);
   }
 
   static beginClosing(sessionId: string): void {

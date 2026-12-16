@@ -607,8 +607,7 @@ pub fn render_for_window(
                 screen_origin(content_node.cast()).map(|o| (o.x as f32, o.y as f32)),
             );
             if let Some(callback) = on_touch_event_app.input_callback(&on_touch_event_owner) {
-                callback
-                    .defer_on_ui_thread(InputEvent::XComponent(XComponentInputEvent::Touch(touch)));
+                callback.send(InputEvent::XComponent(XComponentInputEvent::Touch(touch)));
             }
             Ok(())
         });
@@ -700,7 +699,7 @@ pub fn render_for_window(
             mouse_device_id.get(),
         );
         if let Some(callback) = on_mouse_event_app.input_callback(&on_mouse_event_owner) {
-            callback.defer_on_ui_thread(InputEvent::XComponent(XComponentInputEvent::Mouse(mouse)));
+            callback.send(InputEvent::XComponent(XComponentInputEvent::Mouse(mouse)));
         }
         Ok(())
     })?;

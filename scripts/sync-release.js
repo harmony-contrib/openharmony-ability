@@ -11,11 +11,6 @@ if (prBodyFileIndex !== -1 && (!prBodyFile || prBodyFile.startsWith("--"))) {
   throw new Error("--pr-body-file requires a path to the release PR body template");
 }
 
-// Historical unified release commit for 1.0.0-beta.3 before per-package release-plz tags.
-const HISTORICAL_RELEASE_COMMITS = {
-  "1.0.0-beta.3": "439b682ad664e7107143d5b800687f63df03f1b5",
-};
-
 // Historical directory paths for HAR packages renamed after an earlier release.
 const HISTORICAL_HAR_DIRS = {
   "plugins/fault-injection": ["plugins/faultinjection"],
@@ -45,21 +40,6 @@ function commitExists(rev) {
     return false;
   }
   return git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], true) !== "";
-}
-
-function fileExistsAtCommit(rev, relPath) {
-  if (!commitExists(rev)) {
-    return false;
-  }
-  try {
-    execFileSync("git", ["cat-file", "-e", `${rev}:${relPath}`], {
-      cwd: rootDir,
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function extractManifestDependencies(content) {
@@ -205,16 +185,7 @@ function findHarReleaseBaseCommit(harDir, harName, harVersion, crateName) {
     }
   }
 
-  const candidateDirs = harDirCandidates(harDir);
-  const historicalCommit = HISTORICAL_RELEASE_COMMITS[harVersion];
-  if (
-    historicalCommit &&
-    candidateDirs.some((dir) => fileExistsAtCommit(historicalCommit, `${dir}/oh-package.json5`))
-  ) {
-    return historicalCommit;
-  }
-
-  for (const dir of candidateDirs) {
+  for (const dir of harDirCandidates(harDir)) {
     const modifiedVersionCommit = git(
       [
         "log",

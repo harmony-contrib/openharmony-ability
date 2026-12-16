@@ -1101,7 +1101,7 @@ fn https_intercept_response(response: WebviewHttpsInterceptResponse) -> WebviewP
     ) {
         (Some(names), Some(values)) => {
             if names.len() != values.len() {
-                log::warn!(
+                openharmony_ability::warn!(
                     "[https-intercept] applying only the shortest response header array ({} names, {} values)",
                     names.len(),
                     values.len()
@@ -1112,7 +1112,9 @@ fn https_intercept_response(response: WebviewHttpsInterceptResponse) -> WebviewP
                     HeaderName::from_bytes(name.as_bytes()),
                     HeaderValue::from_bytes(value.as_bytes()),
                 ) else {
-                    log::warn!("[https-intercept] skipping invalid response header");
+                    openharmony_ability::warn!(
+                        "[https-intercept] skipping invalid response header"
+                    );
                     continue;
                 };
                 if name == http::header::CONTENT_TYPE {
@@ -1123,7 +1125,7 @@ fn https_intercept_response(response: WebviewHttpsInterceptResponse) -> WebviewP
             }
         }
         (Some(_), None) | (None, Some(_)) => {
-            log::warn!(
+            openharmony_ability::warn!(
                 "[https-intercept] ignoring response headers without a matching name/value array"
             );
         }

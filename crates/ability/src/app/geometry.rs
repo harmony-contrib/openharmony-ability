@@ -15,7 +15,7 @@ use super::{OpenHarmonyApp, OpenHarmonyAppInner};
 
 impl OpenHarmonyAppInner {
     pub fn content_rect(&self) -> Rect {
-        self.rect
+        self.content_rect_for(0)
     }
 
     /// Per-window outer-rect lookup. Returns `Rect::default()` before the first
@@ -145,14 +145,10 @@ impl OpenHarmonyAppInner {
     }
 
     pub fn content_rect_for(&self, window_id: i64) -> Rect {
-        if window_id == 0 {
-            self.rect
-        } else {
-            self.sub_surfaces
-                .get(&window_id)
-                .map(|s| s.rect)
-                .unwrap_or_default()
-        }
+        self.surfaces
+            .get(&window_id)
+            .map(|surface| surface.rect)
+            .unwrap_or_default()
     }
 
     pub fn scale(&self) -> f32 {

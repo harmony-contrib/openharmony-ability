@@ -126,7 +126,6 @@ export class DemoLoginPlugin extends AsyncPluginBase {
   override async onInstall(context: BridgePluginHookContext): Promise<void> {
     // This would throw before UIContext readiness; BridgeHost guarantees it is ready here.
     context.getUIContext();
-    AppStorage.setOrCreate("bridgeLoginStatus", "ready");
   }
 
   async invokeAsync(
@@ -145,13 +144,10 @@ export class DemoLoginPlugin extends AsyncPluginBase {
     }
 
     if (action === "publish") {
-      const response = parseLoginResponse(payload);
+      parseLoginResponse(payload);
       if (!context.isActive()) {
         throw new Error("Bridge session is no longer active");
       }
-      // This is the app-visible UI state update. A production plugin could instead publish an
-      // event, persist encrypted credentials, or invoke an application-specific callback.
-      AppStorage.setOrCreate("bridgeLoginResult", response.userId);
       const result: LoginPublishResponse = {
         published: true,
       };

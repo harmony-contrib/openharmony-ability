@@ -335,7 +335,9 @@ impl WebviewSessionState {
 /// Drops the custom-protocol scheme handlers ArkWeb still holds for this controller generation.
 pub(crate) fn clear_native_scheme_handlers(native_tag: &str) {
     if let Err(error) = Web::new(native_tag.to_owned()).clear_scheme_handlers() {
-        log::debug!("[webview] clearSchemeHandlers failed for {native_tag}: {error}");
+        openharmony_ability::debug!(
+            "[webview] clearSchemeHandlers failed for {native_tag}: {error}"
+        );
     }
 }
 

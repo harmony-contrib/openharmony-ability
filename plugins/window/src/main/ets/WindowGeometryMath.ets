@@ -1,7 +1,7 @@
 import window from "@ohos.window";
 import { WindowManager } from "@ohos-rs/ability";
 
-export interface ValidatedWindowRects {
+interface ValidatedWindowRects {
   outer: window.Rect;
   drawable: window.Rect;
 }
@@ -35,7 +35,7 @@ export function copyLegacyRect(rect: window.Rect | undefined, label: string): wi
   return { left, top, width, height };
 }
 
-export function copyFiniteRect(rect: window.Rect | undefined, label: string): window.Rect {
+function copyFiniteRect(rect: window.Rect | undefined, label: string): window.Rect {
   if (rect === undefined || rect === null) {
     throw new Error(`${label} is unavailable`);
   }
@@ -57,7 +57,7 @@ export function copyFiniteRect(rect: window.Rect | undefined, label: string): wi
   return { left, top, width, height };
 }
 
-export function validateWindowRectPair(
+function validateWindowRectPair(
   rawOuter: window.Rect | undefined,
   rawDrawable: window.Rect | undefined,
 ): ValidatedWindowRects {

@@ -456,7 +456,7 @@ pub(crate) fn https_intercept_decision(
 ) -> Result<WebviewHttpsInterceptResponse> {
     let req_id = request.id.clone();
     if !session.is_current_controller(&request.id, &request.native_tag)? {
-        log::warn!(
+        openharmony_ability::warn!(
             "[https-intercept] stale controller: id={} native_tag={}",
             req_id,
             request.native_tag
@@ -473,7 +473,7 @@ pub(crate) fn https_intercept_decision(
     Ok(callback
         .map(|callback| callback(request))
         .unwrap_or_else(|| {
-            log::warn!(
+            openharmony_ability::warn!(
                 "[https-intercept] no callback registered for id={} — passthrough",
                 req_id
             );

@@ -60,13 +60,11 @@ export interface ManagedWebview extends WebviewCreatePayload, NativeWebviewData 
   nativePageFinished: () => void;
   controller: WebviewController;
   nativeTag: string;
-  sessionId: string;
   /** Host module root FrameNode scoping the live-controller registry for `ohos.webview-sync`. */
   rootFrameNode: FrameNode;
   surfaceRetired: boolean;
   style: WebviewStyle;
   eventOptions: WebviewEventOptions;
-  didInitialLoad: boolean;
   beginControllerAttach: () => boolean;
   notifyNativeControllerAttached: () => void;
   markControllerReady: () => void;
@@ -309,7 +307,7 @@ export class WebviewEntry {
 
 // ─── Viewport hit-test regions ───────────────────────────────────────────────
 
-export function viewportRegions(data: ManagedWebview): Rectangle[] {
+function viewportRegions(data: ManagedWebview): Rectangle[] {
   if (data.viewport === undefined) {
     return [{ x: 0, y: 0, width: "100%", height: "100%" }];
   }
@@ -489,7 +487,7 @@ function setupDownloadDelegate(data: ManagedWebview): void {
   }
 }
 
-export function handleControllerAttached(data: ManagedWebview): void {
+function handleControllerAttached(data: ManagedWebview): void {
   if (data.surfaceRetired) return;
   if (!data.beginControllerAttach()) return;
   try {
@@ -513,7 +511,6 @@ export function handleControllerAttached(data: ManagedWebview): void {
       data.onWindowControllerAttached?.(data.controller as webview.WebviewController);
     }
 
-    data.didInitialLoad = true;
     if (data.url) {
       data.controller.loadUrl(data.url, headersOf(data.headers));
     } else {
@@ -852,7 +849,7 @@ function managedWebviewAttributes(data: ManagedWebview) {
  * drag-overlay modes, with declarative API 12+/15+ document-start scripts).
  */
 @Builder
-export function BuildWebview(data: ManagedWebview) {
+function BuildWebview(data: ManagedWebview) {
   Stack() {
     if (deviceInfo.sdkApiVersion >= 15) {
       Web({

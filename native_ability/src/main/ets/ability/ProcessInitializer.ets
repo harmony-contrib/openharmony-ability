@@ -1,4 +1,3 @@
-import { Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
 import { hilog } from "@kit.PerformanceAnalysisKit";
@@ -196,7 +195,6 @@ export class ProcessInitializer {
     context: common.UIAbilityContext,
     moduleName: string | string[],
     loadMode: "async" | "sync",
-    _want?: Want,
   ): Promise<void> {
     if (ProcessInitializer.initialized) {
       WindowManager.init(context);

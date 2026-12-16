@@ -8,7 +8,7 @@ description = "Binding Rust application on Harmony with Ability"
 [features]
 default = ["log", "window"]
 log = ["dep:log"]
-window = ["dep:ohos-window-manager-binding", "dep:ohos-image-native-binding"]
+window = ["dep:ohos-window-manager-binding"]
 # ArkUI keyboard snapshots and consumption are opt-in; raw XComponent keys remain available.
 keyboard = ["ohos-arkui-binding/api-15"]
 # These features select linked NDK APIs and raise the application's minimum API.
@@ -24,6 +24,7 @@ api-14 = ["ohos-display-binding/api-14", "ohos-arkui-binding/api-14"]
 api-15 = [
     "api-14",
     "window",
+    "dep:ohos-image-native-binding",
     "ohos-window-manager-binding/api-15",
     "ohos-window-manager-binding/input",
     "ohos-arkui-binding/api-15",

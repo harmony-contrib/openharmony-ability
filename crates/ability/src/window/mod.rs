@@ -99,27 +99,13 @@ fn validate_window_create_params(params: &WindowCreateParams) -> Result<()> {
     Ok(())
 }
 
-pub(crate) type CreateSubWindowParams = (
-    String,
-    Option<String>,
-    i64,
-    i32,
-    i32,
-    i32,
-    i32,
-    Option<i64>,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    Option<u32>,
-    Option<i64>,
-);
+pub(crate) struct CreateSubWindowWire {
+    id: i64,
+    params: WindowCreateParams,
+}
 
 pub(crate) type CreateSubWindowTsfn =
-    ThreadsafeFunction<CreateSubWindowParams, (), FnArgs<(Object<'static>,)>, Status, false>;
+    ThreadsafeFunction<CreateSubWindowWire, (), FnArgs<(Object<'static>,)>, Status, false>;
 
 struct PendingFloat {
     waker: Option<crate::OpenHarmonyWaker>,
@@ -268,24 +254,7 @@ impl WindowCreationRegistry {
         self.register_pending(id);
 
         let status = tsfn.call(
-            (
-                params.name,
-                params.native_module_name,
-                id,
-                params.width,
-                params.height,
-                params.x,
-                params.y,
-                params.display_id,
-                params.decorations,
-                params.independent,
-                params.show,
-                params.focus,
-                params.modal,
-                params.transparent,
-                params.background_color,
-                params.parent_window_id,
-            ),
+            CreateSubWindowWire { id, params },
             ThreadsafeFunctionCallMode::NonBlocking,
         );
 
@@ -434,9 +403,9 @@ pub(crate) fn parse_create_sub_window_tsfn(
     }
     let create_fn: Function<'_, Object<'_>, ()> = bindings.get_named_property("createSubWindow")?;
     let tsfn = create_fn
-        .build_threadsafe_function::<CreateSubWindowParams>()
+        .build_threadsafe_function::<CreateSubWindowWire>()
         .callee_handled::<false>()
-        .build_callback(move |ctx: ThreadsafeCallContext<CreateSubWindowParams>| {
+        .build_callback(move |ctx: ThreadsafeCallContext<CreateSubWindowWire>| {
             build_create_sub_window_args(ctx.env, ctx.value).map(|args| FnArgs { data: args })
         })?;
     Ok(Some(tsfn))
@@ -461,51 +430,37 @@ pub(crate) fn parse_window_id_base(bindings: &Object<'_>) -> Result<Option<i64>>
 
 fn build_create_sub_window_args(
     env: Env,
-    value: CreateSubWindowParams,
+    value: CreateSubWindowWire,
 ) -> Result<(Object<'static>,)> {
-    let (
-        name,
-        native_module_name,
-        window_id,
-        width,
-        height,
-        x,
-        y,
-        display_id,
-        decorations,
-        independent,
-        show,
-        focus,
-        modal,
-        transparent,
-        bg_color,
-        parent_window_id,
-    ) = value;
+    let CreateSubWindowWire {
+        id: window_id,
+        params,
+    } = value;
     let mut config = Object::new(&env)?;
-    config.set("name", name)?;
-    if let Some(module_name) = native_module_name {
+    config.set("name", params.name)?;
+    if let Some(module_name) = params.native_module_name {
         config.set("nativeModuleName", module_name)?;
     }
     let arkts_window_id = u32::try_from(window_id)
         .map_err(|_| Error::from_reason("Sub-window ID exceeds ArkTS window ID range"))?;
     config.set("windowId", arkts_window_id)?;
-    config.set("width", width)?;
-    config.set("height", height)?;
-    config.set("x", x)?;
-    config.set("y", y)?;
-    if let Some(display_id) = display_id {
+    config.set("width", params.width)?;
+    config.set("height", params.height)?;
+    config.set("x", params.x)?;
+    config.set("y", params.y)?;
+    if let Some(display_id) = params.display_id {
         config.set("displayId", display_id)?;
     }
-    config.set("decorations", decorations)?;
-    config.set("independent", independent)?;
-    config.set("show", show)?;
-    config.set("focus", focus)?;
-    config.set("modal", modal)?;
-    config.set("transparent", transparent)?;
-    if let Some(color) = bg_color {
+    config.set("decorations", params.decorations)?;
+    config.set("independent", params.independent)?;
+    config.set("show", params.show)?;
+    config.set("focus", params.focus)?;
+    config.set("modal", params.modal)?;
+    config.set("transparent", params.transparent)?;
+    if let Some(color) = params.background_color {
         config.set("backgroundColor", color)?;
     }
-    if let Some(parent_id) = parent_window_id {
+    if let Some(parent_id) = params.parent_window_id {
         let arkts_parent_id = u32::try_from(parent_id)
             .map_err(|_| Error::from_reason("parent_window_id must be in 0..=i32::MAX"))?;
         config.set("parentWindowId", arkts_parent_id)?;

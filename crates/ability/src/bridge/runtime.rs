@@ -157,7 +157,7 @@ type MainThreadTsfn = ThreadsafeFunction<MainThreadTask, (), (), Status, false>;
 /// Schedules Rust-only state transitions onto the ArkTS/N-API main thread.
 #[derive(Clone)]
 pub struct MainThreadScheduler {
-    dispatch: Option<Arc<MainThreadTsfn>>,
+    dispatch: Arc<MainThreadTsfn>,
     closed: Arc<AtomicBool>,
 }
 
@@ -169,15 +169,13 @@ impl MainThreadScheduler {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::from_reason("Bridge runtime has been closed"));
         }
-        let dispatch = self
-            .dispatch
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Main-thread TSFN dispatch is unavailable"))?;
         let queued = MainThreadTask {
             closed: Arc::clone(&self.closed),
             task: Box::new(task),
         };
-        let status = dispatch.call(queued, ThreadsafeFunctionCallMode::NonBlocking);
+        let status = self
+            .dispatch
+            .call(queued, ThreadsafeFunctionCallMode::NonBlocking);
         (status == Status::Ok).then_some(()).ok_or_else(|| {
             Error::from_reason(format!(
                 "Main-thread TSFN dispatch failed with status: {status:?}"
@@ -288,8 +286,8 @@ impl<'env> BridgeMainThread<'env> {
 /// Per-module worker-safe runtime owned by one NativeAbility bridge session.
 #[derive(Clone)]
 pub struct BridgeRuntime {
-    invoke: Option<Arc<BridgeInvokeTsfn>>,
-    invoke_sync_from_worker: Option<Arc<SyncFromWorkerTsfn>>,
+    invoke: Arc<BridgeInvokeTsfn>,
+    invoke_sync_from_worker: Arc<SyncFromWorkerTsfn>,
     main_thread: MainThreadScheduler,
     main_thread_id: std::thread::ThreadId,
     closed: Arc<AtomicBool>,
@@ -418,10 +416,10 @@ impl BridgeRuntime {
         let closed = Arc::new(AtomicBool::new(false));
         Ok(BridgeBindings {
             runtime: Self {
-                invoke: Some(Arc::new(invoke)),
-                invoke_sync_from_worker: Some(Arc::new(invoke_sync_from_worker)),
+                invoke: Arc::new(invoke),
+                invoke_sync_from_worker: Arc::new(invoke_sync_from_worker),
                 main_thread: MainThreadScheduler {
-                    dispatch: Some(Arc::new(dispatch)),
+                    dispatch: Arc::new(dispatch),
                     closed: Arc::clone(&closed),
                 },
                 main_thread_id: std::thread::current().id(),
@@ -477,46 +475,16 @@ impl BridgeRuntime {
         Retained: Send + 'static,
     {
         validate_plugin_contract::<P>()?;
-        self.call_raw_with_retained::<Request, Response, Retained>(
-            P::ID,
-            action.as_ref(),
-            request,
-            options,
-            retained,
-        )
-        .await
-    }
-
-    pub(crate) async fn call_raw_with_retained<Request, Response, Retained>(
-        &self,
-        plugin_id: &str,
-        action: &str,
-        request: Request,
-        options: BridgeCallOptions,
-        retained: Retained,
-    ) -> Result<Response>
-    where
-        Request: BridgeNapiType,
-        Response: BridgeNapiType,
-        Retained: Send + 'static,
-    {
         self.ensure_open()?;
-        let request = WireRequest::new::<Request, Response>(
-            plugin_id,
-            action,
-            request,
-            options.timeout_ms(),
-        )?;
-        let invoke = self
-            .invoke
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Bridge TSFN transport is unavailable"))?;
+        let action = action.as_ref();
+        let request =
+            WireRequest::new::<Request, Response>(P::ID, action, request, options.timeout_ms())?;
         let (sender, receiver) = oneshot::channel::<std::result::Result<Response, String>>();
         let retained = Arc::new(Mutex::new(Some(retained)));
         let callback_retained = Arc::clone(&retained);
 
-        crate::debug!("[bridge] call_raw: {}/{}", plugin_id, action);
-        let status = invoke.call_with_return_value(
+        crate::debug!("[bridge] call_raw: {}/{}", P::ID, action);
+        let status = self.invoke.call_with_return_value(
             request,
             ThreadsafeFunctionCallMode::NonBlocking,
             move |result, _env| {
@@ -573,12 +541,8 @@ impl BridgeRuntime {
         }
         validate_plugin_contract::<P>()?;
         let request = WireRequest::new::<Request, Response>(P::ID, action.as_ref(), request, 0)?;
-        let invoke_sync_from_worker = self
-            .invoke_sync_from_worker
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Sync-from-worker TSFN transport is unavailable"))?;
         let (sender, receiver) = oneshot::channel::<std::result::Result<Response, String>>();
-        let status = invoke_sync_from_worker.call_with_return_value(
+        let status = self.invoke_sync_from_worker.call_with_return_value(
             request,
             ThreadsafeFunctionCallMode::NonBlocking,
             move |result, _env| {

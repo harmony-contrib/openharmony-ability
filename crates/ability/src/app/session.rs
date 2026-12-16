@@ -35,47 +35,6 @@ impl OpenHarmonyAppInner {
     pub fn set_init_context(&mut self, context: AbilityInitContext) {
         self.init_context = context;
     }
-
-    pub(crate) fn store_want_parameters(&mut self, data: Vec<WantParameterEntry>) {
-        self.want_parameters = data;
-    }
-
-    pub(crate) fn take_want_parameters(&mut self) -> Vec<WantParameterEntry> {
-        std::mem::take(&mut self.want_parameters)
-    }
-
-    pub(crate) fn store_initial_want_uri(&mut self, uri: &str) {
-        self.initial_want_uri = uri.to_string();
-    }
-
-    pub(crate) fn take_initial_want_uri(&mut self) -> String {
-        std::mem::take(&mut self.initial_want_uri)
-    }
-
-    pub(crate) fn store_continuation(&mut self, is_continuation: bool, data: &str) {
-        self.continuation_restore = is_continuation;
-        self.continuation_data = if is_continuation {
-            data.to_string()
-        } else {
-            String::new()
-        };
-    }
-
-    pub(crate) fn is_continuation_restore(&self) -> bool {
-        self.continuation_restore
-    }
-
-    pub(crate) fn take_continuation_data(&mut self) -> String {
-        std::mem::take(&mut self.continuation_data)
-    }
-
-    pub(crate) fn set_continue_snapshot(&mut self, snapshot: &str) {
-        self.continuation_snapshot = snapshot.to_string();
-    }
-
-    pub(crate) fn continue_snapshot(&self) -> String {
-        self.continuation_snapshot.clone()
-    }
 }
 
 impl OpenHarmonyApp {
@@ -168,7 +127,7 @@ impl OpenHarmonyApp {
 
     pub fn store_want_parameters(&self, data: Vec<WantParameterEntry>) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.store_want_parameters(data);
+            inner.want_parameters = data;
         }
     }
 
@@ -176,13 +135,13 @@ impl OpenHarmonyApp {
         self.inner
             .write()
             .ok()
-            .map(|mut inner| inner.take_want_parameters())
+            .map(|mut inner| std::mem::take(&mut inner.want_parameters))
             .unwrap_or_default()
     }
 
     pub fn store_initial_want_uri(&self, uri: &str) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.store_initial_want_uri(uri);
+            inner.initial_want_uri = uri.to_string();
         }
     }
 
@@ -190,13 +149,18 @@ impl OpenHarmonyApp {
         self.inner
             .write()
             .ok()
-            .map(|mut inner| inner.take_initial_want_uri())
+            .map(|mut inner| std::mem::take(&mut inner.initial_want_uri))
             .unwrap_or_default()
     }
 
     pub fn store_continuation(&self, is_continuation: bool, data: &str) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.store_continuation(is_continuation, data);
+            inner.continuation_restore = is_continuation;
+            inner.continuation_data = if is_continuation {
+                data.to_string()
+            } else {
+                String::new()
+            };
         }
     }
 
@@ -205,7 +169,7 @@ impl OpenHarmonyApp {
         self.inner
             .read()
             .ok()
-            .map(|inner| inner.is_continuation_restore())
+            .map(|inner| inner.continuation_restore)
             .unwrap_or(false)
     }
 
@@ -214,14 +178,14 @@ impl OpenHarmonyApp {
         self.inner
             .write()
             .ok()
-            .map(|mut inner| inner.take_continuation_data())
+            .map(|mut inner| std::mem::take(&mut inner.continuation_data))
             .unwrap_or_default()
     }
 
     /// Pre-registers the source-side continuation snapshot (overwrite semantics).
     pub fn set_continue_snapshot(&self, snapshot: &str) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.set_continue_snapshot(snapshot);
+            inner.continuation_snapshot = snapshot.to_string();
         }
     }
 
@@ -230,7 +194,7 @@ impl OpenHarmonyApp {
         self.inner
             .read()
             .ok()
-            .map(|inner| inner.continue_snapshot())
+            .map(|inner| inner.continuation_snapshot.clone())
             .unwrap_or_default()
     }
 

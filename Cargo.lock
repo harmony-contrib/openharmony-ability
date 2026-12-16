@@ -795,7 +795,6 @@ dependencies = [
 name = "openharmony-ability-plugin-accessibility"
 version = "1.0.0-beta.7"
 dependencies = [
- "log",
  "napi-derive-ohos",
  "napi-ohos",
  "openharmony-ability",
@@ -968,7 +967,6 @@ name = "openharmony-ability-plugin-webview"
 version = "1.0.0-beta.10"
 dependencies = [
  "http",
- "log",
  "napi-derive-ohos",
  "napi-ohos",
  "ohos-web-binding",

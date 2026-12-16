@@ -11,7 +11,7 @@ use crate::{Event, KeyboardInputDelivery, Rect, TouchInputDelivery};
 
 use super::{OpenHarmonyApp, OpenHarmonyAppInner};
 
-pub(crate) struct SubRenderSurface {
+pub(crate) struct RenderSurface {
     pub(crate) owner: String,
     pub(crate) raw_window: Option<RawWindow>,
     pub(crate) rect: Rect,
@@ -35,29 +35,42 @@ impl UiRenderSurface {
 }
 
 impl OpenHarmonyAppInner {
-    pub(crate) fn claim_render_owner(&mut self, owner: &str) -> Result<()> {
-        if self.render_owner.is_some() {
+    pub(crate) fn claim_render_for(&mut self, window_id: i64, owner: &str) -> Result<()> {
+        if self.surfaces.contains_key(&window_id) {
+            let message = if window_id == 0 {
+                "This native module already has an active DefaultXComponent render owner"
+            } else {
+                "Window already has an active XComponent render"
+            };
+            return Err(Error::from_reason(message));
+        }
+        if self.surfaces.values().any(|surface| surface.owner == owner) {
             return Err(Error::from_reason(
-                "This native module already has an active DefaultXComponent render owner",
+                "Render owner is already bound to another active window",
             ));
         }
-        self.render_owner = Some(owner.to_owned());
-        self.surface_active = false;
+        self.surfaces.insert(
+            window_id,
+            RenderSurface {
+                owner: owner.to_owned(),
+                raw_window: None,
+                rect: Rect::default(),
+                active: false,
+            },
+        );
         Ok(())
     }
 
-    pub(crate) fn frame_owner_is_active(&self, owner: &str) -> bool {
-        if self.owns_render(owner) {
-            self.surface_active
-        } else {
-            self.sub_surfaces
-                .values()
-                .any(|surface| surface.owner == owner && surface.active)
-        }
+    pub(crate) fn render_window_id(&self, owner: &str) -> Option<i64> {
+        self.surfaces
+            .iter()
+            .find_map(|(&id, surface)| (surface.owner == owner).then_some(id))
     }
 
-    pub(crate) fn owns_render(&self, owner: &str) -> bool {
-        self.render_owner.as_deref() == Some(owner)
+    pub(crate) fn frame_owner_is_active(&self, owner: &str) -> bool {
+        self.surfaces
+            .values()
+            .any(|surface| surface.owner == owner && surface.active)
     }
 
     pub(crate) fn activate_surface(
@@ -66,62 +79,67 @@ impl OpenHarmonyAppInner {
         raw_window: Option<RawWindow>,
         rect: Rect,
     ) -> bool {
-        if !self.owns_render(owner) || self.surface_active {
+        let Some(surface) = self.surfaces.values_mut().find(|s| s.owner == owner) else {
+            return false;
+        };
+        if surface.active {
             return false;
         }
-        self.raw_window = raw_window;
-        self.rect = rect;
-        self.surface_active = true;
+        surface.raw_window = raw_window;
+        surface.rect = rect;
+        surface.active = true;
         true
     }
 
     pub(crate) fn update_surface_rect(&mut self, owner: &str, rect: Rect) -> bool {
-        if !self.owns_render(owner) || !self.surface_active {
+        let Some(surface) = self.surfaces.values_mut().find(|s| s.owner == owner) else {
+            return false;
+        };
+        if !surface.active {
             return false;
         }
-        self.rect = rect;
+        surface.rect = rect;
         true
     }
 
-    pub(crate) fn deactivate_surface(&mut self, owner: &str) -> bool {
-        if !self.owns_render(owner) || !self.surface_active {
-            return false;
-        }
-        self.raw_window = None;
-        self.rect = Rect::default();
-        self.surface_active = false;
-        self.frame_input_delivery.entry(0).or_default().invalidate();
-        true
-    }
-
-    pub(crate) fn release_render_owner(&mut self, owner: &str) -> Option<bool> {
-        if !self.owns_render(owner) {
+    pub(crate) fn deactivate_surface_by_owner(&mut self, owner: &str) -> Option<i64> {
+        let (&window_id, surface) = self
+            .surfaces
+            .iter_mut()
+            .find(|(_, surface)| surface.owner == owner)?;
+        if !surface.active {
             return None;
         }
-        let surface_was_active = self.surface_active;
-        self.render_owner = None;
-        self.frame_input_delivery.entry(0).or_default().invalidate();
-        self.surface_active = false;
-        self.raw_window = None;
-        self.rect = Rect::default();
-        self.window_rects.remove(&0);
-        self.inner_rects.remove(&0);
-        self.avoid_areas.retain(|(window_id, _), _| *window_id != 0);
-        Some(surface_was_active)
+        surface.raw_window = None;
+        surface.rect = Rect::default();
+        surface.active = false;
+        self.frame_input_delivery
+            .entry(window_id)
+            .or_default()
+            .invalidate();
+        Some(window_id)
+    }
+
+    pub(crate) fn release_render_by_owner(&mut self, owner: &str) -> Option<(i64, bool)> {
+        let window_id = self.render_window_id(owner)?;
+        let surface = self.surfaces.remove(&window_id)?;
+        self.clear_window_geometry_caches(window_id);
+        if window_id == 0 {
+            self.frame_input_delivery.entry(0).or_default().invalidate();
+        } else {
+            self.frame_input_delivery.remove(&window_id);
+        }
+        Some((window_id, surface.active))
     }
 
     pub fn native_window(&self) -> Option<RawWindow> {
-        self.raw_window
+        self.native_window_for(0)
     }
 
     pub fn native_window_for(&self, window_id: i64) -> Option<RawWindow> {
-        if window_id == 0 {
-            self.raw_window
-        } else {
-            self.sub_surfaces
-                .get(&window_id)
-                .and_then(|surface| surface.raw_window)
-        }
+        self.surfaces
+            .get(&window_id)
+            .and_then(|surface| surface.raw_window)
     }
 }
 
@@ -172,19 +190,11 @@ impl OpenHarmonyApp {
             {
                 return Ok(());
             }
-            let active_owner = if window_id == 0 {
-                inner
-                    .render_owner
-                    .as_ref()
-                    .filter(|_| inner.surface_active)
-                    .cloned()
-            } else {
-                inner
-                    .sub_surfaces
-                    .get(&window_id)
-                    .filter(|surface| surface.active)
-                    .map(|surface| surface.owner.clone())
-            };
+            let active_owner = inner
+                .surfaces
+                .get(&window_id)
+                .filter(|surface| surface.active)
+                .map(|surface| surface.owner.clone());
             if active_owner.is_some() && !self.is_main_thread() {
                 return Err(Error::from_reason(
                     "Active frame delivery must change on the UI thread",
@@ -241,7 +251,7 @@ impl OpenHarmonyApp {
             .inner
             .write()
             .map_err(|_| Error::from_reason("Failed to configure touch input delivery"))?;
-        if inner.render_owner.is_some() || !inner.sub_surfaces.is_empty() {
+        if !inner.surfaces.is_empty() {
             return Err(Error::from_reason(
                 "Touch input delivery cannot change while a DefaultXComponent render is active",
             ));
@@ -265,7 +275,7 @@ impl OpenHarmonyApp {
             .inner
             .write()
             .map_err(|_| Error::from_reason("Failed to configure keyboard input delivery"))?;
-        if inner.render_owner.is_some() || !inner.sub_surfaces.is_empty() {
+        if !inner.surfaces.is_empty() {
             return Err(Error::from_reason(
                 "Keyboard input delivery cannot change during an active render",
             ));
@@ -308,24 +318,7 @@ impl OpenHarmonyApp {
                 .inner
                 .write()
                 .map_err(|_| Error::from_reason("Failed to claim native render owner"))?;
-            if window_id == 0 {
-                inner.claim_render_owner(owner)?;
-            } else {
-                if inner.sub_surfaces.contains_key(&window_id) {
-                    return Err(Error::from_reason(
-                        "Window already has an active XComponent render",
-                    ));
-                }
-                inner.sub_surfaces.insert(
-                    window_id,
-                    SubRenderSurface {
-                        owner: owner.to_owned(),
-                        raw_window: None,
-                        rect: Rect::default(),
-                        active: false,
-                    },
-                );
-            }
+            inner.claim_render_for(window_id, owner)?;
             inner.touch_input_delivery
         };
         self.ui_surfaces
@@ -367,137 +360,60 @@ impl OpenHarmonyApp {
     ) -> bool {
         self.inner
             .write()
-            .map(|mut inner| {
-                if inner.owns_render(owner) {
-                    inner.activate_surface(owner, raw_window, rect)
-                } else if let Some(surface) =
-                    inner.sub_surfaces.values_mut().find(|s| s.owner == owner)
-                {
-                    if surface.active {
-                        return false;
-                    }
-                    surface.raw_window = raw_window;
-                    surface.rect = rect;
-                    surface.active = true;
-                    true
-                } else {
-                    false
-                }
-            })
+            .map(|mut inner| inner.activate_surface(owner, raw_window, rect))
             .unwrap_or(false)
     }
 
     pub(crate) fn update_render_surface_rect(&self, owner: &str, rect: Rect) -> bool {
         self.inner
             .write()
-            .map(|mut inner| {
-                if inner.owns_render(owner) {
-                    inner.update_surface_rect(owner, rect)
-                } else if let Some(surface) =
-                    inner.sub_surfaces.values_mut().find(|s| s.owner == owner)
-                {
-                    if !surface.active {
-                        return false;
-                    }
-                    surface.rect = rect;
-                    true
-                } else {
-                    false
-                }
-            })
+            .map(|mut inner| inner.update_surface_rect(owner, rect))
             .unwrap_or(false)
     }
 
     pub(crate) fn is_render_surface_active(&self, owner: &str) -> bool {
         self.inner
             .read()
-            .map(|inner| {
-                (inner.owns_render(owner) && inner.surface_active)
-                    || inner
-                        .sub_surfaces
-                        .values()
-                        .any(|s| s.owner == owner && s.active)
-            })
+            .map(|inner| inner.frame_owner_is_active(owner))
             .unwrap_or(false)
     }
 
     pub(crate) fn render_window_id(&self, owner: &str) -> Option<i64> {
-        self.inner.read().ok().and_then(|inner| {
-            if inner.owns_render(owner) {
-                Some(0)
-            } else {
-                inner
-                    .sub_surfaces
-                    .iter()
-                    .find_map(|(id, surface)| (surface.owner == owner).then_some(*id))
-            }
-        })
+        self.inner
+            .read()
+            .ok()
+            .and_then(|inner| inner.render_window_id(owner))
     }
 
     pub(crate) fn main_render_owner(&self) -> Option<String> {
         self.inner
             .read()
             .ok()
-            .and_then(|inner| inner.render_owner.clone())
+            .and_then(|inner| inner.surfaces.get(&0).map(|surface| surface.owner.clone()))
     }
 
     pub(crate) fn deactivate_render_surface(&self, owner: &str) -> bool {
-        let window_id = self.render_window_id(owner);
-        let deactivated = self
+        let deactivated_window = self
             .inner
             .write()
-            .map(|mut inner| {
-                if inner.owns_render(owner) {
-                    inner.deactivate_surface(owner)
-                } else if let Some(surface) =
-                    inner.sub_surfaces.values_mut().find(|s| s.owner == owner)
-                {
-                    let active = surface.active;
-                    surface.active = false;
-                    surface.raw_window = None;
-                    surface.rect = Rect::default();
-                    active
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-        if deactivated {
-            if let Some(window_id) = window_id {
-                if let Ok(mut inner) = self.inner.write() {
-                    inner
-                        .frame_input_delivery
-                        .entry(window_id)
-                        .or_default()
-                        .invalidate();
-                }
-                self.retire_render_input(owner, window_id);
-            }
+            .ok()
+            .and_then(|mut inner| inner.deactivate_surface_by_owner(owner));
+        if let Some(window_id) = deactivated_window {
+            self.retire_render_input(owner, window_id);
+            true
+        } else {
+            false
         }
-        deactivated
     }
 
     /// Releases one generated `#[ability]` render. Stale owners are ignored.
     #[doc(hidden)]
     pub fn release_render(&self, owner: &str) {
-        let released = self.inner.write().ok().and_then(|mut inner| {
-            if inner.owns_render(owner) {
-                inner.release_render_owner(owner).map(|active| (0, active))
-            } else {
-                let id = inner
-                    .sub_surfaces
-                    .iter()
-                    .find_map(|(id, surface)| (surface.owner == owner).then_some(*id))?;
-                let surface = inner.sub_surfaces.remove(&id)?;
-                inner.window_rects.remove(&id);
-                inner.inner_rects.remove(&id);
-                inner
-                    .avoid_areas
-                    .retain(|(window_id, _), _| *window_id != id);
-                inner.frame_input_delivery.remove(&id);
-                Some((id, surface.active))
-            }
-        });
+        let released = self
+            .inner
+            .write()
+            .ok()
+            .and_then(|mut inner| inner.release_render_by_owner(owner));
         let Some((window_id, surface_was_active)) = released else {
             return;
         };
@@ -697,7 +613,7 @@ impl OpenHarmonyApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{OpenHarmonyApp, OpenHarmonyAppInner, SubRenderSurface};
+    use super::{OpenHarmonyApp, OpenHarmonyAppInner};
     use crate::{AvoidArea, AvoidAreaType, Rect, TouchInputDelivery};
 
     #[test]
@@ -739,7 +655,7 @@ mod tests {
         app.inner
             .write()
             .unwrap()
-            .claim_render_owner("owner")
+            .claim_render_for(0, "owner")
             .unwrap();
 
         assert!(app
@@ -750,22 +666,18 @@ mod tests {
             TouchInputDelivery::ArkUiGestures
         );
 
-        let _ = app.inner.write().unwrap().release_render_owner("owner");
+        let _ = app.inner.write().unwrap().release_render_by_owner("owner");
 
         // Sub-surface alone must also freeze touch_input_delivery.
-        app.inner.write().unwrap().sub_surfaces.insert(
-            2,
-            SubRenderSurface {
-                owner: "sub-owner".into(),
-                raw_window: None,
-                rect: Rect::default(),
-                active: false,
-            },
-        );
+        app.inner
+            .write()
+            .unwrap()
+            .claim_render_for(2, "sub-owner")
+            .unwrap();
         assert!(app
             .set_touch_input_delivery(TouchInputDelivery::Both)
             .is_err());
-        app.inner.write().unwrap().sub_surfaces.remove(&2);
+        app.inner.write().unwrap().surfaces.remove(&2);
 
         app.set_touch_input_delivery(TouchInputDelivery::Both)
             .unwrap();
@@ -775,36 +687,59 @@ mod tests {
     #[test]
     fn render_owner_rejects_overlap_and_ignores_stale_surface_callbacks() {
         let mut inner = OpenHarmonyAppInner::new();
-        inner.claim_render_owner("owner-a").unwrap();
-        assert!(inner.claim_render_owner("owner-b").is_err());
+        inner.claim_render_for(0, "owner-a").unwrap();
+        assert!(inner.claim_render_for(0, "owner-b").is_err());
         assert!(!inner.activate_surface("owner-b", None, Rect::default()));
         assert!(inner.activate_surface("owner-a", None, Rect::default()));
-        assert_eq!(inner.release_render_owner("owner-b"), None);
-        assert_eq!(inner.release_render_owner("owner-a"), Some(true));
+        assert_eq!(inner.release_render_by_owner("owner-b"), None);
+        assert_eq!(inner.release_render_by_owner("owner-a"), Some((0, true)));
 
-        inner.claim_render_owner("owner-b").unwrap();
+        inner.claim_render_for(0, "owner-b").unwrap();
         assert!(inner.activate_surface("owner-b", None, Rect::default()));
-        assert!(!inner.deactivate_surface("owner-a"));
-        assert_eq!(inner.release_render_owner("owner-a"), None);
-        assert!(inner.owns_render("owner-b"));
-        assert!(inner.surface_active);
+        assert!(inner.deactivate_surface_by_owner("owner-a").is_none());
+        assert_eq!(inner.release_render_by_owner("owner-a"), None);
+        assert_eq!(inner.render_window_id("owner-b"), Some(0));
+        assert!(inner.frame_owner_is_active("owner-b"));
+    }
+
+    #[test]
+    fn render_owner_cannot_be_bound_to_multiple_windows() {
+        let mut inner = OpenHarmonyAppInner::new();
+        inner.claim_render_for(0, "owner-a").unwrap();
+
+        let err = inner.claim_render_for(1, "owner-a").unwrap_err();
+        assert_eq!(
+            err.reason,
+            "Render owner is already bound to another active window"
+        );
+        assert!(!inner.surfaces.contains_key(&1));
+
+        inner.claim_render_for(1, "owner-b").unwrap();
+        assert_eq!(inner.render_window_id("owner-a"), Some(0));
+        assert_eq!(inner.render_window_id("owner-b"), Some(1));
+
+        assert_eq!(inner.release_render_by_owner("owner-a"), Some((0, false)));
+        assert!(!inner.surfaces.contains_key(&0));
+        assert_eq!(inner.render_window_id("owner-a"), None);
+        assert_eq!(inner.render_window_id("owner-b"), Some(1));
+        assert!(inner.surfaces.contains_key(&1));
     }
 
     #[test]
     fn surface_recreation_keeps_the_same_render_owner() {
         let mut inner = OpenHarmonyAppInner::new();
-        inner.claim_render_owner("owner").unwrap();
+        inner.claim_render_for(0, "owner").unwrap();
         assert!(inner.activate_surface("owner", None, Rect::default()));
-        assert!(inner.deactivate_surface("owner"));
-        assert!(inner.owns_render("owner"));
+        assert_eq!(inner.deactivate_surface_by_owner("owner"), Some(0));
+        assert_eq!(inner.render_window_id("owner"), Some(0));
         assert!(inner.activate_surface("owner", None, Rect::default()));
-        assert_eq!(inner.release_render_owner("owner"), Some(true));
+        assert_eq!(inner.release_render_by_owner("owner"), Some((0, true)));
     }
 
     #[test]
     fn releasing_a_component_clears_its_window_scoped_cache() {
         let mut inner = OpenHarmonyAppInner::new();
-        inner.claim_render_owner("owner").unwrap();
+        inner.claim_render_for(0, "owner").unwrap();
         inner.window_rects.insert(
             0,
             Rect {
@@ -818,7 +753,7 @@ mod tests {
             .avoid_areas
             .insert((0, AvoidAreaType::Keyboard), AvoidArea::default());
 
-        assert_eq!(inner.release_render_owner("owner"), Some(false));
+        assert_eq!(inner.release_render_by_owner("owner"), Some((0, false)));
         assert!(!inner.window_rects.contains_key(&0));
         assert!(inner.avoid_areas.is_empty());
     }

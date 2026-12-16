@@ -10,16 +10,6 @@ interface DemoProfile {
   visitCount: number;
 }
 
-class DemoProfileValue {
-  readonly userId: string;
-  readonly visitCount: number;
-
-  constructor(userId: string, visitCount: number) {
-    this.userId = userId;
-    this.visitCount = visitCount;
-  }
-}
-
 /** Demonstrates built-in and application-defined named N-API types without a JSON envelope. */
 export class DemoTypedPlugin extends AsyncPluginBase {
   readonly id = "demo.raw";
@@ -57,9 +47,13 @@ export class DemoTypedPlugin extends AsyncPluginBase {
       if (!profile.userId?.trim() || !Number.isInteger(profile.visitCount)) {
         throw new Error("demo.Profile must contain userId and integer visitCount");
       }
+      const updated: DemoProfile = {
+        userId: profile.userId,
+        visitCount: profile.visitCount + 1,
+      };
       return {
         typeName: "demo.Profile",
-        value: new DemoProfileValue(profile.userId, profile.visitCount + 1),
+        value: updated as ESObject,
       };
     }
 

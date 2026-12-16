@@ -1,9 +1,7 @@
-#![allow(dead_code)]
-
-mod accessibility_demo;
+pub mod accessibility_demo;
 mod login_bridge;
 mod main_thread_bridge;
-mod native_webview;
+pub mod native_webview;
 mod raw_bridge;
 mod tsfn_sync_bridge;
 
@@ -44,7 +42,6 @@ use openharmony_ability_plugin_webview::{
 use openharmony_ability_plugin_window::{WindowBridgePlugin, WindowClient, WindowStatusBarRequest};
 
 static INNER_APP: LazyLock<RwLock<Option<OpenHarmonyApp>>> = LazyLock::new(|| RwLock::new(None));
-static PERMISSION_REQUESTED: AtomicBool = AtomicBool::new(false);
 static MAIN_THREAD_DEMO_REQUESTED: AtomicBool = AtomicBool::new(false);
 static BACK_PRESS_INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -530,10 +527,11 @@ fn openharmony_app(app: OpenHarmonyApp) {
         intercept
     });
 
+    let permission_requested = AtomicBool::new(false);
     app.clone().run_loop(move |event| match event {
         Event::SurfaceCreate => {
             hilog_info!("ohos-rs surface_create");
-            if !PERMISSION_REQUESTED.swap(true, Ordering::SeqCst) {
+            if !permission_requested.swap(true, Ordering::SeqCst) {
                 let app_for_permission = app.clone();
                 std::thread::spawn(move || {
                     let result = futures_executor::block_on(

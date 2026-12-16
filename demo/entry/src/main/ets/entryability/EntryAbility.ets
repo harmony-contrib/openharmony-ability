@@ -25,7 +25,6 @@ import {
   DemoIdentityProvider,
   DemoMainThreadPlugin,
 } from "../bridge/DemoLoginPlugin";
-import { DemoNodePlugin } from "../bridge/DemoNodePlugin";
 import { DemoTypedPlugin } from "../bridge/DemoRawPlugin";
 
 /** The main WindowStage, shared with the demo pages so the Index page can open a sub window. */
@@ -63,7 +62,6 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new DemoLoginPlugin(new DemoIdentityProvider())),
     new LazyPlugin(() => new DemoMainThreadPlugin()),
     new LazyPlugin(() => new DemoTypedPlugin()),
-    new LazyPlugin(() => new DemoNodePlugin()),
   ];
 
   protected override async loadWindowStageContent(windowStage: window.WindowStage): Promise<void> {

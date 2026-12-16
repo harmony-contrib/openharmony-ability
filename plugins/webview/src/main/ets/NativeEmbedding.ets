@@ -97,10 +97,7 @@ export function nativeEvent(
     console.error("Native WebView event: " + String(error));
   }
 }
-export async function nativePageEnd(
-  context: BridgePluginContext,
-  data: NativeWebviewData,
-): Promise<void> {
+async function nativePageEnd(context: BridgePluginContext, data: NativeWebviewData): Promise<void> {
   if (data.nativeTarget === null || !data.nativeActive) {
     return;
   }

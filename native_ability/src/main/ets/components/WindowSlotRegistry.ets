@@ -96,20 +96,4 @@ export class WindowSlotRegistry<T> {
     }
     return this.entries.get(windowSlotKey(win))?.value;
   }
-
-  first(): T | undefined {
-    for (const entry of this.entries.values()) {
-      return entry.value;
-    }
-    return undefined;
-  }
-
-  findValue(predicate: (value: T) => boolean): T | undefined {
-    for (const entry of this.entries.values()) {
-      if (predicate(entry.value)) {
-        return entry.value;
-      }
-    }
-    return undefined;
-  }
 }

@@ -24,7 +24,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run release-plz release
-        id: release-plz
         uses: MarcoIeni/release-plz-action@v0.5
         with:
           command: release
