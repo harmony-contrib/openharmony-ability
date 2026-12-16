@@ -254,7 +254,7 @@ export function readWindowRectSample(
     if (rawDrawable !== undefined && isDrawableContainedInOuter(outer, rawDrawable)) {
       const bar = sampleTitleBarHeightPx(win);
       if (bar !== undefined && Number.isInteger(bar) && bar >= 0 && bar < rawDrawable.height) {
-        const candidate: window.Rect =
+        drawable =
           bar === 0
             ? rawDrawable
             : {
@@ -263,9 +263,6 @@ export function readWindowRectSample(
                 width: rawDrawable.width,
                 height: rawDrawable.height - bar,
               };
-        if (isDrawableContainedInOuter(outer, candidate)) {
-          drawable = candidate;
-        }
       }
     }
     return { id, snapshot: { id, rect: outer, drawable } };
