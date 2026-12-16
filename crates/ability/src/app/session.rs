@@ -209,7 +209,16 @@ impl OpenHarmonyApp {
         self.emit_event(Event::WindowDestroy { window_id });
     }
 
-    pub(crate) fn dispatch_window_close_requested(&self, window_id: i64) {
+    /// Dispatches a system close request for `window_id` into the registered
+    /// event-loop handler.
+    ///
+    /// Embedding runtimes (tao) use this from their native close interceptor:
+    /// the ArkTS window's `windowWillClose` path asks the native side whether
+    /// to defer the close, and deferring means handing the request to the Rust
+    /// event loop so the standard close workflow (CloseRequested veto /
+    /// ExitRequested confirm gate) runs before anything is destroyed.
+    #[doc(hidden)]
+    pub fn dispatch_window_close_requested(&self, window_id: i64) {
         self.emit_event(Event::WindowCloseRequested { window_id });
     }
 
