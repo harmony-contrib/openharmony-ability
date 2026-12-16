@@ -123,6 +123,11 @@ pub(crate) fn register_native_mouse_observer(
             };
 
             tracker.record_px(gx, gy);
+            // Debug-only trace of the native feed path. The ArkTS helper's
+            // `cursor_feed` log is skipped whenever native tracking owns the
+            // window, so this is the observable proof that a system mouse
+            // event actually reached the native chain (manual suite M38-02 ③).
+            crate::debug!("native cursor feed window={native_window_id} x={gx} y={gy}");
         }
         false
     }) {
