@@ -76,6 +76,11 @@ const FORMATS: &[(&str, &str)] = &[
     ("image/svg+xml", "general.svg"),
 ];
 
+/// Internal UTD ids stored next to the public representations (the typed
+/// PixelMap record published for ArkWeb paste is one) and never advertised
+/// as MIME types by `available()`.
+const INTERNAL_NATIVE_TYPES: &[&str] = &["openharmony.pixel-map"];
+
 pub fn native_type(mime: &str) -> &str {
     FORMATS
         .iter()
@@ -160,6 +165,7 @@ pub fn available<'a>(formats: impl IntoIterator<Item = &'a str>) -> Vec<String> 
     let mut seen = HashSet::new();
     formats
         .into_iter()
+        .filter(|native| !INTERNAL_NATIVE_TYPES.contains(native))
         .map(mime_type)
         .filter(|format| seen.insert((*format).to_owned()))
         .map(str::to_owned)
@@ -281,6 +287,14 @@ mod tests {
             [entry("text/plain", b"")]
         );
         assert!(select(&[], &["text/plain".into()]).is_empty());
+    }
+
+    #[test]
+    fn internal_pixel_map_record_is_not_advertised() {
+        assert_eq!(
+            available(["general.png", "openharmony.pixel-map"]),
+            ["image/png"]
+        );
     }
 
     #[test]
