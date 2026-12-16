@@ -329,6 +329,35 @@ function dispatchKeyEvent(
 }
 
 /**
+ * Clear held-key and modifier state. Called by the hosting page when its
+ * window goes inactive: the key-up for any key held at the focus change is
+ * delivered to the newly focused window, so without this reset the key stays
+ * in pressedKeys (repeat misdetection) and modState keeps reporting
+ * ctrlKey/shiftKey:true on later synthetic events — the page's zoom polyfill
+ * would then treat a plain `=` as Ctrl+= and zoom.
+ *
+ * dispatchedKeys is deliberately NOT cleared: when the window regains focus
+ * while the key is still held and the key is then released inside this
+ * window, the Up must still pair with the keydown the page already received
+ * (dropping the entry would leave the page believing the key is still down —
+ * most visible for modifiers). A retained entry for a key whose Up never
+ * comes back is harmless for pairing: it is consumed by that key's next Up,
+ * which then still pairs with the earlier page keydown. Two one-sided
+ * effects of the clear are accepted: OS auto-repeat Downs for a key still
+ * held synthesize with repeat=false until the next physical press, and a
+ * retained dispatchedKeys entry lets the next Up on that key emit a
+ * synthetic keyup that pairs with the page's earlier keydown rather than
+ * with a fresh keydown inside this window.
+ */
+export function resetKeySynthesisState(): void {
+  pressedKeys.clear();
+  modState.ctrl = false;
+  modState.shift = false;
+  modState.alt = false;
+  modState.meta = false;
+}
+
+/**
  * Entry point wired into MainPage.onKeyPreIme (fall-through path only — the
  * interceptor branches above return early, so consumed accelerators never
  * reach the page). Maintains the pressed/dispatched sets and dispatches a

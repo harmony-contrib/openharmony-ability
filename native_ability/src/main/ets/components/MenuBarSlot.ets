@@ -12,9 +12,11 @@ import { window } from "@kit.ArkUI";
  *
  *   - MainPage / FloatPage render `MenuBarSlotHost` above their content
  *     (native FloatPage windows also mount it in mobile-class builds).
- *   - Their onKeyPreIme menu branches (clipboard / zoom flag blocking,
- *     accelerator dispatch, ESC fullscreen recover) delegate to
- *     `getMenuBarPort().onKeyPreIme`.
+ *   - Their onKeyPreIme handlers first enforce the per-window WebView
+ *     keyboard policy (WebviewKeyPolicy: clipboard / zoom flag blocking),
+ *     then delegate accelerator dispatch and ESC fullscreen recover to
+ *     `getMenuBarPort().onKeyPreIme`, whose flag branches are idempotent
+ *     with the page policy.
  *   - WindowManager.setFullscreen and NativeAbility's windowRectChange(RECOVER)
  *     notify the port instead of pulling MenuDataCallback from the menu package.
  *

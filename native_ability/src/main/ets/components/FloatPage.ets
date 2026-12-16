@@ -13,6 +13,7 @@ import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { window as arkWindow, CursorController } from "@kit.ArkUI";
 import { WindowManager } from "../window/WindowManager";
 import { feedCursorFromMouse } from "../helper/cursor_feed";
+import { WebviewKeyPolicy } from "../helper/webview_key_policy";
 import { DOMAIN } from "../helper/constants";
 
 export const RouteName = "FloatWindow";
@@ -41,6 +42,8 @@ struct FloatPage {
   // Window control
   private windowClass: arkWindow.Window | null = null;
   private cursorController: CursorController | null = null;
+  // Per-window WebView keyboard policy (with_clipboard / with_zoom_hotkeys).
+  private webviewKeyPolicy: WebviewKeyPolicy = new WebviewKeyPolicy();
 
   // Resize tracking
   private startWidth: number = 0;
@@ -82,8 +85,18 @@ struct FloatPage {
     }
     if (event === arkWindow.WindowEventType.WINDOW_ACTIVE) {
       this.windowFocused = true;
+      // Same fallback as MainPage: re-apply the reset on activation so a
+      // missed WINDOW_INACTIVE delivery (e.g. before registration) cannot
+      // leave ctrlDown stuck. A modifier still physically held across the
+      // focus change stays untracked until it is pressed again — the
+      // accepted tradeoff for eliminating the stuck-Ctrl bug.
+      this.webviewKeyPolicy.resetModifiers();
     } else if (event === arkWindow.WindowEventType.WINDOW_INACTIVE) {
       this.windowFocused = false;
+      // The Ctrl key-up for a modifier held during the focus change is
+      // delivered to the newly focused window; leaving ctrlDown set would
+      // swallow every later plain zoom/clipboard key in this window.
+      this.webviewKeyPolicy.resetModifiers();
     }
   };
 
@@ -550,9 +563,18 @@ struct FloatPage {
       if (!this.isCurrentWindow()) {
         return false;
       }
-      // Menu key handling — clipboard / zoom shortcut blocking per window
-      // flags, accelerator dispatch, ESC fullscreen recover — lives in the
-      // menu plugin's MenuBarPort implementation (MenuBarSlot.ets seam).
+      // with_clipboard(false) / with_zoom_hotkeys(false) are WebView settings
+      // independent of menus: consume the shortcuts here so Float windows that
+      // never attach a menu (no MenuBarPort registered) keep the documented
+      // clipboard/zoom blocking. See webview_key_policy.ets.
+      this.webviewKeyPolicy.trackModifiers(event);
+      if (this.webviewKeyPolicy.shouldBlock(event, this.windowId)) {
+        return true;
+      }
+      // Menu key handling — accelerator dispatch, ESC fullscreen recover, and
+      // a second, idempotent pass of the clipboard / zoom flag policy — lives
+      // in the menu plugin's MenuBarPort implementation (MenuBarSlot.ets
+      // seam). The page policy above runs first.
       const menuPort = getMenuBarPort(this.windowClass!);
       if (menuPort !== null && menuPort.onKeyPreIme(event, this.windowId)) {
         return true;

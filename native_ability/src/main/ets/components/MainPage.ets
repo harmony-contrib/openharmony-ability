@@ -9,7 +9,12 @@ import {
 } from "./NavigationSlot";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
-import { synthesizeDomKeyEvent, isWebFocused } from "../helper/key_synthesis";
+import {
+  synthesizeDomKeyEvent,
+  isWebFocused,
+  resetKeySynthesisState,
+} from "../helper/key_synthesis";
+import { WebviewKeyPolicy } from "../helper/webview_key_policy";
 import { feedCursorFromMouse } from "../helper/cursor_feed";
 import { WindowManager } from "../window/WindowManager";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
@@ -22,7 +27,9 @@ export const RouteName = "NativeAbility";
 @Component
 struct MainPage {
   @StorageProp("moduleName") moduleNames: string | string[] = "";
-  // Subsequent UIAbility instances receive their windowId via LocalStorage
+  // windowId is written by WindowManager.initializeSubWindow for secondary
+  // windows (FloatPage). MainPage only hosts the primary window (shared
+  // storage, default MAIN_WINDOW_ID).
   @LocalStorageProp("windowId") windowId: number = MAIN_WINDOW_ID;
 
   @StorageProp("loadMode") loadMode: "async" | "sync" = "async";
@@ -33,10 +40,79 @@ struct MainPage {
 
   @State private nativeModule: Module | null = null;
   @State private resolvedModuleName: string = "";
+  // Per-window WebView keyboard policy (with_clipboard / with_zoom_hotkeys).
+  private webviewKeyPolicy: WebviewKeyPolicy = new WebviewKeyPolicy();
+  private windowClass: window.Window | null = null;
+
+  /**
+   * Key-up events for keys held when this window loses focus are delivered to
+   * the newly focused window, so the Ctrl bit in webviewKeyPolicy and the
+   * modifier/held-key state in the DOM synthesizer would otherwise stay
+   * stuck: plain zoom/clipboard keys get swallowed, and later synthetic
+   * events carry a stale ctrlKey that makes the page zoom polyfill act on a
+   * plain `=`. Reset both on WINDOW_INACTIVE.
+   *
+   * WINDOW_ACTIVE re-applies the same reset as a harmless fallback: leaving
+   * the app and returning delivers the presses outside the app (no key-up
+   * reaches us), and an outage in the WINDOW_INACTIVE delivery — for example
+   * the window not being registered yet during startup — would otherwise
+   * leave the state stuck for good. Keys pressed after the reset send fresh
+   * key-down events and are tracked normally; a modifier still physically
+   * held across the focus change stays untracked until it is pressed again —
+   * the accepted tradeoff for eliminating the stuck-Ctrl bug (no key-up is
+   * delivered, and key_synthesis deliberately does not poll
+   * getModifierKeyState).
+   *
+   * The synthesis state is module-global and fed only by the main window
+   * (onKeyPreIme gates both the Rust forward and synthesizeDomKeyEvent on
+   * MAIN_WINDOW_ID), so the reset is gated the same way. The gate relies on
+   * the runtime layout: secondary UIAbility windows are routed by
+   * NativeWindowAbility → WindowManager.attachAbilityWindow/
+   * initializeSubWindow to FloatPage (the generated WindowAbility.ets is only
+   * a registration shell), so no second MainPage exists that could feed or
+   * clear the shared state. A host that instantiates another NativeAbility
+   * directly (loadContentByName → MainPage) would get the default windowId 0
+   * and share this gate; revisit with the multi-UIAbility design.
+   */
+  private onWindowEvent = (event: window.WindowEventType): void => {
+    if (
+      event === window.WindowEventType.WINDOW_INACTIVE ||
+      event === window.WindowEventType.WINDOW_ACTIVE
+    ) {
+      this.webviewKeyPolicy.resetModifiers();
+      if (this.windowId === MAIN_WINDOW_ID) {
+        resetKeySynthesisState();
+      }
+    }
+  };
 
   async aboutToAppear(): Promise<void> {
     hilog.info(DOMAIN, "MainPage", "=== MainPage aboutToAppear START ===");
     hilog.info(DOMAIN, "MainPage", "Initializing MAIN WINDOW");
+
+    // Attach before loading the native module so a focus change during
+    // startup still resets any held-modifier state.
+    try {
+      const winName = this.getUIContext().getWindowName();
+      if (!winName) {
+        hilog.warn(
+          DOMAIN,
+          "MainPage",
+          "window name is empty; WINDOW_INACTIVE will not be observed, held-key state may stick",
+        );
+      } else {
+        // SDK contract: findWindow returns a Window or throws BusinessError
+        // 1300002 (window not created/destroyed); it never returns null.
+        // Bind to a local const so registering does not rely on control-flow
+        // narrowing of the nullable field (ArkTS strict-null mode rejects the
+        // field read).
+        const win = window.findWindow(winName);
+        this.windowClass = win;
+        win.on("windowEvent", this.onWindowEvent);
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, "MainPage", "windowEvent registration failed: %{public}s", String(e));
+    }
 
     const moduleName = NativeModuleLoader.resolveModuleNames(this.moduleNames)[0] ?? "";
     if (!moduleName) {
@@ -50,6 +126,15 @@ struct MainPage {
     hilog.info(DOMAIN, "MainPage", "Loading native module: %{public}s", moduleName);
     this.nativeModule = await NativeModuleLoader.load(moduleName, this.loadMode);
     hilog.info(DOMAIN, "MainPage", "Native module loaded successfully");
+  }
+
+  aboutToDisappear(): void {
+    try {
+      this.windowClass?.off("windowEvent", this.onWindowEvent);
+    } catch (e) {
+      hilog.warn(DOMAIN, "MainPage", "windowEvent detach failed: %{public}s", String(e));
+    }
+    this.windowClass = null;
   }
 
   onBackPress(): boolean {
@@ -103,10 +188,19 @@ struct MainPage {
         if (this.nativeModule === null) {
           return false;
         }
-        // Menu key handling — clipboard / zoom shortcut blocking per window
-        // flags, accelerator dispatch, ESC fullscreen recover — lives in the
-        // menu plugin's MenuBarPort implementation (MenuBarSlot.ets seam).
-        // Consumed events never reach the synthesizer below.
+        // with_clipboard(false) / with_zoom_hotkeys(false) are WebView settings
+        // independent of menus: consume the shortcuts here so the main window
+        // keeps the documented blocking even when no MenuBarPort is bound.
+        // See webview_key_policy.ets.
+        this.webviewKeyPolicy.trackModifiers(event);
+        if (this.webviewKeyPolicy.shouldBlock(event, this.windowId)) {
+          return true;
+        }
+        // Menu key handling — accelerator dispatch, ESC fullscreen recover,
+        // and a second, idempotent pass of the clipboard / zoom flag policy —
+        // lives in the menu plugin's MenuBarPort implementation
+        // (MenuBarSlot.ets seam). The page policy above runs first; consumed
+        // events never reach the port or the synthesizer below.
         const menuPort = getMenuBarPort(window.findWindow(this.getUIContext().getWindowName()));
         if (menuPort !== null && menuPort.onKeyPreIme(event, this.windowId)) {
           return true;
@@ -118,11 +212,12 @@ struct MainPage {
         // return early, so consumed accelerators never reach the page.
         //
         // Main window only: the suppression shim is injected solely into the
-        // main window's webview (keySynthesisScripts, wid===0). Sub-UIAbility
-        // instances (id>0) load this same MainPage but get no shim, so feeding
-        // them the synthetic stream too would double key events (clean
-        // synthetic + unsuppressed degenerate native). They keep the
-        // pre-feature degradation, matching the ohos-platform-limitations spec.
+        // main window's webview (keySynthesisScripts, wid===0). Secondary
+        // UIAbility windows render FloatPage (WindowManager.initializeSubWindow)
+        // and have no DOM synthesis path, so the shared synthesizer is fed
+        // only here. Same runtime-layout assumption as the onWindowEvent comment
+        // above (a second directly-instantiated NativeAbility would get the
+        // default windowId 0).
         if (this.windowId === MAIN_WINDOW_ID) {
           // Rust-side key forward (issue Eulogizethesun/tauri#109). The NDK
           // XComponent key callback never sees web keys even though the native
