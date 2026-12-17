@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [1.0.0-beta.11] - 2026-12-17
+
+- feat(ability,window,webview,menu,clipboard): end-state port of #158 onto post-#150 architecture (#160)
+
 ## [1.0.0-beta.10] - 2026-12-16
 
 ### Other
