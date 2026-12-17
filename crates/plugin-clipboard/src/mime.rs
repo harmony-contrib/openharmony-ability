@@ -191,7 +191,7 @@ pub fn available_with_verified_opaque<'a>(
 /// The API 14 metadata query reports both typed and opaque entries as pixelMap.
 /// Only a raster image can have a generated companion. Never read the pasteboard
 /// contents to disambiguate a metadata-only request.
-#[cfg(any(feature = "api-14", test))]
+#[cfg(feature = "api-14")]
 pub fn available<'a>(formats: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
     let has_raster = formats
         .clone()
@@ -307,7 +307,10 @@ mod tests {
         );
         let data = vec![vec![entry("text/plain", b"")]];
         assert_eq!(
-            available(data.iter().flatten().map(|entry| entry.format.as_str())),
+            available_with_verified_opaque(
+                data.iter().flatten().map(|entry| entry.format.as_str()),
+                |_| false
+            ),
             ["text/plain"]
         );
         assert_eq!(
@@ -342,7 +345,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            available(records.iter().flatten().map(|entry| entry.format.as_str())),
+            available_with_verified_opaque(
+                records.iter().flatten().map(|entry| entry.format.as_str()),
+                |_| false
+            ),
             ["text/plain", "application/x-bin"]
         );
     }
@@ -469,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn available_filters_companion_pixel_map_identifiers_without_synthesizing_mime() {
+    fn pixel_map_identifiers_do_not_synthesize_image_mime() {
         assert_eq!(native_type("image/png"), "general.png");
         assert_eq!(
             native_type("openharmony.pixel-map"),
@@ -478,6 +484,19 @@ mod tests {
         assert_eq!(mime_type("openharmony.pixel-map"), "openharmony.pixel-map");
         assert_eq!(mime_type("pixelMap"), "pixelMap");
 
+        // Exact selection does not synthesize image/png from non-PNG formats.
+        let general_png = b"\x89PNG\r\n\x1a\nGENERAL";
+        let records = vec![vec![entry("image/png", general_png)]];
+        assert_eq!(
+            select(&records, &["image/png".into()]),
+            [entry("image/png", general_png)]
+        );
+        assert!(select(&records, &["openharmony.pixel-map".into()]).is_empty());
+    }
+
+    #[cfg(feature = "api-14")]
+    #[test]
+    fn available_filters_companion_pixel_map_identifiers() {
         // Companion UdsPixelMap entries from UDMF (`openharmony.pixel-map`) or API-14
         // pasteboard MIME queries (`pixelMap`) never leak into `available`.
         assert_eq!(
@@ -490,17 +509,9 @@ mod tests {
             ["image/png", "text/plain"]
         );
         assert_eq!(available(["image/jpeg", "pixelMap"]), ["image/jpeg"]);
-
-        // Exact selection does not synthesize image/png from non-PNG formats.
-        let general_png = b"\x89PNG\r\n\x1a\nGENERAL";
-        let records = vec![vec![entry("image/png", general_png)]];
-        assert_eq!(
-            select(&records, &["image/png".into()]),
-            [entry("image/png", general_png)]
-        );
-        assert!(select(&records, &["openharmony.pixel-map".into()]).is_empty());
     }
 
+    #[cfg(feature = "api-14")]
     #[test]
     fn metadata_keeps_standalone_pixel_map_without_reading_contents() {
         for name in [PIXEL_MAP_UTD, PASTEBOARD_PIXEL_MAP_MIME] {
