@@ -10,7 +10,7 @@ use napi_ohos::bindgen_prelude::*;
 use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
-use napi_ohos::{Env, ValueType};
+use napi_ohos::ValueType;
 use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
 
@@ -18,86 +18,6 @@ use std::sync::{Mutex, RwLock};
 pub(crate) const WINDOW_ID_STRIDE: i64 = 1_000_000;
 /// Maximum legal ArkTS/OHOS window ID (`i32::MAX`, which also fits cleanly in `u32`).
 const MAX_WINDOW_ID: i64 = i32::MAX as i64;
-
-/// Parameters for creating a new OS-level window on OpenHarmony.
-///
-/// `windowId` is auto-generated internally by [`crate::OpenHarmonyApp::create_os_window`]
-/// from the module session's process-unique `windowIdBase` range.
-pub struct WindowCreateParams {
-    /// Window label/name, used as the ArkTS sub-window name.
-    pub name: String,
-    /// Native module to render into this window. Empty keeps the WebView-only path;
-    /// required when `independent` is `true` so `NativeWindowAbility` resolves the module.
-    pub native_module_name: Option<String>,
-    /// OHOS window type enum value (0=App, 8=Float, etc.)
-    pub window_type: i32,
-    /// Initial window width in px. Default: 800.
-    pub width: i32,
-    /// Initial window height in px. Default: 600.
-    pub height: i32,
-    /// Initial window X position in px. Default: 100.
-    pub x: i32,
-    /// Initial window Y position in px. Default: 100.
-    pub y: i32,
-    /// Target display for window placement. None uses the current display.
-    pub display_id: Option<i64>,
-    /// Whether to show window decorations (title bar, drag area, close button).
-    pub decorations: bool,
-    /// When `true` on supported desktop/tablet hosts with a configured
-    /// `independentWindowAbility` (`NativeWindowAbility`), spawns an independent
-    /// OS-level UIAbility window instead of a child sub-window.
-    pub independent: bool,
-    pub show: bool,
-    pub focus: bool,
-    pub modal: bool,
-    /// Whether the window background should be fully transparent.
-    pub transparent: bool,
-    /// Window background color in `0xAARRGGBB` format (ignored when `transparent` is `true`).
-    pub background_color: Option<u32>,
-    /// Optional parent window ID (`None` or `Some(0)` targets the calling module's main
-    /// `WindowStage`; `Some(id)` with `id > 0` targets a managed Ability stage or floating
-    /// sub-window). Cannot be combined with `independent: true`.
-    pub parent_window_id: Option<i64>,
-}
-
-impl Default for WindowCreateParams {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            native_module_name: None,
-            window_type: 0,
-            width: 800,
-            height: 600,
-            x: 100,
-            y: 100,
-            display_id: None,
-            decorations: true,
-            independent: false,
-            show: true,
-            focus: true,
-            modal: false,
-            transparent: false,
-            background_color: None,
-            parent_window_id: None,
-        }
-    }
-}
-
-fn validate_window_create_params(params: &WindowCreateParams) -> Result<()> {
-    if let Some(parent_id) = params.parent_window_id {
-        if !(0..=MAX_WINDOW_ID).contains(&parent_id) {
-            return Err(Error::from_reason(
-                "parent_window_id must be in 0..=i32::MAX",
-            ));
-        }
-        if params.independent {
-            return Err(Error::from_reason(
-                "Independent Ability windows cannot specify a parent_window_id",
-            ));
-        }
-    }
-    Ok(())
-}
 
 pub(crate) struct CreateSubWindowWire {
     id: i64,
@@ -234,7 +154,7 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn create_os_window(&self, params: WindowCreateParams) -> napi_ohos::Result<i64> {
-        validate_window_create_params(&params)?;
+        params.validate()?;
         let tsfn_guard = self
             .tsfn
             .read()
@@ -259,7 +179,9 @@ impl WindowCreationRegistry {
         );
 
         if status != Status::Ok {
-            self.unregister_pending(id);
+            // Only a failed dispatch can settle locally. Once queued, ArkTS owns
+            // intake and settlement even if the caller drops its window handle.
+            self.settle(id, false);
             crate::error!("create_os_window: TSFN dispatch failed: {:?}", status);
             return Err(Error::from_reason(format!(
                 "create_sub_window TSFN call failed: {status:?}"
@@ -370,25 +292,6 @@ impl WindowCreationRegistry {
             waker.wake();
         }
     }
-
-    pub(crate) fn unregister_pending(&self, id: i64) {
-        let waker = {
-            let mut guard = self.pending_guard();
-            let mut waker = None;
-            let mut empty = false;
-            if let Some(map) = guard.as_mut() {
-                waker = map.remove(&id).and_then(|p| p.waker);
-                empty = map.is_empty();
-            }
-            if empty {
-                *guard = None;
-            }
-            waker
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
 }
 
 pub(crate) fn parse_create_sub_window_tsfn(
@@ -406,7 +309,10 @@ pub(crate) fn parse_create_sub_window_tsfn(
         .build_threadsafe_function::<CreateSubWindowWire>()
         .callee_handled::<false>()
         .build_callback(move |ctx: ThreadsafeCallContext<CreateSubWindowWire>| {
-            build_create_sub_window_args(ctx.env, ctx.value).map(|args| FnArgs { data: args })
+            let CreateSubWindowWire { id, params } = ctx.value;
+            Ok(FnArgs {
+                data: (params.into_options(ctx.env, id)?,),
+            })
         })?;
     Ok(Some(tsfn))
 }
@@ -426,46 +332,6 @@ pub(crate) fn parse_window_id_base(bindings: &Object<'_>) -> Result<Option<i64>>
         )));
     }
     Ok(Some(base))
-}
-
-fn build_create_sub_window_args(
-    env: Env,
-    value: CreateSubWindowWire,
-) -> Result<(Object<'static>,)> {
-    let CreateSubWindowWire {
-        id: window_id,
-        params,
-    } = value;
-    let mut config = Object::new(&env)?;
-    config.set("name", params.name)?;
-    if let Some(module_name) = params.native_module_name {
-        config.set("nativeModuleName", module_name)?;
-    }
-    let arkts_window_id = u32::try_from(window_id)
-        .map_err(|_| Error::from_reason("Sub-window ID exceeds ArkTS window ID range"))?;
-    config.set("windowId", arkts_window_id)?;
-    config.set("width", params.width)?;
-    config.set("height", params.height)?;
-    config.set("x", params.x)?;
-    config.set("y", params.y)?;
-    if let Some(display_id) = params.display_id {
-        config.set("displayId", display_id)?;
-    }
-    config.set("decorations", params.decorations)?;
-    config.set("independent", params.independent)?;
-    config.set("show", params.show)?;
-    config.set("focus", params.focus)?;
-    config.set("modal", params.modal)?;
-    config.set("transparent", params.transparent)?;
-    if let Some(color) = params.background_color {
-        config.set("backgroundColor", color)?;
-    }
-    if let Some(parent_id) = params.parent_window_id {
-        let arkts_parent_id = u32::try_from(parent_id)
-            .map_err(|_| Error::from_reason("parent_window_id must be in 0..=i32::MAX"))?;
-        config.set("parentWindowId", arkts_parent_id)?;
-    }
-    Ok((config,))
 }
 
 // ─── Content protection (OH_WindowManager_SetWindowPrivacyMode, API 15+) ─────
@@ -535,11 +401,13 @@ pub fn set_window_privacy_mode(
 
 // ─── Submodules ──────────────────────────────────────────────────────────────
 
+mod create;
 mod cursor_grab;
 mod pointer;
 mod properties;
 mod snapshot;
 
+pub use create::{WindowCreateParams, WindowPosition};
 pub use cursor_grab::{set_cursor_grab, CursorGrabError};
 pub use pointer::PointerError;
 #[cfg(feature = "api-20")]
@@ -576,15 +444,15 @@ mod tests {
     }
 
     #[test]
-    fn unknown_ids_read_ready_and_unregister_is_idempotent() {
+    fn unknown_ids_read_ready_and_settlement_is_idempotent() {
         let reg = WindowCreationRegistry::new();
         assert!(reg.is_ready(0));
         assert!(reg.is_ready(9_000_004));
 
         reg.register_pending(C);
         assert!(!reg.is_ready(C));
-        reg.unregister_pending(C);
-        reg.unregister_pending(C);
+        reg.settle(C, false);
+        reg.settle(C, false);
         assert!(reg.is_ready(C));
         reg.settle(C, true);
         assert!(reg.is_ready(C));
@@ -734,13 +602,6 @@ mod tests {
         assert!(!reg.is_intake_pending(B));
         assert!(reg.is_ready(B));
 
-        // unregister_pending clears intake_pending.
-        reg.register_pending(C);
-        assert!(reg.is_intake_pending(C));
-        reg.unregister_pending(C);
-        assert!(!reg.is_intake_pending(C));
-        assert!(reg.is_ready(C));
-
         // reset drains all pending entries and clears intake_pending.
         reg.register_pending(A);
         reg.register_pending(B);
@@ -819,6 +680,39 @@ mod tests {
     }
 
     #[test]
+    fn initial_size_and_position_are_independently_optional() {
+        let mut params = WindowCreateParams::default();
+        assert!(params.size.is_none() && params.position.is_none());
+        assert!(params.validate().is_ok());
+
+        params.position = Some(WindowPosition { x: -800, y: 0 });
+        assert!(params.validate().is_ok());
+        params.size = Some(crate::Size {
+            width: 1,
+            height: 600,
+        });
+        assert!(params.validate().is_ok());
+        params.position = None;
+        assert!(params.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_size_fails_before_dispatch_or_id_allocation() {
+        let reg = WindowCreationRegistry::new();
+        for (width, height) in [(0, 1), (1, 0), (-1, 1), (1, -1)] {
+            let err = reg
+                .create_os_window(WindowCreateParams {
+                    size: Some(crate::Size { width, height }),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(err.reason.contains("width and height must be positive"));
+            assert_eq!(reg.id_range_guard().next_id, 1);
+            assert!(reg.pending_guard().is_none());
+        }
+    }
+
+    #[test]
     fn parent_window_id_validation_rejects_invalid_params_before_id_allocation() {
         let reg = WindowCreationRegistry::new();
         reg.set_tsfn(None, Some(0));
@@ -829,7 +723,7 @@ mod tests {
                 parent_window_id: valid_parent,
                 ..Default::default()
             };
-            assert!(validate_window_create_params(&params).is_ok());
+            assert!(params.validate().is_ok());
             let err = reg.create_os_window(params).unwrap_err();
             assert!(err.reason.contains("not initialized"));
             assert_eq!(reg.id_range_guard().next_id, 1);

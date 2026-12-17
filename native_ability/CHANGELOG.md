@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
+### Changed
+- [**breaking**] `SubWindowOptions` now preserves the system size and position
+  when the corresponding fields are omitted. Supply `width` and `height`
+  together as positive pixel counts, and `x` and `y` together as signed pixel
+  coordinates. A display-only move reuses the current origin on the target
+  display. Existing native callers that send all four fields keep their
+  explicit bounds.
 
 ## [1.0.0-beta.10] - 2026-12-16
 

@@ -308,13 +308,23 @@ export function buildRectEventWrapFromSnapshot(
   };
 }
 
-/** Bound phone-local placement using the resized window's physical dimensions. */
+/** Resolve a requested move after resize. Omitted coordinates keep the system placement. */
 export async function resolveWindowPosition(
   win: window.Window,
-  x: number,
-  y: number,
+  x: number | undefined,
+  y: number | undefined,
   displayId?: number,
-): Promise<WindowPosition> {
+): Promise<WindowPosition | undefined> {
+  if (x === undefined || y === undefined) {
+    if (displayId === undefined) {
+      return undefined;
+    }
+    const props = win.getWindowProperties();
+    if (props.displayId === displayId) {
+      return undefined;
+    }
+    return { x: props.windowRect.left, y: props.windowRect.top };
+  }
   // Explicit display moves use global coordinates. Do not clamp them against a
   // default display's local rectangle; desktop/freeform positions are also retained.
   if (deviceInfo.deviceType !== "phone" || displayId !== undefined) {

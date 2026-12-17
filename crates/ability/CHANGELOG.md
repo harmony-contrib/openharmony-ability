@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- [**breaking**] `WindowCreateParams` now takes `size: Option<Size>` and
+  `position: Option<WindowPosition>` in physical pixels. Omit either pair to
+  let the system choose it. To keep the previous default bounds, set
+  `size: Some(Size { width: 800, height: 600 })` and
+  `position: Some(WindowPosition { x: 100, y: 100 })`. Nonpositive dimensions
+  fail before a window ID is reserved. Upgrade `@ohos-rs/ability` alongside
+  the Rust crate so omitted pairs retain system defaults.
+
 ## [1.0.0-beta.8](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.7...openharmony-ability-v1.0.0-beta.8) - 2026-12-16
 
 ### Fixed
