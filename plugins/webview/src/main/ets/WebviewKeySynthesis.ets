@@ -141,6 +141,7 @@ SPECIAL_KEYS.set(2061, { code: "Backslash", key: "\\", keyCode: 220, location: 0
 SPECIAL_KEYS.set(2062, { code: "Semicolon", key: ";", keyCode: 186, location: 0 });
 SPECIAL_KEYS.set(2063, { code: "Quote", key: "'", keyCode: 222, location: 0 });
 SPECIAL_KEYS.set(2064, { code: "Slash", key: "/", keyCode: 191, location: 0 });
+SPECIAL_KEYS.set(2066, { code: "Equal", key: "+", keyCode: 187, location: 0 });
 SPECIAL_KEYS.set(2068, { code: "PageUp", key: "PageUp", keyCode: 33, location: 0 });
 SPECIAL_KEYS.set(2069, { code: "PageDown", key: "PageDown", keyCode: 34, location: 0 });
 SPECIAL_KEYS.set(2070, { code: "Escape", key: "Escape", keyCode: 27, location: 0 });
@@ -186,16 +187,64 @@ export function domKeyInfoOf(keyCode: number): DomKeyInfo | null {
   return SPECIAL_KEYS.get(keyCode) ?? null;
 }
 
+/**
+ * Returns the single printable character from `event.keyText` (preserving original case),
+ * or `null` when `keyText` is empty, a control character (< 0x20 or 0x7f), or a multi-char
+ * symbolic key name such as `"KEYCODE_ENTER"`.
+ */
+export function printableKeyChar(event: KeyEvent): string | null {
+  const text = event.keyText;
+  if (!text) {
+    return null;
+  }
+  const chars = Array.from(text);
+  if (chars.length !== 1) {
+    return null;
+  }
+  const cp = chars[0].codePointAt(0) ?? 0;
+  if (cp < 32 || cp === 0x7f) {
+    return null;
+  }
+  return chars[0];
+}
+
+/**
+ * Resolves the logical DOM `KeyboardEvent.key` string for a pre-IME `KeyEvent`,
+ * using printable `event.keyText` for character keys so non-US layouts match the
+ * shortcut policy filter, while preserving named keys (`Enter`, `Tab`, arrows, etc.).
+ */
+export function resolveDomEventKey(
+  event: KeyEvent,
+  dom: DomKeyInfo | null,
+  shiftPressed: boolean,
+): string | null {
+  if (dom !== null && dom.key.length > 1) {
+    return dom.key;
+  }
+  const ch = printableKeyChar(event);
+  if (ch !== null) {
+    return ch;
+  }
+  if (dom !== null) {
+    return shiftPressed && dom.key.length === 1 && dom.key >= "a" && dom.key <= "z"
+      ? dom.key.toUpperCase()
+      : dom.key;
+  }
+  return null;
+}
+
 export function buildDispatchScript(
   type: string,
   dom: DomKeyInfo,
   repeat: boolean,
   mods: ModifierState,
+  resolvedKey?: string,
 ): string {
   const key =
-    mods.shift && dom.key.length === 1 && dom.key >= "a" && dom.key <= "z"
+    resolvedKey ??
+    (mods.shift && dom.key.length === 1 && dom.key >= "a" && dom.key <= "z"
       ? dom.key.toUpperCase()
-      : dom.key;
+      : dom.key);
   return (
     "(function(){" +
     "var t=document.activeElement||document.body;if(!t){return;}" +
@@ -234,22 +283,37 @@ export function buildDispatchScript(
   );
 }
 
+function safeModifierState(event: KeyEvent, mod: string): boolean {
+  try {
+    return event.getModifierKeyState?.([mod]) === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Per-window key-synthesis modifier and pressed-key tracker. Owned by one
  * `WebviewWindowBinding` instance (no module-global focus or controller maps).
  */
 export class KeySynthesisSession {
   private readonly pressedKeys: Set<number> = new Set();
-  private readonly dispatchedKeys: Set<number> = new Set();
-  private readonly modState: ModifierState = { ctrl: false, shift: false, alt: false, meta: false };
+  private readonly dispatchedKeys: Map<number, DomKeyInfo> = new Map();
+  private readonly pressedModifiers: Set<number> = new Set();
 
   reset(): void {
     this.pressedKeys.clear();
     this.dispatchedKeys.clear();
-    this.modState.ctrl = false;
-    this.modState.shift = false;
-    this.modState.alt = false;
-    this.modState.meta = false;
+    this.pressedModifiers.clear();
+  }
+
+  /**
+   * Clears held modifier flags and repeat-tracking state on window focus transitions
+   * while preserving `dispatchedKeys` so a key held across focus loss still pairs its
+   * eventual `keyup` with the earlier `keydown`.
+   */
+  resetModifiersAndPressedKeys(): void {
+    this.pressedKeys.clear();
+    this.pressedModifiers.clear();
   }
 
   synthesize(
@@ -260,41 +324,94 @@ export class KeySynthesisSession {
     const keyCode = event.keyCode;
     if (event.type === KeyType.Down) {
       this.updateModifiers(keyCode, true);
+      const mods = this.effectiveModifiers(event);
       const repeat = this.pressedKeys.has(keyCode);
       this.pressedKeys.add(keyCode);
-      if (this.dispatchKeyEvent("keydown", keyCode, repeat, controller, onControllerUnbound)) {
-        this.dispatchedKeys.add(keyCode);
+      const dom = domKeyInfoOf(keyCode);
+      const resolvedKey = resolveDomEventKey(event, dom, mods.shift);
+      if (resolvedKey !== null) {
+        const dispatched: DomKeyInfo = {
+          code: dom?.code ?? "",
+          key: resolvedKey,
+          keyCode: dom?.keyCode ?? 0,
+          location: dom?.location ?? 0,
+        };
+        if (
+          this.dispatchResolvedDomKey(
+            "keydown",
+            dispatched,
+            repeat,
+            mods,
+            controller,
+            onControllerUnbound,
+          )
+        ) {
+          this.dispatchedKeys.set(keyCode, dispatched);
+        }
       }
     } else if (event.type === KeyType.Up) {
       this.updateModifiers(keyCode, false);
+      const mods = this.effectiveModifiers(event);
       this.pressedKeys.delete(keyCode);
-      if (this.dispatchedKeys.delete(keyCode)) {
-        this.dispatchKeyEvent("keyup", keyCode, false, controller, onControllerUnbound);
+      const dispatched = this.dispatchedKeys.get(keyCode);
+      if (dispatched !== undefined) {
+        this.dispatchedKeys.delete(keyCode);
+        this.dispatchResolvedDomKey(
+          "keyup",
+          dispatched,
+          false,
+          mods,
+          controller,
+          onControllerUnbound,
+        );
       }
     }
   }
 
   private updateModifiers(keyCode: number, down: boolean): void {
-    if (CTRL_KEYS.has(keyCode)) this.modState.ctrl = down;
-    if (SHIFT_KEYS.has(keyCode)) this.modState.shift = down;
-    if (ALT_KEYS.has(keyCode)) this.modState.alt = down;
-    if (META_KEYS.has(keyCode)) this.modState.meta = down;
+    if (
+      CTRL_KEYS.has(keyCode) ||
+      SHIFT_KEYS.has(keyCode) ||
+      ALT_KEYS.has(keyCode) ||
+      META_KEYS.has(keyCode)
+    ) {
+      if (down) {
+        this.pressedModifiers.add(keyCode);
+      } else {
+        this.pressedModifiers.delete(keyCode);
+      }
+    }
   }
 
-  private dispatchKeyEvent(
+  private effectiveModifiers(event: KeyEvent): ModifierState {
+    return {
+      ctrl:
+        safeModifierState(event, "Ctrl") ||
+        this.pressedModifiers.has(2072) ||
+        this.pressedModifiers.has(2073),
+      shift:
+        safeModifierState(event, "Shift") ||
+        this.pressedModifiers.has(2047) ||
+        this.pressedModifiers.has(2048),
+      alt:
+        safeModifierState(event, "Alt") ||
+        this.pressedModifiers.has(2045) ||
+        this.pressedModifiers.has(2046),
+      meta: this.pressedModifiers.has(2076) || this.pressedModifiers.has(2077),
+    };
+  }
+
+  private dispatchResolvedDomKey(
     type: string,
-    keyCode: number,
+    dispatched: DomKeyInfo,
     repeat: boolean,
+    mods: ModifierState,
     controller: web_webview.WebviewController,
     onControllerUnbound?: (controller: web_webview.WebviewController) => void,
   ): boolean {
-    const dom = domKeyInfoOf(keyCode);
-    if (!dom) {
-      return false;
-    }
     try {
       controller
-        .runJavaScript(buildDispatchScript(type, dom, repeat, this.modState))
+        .runJavaScript(buildDispatchScript(type, dispatched, repeat, mods, dispatched.key))
         .then(() => {})
         .catch((err: BusinessError) => {
           hilog.warn(DOMAIN, "KeySynthesis", "runJavaScript failed: %{public}s", String(err));

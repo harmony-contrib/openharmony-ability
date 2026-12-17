@@ -15,20 +15,26 @@ export interface WindowRectEventWrap {
   reason: window.RectChangeReason;
   rect: window.Rect;
   /**
-   * Raw OS window-relative `drawableRect` in physical px. Omitted when unreadable
-   * before content load or when the window's current outer rect no longer matches `rect`.
+   * Client-area window-relative drawable rect in physical px (OS drawableRect minus any
+   * visible FloatPage CSD title bar). Omitted when unreadable before content layout or
+   * when the window's current outer rect no longer matches `rect`.
    */
   drawable?: window.Rect;
+  isCurrent?: () => boolean;
 }
 
 /**
  * Atomic `getWindowProperties()` snapshot carrying the raw OS outer WM rect and
- * window-relative `drawableRect` in physical px.
+ * client-area window-relative drawable rect in physical px.
  */
 export interface WindowRectSnapshot {
   id?: number;
   rect: window.Rect;
-  drawable: window.Rect;
+  /**
+   * Client-area window-relative drawable rect in physical px (OS drawableRect minus any
+   * visible FloatPage CSD title bar). Omitted when unreadable before content layout.
+   */
+  drawable?: window.Rect;
 }
 
 export interface WindowFocusEventWrap {

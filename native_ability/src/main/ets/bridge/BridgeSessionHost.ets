@@ -16,6 +16,7 @@ import {
   KeyEventPayload,
   MainThreadSyncBridgePlugin,
 } from "../ability/type";
+import { WindowRectSnapshot } from "../window/WindowEventTypes";
 import { SerialTaskQueue } from "../runtime/SerialTaskQueue";
 import { CancellableTaskScope } from "../runtime/CancellableTaskScope";
 import type { TaskCancellationSignal } from "../runtime/CancellableTaskScope";
@@ -117,6 +118,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
     processWideSync: ProcessWideSyncDispatcher,
     initialWantUri: string = "",
     windowIdBase: number = 0,
+    findWindow?: (name: string) => window.Window,
   ) {
     this.sessionId = sessionId;
     this.moduleName = moduleName;
@@ -125,7 +127,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
     this.processWideSync = processWideSync;
     this.initialWantUri = initialWantUri;
     this.latestWantUri = initialWantUri;
-    this.componentHost = new BridgeComponentHost(this);
+    this.componentHost = new BridgeComponentHost(this, findWindow);
     this.pluginManager = new BridgePluginManager(
       this,
       pluginFactories,
@@ -336,6 +338,24 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
 
   getComponentWindowBindingInfo(): ComponentWindowBindingInfo {
     return this.componentHost.getComponentWindowBindingInfo();
+  }
+
+  isComponentBoundToWindow(targetWindow: window.Window): boolean {
+    return this.isLive() && this.componentHost.isBoundToWindow(targetWindow);
+  }
+
+  needsComponentWindowRectRefresh(
+    targetWindow: window.Window,
+    snapshot: WindowRectSnapshot,
+  ): boolean {
+    return this.isLive() && this.componentHost.needsWindowRectRefresh(targetWindow, snapshot);
+  }
+
+  refreshComponentWindowRect(targetWindow: window.Window, snapshot?: WindowRectSnapshot): void {
+    if (!this.isLive()) {
+      return;
+    }
+    this.componentHost.refreshWindowRectIfBound(targetWindow, snapshot);
   }
 
   async activateAbility(event: BridgeLifecycleEvent): Promise<void> {

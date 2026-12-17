@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 openharmony-ability-plugin-accessibility.workspace = true
-napi-ohos = { workspace = true, features = ["tokio_rt"] }
+napi-ohos = { workspace = true, features = ["tokio_rt", "tokio_sync"] }
 napi-derive-ohos = { workspace = true }
 
 openharmony-ability = { workspace = true }

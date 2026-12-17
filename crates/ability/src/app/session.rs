@@ -209,7 +209,13 @@ impl OpenHarmonyApp {
         self.emit_event(Event::WindowDestroy { window_id });
     }
 
-    pub(crate) fn dispatch_window_close_requested(&self, window_id: i64) {
+    /// Dispatches [`Event::WindowCloseRequested`] through this app's event loop.
+    ///
+    /// Embedding runtimes invoke this from a close interceptor; `emit_event` delivers
+    /// synchronously when the event loop is idle and queues in FIFO order during active
+    /// re-entrant dispatch.
+    #[doc(hidden)]
+    pub fn dispatch_window_close_requested(&self, window_id: i64) {
         self.emit_event(Event::WindowCloseRequested { window_id });
     }
 
@@ -592,6 +598,43 @@ mod tests {
         assert_eq!(
             *observed.lock().unwrap(),
             vec![("status", 2, 4), ("close", 2, 0), ("closed", 2, 0)]
+        );
+    }
+
+    #[test]
+    fn dispatch_window_close_requested_delivers_reentrant_events_in_fifo_order() {
+        let app = OpenHarmonyApp::new();
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed_clone = observed.clone();
+        let app_clone = app.clone();
+
+        app.run_loop(move |event| match event {
+            Event::WindowStatusChanged { window_id, .. } => {
+                observed_clone.lock().unwrap().push(("status", window_id));
+                app_clone.dispatch_window_close_requested(1);
+                app_clone.dispatch_window_close_requested(2);
+            }
+            Event::WindowCloseRequested { window_id } => {
+                observed_clone.lock().unwrap().push(("close", window_id));
+                if window_id == 1 {
+                    app_clone.dispatch_window_close_requested(3);
+                }
+            }
+            _ => {}
+        });
+
+        app.dispatch_window_status_changed(1, 2);
+        app.dispatch_window_close_requested(0);
+
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![
+                ("status", 1),
+                ("close", 1),
+                ("close", 2),
+                ("close", 3),
+                ("close", 0),
+            ]
         );
     }
 

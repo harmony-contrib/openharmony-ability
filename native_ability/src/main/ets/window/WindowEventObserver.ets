@@ -69,9 +69,12 @@ export class WindowEventObserver {
       if (wrapped.windowId > 0 && !this.host.ownsManagedWindow(wrapped.windowId)) {
         return;
       }
-      this.host.forEachLifecycle((lifecycle) =>
-        lifecycle.windowStageEventCallback.onWindowRectChange(wrapped),
-      );
+      this.host.forEachLifecycle((lifecycle) => {
+        if (wrapped.isCurrent !== undefined && !wrapped.isCurrent()) {
+          return;
+        }
+        lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
+      });
     };
     wm.registerRectChangeCallback(onRect);
     this.wmCallbackCleanups.push((): void => wm.unregisterRectChangeCallback(onRect));
@@ -343,12 +346,15 @@ export class WindowEventObserver {
             width: snapshot.rect.width,
             height: snapshot.rect.height,
           },
-          drawable: {
-            left: snapshot.drawable.left,
-            top: snapshot.drawable.top,
-            width: snapshot.drawable.width,
-            height: snapshot.drawable.height,
-          },
+          drawable:
+            snapshot.drawable !== undefined
+              ? {
+                  left: snapshot.drawable.left,
+                  top: snapshot.drawable.top,
+                  width: snapshot.drawable.width,
+                  height: snapshot.drawable.height,
+                }
+              : undefined,
         };
         lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
       } catch (e) {

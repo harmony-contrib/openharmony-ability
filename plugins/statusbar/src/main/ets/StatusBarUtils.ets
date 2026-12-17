@@ -10,10 +10,6 @@ import { BridgePluginContext, DOMAIN } from "@ohos-rs/ability";
 let activeOwner: object | null = null;
 let activePluginContext: BridgePluginContext | null = null;
 
-export function setStatusBarPluginContext(ctx: BridgePluginContext | null): void {
-  activePluginContext = ctx;
-}
-
 export function claimStatusBarOwner(
   owner: object,
   pluginContext: BridgePluginContext,

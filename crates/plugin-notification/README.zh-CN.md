@@ -76,7 +76,7 @@ async fn notify(app: &OpenHarmonyApp) -> Result<bool> {
 
 - 本 crate 通过 `NotificationClient::new(app)?` 创建 client，没有 `NotificationExt` 扩展 trait。
 - `tag`、`title`、`body` 不得为空；最多三个 action，每项 `id`、`label` 不得为空。发布返回平台 `accepted` 布尔值。
-- ArkTS factory 必须配置应用的 `scheme`，并由业务处理对应 `onNewWant`；通知正文与按钮点击使用同一响应 URI 格式，详见 ArkTS README。
+- ArkTS factory 默认使用 `ohos-notification`。自定义 `scheme` 时，`onNewWant` 也应使用相同配置。通知正文与按钮点击使用同一响应 URI 格式，详见 ArkTS README。
 - `show` 允许最多两分钟等待平台授权交互；实际通知展示由系统授权和运行条件决定。
 
 client 绑定创建时的 bridge session；session 关闭后重新从当前 app 获取。完整契约见 [Rust 源码](src/lib.rs) 及 [插件开发规范](../../docs/plugin-development-standard.md)。

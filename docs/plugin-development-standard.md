@@ -540,11 +540,13 @@ Stack() {
     （首次快照仅补发给尚未绑定的 module）；无匹配接收者时不额外读取窗口属性；所有已注册主窗口监听在
     `detachWindowListeners()` 成对解绑。已成功建立组件监听的 module 一律由自己 `BridgeHost` 在组件
     实际 Window 上的 listener 投递，不重复投递已活跃的组件监听，也绝不向 sub-window module 广播主窗口事件。
-  - 窗口事件全部**同步直达**：一次 WMS 回调对应一次 Rust 更新，只传递外框与原始 OS `drawableRect`，
-    不做节流、不缓存待发 payload、不附带 CSD 状态，也不推迟到下一帧补发。
-  - ArkUI 布局回调（`DefaultXComponent.onAreaChange`、`FloatPage` 内容区、菜单、导航与
-    `WindowTitleBar`）不得触发窗口属性读取或窗口几何桥接推送；精确客户区几何由 `ohos.window`
-    的按需命令（`get-client-rects` / `resize-inner` / `set-client-limits`）在目标窗口上就地读取并换算。
+  - `ohos.window` 的 `get-window-rects` 与 `get-geometry-on-display` 继续直接返回原始 OS `drawableRect`；
+    而 `windowRectChange` 通道（驱动 `OpenHarmonyApp::inner_rect_for`）保持同步直达、不做节流也不推迟到下一帧，
+    同时与 `get-client-rects` / `resize-inner` / `set-client-limits` 对称，对存在可见 `FloatPage` CSD
+    `WindowTitleBar` 的子窗口扣除标题栏高度（布局前不可读时省略 `drawable`）。
+  - 仅在 `WindowTitleBar` 面积变更/卸载以及 `setDecorations` / `setFullscreen` 切换时，以纯事件驱动、
+    按观察者去重的方式同步刷新 `FloatPage` 的 client `drawable`（零定时器、零延迟队列）；菜单与导航插槽仍位于
+    客户区内部，`DefaultXComponent`、`FloatPage` 内容区、菜单与导航的布局回调不得触发窗口属性读取或几何推送。
 - `ohos.node` action 与 `WebviewCreateRequest` 不携带 `window_key`；要在另一个窗口操作，调用该窗口
   对应 native module 导出的 Rust API。
 - 一个 module/component 内的 `WebviewSurface.entries` 按 WebView ID 保存多个 controller；不同 ID

@@ -76,7 +76,7 @@ async fn notify(app: &OpenHarmonyApp) -> Result<bool> {
 
 - Construct the client with `NotificationClient::new(app)?`. This crate has no `NotificationExt` trait.
 - `tag`, `title` and `body` must be non-empty. At most three actions are allowed; each needs a non-empty `id` and `label`. Publishing returns the platform's `accepted` value.
-- The ArkTS factory requires the application's `scheme`; handle its `onNewWant` response. Body/action taps share the response URI format documented in the ArkTS README.
+- The ArkTS factory defaults to `ohos-notification`. Use the same scheme in `onNewWant` if you override it. Body/action taps share the response URI format documented in the ArkTS README.
 - `show` allows up to two minutes for authorization interaction. Actual display depends on system authorization and runtime conditions.
 
 Clients bind to the bridge session active at construction; obtain a new client after that session closes. See the [Rust source](src/lib.rs) and [plugin development standard](../../docs/plugin-development-standard.md) for complete contracts.

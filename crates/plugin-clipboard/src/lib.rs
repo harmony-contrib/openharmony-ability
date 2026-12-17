@@ -12,9 +12,10 @@ impl From<ClipboardError> for napi_ohos::Error {
     }
 }
 
-use mime::{Entry, NativeEntry};
+use mime::{is_raster_image_format, Entry, NativeEntry};
+use ohos_image_native_binding::{DecodingOptions, ImageSource, PixelMap};
 use ohos_pasteboard_binding::Pasteboard;
-use ohos_udmf_binding::{UdmfData, UdmfRecord, UdsHtml, UdsPlainText};
+use ohos_udmf_binding::{UdmfData, UdmfRecord, UdsHtml, UdsPixelMap, UdsPlainText};
 use openharmony_ability::{AsyncBridge, BridgeContextRequirement, BridgePlugin, OpenHarmonyApp};
 
 #[derive(Default)]
@@ -375,14 +376,78 @@ fn native_board() -> Result<Pasteboard> {
     Ok(Pasteboard::new())
 }
 
+const MAX_PIXEL_MAP_DIMENSION: u32 = 8192;
+const MAX_PIXEL_MAP_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TOTAL_PIXELMAP_BYTES: usize = 128 * 1024 * 1024;
+
+fn check_pixel_map_decode_budget(width: u32, height: u32, remaining_budget: &mut usize) -> bool {
+    if width == 0
+        || height == 0
+        || width > MAX_PIXEL_MAP_DIMENSION
+        || height > MAX_PIXEL_MAP_DIMENSION
+    {
+        return false;
+    }
+    let Some(decoded_bytes) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
+        return false;
+    };
+    if decoded_bytes > MAX_PIXEL_MAP_BYTES || decoded_bytes > *remaining_budget {
+        return false;
+    }
+    *remaining_budget -= decoded_bytes;
+    true
+}
+
+fn decode_image_to_pixel_map(bytes: &[u8], remaining_budget: &mut usize) -> Option<PixelMap> {
+    let source = ImageSource::create_from_data(bytes).ok()?;
+    let info = source.image_info(0).ok()?;
+    let width = info.width().ok()?;
+    let height = info.height().ok()?;
+    let before = *remaining_budget;
+    if !check_pixel_map_decode_budget(width, height, remaining_budget) {
+        return None;
+    }
+    let mut options = match DecodingOptions::new() {
+        Ok(options) => options,
+        Err(_) => {
+            *remaining_budget = before;
+            return None;
+        }
+    };
+    match source.create_pixelmap(&mut options) {
+        Ok(pixel_map) => Some(pixel_map),
+        Err(_) => {
+            *remaining_budget = before;
+            None
+        }
+    }
+}
+
+fn should_skip_auto_pixel_map(entries: &[NativeEntry]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(
+            entry,
+            NativeEntry::Bytes(bytes)
+                if bytes.format == mime::PIXEL_MAP_UTD
+                    || bytes.format == mime::PASTEBOARD_PIXEL_MAP_MIME
+        )
+    })
+}
+
 fn write_native(records: Vec<Vec<NativeEntry>>) -> Result<()> {
     let board = native_board()?;
     let mut data = UdmfData::try_new().map_err(native_error)?;
-    // Keep source owners alive until SetData returns, independent of whether
-    // AddRecord copies or borrows its input on a particular SDK release.
+    // Keep source records and PixelMaps alive until SetData returns, independent of whether
+    // AddRecord / SetPixelMap copies or borrows its input on a particular SDK release.
     let mut owners = Vec::with_capacity(records.len());
+    let mut pixel_map_owners: Vec<PixelMap> = Vec::new();
+    let mut remaining_pixel_map_budget = MAX_TOTAL_PIXELMAP_BYTES;
     for entries in records {
         let record = UdmfRecord::try_new().map_err(native_error)?;
+        let mut attached_pixel_map = should_skip_auto_pixel_map(&entries);
         for entry in entries {
             match entry {
                 NativeEntry::PlainText(text) => {
@@ -405,13 +470,33 @@ fn write_native(records: Vec<Vec<NativeEntry>>) -> Result<()> {
                     record
                         .add_general_entry(&entry.format, &entry.bytes)
                         .map_err(native_error)?;
+                    if !attached_pixel_map && is_raster_image_format(&entry.format) {
+                        let budget_before = remaining_pixel_map_budget;
+                        if let Some(pixel_map) =
+                            decode_image_to_pixel_map(&entry.bytes, &mut remaining_pixel_map_budget)
+                        {
+                            let attached = UdsPixelMap::try_new().ok().is_some_and(|uds| {
+                                uds.set_pixel_map(&pixel_map.handle()).is_ok()
+                                    && record.add(uds.into()).is_ok()
+                            });
+                            if attached {
+                                pixel_map_owners.push(pixel_map);
+                                attached_pixel_map = true;
+                            } else {
+                                remaining_pixel_map_budget = budget_before;
+                            }
+                        }
+                    }
                 }
             }
         }
         data.add_record(&record).map_err(native_error)?;
         owners.push(record);
     }
-    board.set_data(&data).map_err(native_error)
+    let result = board.set_data(&data).map_err(native_error);
+    drop(pixel_map_owners);
+    drop(owners);
+    result
 }
 
 struct NativeSnapshot {
@@ -429,20 +514,27 @@ fn read_native(
             "native clipboard read failed: {error}; check READ_PASTEBOARD and signing profile ACL"
         ))
     })?;
-    let available = if list {
-        mime::available(
-            data.types()
-                .map_err(native_error)?
-                .iter()
-                .map(String::as_str),
-        )
+    let raw_types = if list {
+        Some(data.types().map_err(native_error)?)
     } else {
-        Vec::new()
+        None
     };
     let records = data.records().map_err(native_error)?;
     if records.is_empty() && board.has_data() {
         return Err(ClipboardError::AuthorizationRequired);
     }
+    let available = match raw_types {
+        Some(types) => {
+            mime::available_with_verified_opaque(types.iter().map(String::as_str), |format| {
+                records.iter().any(|record| {
+                    record
+                        .general_entry(format)
+                        .is_ok_and(|bytes| !bytes.is_empty())
+                })
+            })
+        }
+        None => Vec::new(),
+    };
     let mut result = Vec::with_capacity(records.len());
     for record in records {
         let mut entries = Vec::new();
@@ -542,5 +634,53 @@ mod tests {
                 .with_metadata_mime_type(mime)
                 .is_err());
         }
+    }
+
+    #[test]
+    fn pixel_map_decode_budget_enforces_dimensions_per_image_and_total_caps() {
+        let mut budget = MAX_TOTAL_PIXELMAP_BYTES;
+
+        // Zero or oversized dimensions are rejected without consuming budget.
+        assert!(!check_pixel_map_decode_budget(0, 100, &mut budget));
+        assert!(!check_pixel_map_decode_budget(100, 0, &mut budget));
+        assert!(!check_pixel_map_decode_budget(8193, 1, &mut budget));
+        assert!(!check_pixel_map_decode_budget(1, 8193, &mut budget));
+        // 8192 * 8192 * 4 = 256 MiB > 64 MiB per-image cap.
+        assert!(!check_pixel_map_decode_budget(8192, 8192, &mut budget));
+        assert_eq!(budget, MAX_TOTAL_PIXELMAP_BYTES);
+
+        // Two 4096x4096 images (64 MiB each) exhaust the 128 MiB aggregate cap cleanly.
+        assert!(check_pixel_map_decode_budget(4096, 4096, &mut budget));
+        assert_eq!(budget, 64 * 1024 * 1024);
+        assert!(check_pixel_map_decode_budget(4096, 4096, &mut budget));
+        assert_eq!(budget, 0);
+        // Any additional image is skipped once the aggregate budget is exhausted.
+        assert!(!check_pixel_map_decode_budget(1, 1, &mut budget));
+        assert_eq!(budget, 0);
+
+        assert!(is_raster_image_format("general.png"));
+        assert!(is_raster_image_format("com.microsoft.bmp"));
+        assert!(!is_raster_image_format("general.svg"));
+
+        // Explicit caller-supplied openharmony.pixel-map / pixelMap entries suppress automatic
+        // companion UdsPixelMap attachment so the opaque entry is never overwritten.
+        assert!(!should_skip_auto_pixel_map(&[NativeEntry::Bytes(Entry {
+            format: "general.png".into(),
+            bytes: vec![1],
+        })]));
+        assert!(should_skip_auto_pixel_map(&[
+            NativeEntry::Bytes(Entry {
+                format: "general.png".into(),
+                bytes: vec![1],
+            }),
+            NativeEntry::Bytes(Entry {
+                format: mime::PIXEL_MAP_UTD.into(),
+                bytes: vec![2],
+            }),
+        ]));
+        assert!(should_skip_auto_pixel_map(&[NativeEntry::Bytes(Entry {
+            format: mime::PASTEBOARD_PIXEL_MAP_MIME.into(),
+            bytes: vec![3],
+        })]));
     }
 }

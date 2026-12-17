@@ -10,8 +10,9 @@ ohpm install @ohos-rs/ability-plugin-notification
 
 ## Assembly
 
-Register a fresh plugin through a factory. The constructor requires an options
-object with `scheme`, the application's URI scheme without `:` or `://`:
+Register a fresh plugin through a factory. `new NotificationPlugin()` uses the
+`ohos-notification` scheme. To override it, pass the application URI scheme
+without `:` or `://`.
 
 ```ts
 import { LazyPlugin } from "@ohos-rs/ability";
@@ -25,7 +26,7 @@ Notification taps and action buttons deliver
 Ability's `onNewWant`. The action query parameter is absent for a notification-body tap.
 Schemes are checked during construction and normalized to lowercase. Each instance
 keeps its own configuration, so different Ability factories can use different schemes.
-The framework provides no default scheme. Configure the same scheme in the application's
+Configure the same scheme in the application's
 response handler. Existing GPUI integrations can explicitly pass `{ scheme: "gpui-notification" }`.
 
 Notifications accept up to three actions. Rust and ArkTS reject excess actions;

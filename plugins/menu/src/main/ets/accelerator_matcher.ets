@@ -268,7 +268,11 @@ export class AcceleratorMatcher {
     if (MODIFIER_KEYCODES.has(event.keyCode)) {
       return false;
     }
-    if (!this.isModifierPressed(event, "Ctrl")) {
+    if (
+      !this.isModifierPressed(event, "Ctrl") ||
+      this.isModifierPressed(event, "Alt") ||
+      this.isModifierPressed(event, "Super")
+    ) {
       return false;
     }
     const keyText = this.getKeyText(event);
@@ -298,6 +302,9 @@ export class AcceleratorMatcher {
     }
     if (event.keyCode >= KeyCode.KEYCODE_0 && event.keyCode <= KeyCode.KEYCODE_9) {
       return String(event.keyCode - KeyCode.KEYCODE_0);
+    }
+    if (event.keyCode >= KeyCode.KEYCODE_NUMPAD_0 && event.keyCode <= KeyCode.KEYCODE_NUMPAD_9) {
+      return String(event.keyCode - KeyCode.KEYCODE_NUMPAD_0);
     }
     if (event.keyCode >= KeyCode.KEYCODE_F1 && event.keyCode <= KeyCode.KEYCODE_F12) {
       return `f${event.keyCode - KeyCode.KEYCODE_F1 + 1}`;
@@ -336,6 +343,14 @@ export class AcceleratorMatcher {
       case KeyCode.KEYCODE_MINUS:
         return "-";
       case KeyCode.KEYCODE_EQUALS:
+        return "=";
+      case KeyCode.KEYCODE_PLUS:
+        return "+";
+      case KeyCode.KEYCODE_NUMPAD_ADD:
+        return "+";
+      case KeyCode.KEYCODE_NUMPAD_SUBTRACT:
+        return "-";
+      case KeyCode.KEYCODE_NUMPAD_EQUALS:
         return "=";
       case KeyCode.KEYCODE_LEFT_BRACKET:
         return "[";

@@ -42,9 +42,11 @@ opaque representation, not a missing value.
   `read_records` is a convenience projection (text, then image, then URI).
   Use `read_mime` when every representation matters.
 - `read_text`, `read_content`, `write_text`, `write_html`, `write_encoded_image`,
-  `write_image`, `write_uris` and `clear` remain available. Encoded images are opaque
-  and never decoded or reencoded. `write_image` alone losslessly encodes explicit
-  RGBA input as PNG in Rust; it does not project other MIME entries into PixelMaps.
+  `write_image`, `write_uris` and `clear` remain available. Encoded images are stored
+  exact on their general entries. `write_image` alone losslessly encodes explicit
+  RGBA input as PNG in Rust. Raster image writes additionally attach a
+  decoded-pixel-budget-bounded best-effort `UdsPixelMap` entry on the same UDMF record
+  for ArkWeb/system paste consumers without altering read representations;
   `read_content.png` contains only existing PNG bytes, not synthesized conversions.
 - Public operations return `Result<T, ClipboardError>`, not `napi_ohos::Result<T>`.
 
@@ -65,7 +67,9 @@ Empty text/HTML uses those typed APIs; if rejected, `EmptyBinaryUnsupported` is 
 All other formats use general entries: PNG/JPEG/GIF/WebP/BMP/TIFF/SVG and file URI
 MIME names map to their standard UTD identifiers; custom names are preserved.
 Nonempty binary bytes, including embedded NUL and multiple encoded images, are exact.
-There is no PixelMap read fallback or custom byte framing.
+There is no PixelMap read fallback or custom byte framing; raster image writes additionally
+attach a decoded-pixel-budget-bounded best-effort `UdsPixelMap` entry on the same UDMF
+record for ArkWeb/system paste consumers without altering read representations.
 
 **Breaking:** empty opaque/binary values return
 `ClipboardError::EmptyBinaryUnsupported { mime }`. The native implementation of
@@ -92,6 +96,12 @@ clearing data does not reset it. No subscription or event bridge exists.
 Base data operations require API 13. Feature `api-14` enables metadata-only native
 MIME listing; `api-18` includes it. Without `api-14`, listing uses the native data
 snapshot and therefore needs read access. All feature defaults are off.
+
+On API 14+, `read_mime(vec![], true)` reports the system's `pixelMap` name when
+no raster image is listed. With a raster image, the metadata cannot distinguish
+a generated companion from an explicit entry, so the list hides `pixelMap`.
+To check for explicit bytes, request `pixelMap` and `openharmony.pixel-map`
+with read authorization. A full read verifies each entry against its record.
 
 ## Breaking migration
 

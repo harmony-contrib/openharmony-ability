@@ -2,10 +2,7 @@ import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import window from "@ohos.window";
 import { AudioPlugin } from "@ohos-rs/ability-plugin-audio";
 import { AppControlPlugin } from "@ohos-rs/ability-plugin-app-control";
-import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
-import { AccountPlugin } from "@ohos-rs/ability-plugin-account";
 import { AccessibilityPlugin } from "@ohos-rs/ability-plugin-accessibility";
-import { UpdaterPlugin } from "@ohos-rs/ability-plugin-updater";
 import { DeepLinkPlugin } from "@ohos-rs/ability-plugin-deep-link";
 import { FaultInjectionPlugin } from "@ohos-rs/ability-plugin-fault-injection";
 import { AutostartPlugin } from "@ohos-rs/ability-plugin-autostart";
@@ -15,11 +12,6 @@ import { ResourcePlugin } from "@ohos-rs/ability-plugin-resource";
 import { UrlPlugin } from "@ohos-rs/ability-plugin-url";
 import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
-import { MenuPlugin } from "@ohos-rs/ability-plugin-menu";
-import { NavigationPlugin } from "@ohos-rs/ability-plugin-navigation";
-import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
-import { StatusbarPlugin } from "@ohos-rs/ability-plugin-statusbar";
-import { SystemStatePlugin } from "@ohos-rs/ability-plugin-system-state";
 import {
   DemoLoginPlugin,
   DemoIdentityProvider,
@@ -47,18 +39,10 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new WebviewPlugin()),
     new LazyPlugin(() => new WebviewSyncPlugin()),
     new LazyPlugin(() => new UrlPlugin()),
-    new LazyPlugin(() => new ClipboardPlugin()),
     new LazyPlugin(() => new DeepLinkPlugin()),
     new LazyPlugin(() => new FaultInjectionPlugin()),
     new LazyPlugin(() => new AutostartPlugin()),
-    new LazyPlugin(() => new MenuPlugin()),
-    new LazyPlugin(() => new StatusbarPlugin()),
-    new LazyPlugin(() => new AccountPlugin()),
     new LazyPlugin(() => new AccessibilityPlugin()),
-    new LazyPlugin(() => new UpdaterPlugin()),
-    new LazyPlugin(() => new NavigationPlugin()),
-    new LazyPlugin(() => new NotificationPlugin()),
-    new LazyPlugin(() => new SystemStatePlugin()),
     new LazyPlugin(() => new DemoLoginPlugin(new DemoIdentityProvider())),
     new LazyPlugin(() => new DemoMainThreadPlugin()),
     new LazyPlugin(() => new DemoTypedPlugin()),

@@ -15,6 +15,7 @@ dist
 .sisyphus
 oh_modules
 build/
+.test/
 
 # ── build/diagnostic artifacts ──
 *.log

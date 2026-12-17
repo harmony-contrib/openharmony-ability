@@ -67,6 +67,7 @@ async fn displays(app: &OpenHarmonyApp) -> Result<Vec<DisplaySnapshot>> {
 | `thermal_level` | `get-thermal-level` | 查询平台热状态等级。 |
 | `bundle_code_dir` | `get-bundle-code-dir` | 查询应用代码目录。 |
 | `available_area` | `get-available-area` | 查询默认显示器可用区域。 |
+| `network_status` | `get-network-status` | 查询网络状态。请在应用模块 `module.json5` 的 `requestPermissions` 中声明 `ohos.permission.GET_NETWORK_INFO`。 |
 | `displays` | `get-displays` | 查询显示器尺寸、密度、可用区域等快照。 |
 
 ## 行为与生命周期

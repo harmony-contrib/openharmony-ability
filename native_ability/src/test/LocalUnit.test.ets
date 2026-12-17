@@ -30,15 +30,21 @@ import { BridgeHostRegistry } from "../main/ets/bridge/BridgeHost";
 import { BridgeComponentHost, ComponentHostOwner } from "../main/ets/bridge/BridgeComponentHost";
 import { WINDOW_ID_BASE_STRIDE } from "../main/ets/bridge/BridgeSessionHost";
 import { MAIN_WINDOW_ID } from "../main/ets/helper/constants";
+import { windowTitleBarNodeId } from "../main/ets/components/WindowTitleBar";
 import {
   ManagedWindowCreator,
   ManagedWindowCreatorHost,
   WindowEntry,
 } from "../main/ets/window/ManagedWindowCreator";
-import { WindowAvoidAreaEventWrap } from "../main/ets/window/WindowEventTypes";
+import { WindowAvoidAreaEventWrap, WindowRectEventWrap } from "../main/ets/window/WindowEventTypes";
+import { WindowEventObserver, WindowObserverHost } from "../main/ets/window/WindowEventObserver";
+import { WindowManager } from "../main/ets/window/WindowManager";
 import {
+  buildRectEventWrapFromSnapshot,
   readActiveWindowAvoidAreas,
   readWindowAvoidAreas,
+  readWindowRectSample,
+  undefinedRectChangeReason,
 } from "../main/ets/window/WindowRectSampler";
 import {
   clearSessionNativeMouseTracked,
@@ -326,6 +332,95 @@ class StubFloatWindow {
   }
 }
 
+interface StubMeasuredSize {
+  height: number;
+}
+
+class StubTitleBarFrameNode {
+  private readonly uniqueId: number;
+  private readonly measuredHeight: number;
+
+  constructor(uniqueId: number, measuredHeight: number) {
+    this.uniqueId = uniqueId;
+    this.measuredHeight = measuredHeight;
+  }
+
+  getUniqueId(): number {
+    return this.uniqueId;
+  }
+
+  getMeasuredSize(): StubMeasuredSize {
+    return { height: this.measuredHeight };
+  }
+}
+
+class StubFloatTitleBarUIContext {
+  private readonly windowName: string;
+  private readonly expectedNodeId: string;
+  private readonly scale: number;
+  measuredBarHeight: number = 0;
+  nodeMounted: boolean = false;
+
+  constructor(windowName: string, expectedNodeId: string, scale: number = 2) {
+    this.windowName = windowName;
+    this.expectedNodeId = expectedNodeId;
+    this.scale = scale;
+  }
+
+  getWindowName(): string {
+    return this.windowName;
+  }
+
+  getFrameNodeById(id: string): FrameNode | null {
+    if (!this.nodeMounted || id !== this.expectedNodeId) {
+      return null;
+    }
+    return new StubTitleBarFrameNode(101, this.measuredBarHeight) as object as FrameNode;
+  }
+
+  vp2px(value: number): number {
+    return value * this.scale;
+  }
+}
+
+class StubGeometryFloatWindow extends StubFloatWindow {
+  readonly id: number;
+  windowRect: window.Rect;
+  drawableRect?: window.Rect;
+  uiContext?: UIContext;
+  throwOnUiContext: boolean = false;
+  getWindowPropertiesCalls: number = 0;
+
+  constructor(
+    id: number,
+    windowRect: window.Rect,
+    drawableRect?: window.Rect,
+    uiContext?: UIContext,
+  ) {
+    super();
+    this.id = id;
+    this.windowRect = windowRect;
+    this.drawableRect = drawableRect;
+    this.uiContext = uiContext;
+  }
+
+  override getWindowProperties(): window.WindowProperties {
+    this.getWindowPropertiesCalls += 1;
+    return {
+      id: this.id,
+      windowRect: this.windowRect,
+      drawableRect: this.drawableRect,
+    } as window.WindowProperties;
+  }
+
+  override getUIContext(): UIContext | undefined {
+    if (this.throwOnUiContext) {
+      throw new Error("UIContext not ready");
+    }
+    return this.uiContext;
+  }
+}
+
 class StubNamedUIContext {
   private readonly windowName: string;
 
@@ -475,6 +570,125 @@ class StubSubWindowStage {
     _options: window.SubWindowOptions,
   ): Promise<window.Window> {
     return this.subWindowPromise;
+  }
+}
+
+class UnformattableError extends Error {
+  constructor() {
+    super("unformattable");
+  }
+
+  override toString(): string {
+    throw new Error("toString exploded");
+  }
+}
+
+class StubMainWindowOnlyStage {
+  private readonly mainWin: window.Window;
+
+  constructor(mainWin: window.Window) {
+    this.mainWin = mainWin;
+  }
+
+  getMainWindowSync(): window.Window {
+    return this.mainWin;
+  }
+}
+
+class StubEventSubWindow extends StubFloatWindow {
+  private readonly windowEventListeners: Set<(eventType: window.WindowEventType) => void> =
+    new Set();
+
+  override on(type: string, callback: ESObject): void {
+    if (type === "windowEvent") {
+      this.windowEventListeners.add(callback as (eventType: window.WindowEventType) => void);
+    }
+  }
+
+  override off(type: string, callback?: ESObject): void {
+    if (type === "windowEvent") {
+      if (callback !== undefined) {
+        this.windowEventListeners.delete(callback as (eventType: window.WindowEventType) => void);
+      } else {
+        this.windowEventListeners.clear();
+      }
+    }
+  }
+
+  emitWindowEvent(eventType: window.WindowEventType): void {
+    for (const cb of Array.from(this.windowEventListeners)) {
+      cb(eventType);
+    }
+  }
+}
+
+class CloseScopeProbePlugin extends AsyncPluginBase {
+  readonly id = "test.close-scope";
+  readonly requires: BridgeContextRequirement[] = ["ui-context"];
+  private readonly wm: WindowManager;
+  private readonly modIndex: number;
+  private readonly capturedContexts: BridgePluginContext[];
+  private readonly removers: Array<() => void>;
+  private readonly moduleACalls: number[];
+  private readonly moduleBCalls: number[];
+
+  constructor(
+    wm: WindowManager,
+    modIndex: number,
+    capturedContexts: BridgePluginContext[],
+    removers: Array<() => void>,
+    moduleACalls: number[],
+    moduleBCalls: number[],
+  ) {
+    super();
+    this.wm = wm;
+    this.modIndex = modIndex;
+    this.capturedContexts = capturedContexts;
+    this.removers = removers;
+    this.moduleACalls = moduleACalls;
+    this.moduleBCalls = moduleBCalls;
+  }
+
+  override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
+    if (event.kind === "ui-context-ready") {
+      this.capturedContexts.push(context);
+      const remove = this.wm.registerCloseRequestInterceptor(
+        (windowId: number, targetWindow?: window.Window): boolean => {
+          if (!context.isActive()) {
+            return false;
+          }
+          if (windowId > 0 && context.ownsManagedWindowId?.(windowId) === false) {
+            return false;
+          }
+          if (windowId === 0 && targetWindow !== undefined) {
+            try {
+              if (context.getWindow() !== targetWindow) {
+                return false;
+              }
+            } catch {
+              return false;
+            }
+          }
+          if (this.modIndex === 0) {
+            this.moduleACalls.push(windowId);
+            // Simulates Module A failing/vetoing when invoked on a close request.
+            return true;
+          }
+          this.moduleBCalls.push(windowId);
+          return true;
+        },
+        context.sessionId,
+      );
+      this.removers.push(remove);
+    }
+  }
+
+  async invokeAsync(
+    _action: string,
+    request: BridgeTypedValue,
+    _context: BridgeCallContext,
+  ): Promise<BridgeTypedValue> {
+    return request;
   }
 }
 
@@ -2888,5 +3102,767 @@ export default function localUnitTest() {
         expect(stubHost.windows.has(503)).assertFalse();
       },
     );
+
+    it("closeRequestInterceptorFailureDoesNotBlockSubsequentInterceptors", 0, () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const stubWin = new StubFloatWindow() as object as window.Window;
+      const observed: number[] = [];
+      let secondReturns = true;
+
+      const removeFirst = wm.registerCloseRequestInterceptor((): boolean => {
+        throw new Error("simulated interceptor failure");
+      });
+      const removeNullProto = wm.registerCloseRequestInterceptor((): boolean => {
+        throw new UnformattableError();
+      });
+      const removeSecond = wm.registerCloseRequestInterceptor(
+        (windowId: number, targetWindow?: window.Window): boolean => {
+          if (targetWindow === stubWin) {
+            observed.push(windowId);
+          }
+          return secondReturns;
+        },
+      );
+      try {
+        expect(wm.requestWindowClose(0, stubWin)).assertTrue();
+        expect(observed.join(",")).assertEqual("0");
+
+        secondReturns = false;
+        expect(wm.requestWindowClose(0, stubWin)).assertFalse();
+        expect(observed.join(",")).assertEqual("0,0");
+      } finally {
+        removeFirst();
+        removeNullProto();
+        removeSecond();
+      }
+    });
+
+    it("multiModuleCloseInterceptorScopesByModuleOwnedWindowIdStride", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const modules = ["close_scope_mod_a", "close_scope_mod_b"];
+      const winA = new StubFloatWindow() as object as window.Window;
+      const winB = new StubFloatWindow() as object as window.Window;
+      const stageA = new StubSubWindowStage(Promise.resolve(winA)) as object as window.WindowStage;
+      const moduleACalls: number[] = [];
+      const moduleBCalls: number[] = [];
+      const capturedContexts: BridgePluginContext[] = [];
+      const removers: Array<() => void> = [];
+
+      let nextIndex = 0;
+      const factories = [
+        new LazyPlugin(
+          () =>
+            new CloseScopeProbePlugin(
+              wm,
+              nextIndex++,
+              capturedContexts,
+              removers,
+              moduleACalls,
+              moduleBCalls,
+            ),
+        ),
+      ];
+      const sessionId = BridgeHostRegistry.prepare(
+        modules,
+        {} as common.UIAbilityContext,
+        factories,
+        "",
+        (name: string): window.Window => (name === "win_a" ? winA : winB),
+      );
+      const baseA = BridgeHostRegistry.getWindowIdBase(sessionId, modules[0]);
+      const baseB = BridgeHostRegistry.getWindowIdBase(sessionId, modules[1]);
+      const idA = baseA + 1;
+      const idB = baseB + 1;
+
+      try {
+        for (const mod of modules) {
+          BridgeHostRegistry.configurePlugins(sessionId, mod, [
+            asyncPluginDeclaration("test.close-scope", ["ui-context"]),
+          ]);
+          await BridgeHostRegistry.activateAbility(sessionId, mod, {
+            kind: "ability-create",
+            payload: new BridgeAbilityCreateLifecyclePayload(""),
+          });
+          await BridgeHostRegistry.setWindowStage(sessionId, mod, stageA);
+        }
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          modules[0],
+          "close-scope-owner-a",
+          new StubNamedUIContext("win_a") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          modules[1],
+          "close-scope-owner-b",
+          new StubNamedUIContext("win_b") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+
+        expect(capturedContexts.length).assertEqual(2);
+        expect(capturedContexts[0].ownsManagedWindowId?.(idA)).assertTrue();
+        expect(capturedContexts[0].ownsManagedWindowId?.(idB)).assertFalse();
+        expect(capturedContexts[1].ownsManagedWindowId?.(idB)).assertTrue();
+        expect(capturedContexts[1].ownsManagedWindowId?.(idA)).assertFalse();
+
+        // Requesting close for Module B's windowId must bypass Module A's interceptor
+        // and be handled exclusively by Module B's interceptor.
+        expect(wm.requestWindowClose(idB)).assertTrue();
+        expect(moduleACalls.length).assertEqual(0);
+        expect(moduleBCalls.join(",")).assertEqual(String(idB));
+
+        // Requesting close for Module A's windowId is handled by Module A.
+        expect(wm.requestWindowClose(idA)).assertTrue();
+        expect(moduleACalls.join(",")).assertEqual(String(idA));
+        expect(moduleBCalls.join(",")).assertEqual(String(idB));
+      } finally {
+        for (const remove of removers) {
+          remove();
+        }
+        await BridgeHostRegistry.detachComponent(sessionId, modules[0], "close-scope-owner-a");
+        await BridgeHostRegistry.detachComponent(sessionId, modules[1], "close-scope-owner-b");
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+
+    it("readWindowRectSampleDeductsTitleBarAndPreservesOuterWhenUnreadable", 0, () => {
+      const outer: window.Rect = { left: 100, top: 200, width: 800, height: 600 };
+      const rawDrawable: window.Rect = { left: 0, top: 0, width: 800, height: 600 };
+      const win = new StubGeometryFloatWindow(77, outer, rawDrawable) as object as window.Window;
+
+      const noBar = readWindowRectSample(win, (): number => 0);
+      expect(noBar.id).assertEqual(77);
+      expect(noBar.snapshot !== undefined).assertTrue();
+      expect(noBar.snapshot?.rect.width).assertEqual(800);
+      expect(noBar.snapshot?.drawable?.top).assertEqual(0);
+      expect(noBar.snapshot?.drawable?.height).assertEqual(600);
+
+      const withBar = readWindowRectSample(win, (): number => 74);
+      expect(withBar.snapshot?.rect.left).assertEqual(100);
+      expect(withBar.snapshot?.rect.height).assertEqual(600);
+      expect(withBar.snapshot?.drawable?.left).assertEqual(0);
+      expect(withBar.snapshot?.drawable?.top).assertEqual(74);
+      expect(withBar.snapshot?.drawable?.width).assertEqual(800);
+      expect(withBar.snapshot?.drawable?.height).assertEqual(526);
+
+      // Unreadable CSD height preserves outer rect while omitting drawable.
+      const unreadable = readWindowRectSample(win, (): undefined => undefined);
+      expect(unreadable.snapshot !== undefined).assertTrue();
+      expect(unreadable.snapshot?.rect.width).assertEqual(800);
+      expect(unreadable.snapshot?.rect.height).assertEqual(600);
+      expect(unreadable.snapshot?.drawable).assertUndefined();
+
+      // Out-of-range title bar height drops drawable without dropping outer rect.
+      const invalidBar = readWindowRectSample(win, (): number => 600);
+      expect(invalidBar.snapshot !== undefined).assertTrue();
+      expect(invalidBar.snapshot?.drawable).assertUndefined();
+
+      // Raw drawable extending outside outer rect (e.g., negative top that would look
+      // in-bounds after adding title-bar height) must drop drawable before bar deduction.
+      const negativeTopWin = new StubGeometryFloatWindow(78, outer, {
+        left: 0,
+        top: -10,
+        width: 800,
+        height: 610,
+      }) as object as window.Window;
+      let negativeTopBarCalls = 0;
+      const negativeTopSample = readWindowRectSample(negativeTopWin, (): number => {
+        negativeTopBarCalls += 1;
+        return 76;
+      });
+      expect(negativeTopSample.snapshot !== undefined).assertTrue();
+      expect(negativeTopSample.snapshot?.rect.width).assertEqual(800);
+      expect(negativeTopSample.snapshot?.rect.height).assertEqual(600);
+      expect(negativeTopSample.snapshot?.drawable).assertUndefined();
+      expect(negativeTopBarCalls).assertEqual(0);
+
+      // buildRectEventWrapFromSnapshot preserves client drawable on matching outer rect,
+      // and drops it on outer mismatch or undefined drawable.
+      const matchingWrap = buildRectEventWrapFromSnapshot(
+        1,
+        undefinedRectChangeReason(),
+        outer,
+        withBar.snapshot,
+      );
+      expect(matchingWrap.drawable?.top).assertEqual(74);
+      expect(matchingWrap.drawable?.height).assertEqual(526);
+
+      const omittedWrap = buildRectEventWrapFromSnapshot(
+        1,
+        undefinedRectChangeReason(),
+        outer,
+        unreadable.snapshot,
+      );
+      expect(omittedWrap.drawable).assertUndefined();
+
+      const mismatchedWrap = buildRectEventWrapFromSnapshot(
+        1,
+        1 as window.RectChangeReason,
+        { left: 100, top: 200, width: 900, height: 600 },
+        withBar.snapshot,
+      );
+      expect(mismatchedWrap.drawable).assertUndefined();
+    });
+
+    it("notifyFloatTitleBarLayoutDeduplicatesAndRefreshesSubWindowComponentHost", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const floatWindowId = 9001;
+      const uiCtx = new StubFloatTitleBarUIContext(
+        "float_csd_test",
+        windowTitleBarNodeId(floatWindowId),
+        2,
+      );
+      const outer: window.Rect = { left: 40, top: 60, width: 800, height: 600 };
+      const rawDrawable: window.Rect = { left: 0, top: 0, width: 800, height: 600 };
+      const floatWin = new StubGeometryFloatWindow(
+        9001,
+        outer,
+        rawDrawable,
+        uiCtx as object as UIContext,
+      );
+      const winHandle = floatWin as object as window.Window;
+      const stage = new StubSubWindowStage(
+        Promise.resolve(winHandle),
+      ) as object as window.WindowStage;
+
+      const wmRectEvents: WindowRectEventWrap[] = [];
+      const componentRectEvents: WindowRectEventWrap[] = [];
+      const onWmRect = (ev: WindowRectEventWrap): void => {
+        if (ev.windowId === floatWindowId) {
+          wmRectEvents.push(ev);
+        }
+      };
+      wm.registerRectChangeCallback(onWmRect);
+
+      const compLifecycle: ApplicationLifecycle = {
+        bridgePlugins: [],
+        environmentCallback: {
+          onConfigurationUpdated: (): void => {},
+          onMemoryLevel: (): void => {},
+        },
+        windowStageEventCallback: {
+          onWindowStageCreate: (): void => {},
+          onWindowStageDestroy: (): void => {},
+          onAbilityCreate: (): void => {},
+          onAbilityCreateWithWant: (): void => {},
+          onAbilityDestroy: (): void => {},
+          onAbilitySaveState: (): string => "",
+          onWindowStageEvent: (): void => {},
+          onWindowSizeChange: (): void => {},
+          onWindowRectChange: (arg: object): void => {
+            componentRectEvents.push(arg as WindowRectEventWrap);
+          },
+          onWindowFocusChange: (): void => {},
+          onAvoidAreaChange: (): void => {},
+          onNewWant: (): void => {},
+        },
+        keyboardEventCallback: {
+          onKeyboardHeightChange: (): void => {},
+        },
+      };
+      const compOwner = new StubComponentHostOwner(
+        "float-csd-session",
+        "float_csd_module",
+        compLifecycle,
+      );
+      const compHost = new BridgeComponentHost(compOwner, (): window.Window => winHandle);
+
+      try {
+        await wm.createSubWindow(
+          { name: "float_csd_test", windowId: floatWindowId, decorations: true },
+          { ownerStage: stage },
+        );
+
+        // Before the live WindowTitleBar FrameNode mounts, the real default production sampler
+        // preserves outer rect and omits drawable (never turning undefined into 0 or vp2px guess).
+        expect(wmRectEvents.length).assertEqual(1);
+        expect(wmRectEvents[0].rect.width).assertEqual(800);
+        expect(wmRectEvents[0].rect.height).assertEqual(600);
+        expect(wmRectEvents[0].drawable).assertUndefined();
+
+        const unmountedSample = readWindowRectSample(winHandle);
+        expect(unmountedSample.snapshot !== undefined).assertTrue();
+        expect(unmountedSample.snapshot?.rect.width).assertEqual(800);
+        expect(unmountedSample.snapshot?.drawable).assertUndefined();
+
+        // Throwing getUIContext() on the real default production sampler must also preserve outer
+        // and omit drawable (never substituting 0).
+        floatWin.throwOnUiContext = true;
+        const throwingSample = readWindowRectSample(winHandle);
+        expect(throwingSample.snapshot !== undefined).assertTrue();
+        expect(throwingSample.snapshot?.rect.height).assertEqual(600);
+        expect(throwingSample.snapshot?.drawable).assertUndefined();
+        floatWin.throwOnUiContext = false;
+
+        // Bind a sub-window BridgeComponentHost to the same Float window.
+        const pending = compHost.beginPendingAttachment(
+          "float-csd-owner",
+          uiCtx as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        expect(compHost.activatePendingAttachment(pending)).assertTrue();
+        expect(componentRectEvents.length).assertEqual(1);
+        expect(componentRectEvents[0].windowId).assertEqual(0);
+        expect(componentRectEvents[0].drawable).assertUndefined();
+
+        // Duplicate notification with unchanged unmounted geometry must not re-emit.
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+        compHost.refreshWindowRectIfBound(winHandle);
+        expect(wmRectEvents.length).assertEqual(1);
+        expect(componentRectEvents.length).assertEqual(1);
+
+        // FrameNode layout settles at 76px: real default production sampler deducts 76px and
+        // emits updated client drawable once per observer.
+        uiCtx.nodeMounted = true;
+        uiCtx.measuredBarHeight = 76;
+        const mountedSample = readWindowRectSample(winHandle);
+        expect(mountedSample.snapshot?.drawable?.top).assertEqual(76);
+        expect(mountedSample.snapshot?.drawable?.height).assertEqual(524);
+
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+        compHost.refreshWindowRectIfBound(winHandle, mountedSample.snapshot);
+        expect(wmRectEvents.length).assertEqual(2);
+        expect(wmRectEvents[1].drawable?.top).assertEqual(76);
+        expect(wmRectEvents[1].drawable?.height).assertEqual(524);
+        expect(componentRectEvents.length).assertEqual(2);
+        expect(componentRectEvents[1].drawable?.top).assertEqual(76);
+        expect(componentRectEvents[1].drawable?.height).assertEqual(524);
+
+        // Repeating layout notification at 76px is deduplicated.
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+        compHost.refreshWindowRectIfBound(winHandle, mountedSample.snapshot);
+        expect(wmRectEvents.length).assertEqual(2);
+        expect(componentRectEvents.length).assertEqual(2);
+
+        // Hiding decorations immediately yields bar=0 without waiting for unmount.
+        wm.setDecorationsForWindow(winHandle, floatWindowId, false);
+        compHost.refreshWindowRectIfBound(winHandle);
+        expect(wmRectEvents.length).assertEqual(3);
+        expect(wmRectEvents[2].drawable?.top).assertEqual(0);
+        expect(wmRectEvents[2].drawable?.height).assertEqual(600);
+        expect(componentRectEvents.length).assertEqual(3);
+        expect(componentRectEvents[2].drawable?.top).assertEqual(0);
+        expect(componentRectEvents[2].drawable?.height).assertEqual(600);
+
+        // Subsequent title-bar unmount notification is deduplicated because bar=0 was already emitted.
+        uiCtx.nodeMounted = false;
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+        compHost.refreshWindowRectIfBound(winHandle);
+        expect(wmRectEvents.length).assertEqual(3);
+        expect(componentRectEvents.length).assertEqual(3);
+
+        // Re-enabling decorations before WindowTitleBar mounts yields drawable=undefined with
+        // unchanged outer rect; neither WindowManager nor BridgeComponentHost should emit a
+        // spurious layout-refresh event or clobber lastRectSnapshot.
+        wm.setDecorationsForWindow(winHandle, floatWindowId, true);
+        compHost.refreshWindowRectIfBound(winHandle);
+        expect(wmRectEvents.length).assertEqual(3);
+        expect(componentRectEvents.length).assertEqual(3);
+
+        // Once WindowTitleBar mounts and settles at 76px, both observers advance by 1.
+        uiCtx.nodeMounted = true;
+        uiCtx.measuredBarHeight = 76;
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+        compHost.refreshWindowRectIfBound(winHandle);
+        expect(wmRectEvents.length).assertEqual(4);
+        expect(wmRectEvents[3].drawable?.top).assertEqual(76);
+        expect(wmRectEvents[3].drawable?.height).assertEqual(524);
+        expect(componentRectEvents.length).assertEqual(4);
+        expect(componentRectEvents[3].drawable?.top).assertEqual(76);
+        expect(componentRectEvents[3].drawable?.height).assertEqual(524);
+
+        // With no rect listeners and no bound component in BridgeHostRegistry,
+        // notifyFloatTitleBarLayout must skip getWindowProperties() altogether.
+        wm.unregisterRectChangeCallback(onWmRect);
+        const callsBefore = floatWin.getWindowPropertiesCalls;
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+        expect(floatWin.getWindowPropertiesCalls).assertEqual(callsBefore);
+      } finally {
+        compHost.disposeAll();
+        wm.unregisterRectChangeCallback(onWmRect);
+        wm.removeWindow(floatWindowId, winHandle);
+      }
+    });
+
+    it("reentrantNotifyFloatTitleBarLayoutDropsOuterStaleSnapshotForComponentHost", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const floatWindowId = 9002;
+      const uiCtx = new StubFloatTitleBarUIContext(
+        "float_reentrant_csd",
+        windowTitleBarNodeId(floatWindowId),
+        2,
+      );
+      const outer: window.Rect = { left: 20, top: 30, width: 800, height: 600 };
+      const rawDrawable: window.Rect = { left: 0, top: 0, width: 800, height: 600 };
+      const floatWin = new StubGeometryFloatWindow(
+        9002,
+        outer,
+        rawDrawable,
+        uiCtx as object as UIContext,
+      );
+      const winHandle = floatWin as object as window.Window;
+      const stage = new StubSubWindowStage(
+        Promise.resolve(winHandle),
+      ) as object as window.WindowStage;
+
+      const wmRectEvents: WindowRectEventWrap[] = [];
+      const wmRectEvents2: WindowRectEventWrap[] = [];
+      const observerEvents1: WindowRectEventWrap[] = [];
+      const observerEvents2: WindowRectEventWrap[] = [];
+      const componentRectEvents: WindowRectEventWrap[] = [];
+      let triggeredNoopInManager = false;
+      let triggeredNoopInObserver = false;
+      let triggeredMutatingReentrant = false;
+
+      const onWmRect = (ev: WindowRectEventWrap): void => {
+        if (ev.windowId !== floatWindowId) {
+          return;
+        }
+        wmRectEvents.push(ev);
+        // Nested no-op refresh with identical 76px geometry must NOT suppress later listeners.
+        if (!triggeredNoopInManager && ev.drawable?.top === 76) {
+          triggeredNoopInManager = true;
+          wm.notifyFloatTitleBarLayout(floatWindowId);
+        }
+      };
+      const onWmRect2 = (ev: WindowRectEventWrap): void => {
+        if (ev.windowId !== floatWindowId) {
+          return;
+        }
+        wmRectEvents2.push(ev);
+      };
+      const makeObserverLifecycle = (
+        sink: WindowRectEventWrap[],
+        onRect?: (ev: WindowRectEventWrap) => void,
+      ): ApplicationLifecycle => ({
+        bridgePlugins: [],
+        environmentCallback: {
+          onConfigurationUpdated: (): void => {},
+          onMemoryLevel: (): void => {},
+        },
+        windowStageEventCallback: {
+          onWindowStageCreate: (): void => {},
+          onWindowStageDestroy: (): void => {},
+          onAbilityCreate: (): void => {},
+          onAbilityCreateWithWant: (): void => {},
+          onAbilityDestroy: (): void => {},
+          onAbilitySaveState: (): string => "",
+          onWindowStageEvent: (): void => {},
+          onWindowSizeChange: (): void => {},
+          onWindowRectChange: (arg: object): void => {
+            const ev = arg as WindowRectEventWrap;
+            if (ev.windowId !== floatWindowId) {
+              return;
+            }
+            sink.push(ev);
+            onRect?.(ev);
+          },
+          onWindowFocusChange: (): void => {},
+          onAvoidAreaChange: (): void => {},
+          onNewWant: (): void => {},
+        },
+        keyboardEventCallback: {
+          onKeyboardHeightChange: (): void => {},
+        },
+      });
+      const observerLifecycles: ApplicationLifecycle[] = [
+        makeObserverLifecycle(observerEvents1, (ev: WindowRectEventWrap): void => {
+          // Second nested no-op when both manager and component already match 76px.
+          if (!triggeredNoopInObserver && ev.drawable?.top === 76) {
+            triggeredNoopInObserver = true;
+            wm.notifyFloatTitleBarLayout(floatWindowId);
+          }
+          // Re-entrantly hide decorations inside the outer 88px notification across two lifecycles.
+          if (!triggeredMutatingReentrant && ev.drawable?.top === 88) {
+            triggeredMutatingReentrant = true;
+            wm.setDecorationsForWindow(winHandle, floatWindowId, false);
+          }
+        }),
+        makeObserverLifecycle(observerEvents2),
+      ];
+      const observerHost: WindowObserverHost = {
+        getSessionId: (): string => "",
+        ownsManagedWindow: (wid: number): boolean => wid === floatWindowId,
+        isStageCurrent: (): boolean => true,
+        forEachLifecycle: (handler: (lifecycle: ApplicationLifecycle) => void): void => {
+          for (const lifecycle of observerLifecycles) {
+            handler(lifecycle);
+          }
+        },
+        collectMainWindowRecipients: (): ApplicationLifecycle[] => [],
+        getFallbackMainWindow: (): window.Window | undefined => undefined,
+        onWindowStageEvent: (): void => {},
+        logCallbackError: (): void => {},
+      };
+      const observer = new WindowEventObserver(observerHost);
+      wm.registerRectChangeCallback(onWmRect);
+      observer.attachWindowManagerCallbacks(wm);
+      wm.registerRectChangeCallback(onWmRect2);
+
+      const moduleName = "float_reentrant_csd_mod";
+      const sessionId = BridgeHostRegistry.prepare(
+        [moduleName],
+        {} as common.UIAbilityContext,
+        [],
+        "",
+        (): window.Window => winHandle,
+      );
+      const compLifecycle: ApplicationLifecycle = {
+        bridgePlugins: [],
+        environmentCallback: {
+          onConfigurationUpdated: (): void => {},
+          onMemoryLevel: (): void => {},
+        },
+        windowStageEventCallback: {
+          onWindowStageCreate: (): void => {},
+          onWindowStageDestroy: (): void => {},
+          onAbilityCreate: (): void => {},
+          onAbilityCreateWithWant: (): void => {},
+          onAbilityDestroy: (): void => {},
+          onAbilitySaveState: (): string => "",
+          onWindowStageEvent: (): void => {},
+          onWindowSizeChange: (): void => {},
+          onWindowRectChange: (arg: object): void => {
+            componentRectEvents.push(arg as WindowRectEventWrap);
+          },
+          onWindowFocusChange: (): void => {},
+          onAvoidAreaChange: (): void => {},
+          onNewWant: (): void => {},
+        },
+        keyboardEventCallback: {
+          onKeyboardHeightChange: (): void => {},
+        },
+      };
+
+      try {
+        BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+        BridgeHostRegistry.attachApplicationLifecycle(sessionId, moduleName, compLifecycle);
+        await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+          kind: "ability-create",
+          payload: new BridgeAbilityCreateLifecyclePayload(""),
+        });
+        await BridgeHostRegistry.setWindowStage(sessionId, moduleName, stage);
+        await wm.createSubWindow(
+          { name: "float_reentrant_csd", windowId: floatWindowId, decorations: true },
+          { ownerStage: stage },
+        );
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          moduleName,
+          "reentrant-owner",
+          uiCtx as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+
+        // Baseline: both WindowManager and BridgeComponentHost received initial undefined drawable.
+        expect(componentRectEvents.length).assertEqual(1);
+        expect(componentRectEvents[0].drawable).assertUndefined();
+
+        // (a) Nested no-op notifyFloatTitleBarLayout with identical 76px geometry must NOT bump
+        //     rectLayoutRevision or suppress delivery to observerLifecycle2 / onWmRect2.
+        uiCtx.nodeMounted = true;
+        uiCtx.measuredBarHeight = 76;
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+
+        expect(triggeredNoopInManager).assertTrue();
+        expect(triggeredNoopInObserver).assertTrue();
+        expect(wmRectEvents.length).assertEqual(2);
+        expect(wmRectEvents[1].drawable?.top).assertEqual(76);
+        expect(observerEvents1.length).assertEqual(2);
+        expect(observerEvents1[1].drawable?.top).assertEqual(76);
+        expect(observerEvents2.length).assertEqual(2);
+        expect(observerEvents2[1].drawable?.top).assertEqual(76);
+        expect(wmRectEvents2.length).assertEqual(2);
+        expect(wmRectEvents2[1].drawable?.top).assertEqual(76);
+        expect(componentRectEvents.length).assertEqual(2);
+        expect(componentRectEvents[1].drawable?.top).assertEqual(76);
+
+        // (b) Trigger outer layout notification (88px); observerLifecycle1 re-entrantly hides
+        //     decorations (0px). The inner 0px refresh must win, and stale outer 88px MUST NOT
+        //     be delivered to observerLifecycle2, onWmRect2, or BridgeComponentHost.
+        uiCtx.measuredBarHeight = 88;
+        const callsBefore = floatWin.getWindowPropertiesCalls;
+        wm.notifyFloatTitleBarLayout(floatWindowId);
+
+        // Two samples total (outer 88px + inner 0px), zero duplicate reads by BridgeComponentHost.
+        expect(floatWin.getWindowPropertiesCalls - callsBefore).assertEqual(2);
+        expect(triggeredMutatingReentrant).assertTrue();
+        expect(wmRectEvents.length).assertEqual(4);
+        expect(wmRectEvents[2].drawable?.top).assertEqual(88);
+        expect(wmRectEvents[3].drawable?.top).assertEqual(0);
+        expect(observerEvents1.length).assertEqual(4);
+        expect(observerEvents1[2].drawable?.top).assertEqual(88);
+        expect(observerEvents1[3].drawable?.top).assertEqual(0);
+        // 2nd lifecycle behind WindowEventObserver must NOT receive stale outer 88px after 0px.
+        expect(observerEvents2.length).assertEqual(3);
+        expect(observerEvents2[2].drawable?.top).assertEqual(0);
+        expect(observerEvents2[2].drawable?.height).assertEqual(600);
+        // 2nd WindowManager rect observer must NOT receive stale outer 88px after 0px.
+        expect(wmRectEvents2.length).assertEqual(3);
+        expect(wmRectEvents2[2].drawable?.top).assertEqual(0);
+        expect(wmRectEvents2[2].drawable?.height).assertEqual(600);
+        expect(componentRectEvents.length).assertEqual(3);
+        expect(componentRectEvents[2].drawable?.top).assertEqual(0);
+        expect(componentRectEvents[2].drawable?.height).assertEqual(600);
+      } finally {
+        observer.detach();
+        wm.unregisterRectChangeCallback(onWmRect);
+        wm.unregisterRectChangeCallback(onWmRect2);
+        await BridgeHostRegistry.detachComponent(sessionId, moduleName, "reentrant-owner");
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+        wm.removeWindow(floatWindowId, winHandle);
+      }
+    });
+
+    it("unmanagedComponentSubWindowUpdatesFocusAndInteractionAndClearsOnDetach", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+
+      const mainWin = new StubEventSubWindow() as object as window.Window;
+      const mainStage = new StubMainWindowOnlyStage(mainWin) as object as window.WindowStage;
+      const unmanagedSubStub = new StubEventSubWindow();
+      const unmanagedSubWin = unmanagedSubStub as object as window.Window;
+      const compLifecycle: ApplicationLifecycle = {
+        bridgePlugins: [],
+        environmentCallback: {
+          onConfigurationUpdated: (): void => {},
+          onMemoryLevel: (): void => {},
+        },
+        windowStageEventCallback: {
+          onWindowStageCreate: (): void => {},
+          onWindowStageDestroy: (): void => {},
+          onAbilityCreate: (): void => {},
+          onAbilityCreateWithWant: (): void => {},
+          onAbilityDestroy: (): void => {},
+          onAbilitySaveState: (): string => "",
+          onWindowStageEvent: (): void => {},
+          onWindowSizeChange: (): void => {},
+          onWindowRectChange: (): void => {},
+          onWindowFocusChange: (): void => {},
+          onAvoidAreaChange: (): void => {},
+          onNewWant: (): void => {},
+        },
+        keyboardEventCallback: {
+          onKeyboardHeightChange: (): void => {},
+        },
+      };
+      const compOwner = new StubComponentHostOwner(
+        "unmanaged-focus-session",
+        "unmanaged_focus_module",
+        compLifecycle,
+      );
+      const compHost = new BridgeComponentHost(compOwner, (): window.Window => unmanagedSubWin);
+
+      wm.registerUIAbilityStage(0, mainStage, {} as common.UIAbilityContext, false, false);
+      try {
+        const pending = compHost.beginPendingAttachment(
+          "unmanaged-focus-owner",
+          new StubNamedUIContext("unmanaged_sub_win") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        expect(compHost.activatePendingAttachment(pending)).assertTrue();
+
+        // WINDOW_ACTIVE on the unmanaged component sub-window updates both interaction & focus.
+        unmanagedSubStub.emitWindowEvent(window.WindowEventType.WINDOW_ACTIVE);
+        expect(wm.getLastInteractedWindow()).assertEqual(unmanagedSubWin);
+        expect(wm.getFocusedWindow()).assertEqual(unmanagedSubWin);
+        expect(wm.getUserInteractedWindowId()).assertEqual(MAIN_WINDOW_ID);
+
+        // Detaching the component clears the unmanaged sub-window from focus and interaction.
+        compHost.disposeAll();
+        expect(wm.getLastInteractedWindow() !== unmanagedSubWin).assertTrue();
+        expect(wm.getFocusedWindow() !== unmanagedSubWin).assertTrue();
+        expect(wm.getLastInteractedWindow()).assertEqual(mainWin);
+
+        // With no main stage registered, detach clears focus & interaction to null.
+        wm.unregisterUIAbilityStage(0, mainStage);
+        const compHost2 = new BridgeComponentHost(compOwner, (): window.Window => unmanagedSubWin);
+        const pending2 = compHost2.beginPendingAttachment(
+          "unmanaged-focus-owner-2",
+          new StubNamedUIContext("unmanaged_sub_win_2") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        expect(compHost2.activatePendingAttachment(pending2)).assertTrue();
+        unmanagedSubStub.emitWindowEvent(window.WindowEventType.WINDOW_ACTIVE);
+        expect(wm.getLastInteractedWindow()).assertEqual(unmanagedSubWin);
+        expect(wm.getFocusedWindow()).assertEqual(unmanagedSubWin);
+        compHost2.disposeAll();
+        expect(wm.getLastInteractedWindow()).assertEqual(null);
+        expect(wm.getFocusedWindow()).assertEqual(null);
+
+        // When two BridgeComponentHosts are bound to the same unmanaged sub-window,
+        // detaching the first preserves interaction & focus, and detaching the second clears them.
+        const sharedMod1 = "unmanaged_shared_sub_mod_1";
+        const sharedMod2 = "unmanaged_shared_sub_mod_2";
+        const sharedSessionId = BridgeHostRegistry.prepare(
+          [sharedMod1, sharedMod2],
+          {} as common.UIAbilityContext,
+          [],
+          "",
+          (): window.Window => unmanagedSubWin,
+        );
+        try {
+          BridgeHostRegistry.configurePlugins(sharedSessionId, sharedMod1, []);
+          BridgeHostRegistry.configurePlugins(sharedSessionId, sharedMod2, []);
+          BridgeHostRegistry.attachApplicationLifecycle(sharedSessionId, sharedMod1, compLifecycle);
+          BridgeHostRegistry.attachApplicationLifecycle(sharedSessionId, sharedMod2, compLifecycle);
+          await BridgeHostRegistry.activateAbility(sharedSessionId, sharedMod1, {
+            kind: "ability-create",
+            payload: new BridgeAbilityCreateLifecyclePayload(""),
+          });
+          await BridgeHostRegistry.activateAbility(sharedSessionId, sharedMod2, {
+            kind: "ability-create",
+            payload: new BridgeAbilityCreateLifecyclePayload(""),
+          });
+          await BridgeHostRegistry.setWindowStage(sharedSessionId, sharedMod1, mainStage);
+          await BridgeHostRegistry.setWindowStage(sharedSessionId, sharedMod2, mainStage);
+          await BridgeHostRegistry.attachComponent(
+            sharedSessionId,
+            sharedMod1,
+            "shared-owner-1",
+            new StubNamedUIContext("unmanaged_shared_sub") as object as UIContext,
+            new StubRootFrameNode() as object as FrameNode,
+          );
+          await BridgeHostRegistry.attachComponent(
+            sharedSessionId,
+            sharedMod2,
+            "shared-owner-2",
+            new StubNamedUIContext("unmanaged_shared_sub") as object as UIContext,
+            new StubRootFrameNode() as object as FrameNode,
+          );
+          expect(BridgeHostRegistry.hasComponentBoundToWindow(unmanagedSubWin)).assertTrue();
+
+          unmanagedSubStub.emitWindowEvent(window.WindowEventType.WINDOW_ACTIVE);
+          expect(wm.getLastInteractedWindow()).assertEqual(unmanagedSubWin);
+          expect(wm.getFocusedWindow()).assertEqual(unmanagedSubWin);
+
+          // Detaching the first component leaves the second bound -> interaction & focus preserved.
+          await BridgeHostRegistry.detachComponent(sharedSessionId, sharedMod1, "shared-owner-1");
+          expect(BridgeHostRegistry.hasComponentBoundToWindow(unmanagedSubWin)).assertTrue();
+          expect(wm.getLastInteractedWindow()).assertEqual(unmanagedSubWin);
+          expect(wm.getFocusedWindow()).assertEqual(unmanagedSubWin);
+
+          // Detaching the second component leaves none bound -> interaction & focus cleared.
+          await BridgeHostRegistry.detachComponent(sharedSessionId, sharedMod2, "shared-owner-2");
+          expect(BridgeHostRegistry.hasComponentBoundToWindow(unmanagedSubWin)).assertFalse();
+          expect(wm.getLastInteractedWindow()).assertEqual(null);
+          expect(wm.getFocusedWindow()).assertEqual(null);
+        } finally {
+          BridgeHostRegistry.beginClosing(sharedSessionId);
+          await BridgeHostRegistry.dispose(sharedSessionId);
+        }
+      } finally {
+        compHost.disposeAll();
+        wm.resetUserInteractionTracking();
+        wm.unregisterUIAbilityStage(0, mainStage);
+      }
+    });
   });
 }

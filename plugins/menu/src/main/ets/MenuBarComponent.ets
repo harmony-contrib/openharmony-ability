@@ -7,9 +7,15 @@ import {
   getAcceleratorMatcher,
   unregisterAcceleratorMatcher,
 } from "./accelerator_matcher";
-import { estimateMenuWidth, MenuIconCache, nativeIconResource } from "./MenuIconCache";
+import {
+  estimateMenuWidth,
+  MenuIconCache,
+  nativeIconColor,
+  nativeIconResource,
+} from "./MenuIconCache";
 import { renderMenuItems } from "./MenuItemsView";
 import { MenuItemData } from "./menu_types";
+import { findMenubarItemByName, stripMnemonics } from "./mnemonic";
 import {
   MenuDataCallback,
   notifyMenuWillOpen,
@@ -171,11 +177,7 @@ export struct MenuBarComponent {
     if (this.applicationMenuName === undefined) {
       return this.menubarItems;
     }
-    return (
-      this.menubarItems.find(
-        (item: MenuItemData): boolean => item.text === this.applicationMenuName,
-      )?.submenuItems ?? []
-    );
+    return findMenubarItemByName(this.menubarItems, this.applicationMenuName)?.submenuItems ?? [];
   }
 
   @Builder
@@ -253,10 +255,10 @@ export struct MenuBarComponent {
                   nativeIconResource(this.getMenubarItem(itemId)?.nativeIcon ?? "") as Resource,
                 )
                   .fontSize(16)
-                  .fontColor([$r("sys.color.icon_primary")])
+                  .fontColor([nativeIconColor(this.getMenubarItem(itemId)?.nativeIcon ?? "")])
                   .margin({ right: 4 });
               }
-              Text(this.getMenubarItem(itemId)?.text ?? "")
+              Text(stripMnemonics(this.getMenubarItem(itemId)?.text ?? ""))
                 .fontSize($r("sys.float.Body_M"))
                 .fontColor($r("sys.color.font_primary"))
                 .maxLines(1)
@@ -593,7 +595,7 @@ export struct MenuBarComponent {
         if (
           this.menubarItems.length === 0 ||
           (menuName !== undefined &&
-            !this.menubarItems.some((item: MenuItemData): boolean => item.text === menuName))
+            findMenubarItemByName(this.menubarItems, menuName) === undefined)
         ) {
           throw new Error(`Application menu '${menuName ?? "all"}' is not available`);
         }

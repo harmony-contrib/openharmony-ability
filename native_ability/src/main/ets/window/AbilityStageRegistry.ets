@@ -237,6 +237,19 @@ export class AbilityStageRegistry {
     return this.uiAbilityContexts.get(Number(windowId));
   }
 
+  getContextForStage(stage: window.WindowStage): common.UIAbilityContext | undefined {
+    return this.stageContexts.get(stage);
+  }
+
+  getContextForWindow(win: window.Window): common.UIAbilityContext | undefined {
+    for (const stage of this.activeAbilityStages) {
+      if (this.resolveStageWindow(stage) === win) {
+        return this.stageContexts.get(stage);
+      }
+    }
+    return undefined;
+  }
+
   deleteContext(windowId: number): void {
     this.uiAbilityContexts.delete(Number(windowId));
   }

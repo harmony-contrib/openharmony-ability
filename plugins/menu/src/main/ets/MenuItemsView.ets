@@ -9,6 +9,7 @@ import {
 } from "./MenuIconCache";
 import { MenuItemData } from "./menu_types";
 import { getMenuClickHandler } from "./MenuWindowRegistry";
+import { stripMnemonics } from "./mnemonic";
 
 export interface MenuItemsRenderParams {
   items: MenuItemData[];
@@ -49,7 +50,7 @@ function renderStandardMenuItem(params: SingleMenuItemParams) {
             .height(20)
             .objectFit(ImageFit.Contain)
             .margin({ right: 8 })
-          Text(params.item.text ?? "")
+          Text(stripMnemonics(params.item.text ?? ""))
             .fontSize($r("sys.float.Body_L"))
             .fontWeight(FontWeight.Regular)
             .fontColor($r("sys.color.font_primary"))
@@ -79,7 +80,7 @@ function renderStandardMenuItem(params: SingleMenuItemParams) {
       .enabled(params.item.enabled ?? true);
     } else {
       MenuItem({
-        content: params.item.text ?? "",
+        content: stripMnemonics(params.item.text ?? ""),
         startIcon: submenuStartIconUri(params.item, params.data.icons),
         builder: (): void => {
           params.data.buildSubmenu(
@@ -107,7 +108,7 @@ function renderStandardMenuItem(params: SingleMenuItemParams) {
           .height(20)
           .objectFit(ImageFit.Contain)
           .margin({ right: 8 })
-        Text(params.item.text ?? "")
+        Text(stripMnemonics(params.item.text ?? ""))
           .fontSize($r("sys.float.Body_L"))
           .fontWeight(FontWeight.Regular)
           .fontColor($r("sys.color.font_primary"))
@@ -147,7 +148,7 @@ function renderStandardMenuItem(params: SingleMenuItemParams) {
     });
   } else if (params.item.type === "check") {
     MenuItem({
-      content: params.item.text ?? "",
+      content: stripMnemonics(params.item.text ?? ""),
       labelInfo: params.item.accelerator,
       symbolStartIcon: params.item.nativeIcon
         ? nativeIconSymbol(params.item.nativeIcon)
@@ -176,7 +177,7 @@ function renderStandardMenuItem(params: SingleMenuItemParams) {
           .height(20)
           .objectFit(ImageFit.Contain)
           .margin({ right: 8 })
-        Text(params.item.text ?? "")
+        Text(stripMnemonics(params.item.text ?? ""))
           .fontSize($r("sys.float.Body_L"))
           .fontWeight(FontWeight.Regular)
           .fontColor($r("sys.color.font_primary"))
@@ -209,7 +210,7 @@ function renderStandardMenuItem(params: SingleMenuItemParams) {
     });
   } else {
     MenuItem({
-      content: params.item.text ?? params.item.predefinedType ?? "",
+      content: stripMnemonics(params.item.text ?? params.item.predefinedType ?? ""),
       labelInfo: params.item.accelerator,
       symbolStartIcon: params.item.nativeIcon
         ? nativeIconSymbol(params.item.nativeIcon)
@@ -236,51 +237,57 @@ function renderStandardMenuItem(params: SingleMenuItemParams) {
 @Builder
 function renderPasteMenuItem(params: SingleMenuItemParams) {
   // MenuItem is a focus leaf; a nested button cannot receive keyboard authorization,
-  // and MenuItemGroup only allows MenuItem children. Render the accelerator above a
-  // full-width PasteButton with HitTestMode.None directly inside Menu so hover/press/focus
-  // states and click authorization cover the entire row while keeping shortcut text crisp.
-  Stack({ alignContent: Alignment.End }) {
-    PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-      .id(`native-paste-${params.data.windowId}-${params.item.id}`)
-      .width("100%")
-      .height($r("sys.float.option_min_height"))
-      .align(Alignment.Start)
-      .fontSize($r("sys.float.Body_L"))
-      .fontWeight(FontWeight.Regular)
-      .fontColor($r("sys.color.font_primary"))
-      // Lower alpha values are forced opaque by the security component.
-      .backgroundColor(params.data.pasteBgColor)
-      .borderRadius($r("sys.float.inner_border_radius_token"))
-      .padding({
-        left: $r("sys.float.padding_level6"),
-        right: $r("sys.float.padding_level6"),
-        top: $r("sys.float.padding_level2"),
-        bottom: $r("sys.float.padding_level2"),
-      })
-      .enabled(params.item.enabled ?? true)
-      .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
-        if (result !== PasteButtonOnClickResult.SUCCESS) {
-          hilog.warn(DOMAIN, "MenuBar", "Native paste authorization failed: %{public}d", result);
-          params.data.onPasteDenied();
-          return;
-        }
-        params.data.onPasteDismiss();
-        const handler = getMenuClickHandler(params.data.registryKey);
-        if (handler) {
-          handler(params.item);
-        }
-      })
+  // and MenuItemGroup only allows MenuItem children. Place PasteButton and any
+  // accelerator label in non-overlapping sibling cells of a Row so HarmonyOS
+  // SecurityComponent never rejects taps due to sibling overlay occlusion.
+  Row() {
+    Column() {
+      PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+        .id(`native-paste-${params.data.windowId}-${params.item.id}`)
+        .width("100%")
+        .height($r("sys.float.option_min_height"))
+        .align(Alignment.Start)
+        .fontSize($r("sys.float.Body_L"))
+        .fontWeight(FontWeight.Regular)
+        .fontColor($r("sys.color.font_primary"))
+        // Lower alpha values are forced opaque by the security component.
+        .backgroundColor(params.data.pasteBgColor)
+        .borderRadius($r("sys.float.inner_border_radius_token"))
+        .padding({
+          left: $r("sys.float.padding_level6"),
+          right: $r("sys.float.padding_level6"),
+          top: $r("sys.float.padding_level2"),
+          bottom: $r("sys.float.padding_level2"),
+        })
+        .enabled(params.item.enabled ?? true)
+        .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
+          if (result !== PasteButtonOnClickResult.SUCCESS) {
+            hilog.warn(DOMAIN, "MenuBar", "Native paste authorization failed: %{public}d", result);
+            params.data.onPasteDenied();
+            return;
+          }
+          params.data.onPasteDismiss();
+          const handler = getMenuClickHandler(params.data.registryKey);
+          if (handler) {
+            handler(params.item);
+          }
+        })
+    }
+    .layoutWeight(1)
+    .height($r("sys.float.option_min_height"))
     if (params.item.accelerator) {
       Text(params.item.accelerator)
         .fontSize($r("sys.float.Body_L"))
         .fontWeight(FontWeight.Regular)
         .fontColor($r("sys.color.font_secondary"))
         .textAlign(TextAlign.End)
-        .margin({ right: $r("sys.float.padding_level6") })
-        .opacity((params.item.enabled ?? true) ? 1.0 : $r("sys.float.interactive_disable"))
-        .hitTestBehavior(HitTestMode.None);
+        .margin({ left: 16, right: $r("sys.float.padding_level6") })
+        .opacity((params.item.enabled ?? true) ? 1.0 : $r("sys.float.interactive_disable"));
     }
-  }.width("100%");
+  }
+  .width("100%")
+  .height($r("sys.float.option_min_height"))
+  .alignItems(VerticalAlign.Center);
 }
 @Builder
 export function renderMenuItems(data: MenuItemsRenderParams) {

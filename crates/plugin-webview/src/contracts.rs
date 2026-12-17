@@ -168,7 +168,13 @@ pub struct WebviewCreateRequest {
     pub transparent: Option<bool>,
     /// Enable ArkWeb native clipboard (Ctrl+C/V/X/A/Z/Y). Defaults to true.
     pub clipboard: Option<bool>,
-    /// Keyboard zoom-hotkey policy (Ctrl+/-/0).
+    /// Keyboard zoom-hotkey policy (`Ctrl+=`/`-`/`0`). Defaults to `true`.
+    ///
+    /// When `false`, `Ctrl+=`/`-`/`0` (and numpad equivalents) are consumed before reaching ArkWeb.
+    /// On API 22+, `zoomControlAccess(false)` disables ArkWeb's built-in `Ctrl`+key and
+    /// `Ctrl`+wheel/touchpad input zoom path while `zoomAccess(true)` keeps pinch gesture and
+    /// programmatic `set_zoom` active; pre-API-22 devices retain the engine's built-in `Ctrl`
+    /// combo zoom path when enabled.
     pub zoom_hotkeys: Option<bool>,
     /// Use a transparent Stack overlay to receive drag events. Defaults to false.
     pub drag_drop_overlay: Option<bool>,

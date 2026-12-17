@@ -7,13 +7,20 @@ import * as FloatPage from "../components/FloatPage";
 import { getMenuBarPort } from "../components/MenuBarRegistry";
 import { DOMAIN } from "../helper/constants";
 import { SubWindowOptions } from "../ability/type";
-import { WindowAvoidAreaEventWrap, WindowRectEventWrap } from "./WindowEventTypes";
+import {
+  WindowAvoidAreaEventWrap,
+  WindowRectEventWrap,
+  WindowRectSnapshot,
+} from "./WindowEventTypes";
 import {
   buildRectEventWrapFromSnapshot,
+  cloneWindowRectSnapshot,
+  hasWindowRectSnapshotChanged,
   readActiveWindowAvoidAreas,
   readWindowRectSample,
   readWindowRectSnapshot,
   resolveWindowPosition,
+  undefinedRectChangeReason,
 } from "./WindowRectSampler";
 import { applySystemWindowDecorations, inactiveContainerColor } from "./WindowModeResolver";
 
@@ -22,10 +29,14 @@ export const INDEPENDENT_WINDOW_ID_PARAMETER = "openharmony.ability.windowId";
 export interface WindowEntry {
   window: window.Window;
   storage?: LocalStorage;
+  ownerStage?: window.WindowStage;
+  ownerContext?: common.UIAbilityContext;
   focusOnShow?: boolean;
   rectChangeHandler?: (options: window.RectChangeOptions) => void;
   avoidAreaChangeHandler?: (options: window.AvoidAreaOptions) => void;
   focusChangeHandler?: (eventType: window.WindowEventType) => void;
+  lastRectSnapshot?: WindowRectSnapshot;
+  rectLayoutRevision?: number;
   destroying: boolean;
   destroyPromise?: Promise<void>;
 }
@@ -63,6 +74,7 @@ export interface ManagedWindowCreatorHost {
   getFallbackContext: () => common.UIAbilityContext;
   getStage: (windowId: number) => window.WindowStage | undefined;
   getStageContext: (windowId: number) => common.UIAbilityContext | undefined;
+  findStageContext?: (stage: window.WindowStage) => common.UIAbilityContext | undefined;
   hasStage: (windowId: number) => boolean;
   hasWindow: (windowId: number) => boolean;
   getWindow: (windowId: number) => window.Window | undefined;
@@ -368,7 +380,13 @@ export class ManagedWindowCreator {
         pending.options.transparent ?? false,
         false,
       );
-      await this.initializeFloatWindow(stage.getMainWindowSync(), pending.options);
+      await this.initializeFloatWindow(
+        stage.getMainWindowSync(),
+        pending.options,
+        undefined,
+        context,
+        stage,
+      );
       if (pending.canceled) {
         throw new Error(`Ability window ${windowId} creation was canceled`);
       }
@@ -650,6 +668,8 @@ export class ManagedWindowCreator {
     }
 
     let win: window.Window;
+    let resolvedOwnerStage: window.WindowStage | undefined = undefined;
+    let resolvedOwnerContext: common.UIAbilityContext | undefined = undefined;
     if (opts.parentWindowId !== undefined && opts.parentWindowId > 0) {
       const parentWindowId = opts.parentWindowId;
       try {
@@ -671,6 +691,9 @@ export class ManagedWindowCreator {
         }
         const parentStage = this.host.getStage(parentWindowId);
         if (parentStage !== undefined) {
+          resolvedOwnerStage = parentStage;
+          resolvedOwnerContext =
+            this.host.getStageContext(parentWindowId) ?? this.host.findStageContext?.(parentStage);
           hilog.info(
             DOMAIN,
             "WindowManager",
@@ -714,6 +737,9 @@ export class ManagedWindowCreator {
             }
             if (nestedWin !== undefined && nestedWin !== null) {
               win = nestedWin;
+              resolvedOwnerStage = parentEntry.ownerStage;
+              resolvedOwnerContext =
+                parentEntry.ownerContext ?? this.host.getStageContext(parentWindowId);
             } else {
               if (
                 opts.bridgeSessionId !== undefined &&
@@ -735,13 +761,28 @@ export class ManagedWindowCreator {
               ) {
                 throw new Error(`Parent window ${parentWindowId} is closing`);
               }
-              if (owner?.hasModuleOwner === true && owner.ownerStage === undefined) {
+              if (
+                parentEntry.ownerStage === undefined &&
+                owner?.hasModuleOwner === true &&
+                owner.ownerStage === undefined
+              ) {
                 throw new Error("WindowStage not ready for module");
               }
-              const fallbackStage = owner?.ownerStage ?? this.host.getStage(0);
+              const fallbackStage =
+                parentEntry.ownerStage ?? owner?.ownerStage ?? this.host.getStage(0);
               if (!fallbackStage) {
                 throw new Error("WindowStage not set");
               }
+              resolvedOwnerStage = fallbackStage;
+              resolvedOwnerContext =
+                this.host.findStageContext?.(fallbackStage) ??
+                (parentEntry.ownerStage === fallbackStage ? parentEntry.ownerContext : undefined) ??
+                (owner?.ownerStage === fallbackStage ? owner.ownerContext : undefined) ??
+                (fallbackStage === this.host.getStage(0)
+                  ? this.host.getStageContext(0)
+                  : undefined) ??
+                owner?.ownerContext ??
+                parentEntry.ownerContext;
               hilog.info(
                 DOMAIN,
                 "WindowManager",
@@ -813,6 +854,9 @@ export class ManagedWindowCreator {
         return this.createAbilityWindow(opts, independentAbility, owner);
       }
 
+      resolvedOwnerStage = mainStage;
+      resolvedOwnerContext = owner?.ownerContext ?? this.host.findStageContext?.(mainStage);
+
       hilog.info(
         DOMAIN,
         "WindowManager",
@@ -850,11 +894,23 @@ export class ManagedWindowCreator {
       throw new Error(`OS returned an empty Window handle for sub-window ${windowId}`);
     }
 
+    const ownerContext =
+      resolvedOwnerContext ??
+      owner?.ownerContext ??
+      this.host.getStageContext(0) ??
+      this.host.getFallbackContext();
+
     let registeredEntryForWin: WindowEntry | undefined = undefined;
     try {
-      return await this.initializeFloatWindow(win, opts, (entry: WindowEntry): void => {
-        registeredEntryForWin = entry;
-      });
+      return await this.initializeFloatWindow(
+        win,
+        opts,
+        (entry: WindowEntry): void => {
+          registeredEntryForWin = entry;
+        },
+        ownerContext,
+        resolvedOwnerStage,
+      );
     } catch (error) {
       if (registeredEntryForWin !== undefined) {
         if (this.host.getWindowEntry(windowId) === registeredEntryForWin) {
@@ -893,6 +949,8 @@ export class ManagedWindowCreator {
     win: window.Window,
     opts: SubWindowOptions,
     onRegistered?: (entry: WindowEntry) => void,
+    ownerContext?: common.UIAbilityContext,
+    ownerStage?: window.WindowStage,
   ): Promise<number> {
     const windowId = opts.windowId;
     const pending = this.pendingAbilityWindows.get(windowId);
@@ -958,6 +1016,8 @@ export class ManagedWindowCreator {
     const registeredEntry: WindowEntry = {
       window: win,
       storage,
+      ownerStage,
+      ownerContext,
       focusOnShow: opts.modal === true ? undefined : (opts.focus ?? true),
       destroying: false,
     };
@@ -978,11 +1038,11 @@ export class ManagedWindowCreator {
       }
       try {
         const hasListeners = this.host.hasRectChangeListeners();
-        const sample = hasListeners ? readWindowRectSample(win) : undefined;
-        if (
+        const recovered =
           options.reason === window.RectChangeReason.RECOVER &&
-          this.host.onSystemWindowRecover(win)
-        ) {
+          this.host.onSystemWindowRecover(win);
+        const sample = hasListeners ? readWindowRectSample(win) : undefined;
+        if (recovered) {
           try {
             getMenuBarPort(win, sample?.id, false)?.onMenubarVisibility(windowId, true);
           } catch {}
@@ -999,6 +1059,11 @@ export class ManagedWindowCreator {
         if (!checkEntryLive()) {
           return;
         }
+        registeredEntry.lastRectSnapshot = cloneWindowRectSnapshot(
+          wrapped.rect,
+          wrapped.drawable,
+          sample?.id,
+        );
         this.host.emitRectChange(wrapped);
       } catch (e) {
         hilog.warn(
@@ -1074,10 +1139,19 @@ export class ManagedWindowCreator {
       try {
         if (checkEntryLive() && this.host.hasRectChangeListeners()) {
           const snapshot = readWindowRectSnapshot(win);
-          if (snapshot && checkEntryLive()) {
+          if (
+            snapshot &&
+            checkEntryLive() &&
+            hasWindowRectSnapshotChanged(registeredEntry.lastRectSnapshot, snapshot)
+          ) {
+            registeredEntry.lastRectSnapshot = cloneWindowRectSnapshot(
+              snapshot.rect,
+              snapshot.drawable,
+              snapshot.id,
+            );
             this.host.emitRectChange({
               windowId,
-              reason: window.RectChangeReason.UNDEFINED,
+              reason: undefinedRectChangeReason(),
               rect: snapshot.rect,
               drawable: snapshot.drawable,
             });

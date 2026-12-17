@@ -7,13 +7,18 @@ import {
   WindowAvoidAreaEventWrap,
   WindowFocusEventWrap,
   WindowRectEventWrap,
+  WindowRectSnapshot,
   WindowSizeEventWrap,
 } from "../window/WindowEventTypes";
 import {
   buildRectEventWrapFromSnapshot,
+  cloneRect,
+  cloneWindowRectSnapshot,
   readWindowAvoidAreas,
   readWindowRectSample,
   readWindowRectSnapshot,
+  shouldEmitWindowRectLayoutRefresh,
+  undefinedRectChangeReason,
 } from "../window/WindowRectSampler";
 import { getMenuBarPort } from "../components/MenuBarRegistry";
 import { ApplicationLifecycle, BridgeSurfaceRegion } from "../ability/type";
@@ -50,6 +55,7 @@ interface ComponentWindowBinding {
   onWindowEvent: (eventType: window.WindowEventType) => void;
   onStatusChange: (status: window.WindowStatusType) => void;
   onWillClose?: () => Promise<boolean>;
+  lastRectSnapshot?: WindowRectSnapshot;
   subscribedSize: boolean;
   subscribedRect: boolean;
   subscribedAvoidArea: boolean;
@@ -578,20 +584,21 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     binding.onRectChange = (options: window.RectChangeOptions): void => {
       if (!isLive()) return;
       try {
-        const sample = readWindowRectSample(componentWindow);
+        let recovered = false;
+        let hasOwner = false;
         if (options.reason === window.RectChangeReason.RECOVER) {
-          let recovered = true;
-          let hasOwner = false;
+          recovered = true;
           try {
             const wm = WindowManager.getInstance();
             recovered = wm.onSystemWindowRecover(componentWindow);
             hasOwner = wm.hasManagedRectRecoverOwner(componentWindow);
           } catch {}
-          if (recovered && !hasOwner) {
-            try {
-              getMenuBarPort(componentWindow, sample.id, false)?.onMenubarVisibility(0, true);
-            } catch {}
-          }
+        }
+        const sample = readWindowRectSample(componentWindow);
+        if (recovered && !hasOwner) {
+          try {
+            getMenuBarPort(componentWindow, sample.id, false)?.onMenubarVisibility(0, true);
+          } catch {}
         }
         const wrapped = buildRectEventWrapFromSnapshot(
           0,
@@ -600,7 +607,14 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
           sample.snapshot,
         );
         if (!isLive()) return;
-        this.owner.getApplicationLifecycle()?.windowStageEventCallback.onWindowRectChange(wrapped);
+        const lifecycle = this.owner.getApplicationLifecycle();
+        if (lifecycle === undefined) return;
+        binding.lastRectSnapshot = cloneWindowRectSnapshot(
+          wrapped.rect,
+          wrapped.drawable,
+          sample.id,
+        );
+        lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
       } catch {}
     };
     binding.onAvoidAreaChange = (options: window.AvoidAreaOptions): void => {
@@ -625,6 +639,18 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
       if (eventType === window.WindowEventType.WINDOW_DESTROYED) {
         this.owner.requestDetachComponent(state.owner);
         return;
+      }
+      if (
+        eventType === window.WindowEventType.WINDOW_ACTIVE ||
+        eventType === window.WindowEventType.WINDOW_INACTIVE ||
+        eventType === window.WindowEventType.WINDOW_HIDDEN
+      ) {
+        try {
+          WindowManager.tryGetInstance()?.notifyUnmanagedComponentWindowEvent(
+            componentWindow,
+            eventType,
+          );
+        } catch {}
       }
       if (
         eventType === window.WindowEventType.WINDOW_ACTIVE ||
@@ -722,14 +748,85 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
         state.windowBinding === binding &&
         this.owner.isLive()
       ) {
+        binding.lastRectSnapshot = cloneWindowRectSnapshot(
+          snapshot.rect,
+          snapshot.drawable,
+          snapshot.id,
+        );
         const wrapped: WindowRectEventWrap = {
           windowId: 0,
-          reason: window.RectChangeReason.UNDEFINED,
-          rect: snapshot.rect,
-          drawable: snapshot.drawable,
+          reason: undefinedRectChangeReason(),
+          rect: cloneRect(snapshot.rect),
+          drawable: snapshot.drawable !== undefined ? cloneRect(snapshot.drawable) : undefined,
         };
         lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
       }
+    } catch {}
+  }
+
+  isBoundToWindow(targetWindow: window.Window): boolean {
+    return (
+      this.component !== undefined &&
+      this.component.windowBinding?.componentWindow === targetWindow &&
+      this.owner.isLive()
+    );
+  }
+
+  needsWindowRectRefresh(targetWindow: window.Window, snapshot: WindowRectSnapshot): boolean {
+    const state = this.component;
+    const binding = state?.windowBinding;
+    const lifecycle = this.owner.getApplicationLifecycle();
+    return (
+      state !== undefined &&
+      binding !== undefined &&
+      binding.componentWindow === targetWindow &&
+      lifecycle !== undefined &&
+      this.owner.isLive() &&
+      shouldEmitWindowRectLayoutRefresh(binding.lastRectSnapshot, snapshot)
+    );
+  }
+
+  refreshWindowRectIfBound(
+    targetWindow: window.Window,
+    providedSnapshot?: WindowRectSnapshot,
+  ): void {
+    const state = this.component;
+    const binding = state?.windowBinding;
+    const lifecycle = this.owner.getApplicationLifecycle();
+    if (
+      state === undefined ||
+      binding === undefined ||
+      binding.componentWindow !== targetWindow ||
+      lifecycle === undefined ||
+      !this.owner.isLive()
+    ) {
+      return;
+    }
+    try {
+      const snapshot = providedSnapshot ?? readWindowRectSnapshot(binding.componentWindow);
+      if (
+        snapshot === undefined ||
+        this.component !== state ||
+        state.windowBinding !== binding ||
+        !this.owner.isLive()
+      ) {
+        return;
+      }
+      if (!shouldEmitWindowRectLayoutRefresh(binding.lastRectSnapshot, snapshot)) {
+        return;
+      }
+      binding.lastRectSnapshot = cloneWindowRectSnapshot(
+        snapshot.rect,
+        snapshot.drawable,
+        snapshot.id,
+      );
+      const wrapped: WindowRectEventWrap = {
+        windowId: 0,
+        reason: undefinedRectChangeReason(),
+        rect: cloneRect(snapshot.rect),
+        drawable: snapshot.drawable !== undefined ? cloneRect(snapshot.drawable) : undefined,
+      };
+      lifecycle.windowStageEventCallback.onWindowRectChange(wrapped);
     } catch {}
   }
 
@@ -829,5 +926,10 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
         binding.componentWindow.off("windowWillClose", binding.onWillClose);
       } catch {}
     }
+    try {
+      WindowManager.tryGetInstance()?.notifyUnmanagedComponentWindowDetached(
+        binding.componentWindow,
+      );
+    } catch {}
   }
 }
