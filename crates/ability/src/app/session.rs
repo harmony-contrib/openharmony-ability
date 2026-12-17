@@ -231,6 +231,9 @@ impl OpenHarmonyApp {
 
     /// Creates a new OS-level window (floating sub-window or independent
     /// `NativeWindowAbility` window) through this session's window-creation TSFN.
+    ///
+    /// Returns the reserved ID before ArkTS finishes creation. Omit `size` or
+    /// `position` to leave that choice to the system.
     #[cfg(feature = "window")]
     pub fn create_os_window(&self, params: crate::window::WindowCreateParams) -> Result<i64> {
         self.window_creation.create_os_window(params)
@@ -248,7 +251,9 @@ impl OpenHarmonyApp {
         self.window_creation.set_waker(id, waker);
     }
 
-    /// Clears any waker attached to a pending window creation entry without settling it.
+    /// Detaches the creation waker when its observer goes away. Creation stays
+    /// pending so an immediate `WindowClient::destroy_window` can wait for ArkTS
+    /// to receive the request. Clearing the waker does not close the window.
     #[cfg(feature = "window")]
     pub fn clear_window_waker(&self, id: i64) {
         self.window_creation.clear_waker(id);

@@ -229,10 +229,13 @@ export interface SubWindowOptions {
   nativeModuleName?: string;
   bridgeSessionId?: string;
   windowId: number;
+  /** Supply both dimensions in positive physical pixels or leave both unset for system sizing. */
   width?: number;
   height?: number;
+  /** Supply both coordinates in physical pixels or leave both unset for system placement. */
   x?: number;
   y?: number;
+  /** A display-only move keeps the window's current origin on the target display. */
   displayId?: number;
   decorations?: boolean;
   independent?: boolean;

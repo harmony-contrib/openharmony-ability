@@ -71,6 +71,7 @@ interface WindowIntakeResult {
  * creating a circular class dependency.
  */
 export interface ManagedWindowCreatorHost {
+  readonly supportsSubWindowOptions: boolean;
   getFallbackContext: () => common.UIAbilityContext;
   getStage: (windowId: number) => window.WindowStage | undefined;
   getStageContext: (windowId: number) => common.UIAbilityContext | undefined;
@@ -106,6 +107,32 @@ export interface ManagedWindowCreatorHost {
   markWindowIntakeComplete: (windowId: number) => void;
   isWindowSessionActive?: (sessionId: string | undefined, windowId: number) => boolean;
   supportsIndependentAbilityWindow?: () => boolean;
+}
+
+function isInt32(value: number): boolean {
+  return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
+}
+
+// The N-API boundary keeps the four existing field names. Each pair represents
+// one optional operation, including for callers that construct options in ArkTS.
+function validateInitialBounds(opts: SubWindowOptions): void {
+  if (opts.width !== undefined || opts.height !== undefined) {
+    if (
+      opts.width === undefined ||
+      opts.height === undefined ||
+      !isInt32(opts.width) ||
+      !isInt32(opts.height) ||
+      opts.width <= 0 ||
+      opts.height <= 0
+    ) {
+      throw new Error("Window width and height must be supplied together as positive integers");
+    }
+  }
+  if (opts.x !== undefined || opts.y !== undefined) {
+    if (opts.x === undefined || opts.y === undefined || !isInt32(opts.x) || !isInt32(opts.y)) {
+      throw new Error("Window x and y must be supplied together as integers");
+    }
+  }
 }
 
 function buildSubWindowOptions(
@@ -414,6 +441,8 @@ export class ManagedWindowCreator {
       if (!requested) {
         return opts.windowId;
       }
+      // The owner may have changed the bounds while the window was deferred.
+      validateInitialBounds(opts);
     }
     if (
       opts.bridgeSessionId !== undefined &&
@@ -632,6 +661,7 @@ export class ManagedWindowCreator {
       ) {
         throw new Error(`Window ${windowId} creation was canceled`);
       }
+      validateInitialBounds(opts);
       if (opts.parentWindowId !== undefined) {
         if (
           !Number.isSafeInteger(opts.parentWindowId) ||
@@ -702,7 +732,7 @@ export class ManagedWindowCreator {
             name,
             windowId,
           );
-          if (deviceInfo.sdkApiVersion >= 12) {
+          if (this.host.supportsSubWindowOptions) {
             win = await parentStage.createSubWindowWithOptions(
               name,
               buildSubWindowOptions(opts, false),
@@ -722,7 +752,7 @@ export class ManagedWindowCreator {
               windowId,
             );
             let nestedWin: window.Window | undefined = undefined;
-            if (deviceInfo.sdkApiVersion >= 12) {
+            if (this.host.supportsSubWindowOptions) {
               try {
                 nestedWin = await parentEntry.window.createSubWindowWithOptions(
                   name,
@@ -790,7 +820,7 @@ export class ManagedWindowCreator {
                 windowId,
                 parentWindowId,
               );
-              if (deviceInfo.sdkApiVersion >= 12) {
+              if (this.host.supportsSubWindowOptions) {
                 win = await fallbackStage.createSubWindowWithOptions(
                   name,
                   buildSubWindowOptions(opts, false),
@@ -866,7 +896,7 @@ export class ManagedWindowCreator {
       );
 
       try {
-        if (deviceInfo.sdkApiVersion >= 12) {
+        if (this.host.supportsSubWindowOptions) {
           win = await mainStage.createSubWindowWithOptions(name, buildSubWindowOptions(opts, true));
         } else {
           win = await mainStage.createSubWindow(name);
@@ -989,10 +1019,6 @@ export class ManagedWindowCreator {
       }
     };
     ensureCreationActive();
-    const width = opts.width ?? 800;
-    const height = opts.height ?? 600;
-    const x = opts.x ?? 100;
-    const y = opts.y ?? 100;
     const displayId = opts.displayId;
     const decorations = opts.decorations ?? true;
     const transparent = opts.transparent ?? false;
@@ -1281,11 +1307,13 @@ export class ManagedWindowCreator {
       const canPlace =
         !this.host.isUIAbilityMainWindow(windowId) ||
         win.getWindowStatus() === window.WindowStatusType.FLOATING;
-      if (canPlace) {
-        await win.resize(width, height);
+      if (canPlace && opts.width !== undefined && opts.height !== undefined) {
+        await win.resize(opts.width, opts.height);
         ensureCreationActive();
       }
-      const position = canPlace ? await resolveWindowPosition(win, x, y, displayId) : undefined;
+      const position = canPlace
+        ? await resolveWindowPosition(win, opts.x, opts.y, displayId)
+        : undefined;
       ensureCreationActive();
       const applyPosition = async (): Promise<void> => {
         if (!position) {

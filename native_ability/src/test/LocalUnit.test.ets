@@ -7,7 +7,7 @@ import {
   createInitContext,
   normalizeConfiguration,
 } from "../main/ets/runtime/AbilityConfiguration";
-import { Configuration, ConfigurationConstant } from "@kit.AbilityKit";
+import { Configuration, ConfigurationConstant, StartOptions } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
 import { FrameNode } from "@ohos.arkui.node";
@@ -25,6 +25,7 @@ import {
   BridgePluginHookContext,
   BridgeTypedValue,
   LazyPlugin,
+  SubWindowOptions,
 } from "../main/ets/ability/type";
 import { BridgeHostRegistry } from "../main/ets/bridge/BridgeHost";
 import { BridgeComponentHost, ComponentHostOwner } from "../main/ets/bridge/BridgeComponentHost";
@@ -44,6 +45,7 @@ import {
   readActiveWindowAvoidAreas,
   readWindowAvoidAreas,
   readWindowRectSample,
+  resolveWindowPosition,
   undefinedRectChangeReason,
 } from "../main/ets/window/WindowRectSampler";
 import {
@@ -309,6 +311,7 @@ interface StubSubWindowHost {
 
 class StubFloatWindow {
   destroyWindowCalls: number = 0;
+  readonly placements: string[] = [];
 
   on(_type: string, _callback: ESObject): void {}
   off(_type: string, _callback?: ESObject): void {}
@@ -324,8 +327,12 @@ class StubFloatWindow {
   getUIContext(): UIContext | undefined {
     return undefined;
   }
-  async resize(_width: number, _height: number): Promise<void> {}
-  async moveWindowTo(_x: number, _y: number): Promise<void> {}
+  async resize(width: number, height: number): Promise<void> {
+    this.placements.push(`resize(${width},${height})`);
+  }
+  async moveWindowTo(x: number, y: number): Promise<void> {
+    this.placements.push(`move(${x},${y})`);
+  }
   async showWindow(_options?: ESObject): Promise<void> {}
   async destroyWindow(): Promise<void> {
     this.destroyWindowCalls += 1;
@@ -548,8 +555,10 @@ class StubLaunchAbilityContext {
     moduleName: "entry",
   };
   startAbilityCalls: number = 0;
+  launchOptions?: StartOptions;
 
-  async startAbility(_want: ESObject, _options?: ESObject): Promise<void> {
+  async startAbility(_want: ESObject, options?: StartOptions): Promise<void> {
+    this.launchOptions = options;
     this.startAbilityCalls += 1;
   }
 }
@@ -707,6 +716,8 @@ function createStubSubWindowHost(
   }
   const emittedAvoidAreas: WindowAvoidAreaEventWrap[] = [];
   const host: ManagedWindowCreatorHost = {
+    // These stages implement the API 12 creation methods even when the host SDK mock does not.
+    supportsSubWindowOptions: true,
     getFallbackContext: (): common.UIAbilityContext => ({}) as common.UIAbilityContext,
     getStage: (windowId: number): window.WindowStage | undefined => stages.get(windowId),
     getStageContext: (_windowId: number): common.UIAbilityContext | undefined => undefined,
@@ -1876,6 +1887,126 @@ export default function localUnitTest() {
       }
       expect(BridgeHostRegistry.isWindowIntakePending(idB)).assertFalse();
     });
+    it("onlyRequestedWindowBoundsAreApplied", 0, async () => {
+      const create = async (opts: SubWindowOptions): Promise<string> => {
+        const win = new StubFloatWindow();
+        const stage = new StubSubWindowStage(
+          Promise.resolve(win as object as window.Window),
+        ) as object as window.WindowStage;
+        const host = createStubSubWindowHost(new Set(), [], stage);
+        await host.creator.createSubWindow(opts);
+        return win.placements.join(" ");
+      };
+      expect(await create({ name: "system", windowId: 1 })).assertEqual("");
+      expect(await create({ name: "size", windowId: 2, width: 540, height: 420 })).assertEqual(
+        "resize(540,420)",
+      );
+      expect(await create({ name: "origin", windowId: 3, x: 0, y: 0 })).assertEqual(
+        "move(0,0) move(0,0)",
+      );
+      expect(
+        await create({ name: "both", windowId: 4, width: 800, height: 600, x: 100, y: 100 }),
+      ).assertEqual("resize(800,600) move(100,100) move(100,100)");
+    });
+    it("invalidBoundsRejectBeforeWindowCreationAndReleaseIntake", 0, async () => {
+      const invalid: SubWindowOptions[] = [
+        { name: "width", windowId: 1, width: 123 },
+        { name: "height", windowId: 2, height: 456 },
+        { name: "x", windowId: 3, x: 0 },
+        { name: "y", windowId: 4, y: -1 },
+        { name: "empty", windowId: 5, width: 0, height: 400 },
+        { name: "fraction", windowId: 6, x: 0.5, y: 1 },
+      ];
+      const stage = new StubTrackedSubWindowStage(
+        async (): Promise<window.Window> => new StubFloatWindow() as object as window.Window,
+      );
+      const host = createStubSubWindowHost(new Set(), [], stage as object as window.WindowStage);
+      for (const opts of invalid) {
+        host.pendingIntake.add(opts.windowId);
+        let message = "";
+        try {
+          await host.creator.createSubWindow(opts);
+        } catch (err) {
+          message = (err as Error).message;
+        }
+        expect(message).assertContain("must be supplied together");
+        expect(host.pendingIntake.has(opts.windowId)).assertFalse();
+      }
+      expect(stage.createdChildren.length).assertEqual(0);
+    });
+    it("displayOnlyMovesCarryTheCurrentOrigin", 0, async () => {
+      const stub = new StubGeometryFloatWindow(7, { left: -42, top: 0, width: 650, height: 420 });
+      const win = stub as object as window.Window;
+      expect(await resolveWindowPosition(win, undefined, undefined)).assertUndefined();
+      expect(stub.getWindowPropertiesCalls).assertEqual(0);
+      const moved = await resolveWindowPosition(win, undefined, undefined, 0);
+      expect(moved?.x).assertEqual(-42);
+      expect(moved?.y).assertEqual(0);
+      const explicit = await resolveWindowPosition(win, -700, 20, 0);
+      expect(explicit?.x).assertEqual(-700);
+      expect(explicit?.y).assertEqual(20);
+      expect(stub.getWindowPropertiesCalls).assertEqual(1);
+    });
+    it("deferredAbilityUsesTheLatestSizeWithoutInventingAPosition", 0, async () => {
+      const context = new StubLaunchAbilityContext();
+      const stage = new StubSubWindowStage(
+        Promise.resolve(new StubFloatWindow() as object as window.Window),
+      ) as object as window.WindowStage;
+      const host = createStubSubWindowHost(new Set(), [], stage);
+      const creation = host.creator
+        .createSubWindow(
+          {
+            name: "deferred",
+            nativeModuleName: "entry",
+            windowId: 8,
+            independent: true,
+            show: false,
+          },
+          {
+            ownerContext: context as object as common.UIAbilityContext,
+            independentWindowAbility: "Other",
+          },
+        )
+        .catch((err: Error): string => err.message);
+      expect(
+        host.creator.configureDeferredWindow(8, (opts): void => {
+          opts.width = 640;
+          opts.height = 480;
+        }),
+      ).assertTrue();
+      host.creator.startDeferredWindowCreation(8);
+      await flushMicrotasks();
+      host.creator.cancelPendingWindow(8);
+      expect(await creation).assertContain("creation was canceled");
+      expect(context.startAbilityCalls).assertEqual(1);
+      expect(context.launchOptions?.windowWidth).assertEqual(640);
+      expect(context.launchOptions?.windowHeight).assertEqual(480);
+      expect(context.launchOptions?.windowLeft).assertUndefined();
+      expect(context.launchOptions?.windowTop).assertUndefined();
+    });
+    it("destroyBeforeIntakeWaitsForTheActualWindow", 0, async () => {
+      let finish: ((win: window.Window) => void) | undefined;
+      const stage = new StubSubWindowStage(
+        new Promise<window.Window>((resolve) => {
+          finish = resolve;
+        }),
+      ) as object as window.WindowStage;
+      const host = createStubSubWindowHost(new Set([9]), [], stage);
+      let destroyReady = false;
+      const destroy = host.creator.cancelDeferredOrWaitForCreation(9).then((canceled: boolean) => {
+        destroyReady = true;
+        expect(canceled).assertFalse();
+        expect(host.windows.has(9)).assertTrue();
+      });
+      await flushMicrotasks();
+      expect(destroyReady).assertFalse();
+      const creation = host.creator.createSubWindow({ name: "closing", windowId: 9, show: false });
+      await flushMicrotasks();
+      expect(destroyReady).assertFalse();
+      finish!(new StubFloatWindow() as object as window.Window);
+      await Promise.all([creation, destroy]);
+      expect(destroyReady).assertTrue();
+    });
     it("managedWindowCreatorSynchronizesImmediateAndDeferredWindowIntake", 0, async () => {
       // 1. Unknown window IDs return immediately without hanging.
       const unknownHost = createStubSubWindowHost(new Set(), []);
@@ -2289,6 +2420,7 @@ export default function localUnitTest() {
         (): boolean =>
           deferredHost.creator.configureDeferredWindow(deferredId, (options): void => {
             options.x = 480;
+            options.y = 0;
             configuredX = options.x;
           }),
       );

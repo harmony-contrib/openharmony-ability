@@ -90,6 +90,7 @@ export class WindowManager {
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
     this.creator = new ManagedWindowCreator({
+      supportsSubWindowOptions: deviceInfo.sdkApiVersion >= 12,
       getFallbackContext: (): common.UIAbilityContext => this.context,
       getStage: (windowId: number): window.WindowStage | undefined =>
         this.stages.getStage(windowId),
