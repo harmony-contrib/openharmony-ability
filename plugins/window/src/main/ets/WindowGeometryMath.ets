@@ -82,7 +82,12 @@ export function computeClientGeometry(
   manager: WindowManager,
 ): ComputedClientGeometry {
   // Single getWindowProperties() read; no await between properties and FrameNode measurement.
-  const props = win.getWindowProperties();
+  let props: window.WindowProperties;
+  try {
+    props = win.getWindowProperties();
+  } catch (error) {
+    throw new Error(`getWindowProperties failed: ${String(error)}`);
+  }
   const rects = validateWindowRectPair(props?.windowRect, props?.drawableRect);
   const bar = manager.resolveClientTitleBarHeightPx(win, hintWindowId);
   if (!Number.isInteger(bar) || bar < 0 || bar >= rects.drawable.height) {

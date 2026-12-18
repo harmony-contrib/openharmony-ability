@@ -6,7 +6,11 @@ interface WindowSlotEntry<T> {
 }
 
 export function windowSlotKey(win: window.Window): string {
-  return `native:${win.getWindowProperties().id}`;
+  try {
+    return `native:${win.getWindowProperties().id}`;
+  } catch (error) {
+    throw new Error(`windowSlotKey: getWindowProperties failed: ${String(error)}`);
+  }
 }
 
 /**

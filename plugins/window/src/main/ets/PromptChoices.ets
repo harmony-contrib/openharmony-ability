@@ -208,7 +208,12 @@ export class PromptChoices {
     ) {
       throw new Error("Invalid prompt choice request");
     }
-    const ui: UIContext = target.getUIContext();
+    let ui: UIContext;
+    try {
+      ui = target.getUIContext();
+    } catch (error) {
+      throw new Error(`Prompt choice UIContext unavailable: ${String(error)}`);
+    }
     const prompt = ui.getPromptAction();
     let opened = false;
     let completed = false;
@@ -296,6 +301,8 @@ export class PromptChoices {
         close();
       }
       return await result;
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error));
     } finally {
       if (opened && closeTask === undefined && !completed) {
         close();

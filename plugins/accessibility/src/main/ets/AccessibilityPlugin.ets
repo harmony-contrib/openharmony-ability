@@ -34,6 +34,8 @@ const SUBSCRIPTIONS_TYPE = "ohos.accessibility.Subscriptions";
 const SEND_EVENT_REQUEST_TYPE = "ohos.accessibility.SendEventRequest";
 const LIVE_ANNOUNCEMENT_TYPE = "ohos.accessibility.LiveAnnouncement";
 
+interface EmptySubscriptionsRequest {}
+
 interface AccessibilitySubscriptions {
   screenReader: boolean;
   motionIds: string[];
@@ -331,11 +333,12 @@ export class AccessibilityPlugin extends AsyncPluginBase {
     if (!context.isActive() || this.disposed) {
       throw new Error("Accessibility subscription context is inactive");
     }
+    const emptyRequest: EmptySubscriptionsRequest = {};
     const subscriptions = context.invokeNativeSync(
       "subscriptions-ready",
       SUBSCRIPTIONS_REQUEST_TYPE,
       SUBSCRIPTIONS_TYPE,
-      {} as ESObject,
+      emptyRequest,
     ) as AccessibilitySubscriptions;
     if (
       !subscriptions ||

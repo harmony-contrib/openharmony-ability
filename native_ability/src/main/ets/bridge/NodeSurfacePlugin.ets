@@ -47,6 +47,8 @@ class NodeAcknowledgement {
  * Exposes opaque FrameNode handles to Rust (`create-container`, `append-child`,
  * `mount-into-root`, `dispose`) so node trees compose without FrameNode crossing N-API.
  */
+interface NodeEmptyPayload {}
+
 export class NodeSurfacePlugin implements AsyncBridgePlugin {
   readonly id = NODE_SURFACE_PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ui-context"];
@@ -63,7 +65,7 @@ export class NodeSurfacePlugin implements AsyncBridgePlugin {
     _context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
     if (action === "create-container") {
-      this.expectRequest<ESObject>(request, "ohos.node.CreateContainerRequest", action);
+      this.expectRequest<NodeEmptyPayload>(request, "ohos.node.CreateContainerRequest", action);
       return {
         typeName: "ohos.node.HandleResponse",
         value: new NodeHandleResponse(this.ops.createContainerNode()),

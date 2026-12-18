@@ -8,6 +8,10 @@ interface FreeWindowModeApi {
   isInFreeWindowMode?: () => boolean;
 }
 
+interface SystemBarEnableApi {
+  setWindowSystemBarEnable?: (names: Array<"status" | "navigation">) => Promise<void>;
+}
+
 interface FullscreenRestoreState {
   rect: window.Rect;
   maximized: boolean;
@@ -50,7 +54,14 @@ export class WindowModeResolver {
         threwFreeApi = true;
       }
     }
-    const s = status ?? win.getWindowStatus();
+    let s = status;
+    if (s === undefined) {
+      try {
+        s = win.getWindowStatus();
+      } catch {
+        s = window.WindowStatusType.UNDEFINED;
+      }
+    }
     return (
       s === window.WindowStatusType.MAXIMIZE ||
       (!threwFreeApi &&
@@ -62,7 +73,18 @@ export class WindowModeResolver {
   }
 
   isWindowMaximized(win: window.Window): boolean {
-    const status = win.getWindowStatus();
+    let status: window.WindowStatusType;
+    try {
+      status = win.getWindowStatus();
+    } catch (error) {
+      hilog.debug(
+        DOMAIN,
+        "WindowManager",
+        "isWindowMaximized: getWindowStatus failed: %{public}s",
+        String(error),
+      );
+      throw error as Error;
+    }
     return (
       status === window.WindowStatusType.MAXIMIZE ||
       (status === window.WindowStatusType.FULL_SCREEN &&
@@ -73,7 +95,20 @@ export class WindowModeResolver {
   }
 
   capturePreMaximizeRect(win: window.Window): window.Rect | undefined {
-    return this.preMaximizeRects.has(win) ? undefined : win.getWindowProperties().windowRect;
+    if (this.preMaximizeRects.has(win)) {
+      return undefined;
+    }
+    try {
+      return win.getWindowProperties().windowRect;
+    } catch (error) {
+      hilog.debug(
+        DOMAIN,
+        "WindowManager",
+        "capturePreMaximizeRect: getWindowProperties failed: %{public}s",
+        String(error),
+      );
+      return undefined;
+    }
   }
 
   takePreMaximizeRect(win: window.Window): window.Rect | undefined {
@@ -122,43 +157,60 @@ export class WindowModeResolver {
   ): Promise<number | undefined> {
     let sampledId: number | undefined;
     if (this.isFreeformDesktopWindow(win)) {
-      if (on) {
-        let previous = this.fullscreenRestoreStates.get(win);
-        if (previous === undefined) {
-          const props = win.getWindowProperties();
-          sampledId = typeof props?.id === "number" ? props.id : undefined;
-          previous = { rect: props.windowRect, maximized: this.isWindowMaximized(win) };
-        }
-        await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);
-        this.fullscreenRestoreStates.set(win, previous);
-        if (isAbility) {
+      try {
+        if (on) {
+          let previous = this.fullscreenRestoreStates.get(win);
+          if (previous === undefined) {
+            const props = win.getWindowProperties();
+            sampledId = typeof props?.id === "number" ? props.id : undefined;
+            previous = { rect: props.windowRect, maximized: this.isWindowMaximized(win) };
+          }
+          await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);
+          this.fullscreenRestoreStates.set(win, previous);
+          if (isAbility) {
+            beforeRun?.();
+            await win.setTitleAndDockHoverShown(false, false);
+          }
+        } else {
+          const previous = this.fullscreenRestoreStates.get(win);
+          const savedPreMax = previous?.maximized ? this.preMaximizeRects.get(win) : undefined;
+          await win.recover();
+          this.fullscreenRestoreStates.delete(win);
           beforeRun?.();
-          await win.setTitleAndDockHoverShown(false, false);
+          if (previous?.maximized) {
+            await win.maximize(window.MaximizePresentation.EXIT_IMMERSIVE);
+            this.restorePreMaximizeRectIfAbsent(win, savedPreMax);
+          } else if (previous && previous.rect.width > 0 && previous.rect.height > 0) {
+            await win.resize(previous.rect.width, previous.rect.height);
+            beforeRun?.();
+            await win.moveWindowTo(previous.rect.left, previous.rect.top);
+          }
+          if (isAbility) {
+            beforeRun?.();
+            await win.setTitleAndDockHoverShown(true, true);
+          }
         }
-      } else {
-        const previous = this.fullscreenRestoreStates.get(win);
-        const savedPreMax = previous?.maximized ? this.preMaximizeRects.get(win) : undefined;
-        await win.recover();
-        this.fullscreenRestoreStates.delete(win);
-        beforeRun?.();
-        if (previous?.maximized) {
-          await win.maximize(window.MaximizePresentation.EXIT_IMMERSIVE);
-          this.restorePreMaximizeRectIfAbsent(win, savedPreMax);
-        } else if (previous && previous.rect.width > 0 && previous.rect.height > 0) {
-          await win.resize(previous.rect.width, previous.rect.height);
-          beforeRun?.();
-          await win.moveWindowTo(previous.rect.left, previous.rect.top);
-        }
-        if (isAbility) {
-          beforeRun?.();
-          await win.setTitleAndDockHoverShown(true, true);
-        }
+      } catch (error) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Freeform fullscreen transition (on=%{public}s) failed: %{public}s",
+          String(on),
+          String(error),
+        );
+        throw error as Error;
       }
     } else {
       try {
         await win.setWindowLayoutFullScreen(on);
         beforeRun?.();
-        await win.setWindowSystemBarEnable(on ? [] : ["status", "navigation"]);
+        const systemBarApi = win as object as SystemBarEnableApi;
+        if (
+          deviceInfo.deviceType !== "2in1" &&
+          typeof systemBarApi.setWindowSystemBarEnable === "function"
+        ) {
+          await systemBarApi.setWindowSystemBarEnable(on ? [] : ["status", "navigation"]);
+        }
       } catch (error) {
         beforeRun?.();
         hilog.warn(
@@ -167,10 +219,21 @@ export class WindowModeResolver {
           "Fullscreen layout failed, trying window mode: %{public}s",
           String(error),
         );
-        if (on) {
-          await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);
-        } else {
-          await win.recover();
+        try {
+          if (on) {
+            await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);
+          } else {
+            await win.recover();
+          }
+        } catch (fallbackError) {
+          hilog.warn(
+            DOMAIN,
+            "WindowManager",
+            "Fullscreen window mode fallback (on=%{public}s) failed: %{public}s",
+            String(on),
+            String(fallbackError),
+          );
+          throw fallbackError as Error;
         }
       }
     }

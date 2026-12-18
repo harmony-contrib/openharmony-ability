@@ -63,8 +63,25 @@ export class NativeWindowAbility extends UIAbility {
         parameters: want.parameters,
         entities: want.entities,
       });
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "NativeWindowAbility",
+        "restoreApplication startAbility failed: %{public}s",
+        String(error),
+      );
+      throw error as Error;
     } finally {
-      await this.context.terminateSelf();
+      try {
+        await this.context.terminateSelf();
+      } catch (terminateError) {
+        hilog.warn(
+          DOMAIN,
+          "NativeWindowAbility",
+          "restoreApplication terminateSelf failed: %{public}s",
+          String(terminateError),
+        );
+      }
     }
   }
 
