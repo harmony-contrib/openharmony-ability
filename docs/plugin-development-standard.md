@@ -766,14 +766,13 @@ ResourceManager 通过 `registered_plugin::<ResourceBridgePlugin>()` 读取，�
 
 ```bash
 cargo check --workspace
-cargo test -p openharmony-ability-plugin-<name> --lib
 cargo clippy --workspace --all-targets -- -D warnings
 pnpm run prek --all-files
 rg -n "BridgeJson|call_json|bridgeJson|requireBridgeJson|JSON\\.stringify|JSON\\.parse" \
   crates/plugin-<name> plugins/<name> native_ability
 ```
 
-ArkTS/HAP 编译和真机验证也属于合入条件；仅 Rust 单测通过不能证明 N-API typeName、主线程 scope
+ArkTS/HAP 编译和真机验证也属于合入条件；仅 Rust 检查通过不能证明 N-API typeName、主线程 scope
 或 ArkUI 生命周期正确。
 
 ## 10. 推荐评审问题

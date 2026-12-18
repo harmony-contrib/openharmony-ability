@@ -52,7 +52,7 @@ Rust 侧还需注册 `FilesBridgePlugin`，并通过 `FilesExt::show_file_dialog
 | request → response | `DialogOptions` → `DialogResponse`；`TrashItemRequest` → `TrashItemResponse`；`FileIconRequest` → `FileIconResponse { png: Uint8Array }`；`OpenFileRequest` / `RevealInDirRequest` → `ohos.files.Acknowledgement` |
 
 `DialogOptions` 支持 `dialogType`（open / save / folder / mixed）、`allowMany`、`defaultLocation` 与
-`filters`（`FileDialogFilter` 的 name/pattern 列表）。`DialogResponse` 返回 `{ files: string[] }`；用户取消时为空数组。`trash-item` 将文件或目录移入系统回收站；`get-file-icon` 直接返回原始二进制 `Uint8Array` PNG（零 Base64，64 条 LRU 缓存）；`open-file` 与 `reveal-in-dir`（仅 PC/2in1）用于系统打开文件或在文件管理器中定位目录。
+`filters`（`FileDialogFilter` 的 name/pattern 列表）。`DialogResponse` 返回 `{ files: string[] }`；用户取消时为空数组。`trash-item` 将文件或目录移入系统回收站；`get-file-icon` 直接返回原始二进制 `Uint8Array` PNG（零 Base64，64 条 LRU 缓存）；`open-file` 用于系统打开文件；`reveal-in-dir` 通过隐式 `ohos.want.action.viewData` Want 在系统文件管理器中定位目录（不绑定厂商包名；没有匹配处理器的系统返回明确的“不支持”错误；存在多个处理器的系统可能由系统弹出应用选择器）。
 
 ## 行为
 
