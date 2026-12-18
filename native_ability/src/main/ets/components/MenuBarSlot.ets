@@ -25,8 +25,13 @@ export struct MenuBarSlotHost {
   private hostWindow?: window.Window;
 
   aboutToAppear(): void {
-    this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
-    this.menuKey = this.hostWindow ? menuKeyForWindow(this.hostWindow) : "";
+    try {
+      this.hostWindow = window.findWindow(this.getUIContext().getWindowName());
+      this.menuKey = this.hostWindow ? menuKeyForWindow(this.hostWindow) : "";
+    } catch {
+      this.hostWindow = undefined;
+      this.menuKey = "";
+    }
     this.onSlotRegistered();
   }
 

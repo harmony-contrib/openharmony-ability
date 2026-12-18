@@ -549,7 +549,11 @@ export struct MenuBarComponent {
   aboutToAppear(): void {
     if (!this.menuKey) {
       // Direct embeddings and legacy builders still belong to their actual window.
-      this.hostMenuKey = menuKeyForWindow(window.findWindow(this.getUIContext().getWindowName()));
+      try {
+        this.hostMenuKey = menuKeyForWindow(window.findWindow(this.getUIContext().getWindowName()));
+      } catch {
+        this.hostMenuKey = "";
+      }
       this.acceleratorMatcher = getAcceleratorMatcher(this.hostMenuKey);
     }
     // Register callback for this window's menu data (MW-5)
