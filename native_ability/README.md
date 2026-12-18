@@ -1,5 +1,7 @@
 # @ohos-rs/ability
 
+English | [简体中文](README.zh-CN.md)
+
 `@ohos-rs/ability` provides the ArkTS-side runtime for loading native modules, forwarding
 OpenHarmony lifecycle events, and hosting generic bridge plugins. Concrete capabilities live in
 separate HAR packages; the core package does not contain permission, window, exit, or WebView
@@ -19,12 +21,14 @@ ohpm install @ohos-rs/ability
 
 ```ts
 import { NativeAbility } from "@ohos-rs/ability";
+import Want from "@ohos.app.ability.Want";
+import { AbilityConstant } from "@kit.AbilityKit";
 
 export default class EntryAbility extends NativeAbility {
   public moduleName: string = "demo_native";
 
-  onCreate() {
-    super.onCreate();
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    super.onCreate(want, launchParam);
   }
 }
 ```
@@ -39,6 +43,9 @@ Notes:
 5. The module bridge transport is opened during `NativeAbility.onCreate`, independently from its
    optional component render. Ability-only plugins therefore work before appearance and across a
    component disappear/reappear cycle; UI plugins still wait for `ui-context-ready`.
+6. `AbilityInitContext` passes the HAP-module-scoped `UIAbilityContext` sandbox directories into
+   native code: `basePath` (`filesDir`), `cachePath` (`cacheDir`), `tempPath` (`tempDir`), and
+   `prefPath` (`preferencesDir`), normalizing empty or missing paths to `undefined`.
 
 ### `loadMode`
 
@@ -62,16 +69,10 @@ import { DefaultXComponent } from "@ohos-rs/ability";
 @Entry
 @Component
 struct Index {
-  // Bridge session id — required. NativeAbility publishes it to AppStorage
-  // when it creates the session, so pages loading outside the MainPage route
-  // read it via @StorageProp (the demo pages do exactly this); MainPage's own
-  // route receives it through the per-instance LocalStorage instead.
-  @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
-
   build() {
     Row() {
       Column() {
-        DefaultXComponent({ moduleName: "demo_native", bridgeSessionId: this.bridgeSessionId })
+        DefaultXComponent({ moduleName: "demo_native" })
       }
       .width("100%")
     }
@@ -105,10 +106,6 @@ export default class EntryAbility extends NativeAbility {
 @Entry
 @Component
 struct Page {
-  // Same session-id contract as the single-component example above: pages
-  // outside the MainPage route read the AppStorage-published value.
-  @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
-
   @Builder BusinessOverlay() {
     Text("business overlay")
   }
@@ -116,8 +113,8 @@ struct Page {
   build() {
     Stack() {
       // Each component uses a distinct module and owns an independent tree.
-      DefaultXComponent({ moduleName: "demo_native", bridgeSessionId: this.bridgeSessionId })
-      DefaultXComponent({ moduleName: "demo_sub_native", bridgeSessionId: this.bridgeSessionId })
+      DefaultXComponent({ moduleName: "demo_native" })
+      DefaultXComponent({ moduleName: "demo_sub_native" })
       this.BusinessOverlay()
     }
   }
@@ -173,3 +170,7 @@ OpenHarmony does not await `onCreate` or `onWindowStageCreate`. Override the fra
 for custom page loading; it runs inside the serialized, generation-checked WindowStage transaction.
 Declaring the platform callback itself `async` is not an ordering barrier and can render
 `DefaultXComponent` before its bridge session exists.
+
+## License
+
+Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

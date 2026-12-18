@@ -1,22 +1,29 @@
-//! Rust-owned WebView callback declarations.
+//! Rust-owned, session-scoped WebView callback declarations.
 //!
-//! The registry stores only Rust closures keyed by module-local WebView ID. ArkTS receives a boolean
-//! subscription snapshot as part of create, then invokes every ArkWeb callback through a scoped
-//! named N-API event. No ArkTS Function, ObjectRef, or JSON event payload is kept by Rust.
+//! Callbacks are stored on [`WebviewSessionState`] keyed by module-local WebView ID. ArkTS
+//! receives a boolean subscription snapshot at create time and invokes every ArkWeb callback
+//! through a scoped named N-API event.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, LazyLock, RwLock},
-};
+use std::sync::Arc;
 
 use napi_ohos::{Error, Result};
+use openharmony_ability::OpenHarmonyApp;
 
-use super::{
-    controller, WebviewCallbackOptions, WebviewDownloadEndEvent, WebviewDownloadStartRequest,
-    WebviewDownloadStartResponse, WebviewDragEvent, WebviewDropEvent, WebviewFullScreenChangeEvent,
-    WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse, WebviewNavigationRequest,
-    WebviewNavigationResponse, WebviewNewWindowRequest, WebviewNewWindowResponse, WebviewPageEvent,
-    WebviewScaleChangeEvent, WebviewTitleChangeEvent,
+use crate::{
+    client::WebviewClient,
+    contracts::{
+        WebviewAudioStateEvent, WebviewCallbackOptions, WebviewControllerEvent,
+        WebviewDownloadEndEvent, WebviewDownloadStartRequest, WebviewDownloadStartResponse,
+        WebviewDragEvent, WebviewDropEvent, WebviewFullScreenChangeEvent,
+        WebviewHttpAuthRequestEvent, WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse,
+        WebviewLoadErrorEvent, WebviewNavigationRequest, WebviewNavigationResponse,
+        WebviewNewWindowRequest, WebviewNewWindowResponse, WebviewPageEvent,
+        WebviewPermissionRequestEvent, WebviewPointerEvent, WebviewPrintStateEvent,
+        WebviewRenderExitedEvent, WebviewScaleChangeEvent, WebviewSslErrorEvent,
+        WebviewTitleChangeEvent,
+    },
+    native::NativeWebviewKeyEvent,
+    session::WebviewSessionState,
 };
 
 type NavigationCallback = Arc<dyn Fn(WebviewNavigationRequest) -> bool + Send + Sync + 'static>;
@@ -32,18 +39,24 @@ type DragOverCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type DragDropCallback = Arc<dyn Fn(WebviewDropEvent) + Send + Sync + 'static>;
 type DragLeaveCallback = Arc<dyn Fn(WebviewDragEvent) + Send + Sync + 'static>;
 type NewWindowCallback = Arc<dyn Fn(WebviewNewWindowRequest) -> bool + Send + Sync + 'static>;
+type PointerDownCallback = Arc<dyn Fn(WebviewPointerEvent) + Send + Sync + 'static>;
 type PageBeginCallback = Arc<dyn Fn(WebviewPageEvent) + Send + Sync + 'static>;
 type PageEndCallback = Arc<dyn Fn(WebviewPageEvent) + Send + Sync + 'static>;
-type CloseWindowCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 type HttpsInterceptCallback = Arc<
     dyn Fn(WebviewHttpsInterceptRequest) -> WebviewHttpsInterceptResponse + Send + Sync + 'static,
 >;
-
-/// URL prefixes that route to the close-window callback instead of the navigation callback.
-const CLOSE_WINDOW_URL_PREFIXES: &[&str] = &["close-window.invalid", "http://close-window.invalid"];
+type LoadErrorCallback = Arc<dyn Fn(WebviewLoadErrorEvent) + Send + Sync + 'static>;
+type KeyEventCallback = Arc<dyn Fn(NativeWebviewKeyEvent) + Send + Sync + 'static>;
+type AudioStateCallback = Arc<dyn Fn(WebviewAudioStateEvent) + Send + Sync + 'static>;
+type WindowExitCallback = Arc<dyn Fn(WebviewControllerEvent) + Send + Sync + 'static>;
+type RenderExitedCallback = Arc<dyn Fn(WebviewRenderExitedEvent) + Send + Sync + 'static>;
+type PermissionRequestCallback = Arc<dyn Fn(WebviewPermissionRequestEvent) + Send + Sync + 'static>;
+type HttpAuthRequestCallback = Arc<dyn Fn(WebviewHttpAuthRequestEvent) + Send + Sync + 'static>;
+type SslErrorCallback = Arc<dyn Fn(WebviewSslErrorEvent) + Send + Sync + 'static>;
+type PrintStateCallback = Arc<dyn Fn(WebviewPrintStateEvent) + Send + Sync + 'static>;
 
 #[derive(Default, Clone)]
-struct WebviewCallbacks {
+pub(crate) struct WebviewCallbacks {
     navigation: Option<NavigationCallback>,
     download_start: Option<DownloadStartCallback>,
     download_end: Option<DownloadEndCallback>,
@@ -55,16 +68,25 @@ struct WebviewCallbacks {
     drag_drop: Option<DragDropCallback>,
     drag_leave: Option<DragLeaveCallback>,
     new_window: Option<NewWindowCallback>,
+    pointer_down: Option<PointerDownCallback>,
     page_begin: Option<PageBeginCallback>,
     page_end: Option<PageEndCallback>,
-    close_window: Option<CloseWindowCallback>,
     https_intercept: Option<HttpsInterceptCallback>,
+    load_error: Option<LoadErrorCallback>,
+    key_event: Option<KeyEventCallback>,
+    audio_state: Option<AudioStateCallback>,
+    window_exit: Option<WindowExitCallback>,
+    render_exited: Option<RenderExitedCallback>,
+    permission_request: Option<PermissionRequestCallback>,
+    http_auth_request: Option<HttpAuthRequestCallback>,
+    ssl_error: Option<SslErrorCallback>,
+    print_state: Option<PrintStateCallback>,
 }
 
 impl WebviewCallbacks {
     fn options(&self) -> WebviewCallbackOptions {
         WebviewCallbackOptions {
-            navigation_intercept: self.navigation.is_some() || self.close_window.is_some(),
+            navigation_intercept: self.navigation.is_some(),
             download_start: self.download_start.is_some(),
             download_end: self.download_end.is_some(),
             title_change: self.title_change.is_some(),
@@ -77,6 +99,14 @@ impl WebviewCallbacks {
             new_window: self.new_window.is_some(),
             page_begin: self.page_begin.is_some(),
             page_end: self.page_end.is_some(),
+            load_error: self.load_error.is_some(),
+            key_event: self.key_event.is_some(),
+            audio_state: self.audio_state.is_some(),
+            window_exit: self.window_exit.is_some(),
+            render_exited: self.render_exited.is_some(),
+            permission_request: self.permission_request.is_some(),
+            http_auth_request: self.http_auth_request.is_some(),
+            ssl_error: self.ssl_error.is_some(),
         }
     }
 
@@ -92,20 +122,28 @@ impl WebviewCallbacks {
             && self.drag_drop.is_none()
             && self.drag_leave.is_none()
             && self.new_window.is_none()
+            && self.pointer_down.is_none()
             && self.page_begin.is_none()
             && self.page_end.is_none()
-            && self.close_window.is_none()
             && self.https_intercept.is_none()
+            && self.load_error.is_none()
+            && self.key_event.is_none()
+            && self.audio_state.is_none()
+            && self.window_exit.is_none()
+            && self.render_exited.is_none()
+            && self.permission_request.is_none()
+            && self.http_auth_request.is_none()
+            && self.ssl_error.is_none()
+            && self.print_state.is_none()
     }
 }
 
-static CALLBACKS: LazyLock<RwLock<BTreeMap<String, WebviewCallbacks>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-
 /// Builder for Rust-owned WebView lifecycle and platform callbacks.
 ///
-/// Build this before WebviewClient::create. Calling build for the same ID replaces the previous
-/// declaration and callback declarations remain valid across a remove and create cycle.
+/// Build this before [`WebviewClient::create`] using [`Self::build`] (against a `&WebviewClient`)
+/// or [`Self::build_for_app`] (against `&OpenHarmonyApp`). Calling build for the same ID replaces
+/// the previous declaration within that session, and declarations are cleared automatically when
+/// the Ability session ends.
 #[derive(Default)]
 pub struct WebviewCallbacksBuilder {
     webview_id: String,
@@ -121,8 +159,6 @@ impl WebviewCallbacksBuilder {
         }
     }
 
-    /// Decides whether ArkWeb should intercept a navigation. The callback runs synchronously on
-    /// the active N-API main-thread callback and must return promptly.
     pub fn on_navigation_request<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewNavigationRequest) -> bool + Send + Sync + 'static,
@@ -131,8 +167,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Admits, cancels, or redirects a download before ArkWeb starts it. The callback runs
-    /// synchronously on the active N-API main-thread callback and must return promptly.
     pub fn on_download_start<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewDownloadStartRequest) -> WebviewDownloadStartResponse + Send + Sync + 'static,
@@ -141,8 +175,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives successful and failed download completion notifications on the active N-API
-    /// callback. It has no platform decision response, but should still return promptly.
     pub fn on_download_end<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewDownloadEndEvent) + Send + Sync + 'static,
@@ -151,7 +183,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives page title updates on the active N-API callback and should return promptly.
     pub fn on_title_change<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewTitleChangeEvent) + Send + Sync + 'static,
@@ -160,13 +191,9 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives page zoom updates (`onScaleChange`: oldScale/newScale) on the active N-API
-    /// callback and should return promptly. Fires for every real ArkWeb zoom change source —
-    /// programmatic `zoom()`, pinch, engine-native Ctrl+=/- (when the zoom-hotkeys
-    /// policy lets the keys through), and Ctrl+mouse-wheel (a default ArkWeb zoom
-    /// source; whether the wheel path fires this event on the reference device is
-    /// unverified).
-    /// This is the only read path for the current zoom level (ArkWeb exposes no getter).
+    /// Subscribes to ArkWeb `onScaleChange` notifications (triggered by pinch-to-zoom,
+    /// programmatic `set_zoom`, and—on pre-API-22 devices where `zoomControlAccess(false)` is
+    /// unavailable—engine-handled `Ctrl` combo zoom).
     pub fn on_scale_change<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewScaleChangeEvent) + Send + Sync + 'static,
@@ -175,10 +202,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives element-fullscreen notifications (`onFullScreenEnter`/`onFullScreenExit`) on
-    /// the active N-API callback and should return promptly. `entering` is `true` on enter,
-    /// `false` on exit. The runtime forwards this as an automatic window-fullscreen drive
-    /// (Windows `ContainsFullScreenElementChanged` parity).
     pub fn on_fullscreen_change<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewFullScreenChangeEvent) + Send + Sync + 'static,
@@ -187,8 +210,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives drag-enter notifications. `getData()` is not valid in this callback; paths are
-    /// empty.
     pub fn on_drag_enter<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewDragEvent) + Send + Sync + 'static,
@@ -197,7 +218,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives drag-move (over) notifications.
     pub fn on_drag_over<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewDragEvent) + Send + Sync + 'static,
@@ -206,8 +226,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives drag-drop notifications. `getData()` is valid; paths are extracted from UDMF
-    /// records.
     pub fn on_drag_drop<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewDropEvent) + Send + Sync + 'static,
@@ -216,7 +234,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives drag-leave notifications.
     pub fn on_drag_leave<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewDragEvent) + Send + Sync + 'static,
@@ -225,8 +242,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Decides whether ArkWeb should allow a new window. Returns `true` to allow, `false` to deny.
-    /// When no callback is registered, the default is deny.
     pub fn on_new_window_request<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewNewWindowRequest) -> bool + Send + Sync + 'static,
@@ -235,7 +250,14 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives page-begin (navigation started) notifications.
+    pub fn on_pointer_down<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewPointerEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.pointer_down = Some(Arc::new(callback));
+        self
+    }
+
     pub fn on_page_begin<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewPageEvent) + Send + Sync + 'static,
@@ -244,7 +266,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Receives page-end (navigation completed) notifications.
     pub fn on_page_end<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewPageEvent) + Send + Sync + 'static,
@@ -253,21 +274,6 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Called when a `close-window.invalid` URL is intercepted, requesting the host window to
-    /// close. The callback signature is `Fn() + Send + Sync + 'static` (not FnMut).
-    pub fn on_close_window<F>(mut self, callback: F) -> Self
-    where
-        F: Fn() + Send + Sync + 'static,
-    {
-        self.callbacks.close_window = Some(Arc::new(callback));
-        self
-    }
-
-    /// Synchronously handles an https intercept request from ArkWeb's `onInterceptRequest`.
-    ///
-    /// The callback runs on the active N-API main-thread callback and must return promptly, before
-    /// the `Env` is released. Returning `handled: false` lets ArkWeb fall through to its default
-    /// network stack; returning `handled: true` delivers the embedded response to ArkWeb.
     pub fn on_https_intercept_request<F>(mut self, callback: F) -> Self
     where
         F: Fn(WebviewHttpsInterceptRequest) -> WebviewHttpsInterceptResponse
@@ -279,11 +285,93 @@ impl WebviewCallbacksBuilder {
         self
     }
 
-    /// Registers all staged callbacks for this WebView id with the bridge.
-    ///
-    /// # Errors
-    /// Fails when the id is empty or no callback was staged.
-    pub fn build(self) -> Result<()> {
+    pub fn on_load_error<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewLoadErrorEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.load_error = Some(Arc::new(callback));
+        self
+    }
+
+    pub fn on_key_event<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(NativeWebviewKeyEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.key_event = Some(Arc::new(callback));
+        self
+    }
+
+    pub fn on_audio_state<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewAudioStateEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.audio_state = Some(Arc::new(callback));
+        self
+    }
+
+    pub fn on_window_exit<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewControllerEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.window_exit = Some(Arc::new(callback));
+        self
+    }
+
+    pub fn on_render_exited<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewRenderExitedEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.render_exited = Some(Arc::new(callback));
+        self
+    }
+
+    pub fn on_permission_request<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewPermissionRequestEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.permission_request = Some(Arc::new(callback));
+        self
+    }
+
+    pub fn on_http_auth_request<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewHttpAuthRequestEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.http_auth_request = Some(Arc::new(callback));
+        self
+    }
+
+    pub fn on_ssl_error<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewSslErrorEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.ssl_error = Some(Arc::new(callback));
+        self
+    }
+
+    /// Receives OHOS system print-job terminal states (`succeed`/`fail`/`cancel`/`block`)
+    /// initiated by this WebView.
+    pub fn on_print_state<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(WebviewPrintStateEvent) + Send + Sync + 'static,
+    {
+        self.callbacks.print_state = Some(Arc::new(callback));
+        self
+    }
+
+    /// Registers all staged callbacks on the session owned by `client`.
+    pub fn build(self, client: &WebviewClient) -> Result<()> {
+        client.ensure_active()?;
+        self.build_in_session(client.session())
+    }
+
+    /// Registers all staged callbacks on the `WebviewBridgePlugin` registered on `app`.
+    pub fn build_for_app(self, app: &OpenHarmonyApp) -> Result<()> {
+        let session = WebviewSessionState::from_app(app)?;
+        self.build_in_session(&session)
+    }
+
+    pub(crate) fn build_in_session(self, session: &WebviewSessionState) -> Result<()> {
         if self.webview_id.trim().is_empty() {
             return Err(Error::from_reason("WebView callback id must not be empty"));
         }
@@ -292,30 +380,33 @@ impl WebviewCallbacksBuilder {
                 "WebView callbacks must declare at least one callback",
             ));
         }
-        CALLBACKS
+        let mut callbacks = session
+            .callbacks
             .write()
-            .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-            .insert(self.webview_id, self.callbacks);
+            .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?;
+        session.ensure_active()?;
+        callbacks.insert(self.webview_id, self.callbacks);
         Ok(())
     }
 }
 
-/// Removes the callback bundle registered for `webview_id`, if any.
-///
-/// Create-failure rollback path: wry registers callbacks before spawning the
-/// bridge `create`; when that create fails, the entry would otherwise stay in
-/// the registry forever (wry ids are per-attempt, so nothing reuses it).
-/// Returns whether an entry was removed.
-pub fn remove(webview_id: &str) -> Result<bool> {
-    let removed = CALLBACKS
+pub(crate) fn remove(session: &WebviewSessionState, webview_id: &str) -> Result<bool> {
+    let mut callbacks = session
+        .callbacks
         .write()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .remove(webview_id);
+        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?;
+    session.ensure_active()?;
+    let removed = callbacks.remove(webview_id);
     Ok(removed.is_some())
 }
 
-pub(crate) fn options_for(webview_id: &str) -> Result<WebviewCallbackOptions> {
-    let callbacks = CALLBACKS
+pub(crate) fn options_for(
+    session: &WebviewSessionState,
+    webview_id: &str,
+) -> Result<WebviewCallbackOptions> {
+    session.ensure_active()?;
+    let callbacks = session
+        .callbacks
         .read()
         .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?;
     Ok(callbacks
@@ -325,26 +416,14 @@ pub(crate) fn options_for(webview_id: &str) -> Result<WebviewCallbackOptions> {
 }
 
 pub(crate) fn navigation_decision(
+    session: &WebviewSessionState,
     request: WebviewNavigationRequest,
 ) -> Result<WebviewNavigationResponse> {
-    if !controller::is_current(&request.id, &request.native_tag)? {
+    if !session.is_current_controller(&request.id, &request.native_tag)? {
         return Ok(WebviewNavigationResponse { intercept: false });
     }
-    // Route close-window URLs to the dedicated close_window callback before the generic
-    // navigation callback, so both can coexist without double-firing.
-    if is_close_window_url(&request.url) {
-        let close_callback = CALLBACKS
-            .read()
-            .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-            .get(&request.id)
-            .and_then(|callbacks| callbacks.close_window.as_ref())
-            .cloned();
-        if let Some(close_callback) = close_callback {
-            close_callback();
-        }
-        return Ok(WebviewNavigationResponse { intercept: true });
-    }
-    let callback = CALLBACKS
+    let callback = session
+        .callbacks
         .read()
         .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
         .get(&request.id)
@@ -355,20 +434,15 @@ pub(crate) fn navigation_decision(
     })
 }
 
-/// Returns true if the URL matches a close-window route prefix.
-fn is_close_window_url(url: &str) -> bool {
-    CLOSE_WINDOW_URL_PREFIXES
-        .iter()
-        .any(|prefix| url.starts_with(prefix))
-}
-
 pub(crate) fn download_start_decision(
+    session: &WebviewSessionState,
     request: WebviewDownloadStartRequest,
 ) -> Result<WebviewDownloadStartResponse> {
-    if !controller::is_current(&request.id, &request.native_tag)? {
+    if !session.is_current_controller(&request.id, &request.native_tag)? {
         return Ok(WebviewDownloadStartResponse::cancel());
     }
-    let callback = CALLBACKS
+    let callback = session
+        .callbacks
         .read()
         .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
         .get(&request.id)
@@ -379,24 +453,21 @@ pub(crate) fn download_start_decision(
         .unwrap_or_else(WebviewDownloadStartResponse::cancel))
 }
 
-/// Synchronously resolves an https intercept request by invoking the registered Rust handler.
-///
-/// Returns `handled: false` when no handler is registered, the controller generation is stale,
-/// or the handler declines. The caller (ArkTS `onInterceptRequest`) translates `handled: false`
-/// into a `null` return so ArkWeb uses its default network stack.
 pub(crate) fn https_intercept_decision(
+    session: &WebviewSessionState,
     request: WebviewHttpsInterceptRequest,
 ) -> Result<WebviewHttpsInterceptResponse> {
     let req_id = request.id.clone();
-    if !controller::is_current(&request.id, &request.native_tag)? {
-        log::warn!(
+    if !session.is_current_controller(&request.id, &request.native_tag)? {
+        openharmony_ability::warn!(
             "[https-intercept] stale controller: id={} native_tag={}",
             req_id,
             request.native_tag
         );
         return Ok(WebviewHttpsInterceptResponse::passthrough());
     }
-    let callback = CALLBACKS
+    let callback = session
+        .callbacks
         .read()
         .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
         .get(&request.id)
@@ -405,7 +476,7 @@ pub(crate) fn https_intercept_decision(
     Ok(callback
         .map(|callback| callback(request))
         .unwrap_or_else(|| {
-            log::warn!(
+            openharmony_ability::warn!(
                 "[https-intercept] no callback registered for id={} — passthrough",
                 req_id
             );
@@ -413,77 +484,15 @@ pub(crate) fn https_intercept_decision(
         }))
 }
 
-pub(crate) fn dispatch_drag_enter(event: WebviewDragEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.drag_enter.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
-}
-
-pub(crate) fn dispatch_drag_over(event: WebviewDragEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.drag_over.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
-}
-
-pub(crate) fn dispatch_drag_drop(event: WebviewDropEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.drag_drop.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
-}
-
-pub(crate) fn dispatch_drag_leave(event: WebviewDragEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.drag_leave.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
-}
-
 pub(crate) fn new_window_decision(
+    session: &WebviewSessionState,
     request: WebviewNewWindowRequest,
 ) -> Result<WebviewNewWindowResponse> {
-    if !controller::is_current(&request.id, &request.native_tag)? {
+    if !session.is_current_controller(&request.id, &request.native_tag)? {
         return Ok(WebviewNewWindowResponse { allow: false });
     }
-    let callback = CALLBACKS
+    let callback = session
+        .callbacks
         .read()
         .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
         .get(&request.id)
@@ -494,15 +503,25 @@ pub(crate) fn new_window_decision(
     })
 }
 
-pub(crate) fn dispatch_page_begin(event: WebviewPageEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
+fn dispatch_webview_event<E, F>(
+    session: &WebviewSessionState,
+    id: &str,
+    native_tag: &str,
+    select: F,
+    event: E,
+) -> Result<()>
+where
+    F: FnOnce(&WebviewCallbacks) -> Option<&Arc<dyn Fn(E) + Send + Sync + 'static>>,
+{
+    if !session.is_current_controller(id, native_tag)? {
         return Ok(());
     }
-    let callback = CALLBACKS
+    let callback = session
+        .callbacks
         .read()
         .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.page_begin.as_ref())
+        .get(id)
+        .and_then(select)
         .cloned();
     if let Some(callback) = callback {
         callback(event);
@@ -510,15 +529,19 @@ pub(crate) fn dispatch_page_begin(event: WebviewPageEvent) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn dispatch_page_end(event: WebviewPageEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
+pub(crate) fn dispatch_print_state(
+    session: &WebviewSessionState,
+    event: WebviewPrintStateEvent,
+) -> Result<()> {
+    if session.is_retired() {
         return Ok(());
     }
-    let callback = CALLBACKS
+    let callback = session
+        .callbacks
         .read()
         .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
         .get(&event.id)
-        .and_then(|callbacks| callbacks.page_end.as_ref())
+        .and_then(|callbacks| callbacks.print_state.as_ref())
         .cloned();
     if let Some(callback) = callback {
         callback(event);
@@ -526,87 +549,188 @@ pub(crate) fn dispatch_page_end(event: WebviewPageEvent) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn dispatch_download_end(event: WebviewDownloadEndEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.download_end.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
+pub(crate) fn dispatch_drag_enter(
+    session: &WebviewSessionState,
+    event: WebviewDragEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.drag_enter.as_ref(), event)
 }
 
-pub(crate) fn dispatch_title_change(event: WebviewTitleChangeEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.title_change.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
+pub(crate) fn dispatch_drag_over(
+    session: &WebviewSessionState,
+    event: WebviewDragEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.drag_over.as_ref(), event)
 }
 
-pub(crate) fn dispatch_scale_change(event: WebviewScaleChangeEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
-        return Ok(());
-    }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.scale_change.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
-    }
-    Ok(())
+pub(crate) fn dispatch_drag_drop(
+    session: &WebviewSessionState,
+    event: WebviewDropEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.drag_drop.as_ref(), event)
 }
 
-pub(crate) fn dispatch_fullscreen_change(event: WebviewFullScreenChangeEvent) -> Result<()> {
-    if !controller::is_current(&event.id, &event.native_tag)? {
+pub(crate) fn dispatch_drag_leave(
+    session: &WebviewSessionState,
+    event: WebviewDragEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.drag_leave.as_ref(), event)
+}
+
+pub(crate) fn dispatch_pointer_down(
+    session: &WebviewSessionState,
+    event: WebviewPointerEvent,
+) -> Result<()> {
+    if !session.is_current_controller(&event.id, &event.native_tag)? {
         return Ok(());
     }
-    let callback = CALLBACKS
-        .read()
-        .map_err(|_| Error::from_reason("Failed to lock WebView callback registry"))?
-        .get(&event.id)
-        .and_then(|callbacks| callbacks.fullscreen_change.as_ref())
-        .cloned();
-    if let Some(callback) = callback {
-        callback(event);
+    if !event.x.is_finite()
+        || !event.y.is_finite()
+        || !(0..=4).contains(&event.button)
+        || event.modifiers > 7
+    {
+        return Err(Error::from_reason("Invalid WebView pointer event"));
     }
-    Ok(())
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.pointer_down.as_ref(), event)
+}
+
+pub(crate) fn dispatch_page_begin(
+    session: &WebviewSessionState,
+    event: WebviewPageEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.page_begin.as_ref(), event)
+}
+
+pub(crate) fn dispatch_page_end(
+    session: &WebviewSessionState,
+    event: WebviewPageEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.page_end.as_ref(), event)
+}
+
+pub(crate) fn dispatch_download_end(
+    session: &WebviewSessionState,
+    event: WebviewDownloadEndEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.download_end.as_ref(), event)
+}
+
+pub(crate) fn dispatch_title_change(
+    session: &WebviewSessionState,
+    event: WebviewTitleChangeEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.title_change.as_ref(), event)
+}
+
+pub(crate) fn dispatch_load_error(
+    session: &WebviewSessionState,
+    event: WebviewLoadErrorEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.load_error.as_ref(), event)
+}
+
+pub(crate) fn dispatch_key_event(
+    session: &WebviewSessionState,
+    event: NativeWebviewKeyEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.key_event.as_ref(), event)
+}
+
+pub(crate) fn dispatch_audio_state(
+    session: &WebviewSessionState,
+    event: WebviewAudioStateEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.audio_state.as_ref(), event)
+}
+
+pub(crate) fn dispatch_window_exit(
+    session: &WebviewSessionState,
+    event: WebviewControllerEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.window_exit.as_ref(), event)
+}
+
+pub(crate) fn dispatch_render_exited(
+    session: &WebviewSessionState,
+    event: WebviewRenderExitedEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.render_exited.as_ref(), event)
+}
+
+pub(crate) fn dispatch_permission_request(
+    session: &WebviewSessionState,
+    event: WebviewPermissionRequestEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.permission_request.as_ref(), event)
+}
+
+pub(crate) fn dispatch_http_auth_request(
+    session: &WebviewSessionState,
+    event: WebviewHttpAuthRequestEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.http_auth_request.as_ref(), event)
+}
+
+pub(crate) fn dispatch_ssl_error(
+    session: &WebviewSessionState,
+    event: WebviewSslErrorEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.ssl_error.as_ref(), event)
+}
+
+pub(crate) fn dispatch_scale_change(
+    session: &WebviewSessionState,
+    event: WebviewScaleChangeEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.scale_change.as_ref(), event)
+}
+
+pub(crate) fn dispatch_fullscreen_change(
+    session: &WebviewSessionState,
+    event: WebviewFullScreenChangeEvent,
+) -> Result<()> {
+    let (id, tag) = (event.id.clone(), event.native_tag.clone());
+    dispatch_webview_event(session, &id, &tag, |c| c.fullscreen_change.as_ref(), event)
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     };
 
-    use super::{is_close_window_url, navigation_decision, WebviewCallbacksBuilder};
-    use crate::{controller, WebviewNavigationRequest};
+    use super::*;
 
     #[test]
     fn callback_builder_rejects_an_empty_declaration() {
-        assert!(WebviewCallbacksBuilder::new("webview").build().is_err());
+        let session = WebviewSessionState::default();
+        assert!(WebviewCallbacksBuilder::new("webview")
+            .build_in_session(&session)
+            .is_err());
     }
 
     #[test]
     fn stale_controller_callback_cannot_reach_a_replacement_webview() {
+        let session = WebviewSessionState::default();
         let calls = Arc::new(AtomicUsize::new(0));
         let callback_calls = Arc::clone(&calls);
         WebviewCallbacksBuilder::new("stale-callback-test")
@@ -614,82 +738,77 @@ mod tests {
                 callback_calls.fetch_add(1, Ordering::Relaxed);
                 true
             })
-            .build()
+            .build_in_session(&session)
             .unwrap();
-        controller::on_attached("stale-callback-test", "native-new").unwrap();
+        session
+            .on_controller_attached("stale-callback-test", "native-new", false)
+            .unwrap();
 
-        let stale = navigation_decision(WebviewNavigationRequest {
-            id: "stale-callback-test".to_owned(),
-            native_tag: "native-old".to_owned(),
-            url: "https://stale.example".to_owned(),
-        })
+        let stale = navigation_decision(
+            &session,
+            WebviewNavigationRequest {
+                id: "stale-callback-test".to_owned(),
+                native_tag: "native-old".to_owned(),
+                url: "https://stale.example".to_owned(),
+            },
+        )
         .unwrap();
         assert!(!stale.intercept);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
 
-        let current = navigation_decision(WebviewNavigationRequest {
-            id: "stale-callback-test".to_owned(),
-            native_tag: "native-new".to_owned(),
-            url: "https://current.example".to_owned(),
-        })
+        let current = navigation_decision(
+            &session,
+            WebviewNavigationRequest {
+                id: "stale-callback-test".to_owned(),
+                native_tag: "native-new".to_owned(),
+                url: "https://current.example".to_owned(),
+            },
+        )
         .unwrap();
         assert!(current.intercept);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        controller::on_removed("stale-callback-test", "native-new").unwrap();
     }
 
     #[test]
-    fn close_window_url_prefix_is_detected() {
-        assert!(is_close_window_url("close-window.invalid"));
-        assert!(is_close_window_url("http://close-window.invalid"));
-        assert!(is_close_window_url("close-window.invalid/some/path"));
-        assert!(is_close_window_url("http://close-window.invalid/foo"));
-        assert!(!is_close_window_url("https://example.com"));
-        assert!(!is_close_window_url(
-            "http://example.com/close-window.invalid"
-        ));
-    }
-
-    #[test]
-    fn close_window_callback_routes_and_intercepts_navigation() {
-        let close_calls = Arc::new(AtomicUsize::new(0));
-        let close_callback_calls = Arc::clone(&close_calls);
-        WebviewCallbacksBuilder::new("close-window-test")
-            .on_close_window(move || {
-                close_callback_calls.fetch_add(1, Ordering::Relaxed);
+    fn pointer_only_subscription_drops_stale_generations() {
+        let session = WebviewSessionState::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&count);
+        WebviewCallbacksBuilder::new("pointer-test")
+            .on_pointer_down(move |_| {
+                observed.fetch_add(1, Ordering::Relaxed);
             })
-            .build()
+            .build_in_session(&session)
             .unwrap();
-        controller::on_attached("close-window-test", "native-cw").unwrap();
-
-        let response = navigation_decision(WebviewNavigationRequest {
-            id: "close-window-test".to_owned(),
-            native_tag: "native-cw".to_owned(),
-            url: "http://close-window.invalid".to_owned(),
-        })
-        .unwrap();
-        assert!(response.intercept);
-        assert_eq!(close_calls.load(Ordering::Relaxed), 1);
-
-        // Normal URL does not trigger close-window.
-        let normal = navigation_decision(WebviewNavigationRequest {
-            id: "close-window-test".to_owned(),
-            native_tag: "native-cw".to_owned(),
-            url: "https://example.com".to_owned(),
-        })
-        .unwrap();
-        assert!(!normal.intercept);
-        assert_eq!(close_calls.load(Ordering::Relaxed), 1);
-
-        controller::on_removed("close-window-test", "native-cw").unwrap();
+        session
+            .on_controller_attached("pointer-test", "new", false)
+            .unwrap();
+        let mut event = WebviewPointerEvent {
+            id: "pointer-test".into(),
+            native_tag: "old".into(),
+            x: 1.5,
+            y: -2.0,
+            button: 0,
+            modifiers: 7,
+        };
+        dispatch_pointer_down(&session, event.clone()).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+        event.native_tag = "new".into();
+        dispatch_pointer_down(&session, event.clone()).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        let mut invalid = event.clone();
+        invalid.x = f64::NAN;
+        assert!(dispatch_pointer_down(&session, invalid).is_err());
+        session
+            .on_controller_removed("pointer-test", "new")
+            .unwrap();
+        dispatch_pointer_down(&session, event).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert!(remove(&session, "pointer-test").unwrap());
     }
-
-    // ─── S7 纯变换批：options 派生 + 三个 decision 函数的全分支 ─────────────────
 
     #[test]
     fn options_and_is_empty_derive_from_callback_presence() {
-        use super::WebviewCallbacks;
-
         let empty = WebviewCallbacks::default();
         assert!(empty.is_empty());
         let empty_opts = empty.options();
@@ -706,9 +825,7 @@ mod tests {
 
         let full = WebviewCallbacks {
             navigation: Some(Arc::new(|_| true)),
-            download_start: Some(Arc::new(|_| {
-                crate::WebviewDownloadStartResponse::allow(None)
-            })),
+            download_start: Some(Arc::new(|_| WebviewDownloadStartResponse::allow(None))),
             drag_enter: Some(Arc::new(|_| ())),
             new_window: Some(Arc::new(|_| false)),
             page_begin: Some(Arc::new(|_| ())),
@@ -717,10 +834,7 @@ mod tests {
             scale_change: Some(Arc::new(|_| ())),
             fullscreen_change: Some(Arc::new(|_| ())),
             download_end: Some(Arc::new(|_| ())),
-            close_window: Some(Arc::new(|| ())),
-            https_intercept: Some(Arc::new(|_| {
-                crate::WebviewHttpsInterceptResponse::passthrough()
-            })),
+            https_intercept: Some(Arc::new(|_| WebviewHttpsInterceptResponse::passthrough())),
             ..Default::default()
         };
         assert!(!full.is_empty());
@@ -739,198 +853,175 @@ mod tests {
 
     #[test]
     fn https_intercept_decision_stale_current_and_callback_paths() {
-        use super::{https_intercept_decision, WebviewCallbacksBuilder};
-        use crate::{controller, WebviewHttpsInterceptRequest};
-
-        WebviewCallbacksBuilder::new("https-decision-test")
+        let session = WebviewSessionState::default();
+        WebviewCallbacksBuilder::new("https-test")
             .on_navigation_request(|_| false)
-            .build()
+            .build_in_session(&session)
             .unwrap();
-        controller::on_attached("https-decision-test", "native-h1").unwrap();
+        session
+            .on_controller_attached("https-test", "native-h1", false)
+            .unwrap();
 
-        // stale controller → passthrough，callback 不被触达
-        let stale = https_intercept_decision(WebviewHttpsInterceptRequest {
-            id: "https-decision-test".to_owned(),
-            native_tag: "native-old".to_owned(),
-            url: "https://stale.example".to_owned(),
-            method: None,
-            header_names: None,
-            header_values: None,
-        })
+        let stale = https_intercept_decision(
+            &session,
+            WebviewHttpsInterceptRequest {
+                id: "https-test".to_owned(),
+                native_tag: "native-old".to_owned(),
+                url: "https://stale.example".to_owned(),
+                ..Default::default()
+            },
+        )
         .unwrap();
         assert!(!stale.handled);
 
-        // current controller 但未注册 https_intercept callback → passthrough
-        let no_callback = https_intercept_decision(WebviewHttpsInterceptRequest {
-            id: "https-decision-test".to_owned(),
-            native_tag: "native-h1".to_owned(),
-            url: "https://current.example".to_owned(),
-            method: None,
-            header_names: None,
-            header_values: None,
-        })
+        let no_callback = https_intercept_decision(
+            &session,
+            WebviewHttpsInterceptRequest {
+                id: "https-test".to_owned(),
+                native_tag: "native-h1".to_owned(),
+                url: "https://current.example".to_owned(),
+                ..Default::default()
+            },
+        )
         .unwrap();
         assert!(!no_callback.handled);
 
-        controller::on_removed("https-decision-test", "native-h1").unwrap();
-    }
-
-    #[test]
-    fn https_intercept_decision_callback_can_handle() {
-        use super::{https_intercept_decision, WebviewCallbacksBuilder};
-        use crate::{controller, WebviewHttpsInterceptRequest, WebviewHttpsInterceptResponse};
-
-        WebviewCallbacksBuilder::new("https-handle-test")
-            .on_https_intercept_request(|_req| WebviewHttpsInterceptResponse {
+        WebviewCallbacksBuilder::new("https-handle")
+            .on_https_intercept_request(|_| WebviewHttpsInterceptResponse {
                 handled: true,
                 status: 200,
                 mime_type: "text/html".to_owned(),
                 body: b"<html>".to_vec(),
-                header_names: None,
-                header_values: None,
+                ..Default::default()
             })
-            .build()
+            .build_in_session(&session)
             .unwrap();
-        controller::on_attached("https-handle-test", "native-h2").unwrap();
+        session
+            .on_controller_attached("https-handle", "native-h2", false)
+            .unwrap();
 
-        let handled = https_intercept_decision(WebviewHttpsInterceptRequest {
-            id: "https-handle-test".to_owned(),
-            native_tag: "native-h2".to_owned(),
-            url: "https://handled.example".to_owned(),
-            method: None,
-            header_names: None,
-            header_values: None,
-        })
+        let handled = https_intercept_decision(
+            &session,
+            WebviewHttpsInterceptRequest {
+                id: "https-handle".to_owned(),
+                native_tag: "native-h2".to_owned(),
+                url: "https://handled.example".to_owned(),
+                ..Default::default()
+            },
+        )
         .unwrap();
         assert!(handled.handled);
         assert_eq!(handled.status, 200);
         assert_eq!(handled.mime_type, "text/html");
-
-        controller::on_removed("https-handle-test", "native-h2").unwrap();
     }
 
     #[test]
-    fn https_intercept_response_wire_shape_keeps_headerless_default() {
-        // #186 (fix-variant M1): the response wire gained optional parallel
-        // header arrays. A headerless response keeps the pre-M1 shape
-        // (None/None) and passthrough stays handled=false with empty payload.
-        let pt = crate::WebviewHttpsInterceptResponse::passthrough();
-        assert!(!pt.handled);
-        assert_eq!(pt.status, 0);
-        assert!(pt.body.is_empty());
-        assert!(pt.header_names.is_none() && pt.header_values.is_none());
-
-        let explicit = crate::WebviewHttpsInterceptResponse {
-            handled: true,
-            status: 200,
-            mime_type: "text/html".to_owned(),
-            body: Vec::new(),
-            header_names: Some(vec!["Access-Control-Allow-Origin".to_owned()]),
-            header_values: Some(vec!["*".to_owned()]),
-        };
-        assert_eq!(
-            explicit.header_names.as_deref(),
-            Some(&["Access-Control-Allow-Origin".to_owned()][..])
-        );
-        assert_eq!(
-            explicit.header_values.as_deref(),
-            Some(&["*".to_owned()][..])
-        );
-    }
-
-    #[test]
-    fn download_start_decision_stale_no_callback_and_allow() {
-        use super::{download_start_decision, WebviewCallbacksBuilder};
-        use crate::{controller, WebviewDownloadStartRequest, WebviewDownloadStartResponse};
-
-        // 仅注册 navigation（builder 拒绝空声明）→ download_start 无 callback
-        WebviewCallbacksBuilder::new("dl-decision-test")
-            .on_navigation_request(|_| false)
-            .build()
-            .unwrap();
-        controller::on_attached("dl-decision-test", "native-d1").unwrap();
-
-        // stale → cancel
-        let stale = download_start_decision(WebviewDownloadStartRequest {
-            id: "dl-decision-test".to_owned(),
-            native_tag: "native-old".to_owned(),
-            url: "https://stale.example".to_owned(),
-            temp_path: None,
-        })
-        .unwrap();
-        assert!(!stale.allow);
-
-        // current 但无 download_start callback → cancel
-        let no_cb = download_start_decision(WebviewDownloadStartRequest {
-            id: "dl-decision-test".to_owned(),
-            native_tag: "native-d1".to_owned(),
-            url: "https://current.example".to_owned(),
-            temp_path: None,
-        })
-        .unwrap();
-        assert!(!no_cb.allow);
-
-        controller::on_removed("dl-decision-test", "native-d1").unwrap();
-
-        // 注册 callback → allow 透传
-        WebviewCallbacksBuilder::new("dl-allow-test")
-            .on_download_start(|_| {
-                WebviewDownloadStartResponse::allow(Some("/tmp/dl.bin".to_owned()))
+    fn scale_fullscreen_download_new_window_and_key_dispatches_respect_generations() {
+        let session = WebviewSessionState::default();
+        let scales = Arc::new(Mutex::new(Vec::<(f64, f64)>::new()));
+        let fullscreens = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let key_count = Arc::new(AtomicUsize::new(0));
+        WebviewCallbacksBuilder::new("multi")
+            .on_scale_change({
+                let scales = Arc::clone(&scales);
+                move |e| scales.lock().unwrap().push((e.old_scale, e.new_scale))
             })
-            .build()
-            .unwrap();
-        controller::on_attached("dl-allow-test", "native-d2").unwrap();
-        let allowed = download_start_decision(WebviewDownloadStartRequest {
-            id: "dl-allow-test".to_owned(),
-            native_tag: "native-d2".to_owned(),
-            url: "https://dl.example/file".to_owned(),
-            temp_path: None,
-        })
-        .unwrap();
-        assert!(allowed.allow);
-        assert_eq!(allowed.temp_path.as_deref(), Some("/tmp/dl.bin"));
-        controller::on_removed("dl-allow-test", "native-d2").unwrap();
-    }
-
-    #[test]
-    fn new_window_decision_stale_no_callback_and_allow() {
-        use super::{new_window_decision, WebviewCallbacksBuilder};
-        use crate::{controller, WebviewNewWindowRequest};
-
-        WebviewCallbacksBuilder::new("nw-decision-test")
-            .on_navigation_request(|_| false)
-            .build()
-            .unwrap();
-        controller::on_attached("nw-decision-test", "native-n1").unwrap();
-
-        let mk = |tag: &str| WebviewNewWindowRequest {
-            id: "nw-decision-test".to_owned(),
-            native_tag: tag.to_owned(),
-            target_url: "https://popup.example".to_owned(),
-            is_alert: false,
-            is_user_trigger: true,
-        };
-
-        // stale → 拒绝
-        assert!(!new_window_decision(mk("native-old")).unwrap().allow);
-        // current 但无 new_window callback → 拒绝
-        assert!(!new_window_decision(mk("native-n1")).unwrap().allow);
-        controller::on_removed("nw-decision-test", "native-n1").unwrap();
-
-        // 注册 callback → 放行
-        WebviewCallbacksBuilder::new("nw-allow-test")
+            .on_fullscreen_change({
+                let fullscreens = Arc::clone(&fullscreens);
+                move |e| fullscreens.lock().unwrap().push(e.entering)
+            })
+            .on_download_start(|_| WebviewDownloadStartResponse::allow(Some("/tmp/dl.bin".into())))
             .on_new_window_request(|_| true)
-            .build()
+            .on_key_event({
+                let key_count = Arc::clone(&key_count);
+                move |_| {
+                    key_count.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+            .build_in_session(&session)
             .unwrap();
-        controller::on_attached("nw-allow-test", "native-n2").unwrap();
-        let req = WebviewNewWindowRequest {
-            id: "nw-allow-test".to_owned(),
-            native_tag: "native-n2".to_owned(),
-            target_url: "https://popup.example".to_owned(),
-            is_alert: false,
-            is_user_trigger: true,
+        session
+            .on_controller_attached("multi", "cur", false)
+            .unwrap();
+
+        dispatch_scale_change(
+            &session,
+            WebviewScaleChangeEvent {
+                id: "multi".into(),
+                native_tag: "old".into(),
+                old_scale: 100.0,
+                new_scale: 150.0,
+            },
+        )
+        .unwrap();
+        dispatch_scale_change(
+            &session,
+            WebviewScaleChangeEvent {
+                id: "multi".into(),
+                native_tag: "cur".into(),
+                old_scale: 100.0,
+                new_scale: 125.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(*scales.lock().unwrap(), vec![(100.0, 125.0)]);
+
+        for entering in [true, false] {
+            dispatch_fullscreen_change(
+                &session,
+                WebviewFullScreenChangeEvent {
+                    id: "multi".into(),
+                    native_tag: "cur".into(),
+                    entering,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(*fullscreens.lock().unwrap(), vec![true, false]);
+
+        let dl = download_start_decision(
+            &session,
+            WebviewDownloadStartRequest {
+                id: "multi".into(),
+                native_tag: "cur".into(),
+                url: "https://dl.example/file".into(),
+                temp_path: None,
+                suggested_name: None,
+                download_id: None,
+            },
+        )
+        .unwrap();
+        assert!(dl.allow);
+        assert_eq!(dl.temp_path.as_deref(), Some("/tmp/dl.bin"));
+
+        let nw = new_window_decision(
+            &session,
+            WebviewNewWindowRequest {
+                id: "multi".into(),
+                native_tag: "cur".into(),
+                target_url: "https://popup.example".into(),
+                is_alert: false,
+                is_user_trigger: true,
+            },
+        )
+        .unwrap();
+        assert!(nw.allow);
+
+        let key = NativeWebviewKeyEvent {
+            id: "multi".into(),
+            native_tag: "cur".into(),
+            target_id: 0,
+            kind: "key".into(),
+            key: "Escape".into(),
+            code: "Escape".into(),
+            key_code: 27,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            repeat: false,
         };
-        assert!(new_window_decision(req).unwrap().allow);
-        controller::on_removed("nw-allow-test", "native-n2").unwrap();
+        dispatch_key_event(&session, key).unwrap();
+        assert_eq!(key_count.load(Ordering::Relaxed), 1);
     }
 }

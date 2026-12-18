@@ -1,18 +1,16 @@
-//! Demo native (NAPI) entry used by the OHOS device smoke suites: wires up the
-//! built-in bridge plugins and exercises the `openharmony-ability` runtime from
-//! ArkTS. Not part of the shipped product.
-#![allow(dead_code)]
-
+pub mod accessibility_demo;
 mod login_bridge;
 mod main_thread_bridge;
+pub mod native_webview;
 mod raw_bridge;
 mod tsfn_sync_bridge;
 
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     sync::{
         atomic::{AtomicBool, Ordering},
-        LazyLock, Mutex, RwLock,
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -20,39 +18,39 @@ use futures_channel::oneshot;
 use napi_derive_ohos::napi;
 use napi_ohos::{Either, Env, Error, Result};
 use ohos_hilog_binding::hilog_info;
-use openharmony_ability::{Event, InputEvent, NodeExt, OpenHarmonyApp};
+use openharmony_ability::{
+    ArkUiInputEvent, Event, InputEvent, NodeExt, OpenHarmonyApp, TouchInputDelivery,
+    XComponentInputEvent,
+};
 use openharmony_ability_derive::ability;
 use openharmony_ability_plugin_app_control::AppControlBridgePlugin;
 use openharmony_ability_plugin_autostart::AutostartBridgePlugin;
 use openharmony_ability_plugin_deep_link::DeepLinkBridgePlugin;
+use openharmony_ability_plugin_fault_injection::{
+    FaultInjectionBridgePlugin, FaultInjectionExt, FaultOutcomeWire, FaultRuleWire,
+};
 use openharmony_ability_plugin_files::{
     dialog_type, FileDialogFilter, FileDialogOptions, FilesExt,
 };
-use openharmony_ability_plugin_global_shortcut::GlobalShortcutBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_webview::{
-    WebviewBridgePlugin, WebviewCallbacksBuilder, WebviewClient, WebviewCreateRequest,
-    WebviewDownloadStartResponse, WebviewExt, WebviewJavascriptProxyBuilder, WebviewProtocol,
-    WebviewProtocolOptions, WebviewStyle,
+    fetch_cookies_sync, WebviewBridgePlugin, WebviewCallbacksBuilder, WebviewClient,
+    WebviewCreateRequest, WebviewDownloadStartResponse, WebviewExt, WebviewJavascriptProxyBuilder,
+    WebviewProtocol, WebviewProtocolOptions, WebviewStyle, WebviewSyncBridgePlugin, WebviewSyncExt,
 };
-use openharmony_ability_plugin_window::WindowBridgePlugin;
+use openharmony_ability_plugin_window::{WindowBridgePlugin, WindowClient, WindowStatusBarRequest};
 
-static INNER_APP: LazyLock<RwLock<Option<OpenHarmonyApp>>> = LazyLock::new(|| RwLock::new(None));
-static PERMISSION_REQUESTED: AtomicBool = AtomicBool::new(false);
-static MAIN_THREAD_DEMO_REQUESTED: AtomicBool = AtomicBool::new(false);
-static BACK_PRESS_INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(true);
-
-#[derive(Default)]
-struct DemoWebviewBindings {
-    callbacks: bool,
-    proxy: bool,
-    protocol: bool,
+struct DemoSession {
+    app: OpenHarmonyApp,
+    bound_webviews: Mutex<BTreeSet<&'static str>>,
+    composed_container: napi_ohos::tokio::sync::Mutex<Option<u32>>,
 }
 
-static WEBVIEW_BINDINGS: LazyLock<Mutex<DemoWebviewBindings>> =
-    LazyLock::new(|| Mutex::new(DemoWebviewBindings::default()));
+static SESSION: RwLock<Option<Arc<DemoSession>>> = RwLock::new(None);
+static MAIN_THREAD_DEMO_REQUESTED: AtomicBool = AtomicBool::new(false);
+static BACK_PRESS_INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(true);
 
 const WEB_TAG: &str = "demo_webview";
 const COMPOSED_WEB_TAG: &str = "demo_composed_webview";
@@ -61,8 +59,8 @@ const WEB_SCHEME: &str = "demoweb";
 const WEB_URL: &str = "demoweb://index";
 const INDEX: &str = include_str!("index.html");
 
-fn current_app() -> Result<OpenHarmonyApp> {
-    INNER_APP
+fn current_session() -> Result<Arc<DemoSession>> {
+    SESSION
         .read()
         .unwrap()
         .as_ref()
@@ -70,53 +68,54 @@ fn current_app() -> Result<OpenHarmonyApp> {
         .ok_or_else(|| Error::from_reason("OpenHarmony app not initialized"))
 }
 
-/// Installs each persistent demo declaration only after that declaration succeeds. The mutex
-/// prevents two rapid UI clicks from enqueueing duplicate proxies while still allowing a failed
-/// protocol declaration to be retried on the next click.
-fn ensure_demo_webview_bindings(client: &WebviewClient) -> Result<()> {
-    let mut bindings = WEBVIEW_BINDINGS
-        .lock()
-        .map_err(|_| Error::from_reason("Failed to lock demo WebView binding state"))?;
+fn current_app() -> Result<OpenHarmonyApp> {
+    Ok(current_session()?.app.clone())
+}
 
-    if !bindings.callbacks {
-        WebviewCallbacksBuilder::new(WEB_TAG)
-            .on_navigation_request(|request| {
-                hilog_info!(format!("WebView navigation request => {}", request.url).as_str());
-                false
-            })
-            .on_download_start(|request| {
-                hilog_info!(format!(
-                    "WebView download start => url={}, temp_path={:?}",
-                    request.url, request.temp_path
-                )
-                .as_str());
-                WebviewDownloadStartResponse::allow(request.temp_path)
-            })
-            .on_download_end(|event| {
-                hilog_info!(format!(
-                    "WebView download end => url={}, temp_path={:?}, success={}",
-                    event.url, event.temp_path, event.success
-                )
-                .as_str());
-            })
-            .on_title_change(|event| {
-                hilog_info!(format!("WebView title => {}", event.title).as_str());
-            })
-            .build()?;
-        bindings.callbacks = true;
-    }
+#[napi]
+pub async fn demo_set_status_bar(request: WindowStatusBarRequest) -> Result<()> {
+    WindowClient::new(&current_app()?)?
+        .set_status_bar(request)
+        .await
+}
 
-    if !bindings.proxy {
-        WebviewJavascriptProxyBuilder::new(WEB_TAG, "test")
-            .add_method("test", |_tag, arguments| {
-                hilog_info!(format!("WebView window.test.test => {arguments:?}").as_str());
-            })
-            .build()?;
-        bindings.proxy = true;
-    }
-
-    if !bindings.protocol {
-        client.custom_protocol(WEB_TAG, WEB_SCHEME, |_url, _request, _is_main_frame| {
+impl DemoSession {
+    fn webview(&self, tag: &'static str) -> Result<WebviewClient> {
+        let client = self.app.webview()?;
+        let mut bound = self
+            .bound_webviews
+            .lock()
+            .map_err(|_| Error::from_reason("Failed to lock demo WebView binding state"))?;
+        if bound.contains(tag) {
+            return Ok(client);
+        }
+        if tag == WEB_TAG {
+            WebviewCallbacksBuilder::new(WEB_TAG)
+                .on_navigation_request(|request| {
+                    hilog_info!(format!("WebView navigation request => {}", request.url).as_str());
+                    false
+                })
+                .on_download_start(|request| {
+                    hilog_info!(format!(
+                        "WebView download start => url={}, temp_path={:?}",
+                        request.url, request.temp_path
+                    )
+                    .as_str());
+                    WebviewDownloadStartResponse::allow(request.temp_path)
+                })
+                .on_download_end(|event| {
+                    hilog_info!(format!(
+                        "WebView download end => url={}, temp_path={:?}, success={}",
+                        event.url, event.temp_path, event.success
+                    )
+                    .as_str());
+                })
+                .on_title_change(|event| {
+                    hilog_info!(format!("WebView title => {}", event.title).as_str());
+                })
+                .build(&client)?;
+        }
+        client.custom_protocol(tag, WEB_SCHEME, |_url, _request, _is_main_frame| {
             let body: Cow<'static, [u8]> = Cow::Borrowed(INDEX.as_bytes());
             http::Response::builder()
                 .status(200)
@@ -124,9 +123,16 @@ fn ensure_demo_webview_bindings(client: &WebviewClient) -> Result<()> {
                 .body(body)
                 .ok()
         })?;
-        bindings.protocol = true;
+        // Proxies append declarations. Add the proxy last so retrying a failed
+        // protocol binding never queues a second copy for this controller.
+        WebviewJavascriptProxyBuilder::new(tag, "test")
+            .add_method("test", |_tag, arguments| {
+                hilog_info!(format!("WebView window.test.test => {arguments:?}").as_str());
+            })
+            .build(&client)?;
+        bound.insert(tag);
+        Ok(client)
     }
-    Ok(())
 }
 
 /// Demo: reports whether the `ohos.resource` wrapper has pushed the native resource manager
@@ -144,16 +150,13 @@ pub fn demo_resource_manager_ready() -> bool {
 pub fn demo_resource_raw_dir_count() -> i32 {
     match current_app().ok().and_then(|app| app.resource_manager()) {
         Some(manager) => manager
-            .open_dir("", false)
+            .with(|rm| rm.open_dir("", false))
             .map(|dir| dir.files.len() as i32)
             .unwrap_or(-1),
         None => -1,
     }
 }
 
-/// Requests `ohos.permission.APPROXIMATE_LOCATION` through the main-thread
-/// plugin path. Returns the granted permission codes; the one-shot latch
-/// makes later invocations return the cached result instead of re-prompting.
 #[napi]
 pub async fn demo_request_permission_from_main_thread() -> Result<Vec<i32>> {
     if MAIN_THREAD_DEMO_REQUESTED.swap(true, Ordering::SeqCst) {
@@ -203,6 +206,20 @@ pub fn demo_plugin_sync_context(env: &Env) -> Result<String> {
     main_thread_bridge::inspect_from_napi_main_thread(&current_app()?, env)
 }
 
+/// Demo: native synchronous cookie read (`WebCookieManager.fetchCookieSync`
+/// through `ohos-web-binding`). No ArkTS bridge round trip and no `Env` needed.
+#[napi]
+pub fn demo_webview_sync_cookies(url: String, incognito: bool) -> Result<String> {
+    fetch_cookies_sync(&url, incognito, false)
+}
+
+/// Demo: main-thread synchronous URL read through the `ohos.webview-sync` sync
+/// facade (`WebviewController.getUrl()`).
+#[napi]
+pub fn demo_webview_sync_url(env: &Env, id: String) -> Result<String> {
+    current_app()?.get_url_sync(env, &id)
+}
+
 /// Worker -> TSFN -> ArkTS sync plugin -> Rust future. The same `demo.main-thread` plugin is
 /// invoked from a Rust worker; execution still happens on the ArkTS main thread and the named
 /// response is marshalled back over TSFN.
@@ -224,6 +241,78 @@ pub async fn demo_plugin_sync_from_worker() -> Result<String> {
         .await
         .map_err(|_| Error::from_reason("Sync worker stopped before returning a result"))?
         .map_err(Error::from_reason)
+}
+
+/// End-to-end self-check for the fault-injection plugin (migrated from the
+/// former BridgeHost built-in): arms an error rule on `demo.login/authorize`
+/// and expects the injected marker on the async dispatch path, does the same
+/// for `demo.main-thread/inspect` through the sync-from-worker path, then
+/// verifies clean retries after clearing the registry.
+#[napi]
+pub async fn demo_fault_injection_check() -> Result<String> {
+    let app = current_app()?;
+    let bridge = app.bridge()?;
+    let fault = app.fault_injection()?;
+    let error_rule = |plugin: &str, action: &str| FaultRuleWire {
+        plugin_id: plugin.to_owned(),
+        action: Some(action.to_owned()),
+        outcome: FaultOutcomeWire {
+            kind: "error".to_owned(),
+            code: Some(77),
+            message: Some("demo-fault-check".to_owned()),
+            ms: None,
+        },
+        hits: Some(1),
+    };
+
+    // Async dispatch path: demo.login/authorize must fail with the marker.
+    fault
+        .set_fault_rule(error_rule("demo.login", "authorize"))
+        .await?;
+    let async_marker = match login_bridge::login_from_worker(bridge.clone()).await {
+        Ok(token) => {
+            return Err(Error::from_reason(format!(
+                "async hook did not intercept: demo.login authorize succeeded ({token})"
+            )))
+        }
+        Err(error) => error.to_string(),
+    };
+    if !async_marker.contains("77:demo-fault-check") {
+        return Err(Error::from_reason(format!(
+            "async hook failed with unexpected error: {async_marker}"
+        )));
+    }
+
+    // Sync dispatch path (worker -> TSFN -> main thread): demo.main-thread/inspect.
+    fault
+        .set_fault_rule(error_rule("demo.main-thread", "inspect"))
+        .await?;
+    let sync_marker = match tsfn_sync_bridge::inspect_from_worker(&bridge).await {
+        Ok(report) => {
+            return Err(Error::from_reason(format!(
+                "sync hook did not intercept: demo.main-thread inspect succeeded ({report})"
+            )))
+        }
+        Err(error) => error.to_string(),
+    };
+    if !sync_marker.contains("77:demo-fault-check") {
+        return Err(Error::from_reason(format!(
+            "sync hook failed with unexpected error: {sync_marker}"
+        )));
+    }
+
+    // Clear and retry both paths — no rule applies anymore.
+    fault.clear_fault_rules().await?;
+    let token = login_bridge::login_from_worker(bridge.clone())
+        .await
+        .map_err(|error| Error::from_reason(format!("async retry after clear failed: {error}")))?;
+    let report = tsfn_sync_bridge::inspect_from_worker(&bridge)
+        .await
+        .map_err(|error| Error::from_reason(format!("sync retry after clear failed: {error}")))?;
+
+    Ok(format!(
+        "PASS async='{async_marker}' sync='{sync_marker}' retry=ok token={token} {report}"
+    ))
 }
 
 /// `String` travels as the named `std.string` N-API type, without JSON serialization.
@@ -252,9 +341,6 @@ pub async fn demo_plugin_profile() -> Result<raw_bridge::DemoProfile> {
     .await
 }
 
-/// Toggles the demo's back-press interception flag and returns the new state.
-/// While enabled, the webview intercepts back presses so the manual test can
-/// exercise the `back_press` event path.
 #[napi]
 pub fn toggle_back_press_intercept() -> bool {
     let current = BACK_PRESS_INTERCEPT_ENABLED.load(Ordering::SeqCst);
@@ -269,8 +355,7 @@ pub fn toggle_back_press_intercept() -> bool {
 /// DefaultXComponent internals.
 #[napi]
 pub async fn create_demo_webview() -> Result<()> {
-    let client = current_app()?.webview()?;
-    ensure_demo_webview_bindings(&client)?;
+    let client = current_session()?.webview(WEB_TAG)?;
     client
         .create(
             WebviewCreateRequest::new(WEB_TAG)
@@ -286,19 +371,32 @@ pub async fn create_demo_webview() -> Result<()> {
 /// `parent_node(...)`, and the whole tree is mounted into the module/component root.
 #[napi]
 pub async fn create_composed_demo_webview() -> Result<()> {
-    let client = current_app()?.webview()?;
-    ensure_demo_webview_bindings(&client)?;
-    let node_surface = current_app()?.node()?;
-    let container = node_surface.create_container().await?;
-    client
-        .create(
-            WebviewCreateRequest::new(COMPOSED_WEB_TAG)
-                .parent_node(container)
-                .transparent(true)
-                .url(WEB_URL),
-        )
-        .await?;
-    node_surface.mount_into_root(container).await?;
+    let session = current_session()?;
+    let mut previous = session.composed_container.lock().await;
+    let client = session.webview(COMPOSED_WEB_TAG)?;
+    let nodes = session.app.node()?;
+    let container = nodes.create_container().await?;
+    let mounted = async {
+        client
+            .create(
+                WebviewCreateRequest::new(COMPOSED_WEB_TAG)
+                    .parent_node(container)
+                    .transparent(true)
+                    .url(WEB_URL),
+            )
+            .await?;
+        // Replacing a controller removes its WebView, not its caller-owned parent.
+        if let Some(old) = *previous {
+            nodes.dispose(old).await?;
+        }
+        nodes.mount_into_root(container).await
+    }
+    .await;
+    if let Err(error) = mounted {
+        let _ = nodes.dispose(container).await;
+        return Err(error);
+    }
+    *previous = Some(container);
     hilog_info!(format!(
         "composed WebView mounted: container handle {container}, tag {COMPOSED_WEB_TAG}"
     )
@@ -311,8 +409,7 @@ pub async fn create_composed_demo_webview() -> Result<()> {
 /// explicit style. This proves the normalized model gives the caller full layout control.
 #[napi]
 pub async fn create_bottom_demo_webview() -> Result<()> {
-    let client = current_app()?.webview()?;
-    ensure_demo_webview_bindings(&client)?;
+    let client = current_session()?.webview(BOTTOM_WEB_TAG)?;
     client
         .create(
             WebviewCreateRequest::new(BOTTOM_WEB_TAG)
@@ -323,8 +420,6 @@ pub async fn create_bottom_demo_webview() -> Result<()> {
                     height: Some(Either::B("30%".to_owned())),
                     visible: None,
                     background_color: Some("#00000000".to_owned()),
-                    // #188: demo keeps the default non-incognito store.
-                    incognito: None,
                 })
                 .url(WEB_URL),
         )
@@ -344,7 +439,6 @@ pub async fn evaluate_demo_webview_script() -> Result<String> {
         .ok_or_else(|| Error::from_reason("WebView JavaScript returned no value"))
 }
 
-/// Sets the demo webview background color (CSS color string, e.g. `#RRGGBB`).
 #[napi]
 pub async fn set_background_color(color: String) -> Result<()> {
     current_app()?
@@ -354,7 +448,6 @@ pub async fn set_background_color(color: String) -> Result<()> {
         .await
 }
 
-/// Shows or hides the demo webview (visibility flag forwarded to the ArkTS host).
 #[napi]
 pub async fn set_visible(visible: bool) -> Result<()> {
     current_app()?
@@ -366,7 +459,9 @@ pub async fn set_visible(visible: bool) -> Result<()> {
 
 #[ability]
 fn openharmony_app(app: OpenHarmonyApp) {
-    INNER_APP.write().unwrap().replace(app.clone());
+    if let Err(error) = app.set_touch_input_delivery(TouchInputDelivery::Both) {
+        hilog_info!(format!("failed to configure demo touch input: {error}").as_str());
+    }
     WebviewProtocol::register(
         WEB_SCHEME,
         WebviewProtocolOptions::Standard
@@ -385,19 +480,31 @@ fn openharmony_app(app: OpenHarmonyApp) {
     if let Err(error) = app.register_plugin(raw_bridge::DemoTypedPlugin) {
         hilog_info!(format!("failed to register demo.raw facade: {error}").as_str());
     }
+    app.register_plugin(openharmony_ability_plugin_audio::AudioBridgePlugin)
+        .expect("demo audio facade must be registered");
+    app.register_plugin(
+        openharmony_ability_plugin_accessibility::AccessibilityBridgePlugin::new(&app),
+    )
+    .expect("demo Accessibility facade must be registered");
     app.register_plugin(PermissionBridgePlugin)
         .expect("demo permission facade must be registered");
-    app.register_plugin(AppControlBridgePlugin)
+    app.register_plugin(AppControlBridgePlugin::new())
         .expect("demo app-control facade must be registered");
-    app.register_plugin(WebviewBridgePlugin)
+    app.register_plugin(WebviewBridgePlugin::new())
         .expect("demo WebView facade must be registered");
+    // Register the main-thread-sync WebView facade the same way an embedding
+    // runtime does. The demo ability lists the matching `WebviewSyncPlugin`
+    // ArkTS factory; cookie reads use the native `ohos-web-binding` API and
+    // need no bridge plugin at all.
+    app.register_plugin(WebviewSyncBridgePlugin)
+        .expect("demo WebView sync facade must be registered");
     app.register_plugin(WindowBridgePlugin)
         .expect("demo Window facade must be registered");
-    if let Err(error) = app.register_plugin(GlobalShortcutBridgePlugin) {
-        hilog_info!(format!("failed to register global-shortcut facade: {error}").as_str());
-    }
     if let Err(error) = app.register_plugin(DeepLinkBridgePlugin) {
         hilog_info!(format!("failed to register deep-link facade: {error}").as_str());
+    }
+    if let Err(error) = app.register_plugin(FaultInjectionBridgePlugin) {
+        hilog_info!(format!("failed to register fault-injection facade: {error}").as_str());
     }
     if let Err(error) = app.register_plugin(AutostartBridgePlugin) {
         hilog_info!(format!("failed to register autostart facade: {error}").as_str());
@@ -412,9 +519,11 @@ fn openharmony_app(app: OpenHarmonyApp) {
         hilog_info!(format!("failed to register resource facade: {error}").as_str());
     }
     hilog_info!(format!(
-        "init context => module={:?}, base={:?}, pref={:?}, locales={:?}",
+        "init context => module={:?}, base={:?}, cache={:?}, temp={:?}, pref={:?}, locales={:?}",
         app.module_name(),
         app.base_path(),
+        app.cache_path(),
+        app.temp_path(),
         app.pref_path(),
         app.preferred_locales()
     )
@@ -426,10 +535,18 @@ fn openharmony_app(app: OpenHarmonyApp) {
         intercept
     });
 
+    let permission_requested = AtomicBool::new(false);
     app.clone().run_loop(move |event| match event {
+        Event::Create => {
+            *SESSION.write().unwrap() = Some(Arc::new(DemoSession {
+                app: app.clone(),
+                bound_webviews: Mutex::default(),
+                composed_container: Default::default(),
+            }));
+        }
         Event::SurfaceCreate => {
             hilog_info!("ohos-rs surface_create");
-            if !PERMISSION_REQUESTED.swap(true, Ordering::SeqCst) {
+            if !permission_requested.swap(true, Ordering::SeqCst) {
                 let app_for_permission = app.clone();
                 std::thread::spawn(move || {
                     let result = futures_executor::block_on(
@@ -452,19 +569,29 @@ fn openharmony_app(app: OpenHarmonyApp) {
                 });
             }
         }
-        Event::Input { input, .. } => match input {
-            InputEvent::ImeEvent(text) => {
+        Event::Input(input) => match input {
+            InputEvent::Ime(text) => {
                 hilog_info!(format!("ohos-rs input_text: {text:?}").as_str());
             }
-            InputEvent::MouseEvent(mouse) => {
+            InputEvent::XComponent(XComponentInputEvent::Mouse(mouse)) => {
                 hilog_info!(format!("ohos-rs mouse: {mouse:?}").as_str());
+            }
+            InputEvent::ArkUi(ArkUiInputEvent::Axis(axis)) => {
+                hilog_info!(format!("ohos-rs axis scroll: {axis:?}").as_str());
+            }
+            InputEvent::ArkUi(ArkUiInputEvent::Gesture(gesture)) => {
+                hilog_info!(format!("ohos-rs system gesture: {gesture:?}").as_str());
             }
             _ => {
                 hilog_info!("ohos-rs input");
             }
         },
-        Event::WindowRedraw { .. } => {
+        Event::WindowRedraw(_) => {
             hilog_info!("ohos-rs window_redraw");
+        }
+        Event::Destroy => {
+            hilog_info!("ohos-rs: destroy");
+            *SESSION.write().unwrap() = None;
         }
         event => {
             hilog_info!(format!("ohos-rs: {}", event.as_str()).as_str());
@@ -499,4 +626,37 @@ pub async fn demo_file_dialog_save() -> Result<Vec<String>> {
         .filters(vec![FileDialogFilter::new().name("PDF").pattern("pdf")]);
     let response = current_app()?.show_file_dialog(options).await?;
     Ok(response.files)
+}
+
+/// Repeated calls reuse one native player. The file stays borrowed until duplication completes.
+#[napi]
+pub async fn play_audio_demo() -> Result<()> {
+    use openharmony_ability_plugin_audio::{AudioClient, AudioUpdateRequest};
+    use std::{io::Write, os::fd::AsFd, path::PathBuf};
+    let app = current_app()?;
+    let directory = app
+        .base_path()
+        .ok_or_else(|| Error::from_reason("Ability files unavailable"))?;
+    let path = PathBuf::from(directory).join("audio-demo.wav");
+    let mut output =
+        std::fs::File::create(&path).map_err(|error| Error::from_reason(error.to_string()))?;
+    output
+        .write_all(include_bytes!("../../../fixtures/audio/tone.wav"))
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    drop(output);
+    let file = std::fs::File::open(path).map_err(|error| Error::from_reason(error.to_string()))?;
+    AudioClient::new(&app)?
+        .update(
+            AudioUpdateRequest {
+                player: "demo".into(),
+                replace: true,
+                release: false,
+                play: true,
+                volume: 0.5,
+                report_errors: true,
+                label: "Demo tone".into(),
+            },
+            Some(file.as_fd()),
+        )
+        .await
 }

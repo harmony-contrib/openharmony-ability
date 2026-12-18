@@ -2,56 +2,56 @@
 members = ["crates/*", "rust_example/*"]
 resolver = "2"
 
-[workspace.dependencies]
-openharmony-ability-derive = { version = "1.0.0-beta.0", path = "crates/derive" }
-openharmony-ability = { version = "1.0.0-beta.0", path = "crates/ability" }
-openharmony-ability-plugin-app-control = { version = "1.0.0-beta.0", path = "crates/plugin-app-control" }
-openharmony-ability-plugin-accessibility = { version = "1.0.0-beta.0", path = "crates/plugin-accessibility" }
-openharmony-ability-plugin-clipboard = { version = "1.0.0-beta.0", path = "crates/plugin-clipboard" }
-openharmony-ability-plugin-files = { version = "1.0.0-beta.0", path = "crates/plugin-files" }
-openharmony-ability-plugin-permission = { version = "1.0.0-beta.0", path = "crates/plugin-permission" }
-openharmony-ability-plugin-resource = { version = "1.0.0-beta.0", path = "crates/plugin-resource" }
-openharmony-ability-plugin-screenshot = { version = "1.0.0-beta.0", path = "crates/plugin-screenshot" }
-openharmony-ability-plugin-url = { version = "1.0.0-beta.0", path = "crates/plugin-url" }
-openharmony-ability-plugin-webview = { version = "1.0.0-beta.0", path = "crates/plugin-webview" }
-openharmony-ability-plugin-window = { version = "1.0.0-beta.0", path = "crates/plugin-window" }
-openharmony-ability-plugin-statusbar = { version = "1.0.0-beta.0", path = "crates/plugin-statusbar" }
-openharmony-ability-plugin-menu = { version = "1.0.0-beta.0", path = "crates/plugin-menu" }
-openharmony-ability-plugin-global-shortcut = { version = "1.0.0-beta.0", path = "crates/plugin-global-shortcut" }
-openharmony-ability-plugin-deep-link = { version = "1.0.0-beta.0", path = "crates/plugin-deep-link" }
-openharmony-ability-plugin-autostart = { version = "1.0.0-beta.0", path = "crates/plugin-autostart" }
-openharmony-ability-plugin-continuation = { version = "1.0.0-beta.0", path = "crates/plugin-continuation" }
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/harmony-contrib/openharmony-ability"
 
-napi-sys-ohos = { version = "1.2", features = ["napi8"] }
+[workspace.dependencies]
+openharmony-ability-plugin-audio = { version = "1.0.0-beta.8", path = "crates/plugin-audio" }
+openharmony-ability-derive = { version = "1.0.0-beta.7", path = "crates/derive" }
+openharmony-ability = { version = "1.0.0-beta.9", path = "crates/ability" }
+openharmony-ability-plugin-app-control = { version = "1.0.0-beta.9", path = "crates/plugin-app-control" }
+openharmony-ability-plugin-accessibility = { version = "1.0.0-beta.9", path = "crates/plugin-accessibility" }
+openharmony-ability-plugin-files = { version = "1.0.0-beta.10", path = "crates/plugin-files" }
+openharmony-ability-plugin-permission = { version = "1.0.0-beta.9", path = "crates/plugin-permission" }
+openharmony-ability-plugin-resource = { version = "1.0.0-beta.9", path = "crates/plugin-resource" }
+openharmony-ability-plugin-url = { version = "1.0.0-beta.9", path = "crates/plugin-url" }
+openharmony-ability-plugin-webview = { version = "1.0.0-beta.12", path = "crates/plugin-webview" }
+openharmony-ability-plugin-window = { version = "1.0.0-beta.11", path = "crates/plugin-window" }
+openharmony-ability-plugin-menu = { version = "1.0.0-beta.9", path = "crates/plugin-menu" }
+openharmony-ability-plugin-deep-link = { version = "1.0.0-beta.9", path = "crates/plugin-deep-link" }
+openharmony-ability-plugin-autostart = { version = "1.0.0-beta.9", path = "crates/plugin-autostart" }
+openharmony-ability-plugin-fault-injection = { version = "1.0.0-beta.9", path = "crates/plugin-fault-injection" }
+
 napi-ohos = { version = "1.2" }
 napi-derive-ohos = { version = "1.2" }
 napi-build-ohos = { version = "1.2" }
 
-syn = { version = "2", features = ["fold", "full", "extra-traits"] }
+syn = { version = "2", features = ["full"] }
 quote = { version = "1.0" }
 proc-macro2 = { version = "1.0" }
 
-ohos-arkui-binding = { version = "0.2" }
-ohos-xcomponent-binding = { version = "0.3" }
-ohos-xcomponent-sys = { version = "0.1" }
-ohos-arkui-sys = { version = "0.1" }
-ohos-ime-binding = { version = "0.2" }
-ohos-web-binding = { version = "0.2" }
-ohos-display-binding = { version = "0.1" }
-ohos-resource-manager-binding = { version = "0.3" }
-ohos-resource-manager-sys = { version = "0.3" }
-ohos-hilog-binding = { version = "0.2" }
+ohos-arkui-binding = { version = "0.6.8" }
+ohos-xcomponent-binding = { version = "0.7.0", features = ["multi_mode", "accessibility", "api-15"] }
+ohos-udmf-binding = { version = "0.1.3", features = ["api-13"] }
+ohos-pasteboard-binding = { version = "0.1.3", features = ["api-13"] }
+ohos-ime-binding = { version = "0.4.1" }
+ohos-web-binding = { version = "0.3.6" }
+ohos-device-binding = { version = "0.1.0" }
+ohos-display-binding = { version = "0.2.1" }
+ohos-init-binding = { version = "0.1.4" }
+ohos-resource-manager-binding = { version = "0.3.7" }
+ohos-hilog-binding = { version = "0.2.6" }
+ohos-window-manager-binding = { version = "0.2.0" }
+ohos-multi-modal-input-binding = { version = "0.1.3" }
+ohos-image-native-binding = { version = "0.1.0", features = ["api-15"] }
 
 # Bridge runtime and examples use these without pinning versions in member manifests.
 futures-channel = { version = "0.3" }
 futures-executor = { version = "0.3" }
 http = { version = "1" }
 
-# Local dependencies used by legacy feature-gated modules
+# Shared dependencies used by plugins.
 crossbeam-channel = { version = "0.5" }
-uuid = { version = "1", features = ["v4"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["sync", "time"] }
 png = "0.17"
-base64 = "0.22"

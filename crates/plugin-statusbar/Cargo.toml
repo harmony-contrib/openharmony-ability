@@ -1,17 +1,16 @@
 [package]
 name = "openharmony-ability-plugin-statusbar"
-version = "1.0.0-beta.0"
-edition = "2021"
-license = "MIT OR Apache-2.0"
+version = "1.0.0-beta.9"
+edition.workspace = true
+license.workspace = true
 description = "Status bar (tray icon) bridge plugin facade for openharmony-ability"
 
 [dependencies]
 openharmony-ability = { workspace = true }
+openharmony-ability-plugin-menu = { workspace = true }
 napi-ohos = { workspace = true }
 napi-derive-ohos = { workspace = true }
 crossbeam-channel = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 
 [lib]
 path = "src/lib.rs"

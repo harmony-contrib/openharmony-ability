@@ -1,5 +1,7 @@
 # openharmony-ability-derive
 
+English | [简体中文](README.zh-CN.md)
+
 `#[ability]` generates the N-API exports for one OpenHarmony native Ability module: lifecycle
 initialization, XComponent render entry, back-press callback, and the generic bridge event ports.
 
@@ -38,8 +40,13 @@ teardown cannot clear a replacement session. These transport arguments are drive
 `NativeAbility`; applications do not call them directly.
 
 The `context` argument forwards ArkTS init data into native code. Read it through
-`app.init_context()`, `app.module_name()`, `app.base_path()`, `app.pref_path()`, and
-`app.preferred_locales()`. The resource manager is a plugin capability: register
+`app.init_context()`, `app.module_name()`, `app.base_path()` (`filesDir`),
+`app.cache_path()` (`cacheDir`), `app.temp_path()` (`tempDir`),
+`app.pref_path()` (`preferencesDir`), and `app.preferred_locales()`. The resource manager is a plugin capability: register
 `openharmony_ability_plugin_resource::ResourceBridgePlugin::new()` in the `#[ability]` initializer and
 read it via the `ResourceExt` trait (`app.resource_manager()`); the ArkTS side must install
 `@ohos-rs/ability-plugin-resource` as a session-scoped `new LazyPlugin(() => new ResourcePlugin())`.
+
+## License
+
+Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

@@ -26,20 +26,6 @@
         ],
       },
     ],
-    "extensionAbilities": [
-      {
-        "name": "EntryBackupAbility",
-        "srcEntry": "./ets/entrybackupability/EntryBackupAbility.ets",
-        "type": "backup",
-        "exported": false,
-        "metadata": [
-          {
-            "name": "ohos.extension.backup",
-            "resource": "$profile:backup_config",
-          },
-        ],
-      },
-    ],
     "requestPermissions": [
       {
         "name": "ohos.permission.CAMERA",
@@ -54,12 +40,6 @@
       {
         "name": "ohos.permission.INTERNET",
       },
-      // Window-level capabilities the demo exercises through the
-      // source-dependency native_ability (transparent windows, cursor lock).
-      // Moved from native_ability/src/main/module.json5: a HAR's permissions
-      // are not carried by the packed har, so the app module is the real
-      // declaration point (issue Eulogizethesun/tauri#220/C81). Both are
-      // system_grant — no reason/usedScene, no ACL risk.
       {
         "name": "ohos.permission.SET_WINDOW_TRANSPARENT",
       },

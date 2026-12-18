@@ -1,2 +1,0 @@
-OH_ResourceManager_OpenRawFile
-OH_ResourceManager_OpenRawFile64

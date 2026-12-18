@@ -7,22 +7,45 @@
     <title>run javascript demo</title>
   </head>
   <body>
-    <h1>run JavaScript Ext demo</h1>
-    <p id="webDemo"></p>
-    <br />
-    <button
-      type="button"
-      style="height: 30px; width: 200px"
-      onclick="testNdkProxyObjMethod1()"
-    >
-      test test !
-    </button>
-    <br />
-    <br />
-    <a href="demoweb://index">reload through the custom protocol</a>
+    <h3 style="margin: 4px 0">run JavaScript Ext demo</h3>
+    <p id="webDemo" style="margin: 4px 0">ready</p>
+    <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center">
+      <button type="button" onclick="testNdkProxyObjMethod1()">test test !</button>
+      <button type="button" onclick="testAlert()">test alert()</button>
+      <button type="button" onclick="testConfirm()">test confirm()</button>
+      <button type="button" onclick="testPrompt()">test prompt()</button>
+      <input id="fileInput" type="file" accept="image/*" onchange="onFileChange(event)" />
+      <a href="demoweb://index">reload</a>
+    </div>
   </body>
 
   <script type="text/javascript">
+    function setDemoStatus(message) {
+      document.getElementById("webDemo").textContent = message;
+      console.log(message);
+    }
+
+    function testAlert() {
+      window.alert("WebView alert demo");
+      setDemoStatus("alert: dismissed");
+    }
+
+    function testConfirm() {
+      const confirmed = window.confirm("WebView confirm demo?");
+      setDemoStatus("confirm: " + String(confirmed));
+    }
+
+    function testPrompt() {
+      const value = window.prompt("WebView prompt demo:", "hello");
+      setDemoStatus("prompt: " + (value === null ? "cancelled" : value));
+    }
+
+    function onFileChange(event) {
+      const files = Array.from(event.target.files || []);
+      const summary = files.length > 0 ? files.map((f) => f.name).join(", ") : "none";
+      setDemoStatus("file(" + files.length + "): " + summary);
+    }
+
     function testNdkProxyObjMethod1() {
       if (window.test == undefined) {
         document.getElementById("webDemo").innerHTML = "test undefined";

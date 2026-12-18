@@ -1,8 +1,17 @@
+import { NodeContent } from "@kit.ArkUI";
 import { DefaultXComponent, invokeNativeBackPressInterceptor } from "@ohos-rs/ability";
 import { demoWindowStage, SUB_WINDOW_NATIVE_MODULE } from "../entryability/EntryAbility";
 import { SUB_WINDOW_NAME } from "./SubWindowPage";
 import {
+  demoNativeWebview,
+  demoRemoveNativeWebview,
+  demoReleaseNativeWebview,
+  demoAnnounce,
+  demoObserveMotion,
+  demoStopMotion,
+  demoSetStatusBar,
   createBottomDemoWebview,
+  playAudioDemo,
   createComposedDemoWebview,
   createDemoWebview,
   demoRequestPermissionFromMainThread,
@@ -12,8 +21,11 @@ import {
   demoPluginProfile,
   demoPluginSyncContext,
   demoPluginSyncFromWorker,
+  demoFaultInjectionCheck,
   demoPluginString,
   demoOpenUrl,
+  demoWebviewSyncCookies,
+  demoWebviewSyncUrl,
   demoFileDialogOpen,
   demoFileDialogSave,
   demoResourceManagerReady,
@@ -25,11 +37,14 @@ import {
 import { DemoButton, DemoCard } from "../components/DemoCard";
 
 const MODULE_NAME = "demo_native";
+/** WebView ID used by `createDemoWebview()` in the native module. */
+const DEMO_WEBVIEW_TAG = "demo_webview";
 
 @Entry
 @Component
 struct Index {
   @State currentDemo: number = 0;
+  @State nativeWebviewContent: NodeContent | undefined = undefined;
   @State busyKey: string = "";
   @State interceptEnabled: boolean = true;
   @State webviewVisible: boolean = true;
@@ -37,6 +52,7 @@ struct Index {
   @State loginResult: string = "";
   @State mainThreadResult: string = "";
   @State syncFromWorkerResult: string = "";
+  @State faultInjectionResult: string = "";
   @State rawPayloadResult: string = "";
   @State profileResult: string = "";
   @State interceptResult: string = "";
@@ -44,16 +60,7 @@ struct Index {
   @State urlResult: string = "";
   @State fileDialogResult: string = "";
   @State resourceStatus: string = "";
-
-  // Demo pages bypass MainPage (EntryAbility overrides loadWindowStageContent
-  // and loads this page directly), so the per-instance LocalStorage feed that
-  // MainPage gives DefaultXComponent is absent. AppStorage carries the same
-  // session id — NativeAbility writes it during onCreate, before loadContent —
-  // so it is already populated when this page is constructed. This is the
-  // demo-only fallback DefaultXComponent deliberately does not provide itself
-  // (its @Prop keeps the value per-instance: a process-global default would
-  // let a spawned instance's session overwrite the primary's before attach).
-  @StorageProp("bridgeSessionId") bridgeSessionId: string = "";
+  @State statusBarResult: string = "";
 
   private tabs: string[] = ["XComponent", "WebView", "Platform", "Resource"];
 
@@ -83,6 +90,46 @@ struct Index {
   }
 
   // ---------- handlers ----------
+
+  async handleStatusBar(enabled: boolean, lightContent: boolean, background?: number) {
+    this.busyKey = "status-bar";
+    this.statusBarResult = "";
+    try {
+      if (demoWindowStage === null) {
+        throw new Error("WindowStage is not ready");
+      }
+      const win = demoWindowStage.getMainWindowSync();
+      const before = win.getWindowSystemBarProperties();
+      await demoSetStatusBar({ windowId: 0, enabled, lightContent, background, animated: false });
+      const after = win.getWindowSystemBarProperties();
+      if (
+        before.navigationBarColor !== after.navigationBarColor ||
+        before.navigationBarContentColor !== after.navigationBarContentColor ||
+        before.isNavigationBarLightIcon !== after.isNavigationBarLightIcon ||
+        before.enableNavigationBarAnimation !== after.enableNavigationBarAnimation
+      ) {
+        throw new Error("Navigation-bar properties changed");
+      }
+      const expectedContent = lightContent ? "#ffffffff" : "#ff000000";
+      if (after.statusBarContentColor?.toLowerCase() !== expectedContent) {
+        throw new Error(`Unexpected status content: ${after.statusBarContentColor}`);
+      }
+      const expectedBackground =
+        background === undefined
+          ? before.statusBarColor?.toLowerCase()
+          : `#${background.toString(16).padStart(8, "0")}`;
+      if (after.statusBarColor?.toLowerCase() !== expectedBackground) {
+        throw new Error(`Unexpected status background: ${after.statusBarColor}`);
+      }
+      this.statusBarResult = `✓ enabled=${enabled}, ${after.statusBarContentColor}, ${after.statusBarColor}; navigation preserved`;
+      console.info(`[status-bar-acceptance] ${this.statusBarResult}`);
+    } catch (error) {
+      this.statusBarResult = `✗ ${String(error)}`;
+      console.error(`[status-bar-acceptance] ${this.statusBarResult}`);
+    } finally {
+      this.busyKey = "";
+    }
+  }
 
   async handlePermissionDemo() {
     this.busyKey = "permission";
@@ -134,6 +181,19 @@ struct Index {
     }
   }
 
+  async handleFaultInjectionCheck() {
+    this.busyKey = "fault";
+    this.faultInjectionResult = "";
+    try {
+      const report = await demoFaultInjectionCheck();
+      this.faultInjectionResult = `✓ ${report}`;
+    } catch (error) {
+      this.faultInjectionResult = `✗ ${String(error)}`;
+    } finally {
+      this.busyKey = "";
+    }
+  }
+
   async handleRawPayloadDemo() {
     this.busyKey = "raw";
     this.rawPayloadResult = "";
@@ -171,6 +231,7 @@ struct Index {
     this.webviewStatus = "";
     try {
       await createDemoWebview();
+      this.webviewVisible = true;
       this.webviewStatus = "✓ WebView mounted into demo_native's component root";
     } catch (error) {
       this.webviewStatus = `✗ ${String(error)}`;
@@ -268,6 +329,30 @@ struct Index {
     try {
       const title = await evaluateDemoWebviewScript();
       this.webviewStatus = `✓ document.title = ${title}`;
+    } catch (error) {
+      this.webviewStatus = `✗ ${String(error)}`;
+    } finally {
+      this.busyKey = "";
+    }
+  }
+
+  async handleSyncCookies() {
+    this.busyKey = "webview";
+    try {
+      const cookies = demoWebviewSyncCookies("https://example.com", false);
+      this.webviewStatus = `✓ cached cookies: ${cookies}`;
+    } catch (error) {
+      this.webviewStatus = `✗ ${String(error)}`;
+    } finally {
+      this.busyKey = "";
+    }
+  }
+
+  async handleSyncUrl() {
+    this.busyKey = "webview";
+    try {
+      const url = demoWebviewSyncUrl(DEMO_WEBVIEW_TAG);
+      this.webviewStatus = `✓ getUrl(): ${url}`;
     } catch (error) {
       this.webviewStatus = `✗ ${String(error)}`;
     } finally {
@@ -400,6 +485,27 @@ struct Index {
     Scroll() {
       Column({ space: 12 }) {
         DemoCard({
+          title: "Status bar (API 12)",
+          hint: "Rust → named bridge → main window; verify colors and navigation preservation",
+          statusText: this.statusTextOf("status-bar", this.statusBarResult),
+          statusColor: this.statusColorOf("status-bar", this.statusBarResult),
+          busy: this.busyKey === "status-bar",
+          buttons: [
+            new DemoButton("status bar light", (): void => {
+              this.handleStatusBar(true, true, 0xff202020);
+            }),
+            new DemoButton("status bar dark", (): void => {
+              this.handleStatusBar(true, false, 0xffeeeeee);
+            }),
+            new DemoButton("hide status bar", (): void => {
+              this.handleStatusBar(false, false);
+            }),
+            new DemoButton("transparent status bar", (): void => {
+              this.handleStatusBar(true, true, 0x00000000);
+            }),
+          ],
+        })
+        DemoCard({
           title: "Permission",
           hint: "async bridge → ohos.permission plugin",
           statusText: this.statusTextOf("permission", this.permissionResult),
@@ -446,6 +552,18 @@ struct Index {
           ],
         })
         DemoCard({
+          title: "Fault injection",
+          hint: "ohos.fault-injection plugin · async + sync dispatch hooks",
+          statusText: this.statusTextOf("fault", this.faultInjectionResult),
+          statusColor: this.statusColorOf("fault", this.faultInjectionResult),
+          busy: this.busyKey === "fault",
+          buttons: [
+            new DemoButton("self-check", (): void => {
+              this.handleFaultInjectionCheck();
+            }),
+          ],
+        })
+        DemoCard({
           title: "Typed values · String + bytes",
           hint: "std.string + std.bytes, no JSON",
           statusText: this.statusTextOf("raw", this.rawPayloadResult),
@@ -482,7 +600,7 @@ struct Index {
             ),
           ],
         })
-        DefaultXComponent({ moduleName: MODULE_NAME, bridgeSessionId: this.bridgeSessionId })
+        DefaultXComponent({ moduleName: MODULE_NAME })
           .width("100%")
           .height(280)
           .borderRadius(12)
@@ -524,6 +642,12 @@ struct Index {
           new DemoButton("run JavaScript", (): void => {
             this.handleWebviewScript();
           }),
+          new DemoButton("sync cookies (native)", (): void => {
+            this.handleSyncCookies();
+          }),
+          new DemoButton("sync getUrl", (): void => {
+            this.handleSyncUrl();
+          }),
           new DemoButton(this.webviewVisible ? "hide webview" : "show webview", (): void => {
             this.handleToggleWebviewVisible();
           }),
@@ -534,7 +658,7 @@ struct Index {
         // component tree. The WebView plugin (and any other plugin) mounts its FrameNode into that
         // tree; there is no BridgeNodeHost or named slot anymore.
         this.WebviewUnderlay()
-        DefaultXComponent({ moduleName: MODULE_NAME, bridgeSessionId: this.bridgeSessionId })
+        DefaultXComponent({ moduleName: MODULE_NAME })
         this.WebviewOverlay()
       }
       .layoutWeight(1)
@@ -557,6 +681,11 @@ struct Index {
           statusColor: this.statusColorOf("url", this.urlResult),
           busy: this.busyKey === "url",
           buttons: [
+            new DemoButton("play demo tone", (): void => {
+              playAudioDemo().catch((error: Error): void => {
+                console.error(String(error));
+              });
+            }),
             new DemoButton("open external URL", (): void => {
               this.handleOpenUrl();
             }),
@@ -653,6 +782,44 @@ struct Index {
     Column({ space: 12 }) {
       this.Header()
       this.TabBar()
+      if (this.nativeWebviewContent === undefined) {
+        Button("Native WebView (API 20)").onClick(() => {
+          this.nativeWebviewContent = demoNativeWebview();
+        });
+      } else {
+        Button("Remove native WebView").onClick(async () => {
+          await demoRemoveNativeWebview();
+          this.nativeWebviewContent = undefined;
+          demoReleaseNativeWebview();
+        });
+        ContentSlot(this.nativeWebviewContent);
+      }
+      Row({ space: 8 }) {
+        Button("Announce")
+          .onClick(async (): Promise<void> => {
+            try {
+              await demoAnnounce("Native accessibility announcement");
+            } catch (error) {
+              this.webviewStatus = String(error);
+            }
+          })
+        Button("Observe reduced motion (API 23)")
+          .onClick(async (): Promise<void> => {
+            try {
+              await demoObserveMotion();
+            } catch (error) {
+              this.webviewStatus = String(error);
+            }
+          })
+        Button("Stop observation")
+          .onClick(async (): Promise<void> => {
+            try {
+              await demoStopMotion();
+            } catch (error) {
+              this.webviewStatus = String(error);
+            }
+          })
+      }
       if (this.currentDemo === 0) {
         this.XComponentDemo();
       }

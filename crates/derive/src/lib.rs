@@ -36,16 +36,12 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             env: &'a napi_ohos::Env,
             #[napi(ts_arg_type = "NodeContent")] slot: ::openharmony_ability::arkui::ArkUIHandle,
             render_owner: String,
-            // Option<i64>: an outdated HAR calling the pre-window_id signature
-            // degrades to the primary instance (id 0) instead of failing NAPI
-            // arg marshalling (mirrors lifecycle.rs's window_id_arg pattern).
-            window_id: Option<i64>,
+            native_window_id: Option<i32>,
         ) -> napi_ohos::Result<()> {
-            let window_id = window_id.unwrap_or(0);
             if render_owner.is_empty() {
                 return Err(napi_ohos::Error::from_reason("renderOwner must not be empty"));
             }
-            if ROOT_NODE.with(|node| node.borrow().is_some()) {
+            if ROOT_NODES.with(|nodes| nodes.borrow().contains_key(&0)) {
                 return Err(napi_ohos::Error::from_reason(
                     "This native module is already rendered by another DefaultXComponent; use a distinct native module for every active component",
                 ));
@@ -54,38 +50,78 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 env,
                 slot,
                 render_owner.clone(),
-                window_id,
                 (*APP).clone(),
+                native_window_id.unwrap_or(0),
             )?;
-            ROOT_NODE.with(|node| *node.borrow_mut() = Some((render_owner, root)));
+            ROOT_NODES.with(|nodes| {
+                nodes.borrow_mut().insert(0, (render_owner, root));
+            });
+            Ok(())
+        }
+
+        #[napi_derive_ohos::napi]
+        pub fn render_window<'a>(
+            env: &'a napi_ohos::Env,
+            #[napi(ts_arg_type = "NodeContent")] slot: ::openharmony_ability::arkui::ArkUIHandle,
+            render_owner: String,
+            window_id: u32,
+            native_window_id: Option<i32>,
+        ) -> napi_ohos::Result<()> {
+            if window_id == 0 || render_owner.is_empty() {
+                return Err(napi_ohos::Error::from_reason("A sub-window needs a positive window ID and render owner"));
+            }
+            if ROOT_NODES.with(|nodes| nodes.borrow().contains_key(&window_id)) {
+                return Err(napi_ohos::Error::from_reason("This sub-window is already rendered"));
+            }
+            let root = ::openharmony_ability::render_for_window(
+                env, slot, render_owner.clone(), (*APP).clone(), i64::from(window_id), native_window_id.unwrap_or(0),
+            )?;
+            ROOT_NODES.with(|nodes| {
+                nodes.borrow_mut().insert(window_id, (render_owner, root));
+            });
             Ok(())
         }
 
         #[napi_derive_ohos::napi]
         pub fn dispose_render(render_owner: String) {
-            ROOT_NODE.with(|node| {
-                let owns_render = node
-                    .borrow()
-                    .as_ref()
-                    .map(|(owner, _)| owner == &render_owner)
-                    .unwrap_or(false);
-                if owns_render {
-                    let root = node.borrow_mut().take();
-                    drop(root);
-                    (*APP).release_render(&render_owner);
-                }
+            let removed = ROOT_NODES.with(|nodes| {
+                let mut nodes = nodes.borrow_mut();
+                let mut ids: Vec<u32> = nodes
+                    .iter()
+                    .filter_map(|(&id, (owner, _))| (owner == &render_owner).then_some(id))
+                    .collect();
+                ids.sort_unstable();
+                ids.into_iter()
+                    .filter_map(|id| nodes.remove(&id))
+                    .collect::<Vec<_>>()
             });
+            for (owner, root) in removed {
+                // Release native render state BEFORE dropping the root: `RootNode::drop`
+                // unmounts and disposes the XComponent ArkUI node, so calling
+                // `release_render` afterwards would remove gestures / unregister
+                // callbacks on freed memory (SEGV in GestureEventHub::RemoveGesture,
+                // observed on DefaultXComponent teardown).
+                (*APP).release_render(&owner);
+                drop(root);
+            }
         }
 
         #[napi_derive_ohos::napi]
         pub fn dispose_all_renders() {
-            ROOT_NODE.with(|node| {
-                let root = node.borrow_mut().take();
-                if let Some((owner, root)) = root {
-                    drop(root);
-                    (*APP).release_render(&owner);
+            let removed = ROOT_NODES.with(|nodes| {
+                let mut nodes = nodes.borrow_mut();
+                let mut removed = Vec::with_capacity(nodes.len());
+                if let Some(main) = nodes.remove(&0) {
+                    removed.push(main);
                 }
+                removed.extend(nodes.drain().map(|(_, entry)| entry));
+                removed
             });
+            for (owner, root) in removed {
+                // Release before root drop — see dispose_render for the UAF rationale.
+                (*APP).release_render(&owner);
+                drop(root);
+            }
         }
     };
 
@@ -99,13 +135,17 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 std::sync::LazyLock::new(::openharmony_ability::OpenHarmonyApp::new);
             static APP_CONFIGURED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-            struct BridgeSessionInitGuard {
+            struct BridgeSessionInitGuard<'a> {
+                env: &'a napi_ohos::Env,
                 owner: Option<String>,
             }
 
-            impl BridgeSessionInitGuard {
-                fn new(owner: String) -> Self {
-                    Self { owner: Some(owner) }
+            impl<'a> BridgeSessionInitGuard<'a> {
+                fn new(env: &'a napi_ohos::Env, owner: String) -> Self {
+                    Self {
+                        env,
+                        owner: Some(owner),
+                    }
                 }
 
                 fn disarm(&mut self) {
@@ -113,16 +153,16 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             }
 
-            impl Drop for BridgeSessionInitGuard {
+            impl Drop for BridgeSessionInitGuard<'_> {
                 fn drop(&mut self) {
                     if let Some(owner) = self.owner.take() {
-                        (*APP).release_bridge_session(&owner);
+                        (*APP).release_bridge_session(Some(self.env), &owner);
                     }
                 }
             }
 
             thread_local! {
-                pub static ROOT_NODE: std::cell::RefCell<Option<(String, ::openharmony_ability::arkui::RootNode)>> = std::cell::RefCell::new(None);
+                static ROOT_NODES: std::cell::RefCell<std::collections::HashMap<u32, (String, ::openharmony_ability::arkui::RootNode)>> = std::cell::RefCell::new(std::collections::HashMap::new());
             }
 
             #[napi_derive_ohos::napi]
@@ -130,67 +170,28 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 (*APP).get_back_press_interceptor()
             }
 
-            /// ArkTS pre-IME key forward (issue Eulogizethesun/tauri#109):
-            /// MainPage.onKeyPreIme feeds every key the web sees into the
-            /// tao event loop through the same `Event::Input` dispatch the
-            /// (structurally unreachable, see `dispatch_key_event`'s doc)
-            /// NDK XComponent path would have used. `action`: 0 = Down,
-            /// 1 = Up (KeyType only has Down/Up).
-            #[napi_derive_ohos::napi]
-            pub fn notify_key_event(key_code: i32, action: i32, device_id: i64) {
-                use ::openharmony_ability::xcomponent::{Action, EventSource, KeyCode, KeyEventData};
-                // try_from_raw, NOT From: EnumFrom's generated From hits
-                // unreachable!() on key codes absent from the binding's enum,
-                // and the ArkTS InputKit keycode table may be newer — a panic
-                // here would cross the NAPI boundary. The raw type is i32
-                // (OH_NativeXComponent_KeyCode; KEY_UNKNOWN = -1).
-                let code = KeyCode::try_from_raw(key_code).unwrap_or(KeyCode::Unknown);
-                let action = match action {
-                    0 => Action::Down,
-                    1 => Action::Up,
-                    _ => Action::Unknown,
-                };
-                (*APP).dispatch_key_event(KeyEventData {
-                    code,
-                    action,
-                    device_id,
-                    source: EventSource::Keyboard,
-                    // `timestamp: 0` is a placeholder, harmless today: tao's
-                    // OHOS backend never reads this field — repeat detection
-                    // is keycode-based (pressed-keys set), and the winit-level
-                    // KeyEvent it dispatches carries no time. (The ArkTS
-                    // KeyEvent does expose `timestamp` — ns since boot, same
-                    // unit as the NDK field — so forward it here if a
-                    // consumer ever appears.)
-                    timestamp: 0,
-                });
-            }
-
             #[napi_derive_ohos::napi]
             pub fn init<'a>(
                 env: &'a napi_ohos::Env,
-                bindings: napi_ohos::bindgen_prelude::ObjectRef,
+                bindings: napi_ohos::bindgen_prelude::Object<'a>,
                 bridge_owner: String,
                 #[napi(ts_arg_type = "AbilityInitContext")]
                 context: Option<napi_ohos::bindgen_prelude::Object<'a>>,
             ) -> napi_ohos::Result<::openharmony_ability::ApplicationLifecycle<'a>> {
-                let init_context = ::openharmony_ability::AbilityInitContext::from_object(context.as_ref())?;
-                // Initialize version info from ArkTS side (restored from upstream baseline;
-                // dropped during the BridgeSessionInitGuard refactor — without this, every
-                // version gate reads 0 and short-circuits: global-shortcut/autostart).
-                ::openharmony_ability::version::init(
-                    init_context.sdk_api_version.unwrap_or(0),
-                    init_context.distribution_api_version.unwrap_or(0),
-                );
-                ::log::info!(
+                let (init_context, resource_manager) =
+                    ::openharmony_ability::AbilityInitContext::from_object_with_resources(
+                        context.as_ref(),
+                    )?;
+                ::openharmony_ability::info!(
                     "OHOS version: sdk_api={}, distribution_api={}",
                     ::openharmony_ability::version::sdk_api_version(),
                     ::openharmony_ability::version::distribution_api_version(),
                 );
-                ::openharmony_ability::attach_bridge_session(env, bindings, &bridge_owner, &APP)?;
-                let mut bridge_guard = BridgeSessionInitGuard::new(bridge_owner);
+                ::openharmony_ability::attach_bridge_session(env, &bindings, &bridge_owner, &APP)?;
+                let mut bridge_guard = BridgeSessionInitGuard::new(env, bridge_owner);
                 (*APP).set_init_context(init_context);
-                // A native module can outlive one UIAbility instance. Configure its process-wide
+                (*APP).set_init_resource_manager(resource_manager);
+                // A native module can outlive one UIAbility instance. Configure its module-local
                 // Rust plugin registry exactly once, while still refreshing the per-session init
                 // context and lifecycle handle on every Ability recreation.
                 APP_CONFIGURED.get_or_init(|| #fn_name((*APP).clone()));
@@ -202,8 +203,8 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             /// Releases the Ability-session transport without touching this module's independent
             /// DefaultXComponent render owner. Stale owners are ignored.
             #[napi_derive_ohos::napi]
-            pub fn dispose_bridge(bridge_owner: String) {
-                (*APP).release_bridge_session(&bridge_owner);
+            pub fn dispose_bridge(env: &napi_ohos::Env, bridge_owner: String) {
+                (*APP).release_bridge_session(Some(env), &bridge_owner);
             }
 
             /// Synchronous ArkTS platform callback -> Rust plugin decision port.
@@ -232,17 +233,9 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
 
             /// ArkTS-only lifecycle transitions, currently UI-context readiness transitions.
-            /// `window_id` names the originating UIAbility instance (design.md D8,
-            /// openspec multi-uiability-windows): 0 = primary, or a spawned
-            /// instance's tauri window id.
             #[napi_derive_ohos::napi]
-            pub fn on_bridge_lifecycle(kind: String, window_id: Option<i64>) -> napi_ohos::Result<()> {
-                // Option<i64>: an outdated HAR calling the pre-window_id
-                // signature degrades to the primary instance (id 0) instead of
-                // failing NAPI arg marshalling (mirrors lifecycle.rs's
-                // window_id_arg pattern).
-                let window_id = window_id.unwrap_or(0);
-                let event = ::openharmony_ability::PluginLifecycleEvent::from_arkts(&kind, window_id)?;
+            pub fn on_bridge_lifecycle(kind: String) -> napi_ohos::Result<()> {
+                let event = ::openharmony_ability::PluginLifecycleEvent::from_arkts(&kind)?;
                 (*APP).dispatch_plugin_lifecycle(event)
             }
 

@@ -1,33 +1,65 @@
 [package]
 name = "openharmony-ability"
-version = "1.0.0-beta.0"
-edition = "2021"
-license = "MIT OR Apache-2.0"
+version = "1.0.0-beta.9"
+edition.workspace = true
+license.workspace = true
 description = "Binding Rust application on Harmony with Ability"
 
 [features]
-# `updater` is a core-privileged capability (see `OpenHarmonyApp::updater()`).
-# Retained in default features: the updater plugin consumes it via
-# `tauri::ohos::APP` without an explicit feature declaration, and the tauri
-# crate's dependency (default features on) propagates the default set. Moving
-# it out requires synchronizing tauri/crates/tauri/Cargo.toml.
-default = ["log", "updater", "window"]
-account = []
-clipboard = ["log"]
+default = ["log", "window"]
 log = ["dep:log"]
-updater = []
-window = []
-global_shortcut = []
-fault-injection = []
+window = ["dep:ohos-window-manager-binding"]
+# ArkUI keyboard snapshots and consumption are opt-in; raw XComponent keys remain available.
+keyboard = ["ohos-arkui-binding/api-15"]
+# These features select linked NDK APIs and raise the application's minimum API.
+# Display enumeration (OH_NativeDisplayManager_CreateAllDisplays, @since 14) used
+# by the multi-display layout; without it the layout falls back to the single
+# default-display snapshot built from the API 12 queries and ArkTS-pushed positions.
+api-14 = ["ohos-display-binding/api-14", "ohos-arkui-binding/api-14"]
+# Window geometry / privacy mode / native mouse-filter observation
+# (OH_WindowManager_GetWindowProperties, OH_WindowManager_SetWindowPrivacyMode,
+# OH_NativeWindowManager_RegisterMouseEventFilter, @since 15). Without it those
+# entry points are compiled out and return `NotSupported` so ArkTS bridge
+# fallbacks stay in charge.
+api-15 = [
+    "api-14",
+    "window",
+    "dep:ohos-image-native-binding",
+    "ohos-window-manager-binding/api-15",
+    "ohos-window-manager-binding/input",
+    "ohos-arkui-binding/api-15",
+]
+# Cumulative ladder: each level implies its predecessors, so `cfg(feature = "api-15")`
+# covers every higher level too. ArkUI keyboard snapshots are @since 19.
+api-19 = ["api-15", "ohos-arkui-binding/api-19"]
+# Pointer location (OH_Input_GetPointerLocation, @since 20) via
+# ohos-multi-modal-input-binding, plus the API 20 display position query.
+api-20 = [
+    "api-19",
+    "dep:ohos-multi-modal-input-binding",
+    "ohos-multi-modal-input-binding/api-20",
+    "ohos-window-manager-binding/api-20",
+    "ohos-display-binding/api-20",
+]
+# Pointer style / visibility (OH_Input_SetPointerStyle/SetPointerVisible, @since 22)
+# and ArkUI axis presence queries (OH_ArkUI_AxisEvent_HasAxis, @since 22).
+api-22 = [
+    "api-20",
+    "ohos-window-manager-binding/api-22",
+    "ohos-multi-modal-input-binding/api-22",
+    "ohos-arkui-binding/api-22",
+]
+# IME queries (@since 26), cumulative over the api-22 ladder.
+api-26 = ["api-22", "ohos-ime-binding/api-26"]
+# API-18 mouse cancellation is opt-in; basic XComponent mouse input remains available.
+mouse = ["ohos-xcomponent-binding/api-18", "ohos-arkui-binding/api-17"]
+stylus = ["ohos-arkui-binding/api-17"]
+# Native file drag/drop is opt-in; ordinary keyboard/pointer input needs no UDMF or preview images.
+drag = ["dep:ohos-udmf-binding", "ohos-arkui-binding/udmf", "ohos-arkui-binding/image"]
 
 [dependencies]
 # common dependencies
 futures-channel = { workspace = true }
-uuid = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-tokio = { workspace = true }
-png = { workspace = true }
 
 log = { version = "0.4", optional = true }
 
@@ -38,8 +70,16 @@ napi-derive-ohos = { workspace = true }
 # for xcomponent native render
 ohos-arkui-binding = { workspace = true, features = ["napi"] }
 ohos-xcomponent-binding = { workspace = true }
-ohos-xcomponent-sys = { workspace = true }
-ohos-arkui-sys = { workspace = true }
+ohos-udmf-binding = { workspace = true, optional = true }
 ohos-ime-binding = { workspace = true }
+ohos-device-binding = { workspace = true }
 ohos-display-binding = { workspace = true }
+ohos-init-binding = { workspace = true }
 ohos-resource-manager-binding = { workspace = true }
+
+# cursor-grab and window-snapshot NDK FFI (re-exported from the `window` module);
+# api-22 feature gates OH_WindowManager_LockCursor/UnlockCursor and api-15 gates
+# OH_WindowManager_Snapshot / OH_WindowManager_GetWindowProperties.
+ohos-window-manager-binding = { workspace = true, optional = true }
+ohos-image-native-binding = { workspace = true, optional = true }
+ohos-multi-modal-input-binding = { workspace = true, optional = true }

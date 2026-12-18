@@ -26,7 +26,7 @@ export struct DemoCard {
   @Prop statusText: string = "";
   @Prop statusColor: ResourceColor = $r("app.color.status_idle");
   @Prop busy: boolean = false;
-  buttons: Array<DemoButton> = [];
+  @Prop buttons: Array<DemoButton> = [];
 
   build() {
     Column({ space: 12 }) {

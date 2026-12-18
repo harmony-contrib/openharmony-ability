@@ -1,25 +1,187 @@
-//! Main-thread-only application-control plugin facade.
-//!
-//! `terminate` maps to the graceful OHOS ability termination
-//! (`UIAbilityContext.terminateSelf()`); the requested exit code is advisory
-//! only. `restart` maps to the OS relaunch API
-//! (`ApplicationContext.restartApp(want)`, API 12+), which tears the process
-//! down and relaunches it — third-party apps cannot spawn themselves.
+//! Application-control plugin facade: main-thread synchronous actions plus a
+//! worker-safe [`AppControlClient`] for `restart` and `set_color_mode`.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use futures_channel::oneshot;
 use napi_derive_ohos::napi;
+use napi_ohos::bindgen_prelude::Unknown;
 use napi_ohos::{Env, Error, Result};
-pub use openharmony_ability::version;
 use openharmony_ability::{
-    impl_bridge_napi_type, BridgeContextRequirement, BridgePlugin, MainThreadSyncBridge,
-    OpenHarmonyApp,
+    impl_bridge_napi_type, version, BridgeContextRequirement, BridgeMainThreadEvent, BridgePlugin,
+    BridgeRuntime, MainThreadSyncBridge, OpenHarmonyApp, PluginLifecycleEvent,
 };
 
 /// Minimum API level for `ApplicationContext.restartApp()`.
 const MIN_RESTART_API_VERSION: i32 = 12;
 
-/// Rust facade marker for the built-in `ohos.app-control` plugin
-/// (main-thread-synchronous; requires the Ability context).
-pub struct AppControlBridgePlugin;
+fn validate_color_mode(color_mode: i32) -> Result<()> {
+    match color_mode {
+        0..=2 => Ok(()),
+        other => Err(Error::from_reason(format!(
+            "Invalid color_mode {other}: expected 0 (Dark), 1 (Light), or 2 (NoSet)"
+        ))),
+    }
+}
+
+struct AppControlSessionState {
+    retired: AtomicBool,
+    session_generation: AtomicU64,
+    next_request_id: AtomicI64,
+    pending_color_modes: Mutex<HashMap<i64, oneshot::Sender<Result<()>>>>,
+}
+
+impl Default for AppControlSessionState {
+    fn default() -> Self {
+        Self {
+            retired: AtomicBool::new(false),
+            session_generation: AtomicU64::new(0),
+            next_request_id: AtomicI64::new(1),
+            pending_color_modes: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl AppControlSessionState {
+    fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
+    fn mark_retired(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        if self.is_retired() {
+            return Err(Error::from_reason("AppControl session has been destroyed"));
+        }
+        Ok(())
+    }
+
+    fn bind_generation(&self, generation: u64) -> Result<()> {
+        if generation == 0 {
+            return Err(Error::from_reason(
+                "AppControl bridge session generation is invalid",
+            ));
+        }
+        self.ensure_active()?;
+        match self.session_generation.compare_exchange(
+            0,
+            generation,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => self.ensure_active(),
+            Err(existing) if existing == generation => self.ensure_active(),
+            Err(_) => Err(Error::from_reason(
+                "AppControl bridge runtime and plugin state belong to different Ability sessions",
+            )),
+        }
+    }
+
+    fn bind_runtime(&self, bridge: &BridgeRuntime) -> Result<()> {
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
+        }
+        self.bind_generation(bridge.session_generation())?;
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
+        }
+        Ok(())
+    }
+
+    fn allocate_request(&self) -> Result<(i64, oneshot::Receiver<Result<()>>)> {
+        let mut pending = self
+            .pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_active()?;
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        pending.insert(request_id, tx);
+        Ok((request_id, rx))
+    }
+
+    fn remove_request(&self, request_id: i64) {
+        self.pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&request_id);
+    }
+
+    fn complete_request(&self, event: SetColorModeCompletedEvent) {
+        let sender = self
+            .pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&event.request_id);
+        if let Some(sender) = sender {
+            let outcome = if event.success {
+                Ok(())
+            } else {
+                Err(Error::from_reason(format!(
+                    "setColorMode failed ({}): {}",
+                    event.code, event.message
+                )))
+            };
+            let _ = sender.send(outcome);
+        }
+    }
+
+    fn fail_all(&self, reason: &str) {
+        let drained: Vec<_> = self
+            .pending_color_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .collect();
+        for (_, sender) in drained {
+            let _ = sender.send(Err(Error::from_reason(reason)));
+        }
+    }
+}
+
+struct ColorModeRequestGuard {
+    state: Arc<AppControlSessionState>,
+    request_id: i64,
+}
+
+impl Drop for ColorModeRequestGuard {
+    fn drop(&mut self) {
+        self.state.remove_request(self.request_id);
+    }
+}
+
+pub struct AppControlBridgePlugin {
+    state: RwLock<Arc<AppControlSessionState>>,
+}
+
+impl Default for AppControlBridgePlugin {
+    fn default() -> Self {
+        Self {
+            state: RwLock::new(Arc::new(AppControlSessionState::default())),
+        }
+    }
+}
+
+impl AppControlBridgePlugin {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn current_state(&self) -> Arc<AppControlSessionState> {
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
 
 impl BridgePlugin for AppControlBridgePlugin {
     type Mode = MainThreadSyncBridge;
@@ -27,46 +189,85 @@ impl BridgePlugin for AppControlBridgePlugin {
     const ID: &'static str = "ohos.app-control";
     const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] =
         &[BridgeContextRequirement::Ability];
+
+    fn on_main_thread_event<'env>(
+        &self,
+        event: BridgeMainThreadEvent<'env>,
+    ) -> Result<Unknown<'env>> {
+        let state = self.current_state();
+        match event.name() {
+            "set-color-mode-completed" => {
+                let completed: SetColorModeCompletedEvent = event.decode()?;
+                state.complete_request(completed);
+                event.respond(true)
+            }
+            other => Err(Error::from_reason(format!(
+                "Unsupported ohos.app-control main-thread event '{other}'"
+            ))),
+        }
+    }
+
+    fn on_lifecycle(&self, event: &PluginLifecycleEvent) -> Result<()> {
+        if matches!(event, PluginLifecycleEvent::AbilityDestroyed) {
+            let previous = {
+                let mut guard = self
+                    .state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.mark_retired();
+                std::mem::replace(&mut *guard, Arc::new(AppControlSessionState::default()))
+            };
+            previous.fail_all("Ability destroyed before deferred setColorMode completed");
+        }
+        Ok(())
+    }
 }
 
-/// Request to terminate the application gracefully.
+/// ArkTS -> Rust completion event for a request-tracked deferred `setColorMode`.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct SetColorModeCompletedEvent {
+    /// Request id matching [`SetColorModeRequest::request_id`].
+    pub request_id: i64,
+    /// `true` when `applicationContext.setColorMode` succeeded without throwing.
+    pub success: bool,
+    /// Platform error code when `success == false` (`0` otherwise).
+    pub code: i32,
+    /// Platform error message when `success == false` (empty otherwise).
+    pub message: String,
+}
+
+impl_bridge_napi_type!(
+    SetColorModeCompletedEvent,
+    "ohos.app_control.SetColorModeCompletedEvent"
+);
+
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct TerminateRequest {
-    /// Advisory exit code (OHOS ability termination has no exit-code channel).
     pub code: i32,
 }
 
 impl_bridge_napi_type!(TerminateRequest, "ohos.app_control.TerminateRequest");
 
-/// Acknowledgement for `terminate`.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct TerminateResponse {
-    /// `true` when the ArkTS side accepted the termination request.
     pub accepted: bool,
 }
 
 impl_bridge_napi_type!(TerminateResponse, "ohos.app_control.TerminateResponse");
 
-// ── restart ──────────────────────────────────────────────────────────────────────
-
-/// Request to restart the application via `ApplicationContext.restartApp` (API 12+).
-///
-/// The relaunch `Want` is derived ArkTS-side from the current UIAbility
-/// (`abilityInfo.bundleName` + `abilityInfo.name`), so the request carries no
-/// fields.
+/// Restart the application into the calling Ability after application cleanup.
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
 pub struct RestartRequest {}
 
 impl_bridge_napi_type!(RestartRequest, "ohos.app_control.RestartRequest");
 
-/// Acknowledgement for `restart`.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct RestartResponse {
-    /// `true` when the ArkTS side accepted the restart request.
     pub accepted: bool,
 }
 
@@ -81,11 +282,9 @@ pub struct HideAbilityRequest {}
 
 impl_bridge_napi_type!(HideAbilityRequest, "ohos.app_control.HideAbilityRequest");
 
-/// Acknowledgement for `hide-ability`.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct HideAbilityResponse {
-    /// `true` when the ArkTS side accepted the hide request.
     pub accepted: bool,
 }
 
@@ -100,31 +299,30 @@ pub struct ShowAbilityRequest {}
 
 impl_bridge_napi_type!(ShowAbilityRequest, "ohos.app_control.ShowAbilityRequest");
 
-/// Acknowledgement for `show-ability`.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct ShowAbilityResponse {
-    /// `true` when the ArkTS side accepted the show request.
     pub accepted: bool,
 }
 
 impl_bridge_napi_type!(ShowAbilityResponse, "ohos.app_control.ShowAbilityResponse");
 
-/// Request to change the system color mode.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct SetColorModeRequest {
-    /// 0 = Dark, 1 = Light, 2 = NoSet (follow system).
+    /// `0 = Dark`, `1 = Light`, `2 = NoSet` (follow system).
     pub color_mode: i32,
+    /// Optional correlation id for [`AppControlClient::set_color_mode`]. When
+    /// present, ArkTS reports the deferred `setColorMode` execution result back
+    /// through `set-color-mode-completed`.
+    pub request_id: Option<i64>,
 }
 
 impl_bridge_napi_type!(SetColorModeRequest, "ohos.app_control.SetColorModeRequest");
 
-/// Acknowledgement for `set-color-mode`.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct SetColorModeResponse {
-    /// `true` when the ArkTS side accepted the color mode change.
     pub accepted: bool,
 }
 
@@ -133,184 +331,123 @@ impl_bridge_napi_type!(
     "ohos.app_control.SetColorModeResponse"
 );
 
-// ── start-ui-ability ────────────────────────────────────────────────────────────
-
-/// Request to spawn a new UIAbility instance carrying a pre-allocated window id
-/// (multi-UIAbility windows, openspec multi-uiability-windows D1).
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct StartUiAbilityRequest {
-    /// Pre-allocated window id (`next_window_id()` on the tao side). Travelled
-    /// to the new instance via `want.parameters.tauri_window_id`.
-    pub window_id: i64,
-    /// Window label (tauri window registry key).
-    pub label: String,
-    /// Initial webview URL; empty string leaves the instance on its default
-    /// page (OQ5 — delivered separately by wry's WebviewCreateRequest).
-    pub url: String,
-    /// Window transparency flag (mirrors `WebviewWindowBuilder` semantics).
-    pub transparent: bool,
-    /// Optional creation-time window width, physical px (tao#26 review
-    /// follow-up F5): applied via `StartOptions.windowWidth` on
-    /// `startAbility` (API 11+). `None` keeps the OS default. StartOptions
-    /// sizes the window rectangle (frame included) — same contract as the
-    /// sub-window path's `WindowCreateParams`.
-    pub width: Option<i32>,
-    /// Optional creation-time window height, physical px — see `width`.
-    pub height: Option<i32>,
-    /// Optional creation-time window left, physical px — applied via
-    /// `StartOptions.windowLeft`. `None` keeps the OS default placement.
-    pub left: Option<i32>,
-    /// Optional creation-time window top, physical px — see `left`.
-    pub top: Option<i32>,
+/// Worker-safe handle for application control, obtained with
+/// [`AppControlExt::app_control`].
+#[derive(Clone)]
+pub struct AppControlClient {
+    bridge: BridgeRuntime,
+    state: Arc<AppControlSessionState>,
 }
 
-impl_bridge_napi_type!(
-    StartUiAbilityRequest,
-    "ohos.app_control.StartUiAbilityRequest"
-);
-
-/// Acknowledgement for `start-ui-ability`.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct StartUiAbilityResponse {
-    /// `true` when the ArkTS handler validated the payload and queued
-    /// `startAbility` (the spawn result itself is only observable through
-    /// the D7 handshake registry).
-    pub accepted: bool,
-}
-
-impl_bridge_napi_type!(
-    StartUiAbilityResponse,
-    "ohos.app_control.StartUiAbilityResponse"
-);
-
-/// Dispatches `startAbility` for a new UIAbility instance (fire-and-forget).
-///
-/// Worker-thread facade for tao's `Window::new` (multi-UIAbility path, design
-/// D1): the window id is allocated synchronously by the caller and registered
-/// in the pending-ability registry *before* this call, so the handshake stays
-/// event-driven (D7) — no blocking wait for the new instance's
-/// `register_ui_ability_stage` (HC-5).
-///
-/// `accepted` only means the ArkTS handler validated the payload and queued
-/// `context.startAbility` via `setTimeout(…, 0)`; the actual spawn result is
-/// observable only through the D7 registry (`register_ui_ability_stage` /
-/// hilog), not through this response.
-///
-/// `inner_size` / `position` (physical px tuples) carry the builder's
-/// creation-time geometry through to the `startAbility` StartOptions
-/// (tao#26 review follow-up F5); `None` leaves the OS default for that
-/// axis pair.
-///
-/// Must be awaited off the N-API main thread (e.g. from tao's
-/// `BridgeExecutor` worker) — `call_sync_from_worker` rejects main-thread
-/// callers outright to avoid the self-deadlock.
-pub async fn start_ui_ability(
-    app: &OpenHarmonyApp,
-    window_id: i64,
-    label: String,
-    url: String,
-    transparent: bool,
-    inner_size: Option<(i32, i32)>,
-    position: Option<(i32, i32)>,
-) -> Result<()> {
-    // Record the label→id pairing so deep-link's per-window resolution can map a
-    // calling Window's label back to its instance's want-URI storage (design D9).
-    ::openharmony_ability::register_window_label(&label, window_id);
-    let (width, height) = match inner_size {
-        Some((w, h)) => (Some(w), Some(h)),
-        None => (None, None),
-    };
-    let (left, top) = match position {
-        Some((x, y)) => (Some(x), Some(y)),
-        None => (None, None),
-    };
-    let result = match app.bridge() {
-        Ok(bridge) => {
-            bridge
-                .call_sync_from_worker::<AppControlBridgePlugin, StartUiAbilityRequest, StartUiAbilityResponse>(
-                    "start-ui-ability",
-                    StartUiAbilityRequest {
-                        window_id,
-                        label,
-                        url,
-                        transparent,
-                        width,
-                        height,
-                        left,
-                        top,
-                    },
+impl AppControlClient {
+    /// Binds to the bridge session active at construction. Re-obtain the
+    /// client after the session closes.
+    pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
+        let plugin = app
+            .registered_plugin::<AppControlBridgePlugin>()?
+            .ok_or_else(|| {
+                Error::from_reason(
+                    "AppControlBridgePlugin is not registered on this OpenHarmonyApp",
                 )
-                .await
+            })?;
+        app.with_active_bridge_session(|bridge| Self::from_plugin(bridge, &plugin))
+    }
+
+    pub fn from_plugin(bridge: BridgeRuntime, plugin: &AppControlBridgePlugin) -> Result<Self> {
+        if bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
         }
-        Err(e) => Err(e),
-    };
-    // Roll the pairing back on every failure path (G15): a label whose start
-    // never completed must not keep resolving to a dead id — deep-link's
-    // "never spawned → primary (id 0)" contract (D9) would silently break.
-    match result {
-        Ok(response) if response.accepted => Ok(()),
-        Ok(_) => {
-            ::openharmony_ability::unregister_window_label(window_id);
-            Err(Error::from_reason(
-                "App-control plugin rejected start-ui-ability",
-            ))
+        let state = plugin.current_state();
+        state.bind_runtime(&bridge)?;
+        Ok(Self { bridge, state })
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        if self.bridge.is_closed() {
+            return Err(Error::from_reason(
+                "AppControl bridge session has been closed",
+            ));
         }
-        Err(e) => {
-            ::openharmony_ability::unregister_window_label(window_id);
-            Err(e)
+        self.state.ensure_active()
+    }
+
+    /// Restarts the application into the calling Ability.
+    pub async fn restart(&self) -> Result<()> {
+        self.ensure_active()?;
+        let response = self
+            .bridge
+            .call_sync_from_worker::<AppControlBridgePlugin, RestartRequest, RestartResponse>(
+                "restart",
+                RestartRequest {},
+            )
+            .await?;
+        if !response.accepted {
+            return Err(Error::from_reason("App-control plugin rejected restart"));
         }
+        Ok(())
+    }
+
+    /// Sets the application color mode (`0 = Dark`, `1 = Light`, `2 = NoSet`)
+    /// from a worker thread and awaits the deferred ArkTS execution outcome.
+    ///
+    /// Unlike [`AppControlExt::set_color_mode`], which returns as soon as the
+    /// request is queued on the main thread, this method correlates the
+    /// deferred `applicationContext.setColorMode` tick by `request_id` and
+    /// surfaces late platform errors (such as a destroyed context) directly as
+    /// `Err`. Must be awaited off the N-API main thread.
+    pub async fn set_color_mode(&self, color_mode: i32) -> Result<()> {
+        validate_color_mode(color_mode)?;
+        self.ensure_active()?;
+        let (request_id, rx) = self.state.allocate_request()?;
+        let _guard = ColorModeRequestGuard {
+            state: Arc::clone(&self.state),
+            request_id,
+        };
+
+        let response = self
+            .bridge
+            .call_sync_from_worker::<AppControlBridgePlugin, SetColorModeRequest, SetColorModeResponse>(
+                "set-color-mode",
+                SetColorModeRequest {
+                    color_mode,
+                    request_id: Some(request_id),
+                },
+            )
+            .await?;
+        if !response.accepted {
+            return Err(Error::from_reason(
+                "App-control plugin rejected color mode change",
+            ));
+        }
+
+        rx.await.map_err(|_| {
+            Error::from_reason("set-color-mode completion channel closed unexpectedly")
+        })?
     }
 }
 
-/// A synchronous capability must be invoked in an exported N-API callback that owns `Env`.
+/// Synchronous application-control capabilities scoped to an active N-API `Env`,
+/// plus a worker-safe [`AppControlClient`] accessor.
 pub trait AppControlExt {
-    /// Terminates the application gracefully (`UIAbilityContext.terminateSelf()`).
-    ///
-    /// The `code` is advisory only — OHOS ability termination has no process
-    /// exit-code channel; the ArkTS side logs it. Teardown is deferred to the
-    /// next event-loop tick so the bridge response unwinds first.
+    /// Requests graceful termination of the calling Ability.
     fn terminate(&self, env: &Env, code: i32) -> Result<()>;
-    /// Restarts the application via the OS relaunch API
-    /// (`ApplicationContext.restartApp()`, API 12+).
-    ///
-    /// On lower API levels, returns an error naming the required API level.
-    /// The system only honours the request while the app is in the foreground
-    /// with focus.
-    fn restart(&self, env: &Env) -> Result<()>;
-    /// Hides the application's UIAbility (moves it to the background).
-    ///
-    /// # Errors
-    /// Fails when the bridge rejects the request or the app has no active
-    /// bridge session.
+    fn restart_application(&self, env: &Env) -> Result<()>;
     fn hide_ability(&self, env: &Env) -> Result<()>;
-    /// Restores a hidden UIAbility to the foreground.
-    ///
-    /// # Errors
-    /// Fails when the bridge rejects the request or the app has no active
-    /// bridge session.
     fn show_ability(&self, env: &Env) -> Result<()>;
+    /// Queues a color-mode change (`0 = Dark`, `1 = Light`, `2 = NoSet`) on the main thread.
+    fn set_color_mode(&self, env: &Env, color_mode: i32) -> Result<()>;
+    /// Worker-safe handle for application control (`restart`, `set_color_mode`).
+    fn app_control(&self) -> Result<AppControlClient>;
 }
 
 impl AppControlExt for OpenHarmonyApp {
-    fn terminate(&self, env: &Env, code: i32) -> Result<()> {
-        self.with_main_thread_bridge(env, |bridge| {
-            let response = bridge
-                .call_sync::<AppControlBridgePlugin, TerminateRequest, TerminateResponse>(
-                    "terminate",
-                    TerminateRequest { code },
-                )?;
-            if !response.accepted {
-                return Err(Error::from_reason(
-                    "App-control plugin rejected termination",
-                ));
-            }
-            Ok(())
-        })
+    fn app_control(&self) -> Result<AppControlClient> {
+        AppControlClient::new(self)
     }
 
-    fn restart(&self, env: &Env) -> Result<()> {
+    fn restart_application(&self, env: &Env) -> Result<()> {
         if version::sdk_api_version() < MIN_RESTART_API_VERSION {
             return Err(Error::from_reason(format!(
                 "restart requires API level {MIN_RESTART_API_VERSION}+ on OpenHarmony (current: {})",
@@ -325,6 +462,22 @@ impl AppControlExt for OpenHarmonyApp {
                 )?;
             if !response.accepted {
                 return Err(Error::from_reason("App-control plugin rejected restart"));
+            }
+            Ok(())
+        })
+    }
+
+    fn terminate(&self, env: &Env, code: i32) -> Result<()> {
+        self.with_main_thread_bridge(env, |bridge| {
+            let response = bridge
+                .call_sync::<AppControlBridgePlugin, TerminateRequest, TerminateResponse>(
+                    "terminate",
+                    TerminateRequest { code },
+                )?;
+            if !response.accepted {
+                return Err(Error::from_reason(
+                    "App-control plugin rejected termination",
+                ));
             }
             Ok(())
         })
@@ -361,52 +514,17 @@ impl AppControlExt for OpenHarmonyApp {
             Ok(())
         })
     }
-}
 
-/// Synchronous color-mode control scoped to the active N-API `Env`.
-///
-/// The `color_mode` integer uses the bridge contract: `0 = Dark`, `1 = Light`,
-/// `2 = NoSet` (follow system). The ArkTS side maps this to
-/// `ConfigurationConstant.ColorMode` via a switch/default and defers the actual
-/// `setColorMode` call with `setTimeout(…, 0)` to avoid re-entrant
-/// `onConfigurationUpdate` deadlocks (see ohos-constraints 4.3).
-///
-/// `accepted` therefore means "queued", not "executed": a deferred execution
-/// failure (e.g. 16000011 teardown race) can no longer reach the synchronous
-/// `!accepted` leg — it is surfaced through the notify channel instead, where
-/// the ArkTS deferred catch calls `notify_set_color_mode_failed` and the
-/// deferred tick calls `notify_set_color_mode_succeeded` on success; the
-/// completions are readable via
-/// `openharmony_ability::take_color_mode_completion()` — `Some(false)` =
-/// one failed, `Some(true)` = one executed, `None` = nothing since the last
-/// take, one verdict per take (FIFO, issue #222 / C85). The consumer is
-/// tao's event loop drain (tao PR#31, `apply_color_mode_completion`): every
-/// MainEvent dispatch takes one entry from the queue head (a dispatch-head
-/// take, not a poller and not a bulk drain) and each `Some(false)` verdict
-/// feeds tao's FIFO theme-receipt channel
-/// (`set_theme_with_receipt`), which tauri's `set_app_theme` command turns
-/// into a JS Err — no worker migration is needed for that leg. The bridge
-/// response itself stays accepted=true ("queued"); the sync-failure and
-/// timeout residue is tracked in #264. The sync `Err` paths here only
-/// cover bridge/payload failures.
-pub trait ColorModeExt {
-    /// Sets the system color mode (`0 = Dark`, `1 = Light`, `2 = NoSet`).
-    ///
-    /// Must be called from an exported N-API callback (synchronous bridge);
-    /// see the trait-level docs for the ArkTS-side deferral rationale.
-    ///
-    /// # Errors
-    /// Fails when the bridge rejects the color mode change.
-    fn set_color_mode(&self, env: &Env, color_mode: i32) -> Result<()>;
-}
-
-impl ColorModeExt for OpenHarmonyApp {
     fn set_color_mode(&self, env: &Env, color_mode: i32) -> Result<()> {
+        validate_color_mode(color_mode)?;
         self.with_main_thread_bridge(env, |bridge| {
             let response = bridge
                 .call_sync::<AppControlBridgePlugin, SetColorModeRequest, SetColorModeResponse>(
                     "set-color-mode",
-                    SetColorModeRequest { color_mode },
+                    SetColorModeRequest {
+                        color_mode,
+                        request_id: None,
+                    },
                 )?;
             if !response.accepted {
                 return Err(Error::from_reason(
@@ -420,25 +538,35 @@ impl ColorModeExt for OpenHarmonyApp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{
+        validate_color_mode, AppControlBridgePlugin, AppControlClient, ColorModeRequestGuard,
         HideAbilityRequest, HideAbilityResponse, RestartRequest, RestartResponse,
-        SetColorModeRequest, SetColorModeResponse, ShowAbilityRequest, ShowAbilityResponse,
-        StartUiAbilityRequest, StartUiAbilityResponse, TerminateRequest, TerminateResponse,
+        SetColorModeCompletedEvent, SetColorModeRequest, SetColorModeResponse, ShowAbilityRequest,
+        ShowAbilityResponse, TerminateRequest, TerminateResponse,
     };
-    use openharmony_ability::BridgeNapiType;
+    use openharmony_ability::{BridgeNapiType, BridgePlugin, PluginLifecycleEvent};
 
     #[test]
-    fn terminate_uses_a_stable_named_napi_contract() {
-        assert_eq!(
-            <TerminateRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.app_control.TerminateRequest"
-        );
-        assert_eq!(
-            <TerminateResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.app_control.TerminateResponse"
-        );
-        assert_eq!(TerminateRequest { code: -1 }.code, -1_i32);
-        assert!(TerminateResponse { accepted: true }.accepted);
+    fn app_control_client_is_send_for_worker_use() {
+        fn assert_send<T: Send>() {}
+        fn assert_sync<T: Sync>() {}
+        assert_send::<AppControlClient>();
+        assert_sync::<AppControlClient>();
+        assert_send::<&AppControlClient>();
+        assert_send::<AppControlBridgePlugin>();
+        assert_sync::<AppControlBridgePlugin>();
+    }
+
+    #[test]
+    fn color_mode_validation_accepts_only_0_1_2() {
+        assert!(validate_color_mode(0).is_ok());
+        assert!(validate_color_mode(1).is_ok());
+        assert!(validate_color_mode(2).is_ok());
+        assert!(validate_color_mode(-1).is_err());
+        assert!(validate_color_mode(3).is_err());
+        assert!(validate_color_mode(i32::MAX).is_err());
     }
 
     #[test]
@@ -455,6 +583,20 @@ mod tests {
     }
 
     #[test]
+    fn terminate_uses_a_stable_named_napi_contract() {
+        assert_eq!(
+            <TerminateRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.app_control.TerminateRequest"
+        );
+        assert_eq!(
+            <TerminateResponse as BridgeNapiType>::TYPE_NAME,
+            "ohos.app_control.TerminateResponse"
+        );
+        assert_eq!(TerminateRequest { code: -1 }.code, -1);
+        assert!(TerminateResponse { accepted: true }.accepted);
+    }
+
+    #[test]
     fn set_color_mode_uses_a_stable_named_napi_contract() {
         assert_eq!(
             <SetColorModeRequest as BridgeNapiType>::TYPE_NAME,
@@ -464,8 +606,92 @@ mod tests {
             <SetColorModeResponse as BridgeNapiType>::TYPE_NAME,
             "ohos.app_control.SetColorModeResponse"
         );
-        assert_eq!(SetColorModeRequest { color_mode: 0 }.color_mode, 0_i32);
+        assert_eq!(
+            <SetColorModeCompletedEvent as BridgeNapiType>::TYPE_NAME,
+            "ohos.app_control.SetColorModeCompletedEvent"
+        );
+        let req = SetColorModeRequest {
+            color_mode: 0,
+            request_id: Some(7),
+        };
+        assert_eq!(req.color_mode, 0);
+        assert_eq!(req.request_id, Some(7));
         assert!(SetColorModeResponse { accepted: true }.accepted);
+    }
+
+    #[test]
+    fn color_mode_request_correlates_per_plugin_instance_and_cleans_up_on_drop_or_destroy() {
+        let plugin_a = AppControlBridgePlugin::new();
+        let plugin_b = AppControlBridgePlugin::new();
+        let state_a1 = plugin_a.current_state();
+        let state_b = plugin_b.current_state();
+
+        // Out-of-order completion pairs strictly by request_id (no FIFO skew).
+        let (id1, mut rx1) = state_a1.allocate_request().unwrap();
+        let (id2, mut rx2) = state_a1.allocate_request().unwrap();
+        let (id_b, mut rx_b) = state_b.allocate_request().unwrap();
+
+        state_a1.complete_request(SetColorModeCompletedEvent {
+            request_id: id2,
+            success: false,
+            code: 16000011,
+            message: "context does not exist".to_string(),
+        });
+        state_a1.complete_request(SetColorModeCompletedEvent {
+            request_id: id1,
+            success: true,
+            code: 0,
+            message: String::new(),
+        });
+
+        assert!(rx1.try_recv().unwrap().unwrap().is_ok());
+        assert!(rx2.try_recv().unwrap().unwrap().is_err());
+        // Plugin B was unaffected by plugin A's completions.
+        assert!(rx_b.try_recv().unwrap().is_none());
+
+        // Guard drop removes canceled requests.
+        let (id3, _rx3) = state_a1.allocate_request().unwrap();
+        {
+            let _guard = ColorModeRequestGuard {
+                state: Arc::clone(&state_a1),
+                request_id: id3,
+            };
+        }
+        assert!(!state_a1
+            .pending_color_modes
+            .lock()
+            .unwrap()
+            .contains_key(&id3));
+
+        // AbilityDestroyed fails only plugin_a's in-flight requests and replaces session state.
+        let (_id4, mut rx4) = state_a1.allocate_request().unwrap();
+        plugin_a
+            .on_lifecycle(&PluginLifecycleEvent::AbilityDestroyed)
+            .unwrap();
+        assert!(rx4.try_recv().unwrap().unwrap().is_err());
+        assert!(rx_b.try_recv().unwrap().is_none());
+        assert!(state_a1.allocate_request().is_err());
+
+        let state_a2 = plugin_a.current_state();
+        assert!(!Arc::ptr_eq(&state_a1, &state_a2));
+        let (id_a2, mut rx_a2) = state_a2.allocate_request().unwrap();
+        // Dropping a stale guard from state_a1 cannot remove a matching id in state_a2.
+        state_a1.remove_request(id_a2);
+        state_a2.complete_request(SetColorModeCompletedEvent {
+            request_id: id_a2,
+            success: true,
+            code: 0,
+            message: String::new(),
+        });
+        assert!(rx_a2.try_recv().unwrap().unwrap().is_ok());
+
+        state_b.complete_request(SetColorModeCompletedEvent {
+            request_id: id_b,
+            success: true,
+            code: 0,
+            message: String::new(),
+        });
+        assert!(rx_b.try_recv().unwrap().unwrap().is_ok());
     }
 
     #[test]
@@ -495,49 +721,20 @@ mod tests {
     }
 
     #[test]
-    fn start_ui_ability_uses_a_stable_named_napi_contract() {
-        assert_eq!(
-            <StartUiAbilityRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.app_control.StartUiAbilityRequest"
-        );
-        assert_eq!(
-            <StartUiAbilityResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.app_control.StartUiAbilityResponse"
-        );
-        // NAPI wire names are camelCase (window_id → windowId); the Rust-side
-        // field stays snake_case. Round-trip the payload shape the ArkTS
-        // parser expects (integer id, string label/url, boolean transparent,
-        // optional physical-px geometry — absent reads as undefined).
-        let request = StartUiAbilityRequest {
-            window_id: 1,
-            label: "uiability-1".into(),
-            url: String::new(),
-            transparent: false,
-            width: Some(700_i32),
-            height: Some(500_i32),
-            left: Some(90_i32),
-            top: Some(70_i32),
-        };
-        assert_eq!(request.window_id, 1);
-        assert_eq!(request.label, "uiability-1");
-        assert!(request.url.is_empty());
-        assert!(!request.transparent);
-        assert_eq!(request.width, Some(700_i32));
-        assert_eq!(request.height, Some(500_i32));
-        assert_eq!(request.left, Some(90_i32));
-        assert_eq!(request.top, Some(70_i32));
-        let unset = StartUiAbilityRequest {
-            window_id: 2,
-            label: "uiability-2".into(),
-            url: String::new(),
-            transparent: true,
-            width: None,
-            height: None,
-            left: None,
-            top: None,
-        };
-        assert!(unset.width.is_none() && unset.height.is_none());
-        assert!(unset.left.is_none() && unset.top.is_none());
-        assert!(StartUiAbilityResponse { accepted: true }.accepted);
+    fn session_state_enforces_single_bridge_generation() {
+        let plugin = AppControlBridgePlugin::new();
+        let state_1 = plugin.current_state();
+        assert!(state_1.bind_generation(0).is_err());
+        assert!(state_1.bind_generation(31).is_ok());
+        assert!(state_1.bind_generation(31).is_ok());
+        assert!(state_1.bind_generation(32).is_err());
+
+        plugin
+            .on_lifecycle(&PluginLifecycleEvent::AbilityDestroyed)
+            .unwrap();
+        assert!(state_1.bind_generation(31).is_err());
+        let state_2 = plugin.current_state();
+        assert!(state_2.bind_generation(32).is_ok());
+        assert!(state_2.bind_generation(31).is_err());
     }
 }
