@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.11] - 2026-12-17
+
 ### Changed
 - [**breaking**] `SubWindowOptions` now preserves the system size and position
   when the corresponding fields are omitted. Supply `width` and `height`

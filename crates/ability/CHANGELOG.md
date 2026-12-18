@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.8...openharmony-ability-v1.0.0-beta.9) - 2026-12-17
+
+### Added
+- *(ability)* [**breaking**] let the system place and size windows by default ([#164](https://github.com/harmony-contrib/openharmony-ability/pull/164)) ([#164](https://github.com/harmony-contrib/openharmony-ability/issues/164) [#164](https://github.com/harmony-contrib/openharmony-ability/issues/164) )
+- *(ability,window,webview,menu,clipboard)* end-state port of #158 onto post-#150 architecture ([#160](https://github.com/harmony-contrib/openharmony-ability/pull/160)) ([#158](https://github.com/harmony-contrib/openharmony-ability/issues/158) [#150](https://github.com/harmony-contrib/openharmony-ability/issues/150) [#160](https://github.com/harmony-contrib/openharmony-ability/issues/160) [#158](https://github.com/harmony-contrib/openharmony-ability/issues/158) [#150](https://github.com/harmony-contrib/openharmony-ability/issues/150) [#160](https://github.com/harmony-contrib/openharmony-ability/issues/160) )
+
 ### Changed
 - [**breaking**] `WindowCreateParams` now takes `size: Option<Size>` and
   `position: Option<WindowPosition>` in physical pixels. Omit either pair to
