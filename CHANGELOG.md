@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Breaking (behavioral)**: a failed window-creation settlement (`registered = false`) is now
+  terminal. `OpenHarmonyApp::is_window_ready` returns `false` for a failed window until the same
+  id settles successfully or the session resets; `is_window_failed`, `take_window_failed` and
+  `take_failed_window_ids` report each failure once without clearing the failed state. A
+  synchronous `create_os_window` TSFN dispatch failure no longer leaves a failed marker for an id
+  the caller never received.
+- Add `MenuClient::is_active()` and `StatusBarClient::is_active()`; per-session Ability
+  re-initialization rebuilds the menu/status-bar bridge clients and reintroduces
+  `muda::set_menu_client(app, client)` and tray-icon's `set_ohos_app` replacement.
+- `NativeWindowAbility.onPrepareToTerminateAsync` runs the same lifecycle
+  `onPrepareToTerminate` probes as the main Ability before calling `requestWindowClose`.
+- `reveal-in-dir` uses the implicit vendor-neutral `viewData` Want again, with explicit error
+  mapping for unsupported and context-destroyed results.
 - **Breaking**: `StageEventType` no longer implements `From<i32>`; use `TryFrom<i32>` instead.
   Unknown stage-event codes now return the raw value so the lifecycle dispatcher can log and
   drop the event instead of panicking.

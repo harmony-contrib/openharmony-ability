@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- add `StatusBarClient::is_active` so callers can detect a destroyed Ability session and rebuild the bridge client.
+
 
 
 
