@@ -239,10 +239,29 @@ impl OpenHarmonyApp {
         self.window_creation.create_os_window(params)
     }
 
-    /// Whether the ArkTS creation chain for window `id` has settled on this app.
+    /// Whether the ArkTS creation chain for window `id` has settled successfully
+    /// on this app. A failed settlement (`registered = false`) is not ready.
     #[cfg(feature = "window")]
     pub fn is_window_ready(&self, id: i64) -> bool {
         self.window_creation.is_ready(id)
+    }
+
+    /// Whether window `id`'s creation chain settled with `registered = false`.
+    #[cfg(feature = "window")]
+    pub fn is_window_failed(&self, id: i64) -> bool {
+        self.window_creation.is_failed(id)
+    }
+
+    /// Consumes the failed marker for window `id`, returning whether it was present.
+    #[cfg(feature = "window")]
+    pub fn take_window_failed(&self, id: i64) -> bool {
+        self.window_creation.take_failed(id)
+    }
+
+    /// Drains every failed window-creation marker, returning the affected ids.
+    #[cfg(feature = "window")]
+    pub fn take_failed_window_ids(&self) -> Vec<i64> {
+        self.window_creation.take_all_failed()
     }
 
     /// Attaches an event-loop waker to a pending window creation on this app.
