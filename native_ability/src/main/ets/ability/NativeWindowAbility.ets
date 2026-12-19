@@ -2,7 +2,6 @@ import { UIAbility, Want } from "@kit.AbilityKit";
 import window from "@ohos.window";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { ProcessInitializer } from "./ProcessInitializer";
-import { ApplicationLifecycle } from "./type";
 import { WindowManager } from "../window/WindowManager";
 import { INDEPENDENT_WINDOW_ID_PARAMETER } from "../window/ManagedWindowCreator";
 import { DOMAIN } from "../helper/constants";
@@ -96,41 +95,13 @@ export class NativeWindowAbility extends UIAbility {
   }
 
   async onPrepareToTerminateAsync(): Promise<boolean> {
-    if (this.windowId === undefined) {
-      return false;
-    }
-    const manager = WindowManager.getInstance();
-    if (
-      this.attachedStage !== undefined &&
-      !manager.isStageCurrent(this.windowId, this.attachedStage)
-    ) {
-      return false;
-    }
-    // Run the module lifecycle probes first: they dispatch the cancellable
-    // PrepareToTerminate event to Rust. Only when no probe vetoes the exit do
-    // we hand the request to the close interceptors (requestWindowClose), which
-    // convert it into the deferred WindowCloseRequested flow.
-    let prevent = false;
-    ProcessInitializer.getLifecycles().forEach((lifecycle: ApplicationLifecycle) => {
-      const probe = lifecycle.windowStageEventCallback.onPrepareToTerminate;
-      if (typeof probe === "function") {
-        try {
-          if (probe()) {
-            prevent = true;
-          }
-        } catch (e) {
-          hilog.error(
-            DOMAIN,
-            "NativeWindowAbility",
-            "onPrepareToTerminate (module probe) failed: %{public}s",
-            String(e),
-          );
-        }
-      }
-    });
-    if (prevent) {
-      return true;
-    }
+    // Closing an independent window is not an app exit: the app-level
+    // lifecycle `onPrepareToTerminate` probes dispatch
+    // `Event::PrepareToTerminate` (which embedders translate into their
+    // exit-requested event), so they are only run by the main
+    // `NativeAbility`. This Ability hands the close to
+    // `requestWindowClose`, whose interceptor converts it into the deferred
+    // per-window `WindowCloseRequested` / `CloseRequested` flow.
     return this.onPrepareToTerminate();
   }
 

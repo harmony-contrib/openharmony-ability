@@ -139,8 +139,9 @@ impl WindowCreationRegistry {
         *slot = tsfn;
     }
 
-    /// Clears the window-creation TSFN, drains any unsettled pending entries, and wakes
-    /// their waiters outside the mutex during bridge-session teardown.
+    /// Clears the window-creation TSFN, drains any unsettled pending entries, wakes
+    /// their waiters outside the mutex, and clears the failed / failed-reported
+    /// window-id sets during bridge-session teardown.
     pub(crate) fn reset(&self) {
         if let Ok(mut slot) = self.tsfn.write() {
             *slot = None;

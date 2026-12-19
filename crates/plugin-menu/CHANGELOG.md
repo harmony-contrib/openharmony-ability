@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `MenuClient::is_active` reports whether its Ability session is still live, so per-session re-initialization can rebuild the bridge client.
+
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-menu-v1.0.0-beta.8...openharmony-ability-plugin-menu-v1.0.0-beta.9) - 2026-12-17
 
 ### Other

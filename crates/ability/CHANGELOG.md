@@ -18,8 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `is_window_failed`, `take_window_failed` and `take_failed_window_ids` on `OpenHarmonyApp`.
-- `MenuClient::is_active` and `StatusBarClient::is_active` report whether their Ability session
-  is still live, so per-session re-initialization can rebuild the bridge clients.
 
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.8...openharmony-ability-v1.0.0-beta.9) - 2026-12-17
 
