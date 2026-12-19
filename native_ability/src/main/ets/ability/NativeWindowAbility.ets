@@ -95,6 +95,13 @@ export class NativeWindowAbility extends UIAbility {
   }
 
   async onPrepareToTerminateAsync(): Promise<boolean> {
+    // Closing an independent window is not an app exit: the app-level
+    // lifecycle `onPrepareToTerminate` probes dispatch
+    // `Event::PrepareToTerminate` (which embedders translate into their
+    // exit-requested event), so they are only run by the main
+    // `NativeAbility`. This Ability hands the close to
+    // `requestWindowClose`, whose interceptor converts it into the deferred
+    // per-window `WindowCloseRequested` / `CloseRequested` flow.
     return this.onPrepareToTerminate();
   }
 

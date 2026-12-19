@@ -104,7 +104,7 @@ interface RevealInDirRequest {
   path: string;
 }
 
-// Public-directory path forms mapping into the 2in1 file-manager virtual URI:
+// Public-directory path forms mapping into the file-manager virtual URI:
 //   file://docs/storage/Users/currentUser/<Virtual>[/<subPath>]
 const PUBLIC_BASE_PREFIXES: ReadonlyArray<string> = [
   "/storage/media/100/local/files/",
@@ -664,15 +664,13 @@ export class FilesPlugin extends AsyncPluginBase {
       if (typeof req.path !== "string" || !req.path.trim()) {
         throw new Error("reveal-in-dir.path must be a non-empty string");
       }
-      if (deviceInfo.deviceType !== "2in1" && deviceInfo.deviceType !== "pc") {
-        throw new Error(
-          `reveal-in-dir is only supported on 2in1/pc desktop devices (current: ${deviceInfo.deviceType})`,
-        );
-      }
+      // Implicit viewData Want: no bundle/ability/module triple. The system
+      // resolves the file manager; vendor pinning is forbidden by the
+      // adaptation contract. The file manager reads the target from
+      // parameters.fileUri + parameters.external_storage_uuid ("LOCAL" is the
+      // local disk id), not from a top-level uri field.
       const want: Want = {
-        bundleName: "com.huawei.hmos.filemanager",
-        abilityName: "MainAbility",
-        moduleName: "pc",
+        action: "ohos.want.action.viewData",
         parameters: {
           fileUri: mapToVirtualUri(req.path),
           external_storage_uuid: "LOCAL",
@@ -681,6 +679,21 @@ export class FilesPlugin extends AsyncPluginBase {
       try {
         await context.abilityContext.startAbility(want);
       } catch (error) {
+        // 16000019 / 16000001: no ability on this system matches the implicit
+        // Want — report explicitly unsupported. 16000011: the calling context
+        // was destroyed — report as a context failure.
+        const err = error as BusinessError;
+        if (err.code === 16000019 || err.code === 16000001) {
+          throw new Error(
+            "reveal-in-dir is unsupported on this system: no ability matches " +
+              `the implicit viewData Want (${err.code})`,
+          );
+        }
+        if (err.code === 16000011) {
+          throw new Error(
+            "reveal-in-dir failed: the calling ability context was destroyed (16000011)",
+          );
+        }
         throw new Error(`reveal-in-dir startAbility failed: ${String(error)}`);
       }
       if (!context.isActive() || context.isCancelled()) {

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Breaking (behavioral)**: a failed window-creation settlement (`registered = false`) is now
+  terminal. `OpenHarmonyApp::is_window_ready` returns `false` for a failed window until the same
+  id settles successfully or the session resets; `is_window_failed`, `take_window_failed` and
+  `take_failed_window_ids` report each failure once without clearing the failed state. A
+  synchronous `create_os_window` TSFN dispatch failure no longer leaves a failed marker for an id
+  the caller never received.
+- Add `MenuClient::is_active()` and `StatusBarClient::is_active()`; per-session Ability
+  re-initialization rebuilds the menu/status-bar bridge clients and reintroduces
+  `muda::set_menu_client(app, client)` and tray-icon's `set_ohos_app` replacement.
+- `NativeAbility.onPrepareToTerminateAsync` runs the lifecycle
+  `onPrepareToTerminate` probes before calling `requestWindowClose`, so a probe veto
+  stops the main-window close before `CloseRequested` is dispatched. Independent
+  windows (`NativeWindowAbility`) keep the per-window close flow only.
+- `reveal-in-dir` uses the implicit vendor-neutral `viewData` Want again, with explicit error
+  mapping for unsupported and context-destroyed results.
 - **Breaking**: `StageEventType` no longer implements `From<i32>`; use `TryFrom<i32>` instead.
   Unknown stage-event codes now return the raw value so the lifecycle dispatcher can log and
   drop the event instead of panicking.
@@ -89,8 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-display origin offset and unfocused cache fallback.
 - **Breaking**: `drain_pending_window_closes` / `drain_pending_window_status` are replaced by
   `Event::WindowCloseRequested { window_id }` / `Event::WindowStatusChanged { window_id, status }`,
-  and `openharmony_ability_plugin_continuation::set_continuation_data` moves onto
-  `ContinuationClient::set_continuation_data(&self, data)`.
+  and continuation snapshot data is stored directly on `OpenHarmonyApp`
+  (`is_continuation_restore`, `take_continuation_data`, `set_continue_snapshot`); the separate
+  continuation facade crate was removed.
 
 ## [1.0.0-beta.3]
 
@@ -116,8 +132,8 @@ Package changelogs below contain capability-specific notes and existing release 
 ### Plugins
 
 - Add accessibility, Huawei Account, startup settings, clipboard, deep-link, fault-injection,
-  menu, notification, status-bar, system-state and AppGallery updater
-  packages, plus Rust continuation and screenshot facades.
+  menu, navigation, notification, status-bar, system-state and AppGallery updater
+  packages.
 - Expand WebView support with DOM storage, initialization scripts, URL/header/HTML loading,
   controller settings, HTTPS interception, async custom protocols, page/drag/window callbacks,
   PDF generation/printing, snapshots, viewport capture and pixel-color queries.
@@ -129,8 +145,9 @@ Package changelogs below contain capability-specific notes and existing release 
 - **Configuration**: clipboard factories require an application-specific `metadataMimeType`;
   notification factories require the application's response `scheme`. Keep these values in
   the application's factory configuration.
-- Startup enable/disable requests open system settings for user choice. Screenshot delegates
-  to the WebView plugin; continuation uses core lifecycle state and needs no separate HAR.
+- Startup enable/disable requests open system settings for user choice. WebView screenshots
+  and capture are provided by the WebView plugin; continuation state lives on `OpenHarmonyApp`
+  and needs no separate HAR.
 
 ### Fixes
 
@@ -173,15 +190,14 @@ Package changelogs below contain capability-specific notes and existing release 
 | audio | [crate](crates/plugin-audio/CHANGELOG.md) | [HAR](plugins/audio/CHANGELOG.md) |
 | autostart | [crate](crates/plugin-autostart/CHANGELOG.md) | [HAR](plugins/autostart/CHANGELOG.md) |
 | clipboard | [crate](crates/plugin-clipboard/CHANGELOG.md) | [HAR](plugins/clipboard/CHANGELOG.md) |
-| continuation | [crate](crates/plugin-continuation/CHANGELOG.md) | Core lifecycle facade |
 | deep-link | [crate](crates/plugin-deep-link/CHANGELOG.md) | [HAR](plugins/deep-link/CHANGELOG.md) |
-| fault-injection | [crate](crates/plugin-fault-injection/CHANGELOG.md) | [HAR](plugins/faultinjection/CHANGELOG.md) |
+| fault-injection | [crate](crates/plugin-fault-injection/CHANGELOG.md) | [HAR](plugins/fault-injection/CHANGELOG.md) |
 | files | [crate](crates/plugin-files/CHANGELOG.md) | [HAR](plugins/files/CHANGELOG.md) |
 | menu | [crate](crates/plugin-menu/CHANGELOG.md) | [HAR](plugins/menu/CHANGELOG.md) |
+| navigation | [crate](crates/plugin-navigation/CHANGELOG.md) | [HAR](plugins/navigation/CHANGELOG.md) |
 | notification | [crate](crates/plugin-notification/CHANGELOG.md) | [HAR](plugins/notification/CHANGELOG.md) |
 | permission | [crate](crates/plugin-permission/CHANGELOG.md) | [HAR](plugins/permission/CHANGELOG.md) |
 | resource | [crate](crates/plugin-resource/CHANGELOG.md) | [HAR](plugins/resource/CHANGELOG.md) |
-| screenshot | [crate](crates/plugin-screenshot/CHANGELOG.md) | Uses [WebView HAR](plugins/webview/CHANGELOG.md) |
 | statusbar | [crate](crates/plugin-statusbar/CHANGELOG.md) | [HAR](plugins/statusbar/CHANGELOG.md) |
 | system-state | [crate](crates/plugin-system-state/CHANGELOG.md) | [HAR](plugins/system-state/CHANGELOG.md) |
 | updater | [crate](crates/plugin-updater/CHANGELOG.md) | [HAR](plugins/updater/CHANGELOG.md) |

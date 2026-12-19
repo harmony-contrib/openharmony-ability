@@ -11,7 +11,7 @@ use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi_ohos::ValueType;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, RwLock};
 
 /// Fixed per-module window ID block size assigned by ArkTS `BridgeHostRegistry`.
@@ -95,6 +95,14 @@ pub(crate) struct WindowCreationRegistry {
     id_range: Mutex<WindowIdRange>,
     tsfn: RwLock<Option<CreateSubWindowTsfn>>,
     pending: Mutex<Option<HashMap<i64, PendingFloat>>>,
+    /// Creation ids settled with `registered = false`. They are terminal, not
+    /// ready: callers must clear their queued work and surface a failure.
+    /// Only `settle(id, true)` or `reset()` clears an entry.
+    failed: Mutex<HashSet<i64>>,
+    /// Subset of [`Self::failed`] already reported to the embedder by
+    /// [`Self::take_failed`] or [`Self::take_all_failed`], so each failure is
+    /// surfaced once while the failed state stays terminal.
+    failed_reported: Mutex<HashSet<i64>>,
 }
 
 impl Default for WindowCreationRegistry {
@@ -103,6 +111,8 @@ impl Default for WindowCreationRegistry {
             id_range: Mutex::new(WindowIdRange::default()),
             tsfn: RwLock::new(None),
             pending: Mutex::new(None),
+            failed: Mutex::new(HashSet::new()),
+            failed_reported: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -129,8 +139,9 @@ impl WindowCreationRegistry {
         *slot = tsfn;
     }
 
-    /// Clears the window-creation TSFN, drains any unsettled pending entries, and wakes
-    /// their waiters outside the mutex during bridge-session teardown.
+    /// Clears the window-creation TSFN, drains any unsettled pending entries, wakes
+    /// their waiters outside the mutex, and clears the failed / failed-reported
+    /// window-id sets during bridge-session teardown.
     pub(crate) fn reset(&self) {
         if let Ok(mut slot) = self.tsfn.write() {
             *slot = None;
@@ -142,6 +153,14 @@ impl WindowCreationRegistry {
                 .map(|map| map.into_values().filter_map(|p| p.waker).collect())
                 .unwrap_or_default()
         };
+        self.failed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        self.failed_reported
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         for waker in wakers {
             waker.wake();
         }
@@ -149,6 +168,18 @@ impl WindowCreationRegistry {
 
     fn pending_guard(&self) -> std::sync::MutexGuard<'_, Option<HashMap<i64, PendingFloat>>> {
         self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn failed_guard(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
+        self.failed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn failed_reported_guard(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
+        self.failed_reported
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -179,9 +210,12 @@ impl WindowCreationRegistry {
         );
 
         if status != Status::Ok {
-            // Only a failed dispatch can settle locally. Once queued, ArkTS owns
-            // intake and settlement even if the caller drops its window handle.
-            self.settle(id, false);
+            // The create request never reached ArkTS, so no window exists and
+            // no settlement will arrive: drop the pending gate without leaving
+            // a failed-creation marker that would surface a window id the
+            // caller never received. Once queued, ArkTS owns intake and
+            // settlement even if the caller drops its window handle.
+            self.cancel_pending(id);
             crate::error!("create_os_window: TSFN dispatch failed: {:?}", status);
             return Err(Error::from_reason(format!(
                 "create_sub_window TSFN call failed: {status:?}"
@@ -224,11 +258,65 @@ impl WindowCreationRegistry {
         }
     }
 
+    /// Drops the pending gate for `id` without marking it failed, waking any
+    /// attached waiter. Used when the create request could not be dispatched.
+    pub(crate) fn cancel_pending(&self, id: i64) {
+        let waker = {
+            let mut guard = self.pending_guard();
+            let mut waker = None;
+            let mut empty = false;
+            if let Some(map) = guard.as_mut() {
+                if let Some(pending) = map.remove(&id) {
+                    waker = pending.waker;
+                }
+                empty = map.is_empty();
+            }
+            if empty {
+                *guard = None;
+            }
+            waker
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
     pub(crate) fn is_ready(&self, id: i64) -> bool {
-        self.pending_guard()
+        let pending = self
+            .pending_guard()
             .as_ref()
-            .map(|m| !m.contains_key(&id))
-            .unwrap_or(true)
+            .is_some_and(|m| m.contains_key(&id));
+        !pending && !self.is_failed(id)
+    }
+
+    /// Whether window `id`'s creation chain settled with `registered = false`.
+    /// This state is terminal until `settle(id, true)` or `reset()`.
+    pub(crate) fn is_failed(&self, id: i64) -> bool {
+        self.failed_guard().contains(&id)
+    }
+
+    /// Reports the failed marker for `id` once, returning whether this call
+    /// reported it. The failed state itself stays terminal; only
+    /// `settle(id, true)` or `reset()` clears it.
+    pub(crate) fn take_failed(&self, id: i64) -> bool {
+        if !self.is_failed(id) {
+            return false;
+        }
+        self.failed_reported_guard().insert(id)
+    }
+
+    /// Reports every failed creation id not yet reported, marking them
+    /// reported. The failed state stays terminal; ids are reported once.
+    pub(crate) fn take_all_failed(&self) -> Vec<i64> {
+        let failed = self.failed_guard();
+        let mut reported = self.failed_reported_guard();
+        let fresh: Vec<i64> = failed
+            .iter()
+            .filter(|id| !reported.contains(id))
+            .copied()
+            .collect();
+        reported.extend(fresh.iter().copied());
+        fresh
     }
 
     pub(crate) fn set_waker(&self, id: i64, waker: crate::OpenHarmonyWaker) {
@@ -259,6 +347,16 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn settle(&self, window_id: i64, registered: bool) {
+        {
+            let mut failed = self.failed_guard();
+            if registered {
+                failed.remove(&window_id);
+                self.failed_reported_guard().remove(&window_id);
+            } else if failed.insert(window_id) {
+                // A new failure starts unreported so the embedder sees it once.
+                self.failed_reported_guard().remove(&window_id);
+            }
+        }
         let waker = {
             let mut guard = self.pending_guard();
             let mut waker = None;
@@ -266,11 +364,17 @@ impl WindowCreationRegistry {
             if let Some(map) = guard.as_mut() {
                 match map.remove(&window_id) {
                     Some(pending) => {
-                        crate::info!(
-                            "notify_float_window_registered: id={} registered={} (draining queued window ops)",
-                            window_id,
-                            registered
-                        );
+                        if registered {
+                            crate::info!(
+                                "notify_float_window_registered: id={} registered=true (window ready; queued window ops may replay)",
+                                window_id
+                            );
+                        } else {
+                            crate::warn!(
+                                "notify_float_window_registered: id={} registered=false (creation failed; queued window ops must be discarded)",
+                                window_id
+                            );
+                        }
                         waker = pending.waker;
                     }
                     None => {
@@ -435,12 +539,55 @@ mod tests {
     }
 
     #[test]
-    fn notify_failure_also_settles() {
+    fn notify_failure_marks_failed_not_ready() {
         let reg = WindowCreationRegistry::new();
         reg.register_pending(B);
         assert!(!reg.is_ready(B));
         reg.settle(B, false);
+        assert!(!reg.is_ready(B));
+        assert!(reg.is_failed(B));
+        assert!(reg.take_failed(B));
+        // The failed state stays terminal after reporting; the marker is reported once.
+        assert!(reg.is_failed(B));
+        assert!(!reg.is_ready(B));
+        assert!(!reg.take_failed(B));
+        assert!(reg.is_failed(B));
+        assert!(!reg.is_ready(B));
+    }
+
+    #[test]
+    fn take_all_failed_reports_each_failed_id_once_and_keeps_failed_terminal() {
+        let reg = WindowCreationRegistry::new();
+        reg.register_pending(B);
+        reg.settle(B, false);
+        reg.register_pending(C);
+        reg.settle(C, false);
+
+        let mut reported = reg.take_all_failed();
+        reported.sort_unstable();
+        assert_eq!(reported, vec![B, C]);
+        assert!(reg.take_all_failed().is_empty());
+        assert!(reg.is_failed(B));
+        assert!(reg.is_failed(C));
+        assert!(!reg.is_ready(B));
+        assert!(!reg.is_ready(C));
+
+        reg.reset();
+        assert!(!reg.is_failed(B));
+        assert!(!reg.is_failed(C));
         assert!(reg.is_ready(B));
+        assert!(reg.is_ready(C));
+    }
+
+    #[test]
+    fn cancel_pending_leaves_id_ready_and_not_failed() {
+        let reg = WindowCreationRegistry::new();
+        reg.register_pending(B);
+        assert!(!reg.is_ready(B));
+        reg.cancel_pending(B);
+        assert!(reg.is_ready(B));
+        assert!(!reg.is_failed(B));
+        assert!(reg.take_all_failed().is_empty());
     }
 
     #[test]
@@ -453,9 +600,16 @@ mod tests {
         assert!(!reg.is_ready(C));
         reg.settle(C, false);
         reg.settle(C, false);
-        assert!(reg.is_ready(C));
+        assert!(!reg.is_ready(C));
+        assert!(reg.is_failed(C));
+        assert_eq!(reg.take_all_failed(), vec![C]);
+        assert!(reg.take_all_failed().is_empty());
+        assert!(reg.is_failed(C));
+        assert!(!reg.is_ready(C));
         reg.settle(C, true);
         assert!(reg.is_ready(C));
+        assert!(!reg.is_failed(C));
+        assert!(reg.take_all_failed().is_empty());
     }
 
     #[test]
@@ -600,7 +754,8 @@ mod tests {
         assert!(reg.is_intake_pending(B));
         reg.settle(B, false);
         assert!(!reg.is_intake_pending(B));
-        assert!(reg.is_ready(B));
+        assert!(!reg.is_ready(B));
+        assert!(reg.is_failed(B));
 
         // reset drains all pending entries and clears intake_pending.
         reg.register_pending(A);
@@ -612,6 +767,7 @@ mod tests {
         assert!(!reg.is_intake_pending(B));
         assert!(reg.is_ready(A));
         assert!(reg.is_ready(B));
+        assert!(!reg.is_failed(B));
     }
 
     #[test]

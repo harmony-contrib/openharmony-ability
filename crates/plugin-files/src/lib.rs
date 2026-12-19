@@ -2,7 +2,7 @@
 //!
 //! Provides system file pickers (`file-dialog`), trash (`trash-item`),
 //! native binary file icons (`get-file-icon` returning raw PNG `Uint8Array`),
-//! file open (`open-file`), and desktop file-manager reveal (`reveal-in-dir`).
+//! file open (`open-file`), and system file-manager reveal (`reveal-in-dir`).
 
 use std::{fmt, future::Future, pin::Pin};
 
@@ -263,7 +263,8 @@ impl_bridge_napi_type!(OpenFileRequest, "ohos.files.OpenFileRequest");
 ///
 /// `path` is the **absolute real filesystem path** of the directory to reveal
 /// (the file's parent), e.g. `/storage/media/100/local/files/Docs/IDEProjects`.
-/// Supported on `2in1`/`pc` desktop devices only.
+/// Starts an implicit `ohos.want.action.viewData` Want; systems without a
+/// matching handler report an explicit unsupported error.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct RevealInDirRequest {
@@ -413,7 +414,7 @@ pub trait FilesExt {
     fn open_file(&self, uri: impl Into<String>)
         -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
-    /// Reveals an absolute directory path in the desktop (`2in1`/`pc`) file manager.
+    /// Reveals an absolute directory path in the system file manager.
     fn reveal_in_dir(
         &self,
         path: impl Into<String>,
