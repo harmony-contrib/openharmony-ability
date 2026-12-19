@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `NativeAbility.onPrepareToTerminateAsync` runs the lifecycle `onPrepareToTerminate` probes before calling `requestWindowClose`, so a probe veto stops the main-window close before `CloseRequested` is dispatched. `NativeWindowAbility` keeps calling `requestWindowClose` directly: closing an independent window is not an app exit and must not dispatch the app-level prepare-to-terminate probe.
 
 ## [1.0.0-beta.11] - 2026-12-17
 

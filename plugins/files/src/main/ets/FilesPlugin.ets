@@ -104,7 +104,7 @@ interface RevealInDirRequest {
   path: string;
 }
 
-// Public-directory path forms mapping into the 2in1 file-manager virtual URI:
+// Public-directory path forms mapping into the file-manager virtual URI:
 //   file://docs/storage/Users/currentUser/<Virtual>[/<subPath>]
 const PUBLIC_BASE_PREFIXES: ReadonlyArray<string> = [
   "/storage/media/100/local/files/",
