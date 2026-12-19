@@ -16,8 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `MenuClient::is_active()` and `StatusBarClient::is_active()`; per-session Ability
   re-initialization rebuilds the menu/status-bar bridge clients and reintroduces
   `muda::set_menu_client(app, client)` and tray-icon's `set_ohos_app` replacement.
-- `NativeWindowAbility.onPrepareToTerminateAsync` runs the same lifecycle
-  `onPrepareToTerminate` probes as the main Ability before calling `requestWindowClose`.
+- `NativeAbility.onPrepareToTerminateAsync` runs the lifecycle
+  `onPrepareToTerminate` probes before calling `requestWindowClose`, so a probe veto
+  stops the main-window close before `CloseRequested` is dispatched. Independent
+  windows (`NativeWindowAbility`) keep the per-window close flow only.
 - `reveal-in-dir` uses the implicit vendor-neutral `viewData` Want again, with explicit error
   mapping for unsupported and context-destroyed results.
 - **Breaking**: `StageEventType` no longer implements `From<i32>`; use `TryFrom<i32>` instead.
