@@ -676,6 +676,15 @@ impl StatusBarClient {
         Ok(Self { bridge, state })
     }
 
+    /// Returns whether this client is still bound to an active bridge session.
+    ///
+    /// A client becomes inactive once its session is destroyed: `AbilityDestroyed`
+    /// closes the runtime and retires the plugin state. Rebuild the client with
+    /// [`StatusBarClient::new`] once the next Ability session is active.
+    pub fn is_active(&self) -> bool {
+        self.ensure_active().is_ok()
+    }
+
     fn ensure_active(&self) -> Result<()> {
         if self.bridge.is_closed() {
             return Err(Error::from_reason(

@@ -104,7 +104,7 @@ interface RevealInDirRequest {
   path: string;
 }
 
-// Public-directory path forms mapping into the 2in1 file-manager virtual URI:
+// Public-directory path forms mapping into the file-manager virtual URI:
 //   file://docs/storage/Users/currentUser/<Virtual>[/<subPath>]
 const PUBLIC_BASE_PREFIXES: ReadonlyArray<string> = [
   "/storage/media/100/local/files/",
@@ -664,15 +664,14 @@ export class FilesPlugin extends AsyncPluginBase {
       if (typeof req.path !== "string" || !req.path.trim()) {
         throw new Error("reveal-in-dir.path must be a non-empty string");
       }
-      if (deviceInfo.deviceType !== "2in1" && deviceInfo.deviceType !== "pc") {
-        throw new Error(
-          `reveal-in-dir is only supported on 2in1/pc desktop devices (current: ${deviceInfo.deviceType})`,
-        );
-      }
+      // Implicit viewData Want targeting the filemanager://openDirectory skill
+      // (no vendor bundle/ability/module triple). Top-level `uri` selects the
+      // system file manager's directory-open skill instead of unrelated empty-URI
+      // viewData handlers, while the target folder itself is read from
+      // parameters.fileUri + parameters.external_storage_uuid ("LOCAL").
       const want: Want = {
-        bundleName: "com.huawei.hmos.filemanager",
-        abilityName: "MainAbility",
-        moduleName: "pc",
+        action: "ohos.want.action.viewData",
+        uri: "filemanager://openDirectory",
         parameters: {
           fileUri: mapToVirtualUri(req.path),
           external_storage_uuid: "LOCAL",
@@ -681,6 +680,34 @@ export class FilesPlugin extends AsyncPluginBase {
       try {
         await context.abilityContext.startAbility(want);
       } catch (error) {
+        // 16000019: no ability matches the implicit Want; 16000001: resolved
+        // ability does not exist; 801: capability not supported — report as
+        // explicitly unsupported. 16000011 / 16200001: calling context does not
+        // exist or has been released — report as a context failure.
+        const err = error as BusinessError;
+        const code = err?.code;
+        if (code === 16000019) {
+          throw new Error(
+            "reveal-in-dir is unsupported on this system: no ability matches " +
+              "the implicit filemanager://openDirectory viewData Want (16000019)",
+          );
+        }
+        if (code === 16000001) {
+          throw new Error(
+            "reveal-in-dir is unsupported on this system: resolved file-manager " +
+              "ability does not exist (16000001)",
+          );
+        }
+        if (code === 801) {
+          throw new Error(
+            "reveal-in-dir is unsupported on this system: capability not supported (801)",
+          );
+        }
+        if (code === 16000011 || code === 16200001) {
+          throw new Error(
+            `reveal-in-dir failed: the calling ability context is no longer valid (${code})`,
+          );
+        }
         throw new Error(`reveal-in-dir startAbility failed: ${String(error)}`);
       }
       if (!context.isActive() || context.isCancelled()) {

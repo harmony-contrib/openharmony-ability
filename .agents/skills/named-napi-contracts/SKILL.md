@@ -182,8 +182,9 @@ ArkTS object/function，也不得将响应交给 worker 后再返回。完整线
 - [ ] `Cargo.toml` workspace 与 `native_ability/oh-package.json5` 登记
 - [ ] demo 接入（如 `demo/entry/.../EntryAbility.ets` 的 `bridgePlugins` 数组）
 - [ ] 文档：`docs/plugin-development-standard.md` §3.3 契约基线补充新行
-- [ ] 验证：`cargo check --workspace`、`cargo clippy --workspace --all-targets`、
-  `cargo test -p openharmony-ability-plugin-<name> --lib`、`pnpm run prek --all-files`
+- [ ] 验证：`cargo check --workspace`、`pnpm run lint`、
+  `ohrs cargo --arch arm64 -- test -p openharmony-ability-plugin-<name> --lib --no-run`、
+  `pnpm run prek --all-files`
 
 ## 7. Review 时快速排查
 

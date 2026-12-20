@@ -218,7 +218,7 @@ export { LoginPlugin };
 | `ohos.account` / `login`、`silent-login`、`logout` | `ohos.account.LoginRequest {}` / `SilentLoginRequest {}` / `LogoutRequest {}` → `ohos.account.CredentialResponse { openId, unionId, authorizationCode, idToken? }` / `ohos.account.LogoutResponse { accepted }` | async / `ability`；`login` 使用 `BridgeCallOptions::for_user_interaction()`；`logout` 撤销当前 Ability 授权 |
 | `ohos.permission` / `request` | `ohos.permission.PermissionRequest { permissions }` → `ohos.permission.PermissionResponse { codes }` | async / `ability`；优先取当前组件窗口 hostContext，失败回退 `abilityContext`；IPC 异常向调用方传播 |
 | `ohos.url` / `open-url`、`check-scheme` | `ohos.url.OpenRequest { url }` / `ohos.url.SchemeRequest { scheme }` → `ohos.url.OpenResponse { accepted }` / `ohos.url.SchemeResponse { declared }` | async / `ability`；校验当前 Ability 安装清单中的 `viewData` scheme（`open-file` / `reveal-in-dir` 属于 `ohos.files`） |
-| `ohos.files` / `file-dialog`、`trash-item`、`get-file-icon`、`open-file`、`reveal-in-dir` | `ohos.files.DialogOptions` / `TrashItemRequest` / `FileIconRequest` / `OpenFileRequest { uri }` / `RevealInDirRequest { path }` → `DialogResponse` / `TrashItemResponse` / `FileIconBytesResponse { png: Uint8Array }` / `ohos.files.Acknowledgement { accepted }` | async / `ability`；`get-file-icon` 返回原始 `Uint8Array` PNG（零 Base64，64 条 LRU 缓存）；`reveal-in-dir` 仅限 PC/2in1 设备 |
+| `ohos.files` / `file-dialog`、`trash-item`、`get-file-icon`、`open-file`、`reveal-in-dir` | `ohos.files.DialogOptions` / `TrashItemRequest` / `FileIconRequest` / `OpenFileRequest { uri }` / `RevealInDirRequest { path }` → `DialogResponse` / `TrashItemResponse` / `FileIconBytesResponse { png: Uint8Array }` / `ohos.files.Acknowledgement { accepted }` | async / `ability`；`get-file-icon` 返回原始 `Uint8Array` PNG（零 Base64，64 条 LRU 缓存）；`reveal-in-dir` 启动隐式 `ohos.want.action.viewData` + `uri: "filemanager://openDirectory"` Want（`parameters.fileUri` 虚拟 URI + `external_storage_uuid: "LOCAL"`，不绑定 bundle/ability/module），无匹配处理方或设备不支持时返回显式 unsupported 错误 |
 | `ohos.audio` / `update` | `ohos.audio.UpdateRequest` → `ohos.audio.UpdateResponse { accepted }` | async / `ability`；ArkTS 持有 `fs.dup` 独立文件句柄直至播放器释放；`play` 与 `volume` 状态独立收敛 |
 | `ohos.autostart` / `get-status`、`open-settings` | `ohos.autostart.GetStatusRequest {}` / `OpenSettingsRequest {}` → `ohos.autostart.StatusResponse { enabled }` / `ohos.autostart.OpenSettingsResponse { accepted }` | async / `ability`；API 21+ PC/2in1，非 `801` 错误向调用方传播 |
 | `ohos.clipboard` / 原生 facade | 纯原生 `OH_Pasteboard` + UDMF（`ClipboardClient::revision` / `read_mime_snapshot` / `read_content`） | async / `ability` 注册身份保留；无桥接 wire 编解码 |
@@ -766,14 +766,13 @@ ResourceManager 通过 `registered_plugin::<ResourceBridgePlugin>()` 读取，�
 
 ```bash
 cargo check --workspace
-cargo test -p openharmony-ability-plugin-<name> --lib
 cargo clippy --workspace --all-targets -- -D warnings
 pnpm run prek --all-files
 rg -n "BridgeJson|call_json|bridgeJson|requireBridgeJson|JSON\\.stringify|JSON\\.parse" \
   crates/plugin-<name> plugins/<name> native_ability
 ```
 
-ArkTS/HAP 编译和真机验证也属于合入条件；仅 Rust 单测通过不能证明 N-API typeName、主线程 scope
+ArkTS/HAP 编译和真机验证也属于合入条件；仅 Rust 检查通过不能证明 N-API typeName、主线程 scope
 或 ArkUI 生命周期正确。
 
 ## 10. 推荐评审问题

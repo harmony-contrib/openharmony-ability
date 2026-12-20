@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `NativeAbility.onPrepareToTerminate` and `onPrepareToTerminateAsync` (invoked for Ability pre-termination when the host declares `ohos.permission.PREPARE_APP_TERMINATE`; API 15+ title-bar close buttons continue to route through per-window `windowWillClose`) run the lifecycle `onPrepareToTerminate` probes before calling `requestWindowClose`, so an app-level probe veto stops termination before `CloseRequested` is dispatched. `NativeWindowAbility` keeps calling `requestWindowClose` directly: closing an independent window is not an app exit and must not dispatch the app-level prepare-to-terminate probe.
 
 ## [1.0.0-beta.11] - 2026-12-17
 

@@ -702,12 +702,21 @@ export class NativeAbility extends UIAbility {
   }
 
   async onPrepareToTerminateAsync(): Promise<boolean> {
+    return this.onPrepareToTerminate();
+  }
+
+  onPrepareToTerminate(): boolean {
     if (!this.acceptingLifecycle || !this.windowStageActive) {
       return false;
     }
-    if (this.onPrepareToTerminate()) {
-      return true;
-    }
+    // Run the module lifecycle probes first when the OS invokes the UIAbility
+    // pre-termination callback (requires host `ohos.permission.PREPARE_APP_TERMINATE`;
+    // e.g. Dock/system Ability termination on API 15+, or title-bar/Dock close on
+    // API 12-14 where `windowWillClose` is unavailable). Title-bar X clicks on
+    // API 15+ route directly through per-window `windowWillClose` ->
+    // `requestWindowClose` (`WindowCloseRequested`). Keeping the synchronous
+    // probe loop inside `onPrepareToTerminate` ensures both `onPrepareToTerminate`
+    // and `onPrepareToTerminateAsync` share the exact same ordering.
     let prevent = false;
     this.forEachLifecycle((lifecycle) => {
       const probe = lifecycle.windowStageEventCallback.onPrepareToTerminate;
@@ -726,12 +735,8 @@ export class NativeAbility extends UIAbility {
         }
       }
     });
-    return prevent;
-  }
-
-  onPrepareToTerminate(): boolean {
-    if (!this.acceptingLifecycle || !this.windowStageActive) {
-      return false;
+    if (prevent) {
+      return true;
     }
     const wm = WindowManager.getInstance();
     if (typeof wm.requestWindowClose !== "function") {
