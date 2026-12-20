@@ -74,11 +74,13 @@ export class PlatformDemoState {
   statusBarResult: string = "";
   permissionResult: string = "";
   accessibilityResult: string = "";
+  accessibilityStateResult: string = "";
   urlResult: string = "";
   audioResult: string = "";
   fileDialogResult: string = "";
   deepLinkResult: string = "";
   autostartResult: string = "";
+  windowAvoidAreaResult: string = "";
   colorModeResult: string = "";
   previousColorMode: number = -1;
   previousColorModeCaptured: boolean = false;

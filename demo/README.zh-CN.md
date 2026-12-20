@@ -109,11 +109,13 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-02 | 麦克风权限请求 | 从 Rust 异步申请 `ohos.permission.MICROPHONE` | 本次运行只触发一次系统弹窗，返回的结果码显示在卡片中。 |
 | PLATFORM-03 | 无障碍播报与减弱动态效果 | `ohos.accessibility` 播报及 API 23 动态效果监听 | 播报调用返回成功、监听已订阅，停止后释放该监听；只有启用屏幕朗读/无障碍服务后才会真正朗读，未启用时卡片会显示提示。 |
 | PLATFORM-04 | 打开外部链接 | `ohos.url` / `context.openLink` | 系统浏览器交接完成，URL 插件没有报错。 |
-| PLATFORM-05 | 播放内置演示音频 | 使用 1.2 秒内置 WAV、以 90% 音量更新 `ohos.audio` AVPlayer | 更新被接受后异步调度播放；插件使用 `STREAM_USAGE_NOTIFICATION`，静音/振动模式下卡片会给出可能听不到声音的提示。 |
+| PLATFORM-05 | 播放内置演示音频 | 使用 1.2 秒内置 WAV、以 90% 音量更新 `ohos.audio` AVPlayer | 更新被接受后异步调度播放；暂停、继续和释放会更新同一个具名会话，不需要新音源。插件使用 `STREAM_USAGE_NOTIFICATION`，静音/振动模式下卡片会给出可能听不到声音的提示。 |
 | PLATFORM-06 | 结构化打开与保存对话框 | `ohos.files` 选择器参数 | 返回选中的路径、保存路径或取消状态。 |
 | PLATFORM-07 | 读取会话 Want URI | 不消费地调用 `DeepLinkClient::get_initial_uri` / `get_latest_uri` | 两个调用都返回成功；未收到 URI 时，空结果也是有效结果。 |
 | PLATFORM-08 | 查询自启动状态 | `AutostartClient::is_enabled` | 调用返回成功；设备或 API 不支持时，`false` 也可接受。 |
 | PLATFORM-09 | 安全颜色模式 | 通过 `AppControlClient` 调用 AppControl 的 `set_color_mode` | 请求的深色/浅色/跟随系统模式生效；恢复原模式会回到第一次切换前记录的值。不使用 terminate/restart/hide。 |
+| PLATFORM-10 | 无障碍状态 | `AccessibilityClient::get_font_scale`、`is_open_accessibility`、`is_touch_explore_enabled` | 每次只读查询返回当前值；被系统权限拒绝时会显示为错误。 |
+| PLATFORM-11 | 避让区域查询 | 针对 system、keyboard、navigation indicator 调用 `WindowClient::query_avoid_area` | 每次查询返回可见性和各边尺寸；值为平台像素，区域隐藏时可能为零。 |
 
 ### 资源（Resource）
 
@@ -137,7 +139,8 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | 默认流程 | `bridge-lab-smoke`：BRIDGE-01、WEBVIEW-01、WEBVIEW-02 的 JavaScript 与隐藏/显示文案、切页保持 | — |
 | Bridge 安全套件 | `bridge-safe-suite`：BRIDGE-01 至 BRIDGE-06、BRIDGE-08 结果重置 | BRIDGE-07 仍需系统返回手势确认拦截器的下一次生效。 |
 | 平台安全读取 | `platform-safe`：PLATFORM-03 播报调用、PLATFORM-07 两种 URI 读取、PLATFORM-08 自启动查询 | PLATFORM-03 只有在屏幕朗读/无障碍服务启用时才会真正朗读。 |
-| 音频 | `platform-audio`：PLATFORM-05 更新被接受并调度播放 | 是否能听到取决于铃声/通知音量。 |
+| 音频 | `platform-audio`：PLATFORM-05 播放、暂停、继续、释放更新被接受 | 是否能听到取决于铃声/通知音量。 |
+| 平台诊断 | `platform-diagnostics`：PLATFORM-10 字体缩放/屏幕朗读/触摸探索，PLATFORM-11 三种避让区域 | 依赖权限的无障碍状态会明确显示出来。 |
 | 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
 | 布局偏好 | `layout-options`：隐藏验证内容/验证参考、滚走大 Header、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
 | 其他系统界面 | — | PLATFORM-01 状态栏、PLATFORM-02 权限弹窗、PLATFORM-04 外部浏览器、PLATFORM-06 文件选择器、WEBVIEW-03 ContentSlot、WEBVIEW-04/SUBWINDOW-01 子窗口、RESOURCE-01 资源注入。 |
@@ -215,6 +218,7 @@ pnpm run test:demo
 - `platform-safe.json`：播报调用、两种 Deep Link 读取、Autostart 查询。
 - `platform-audio.json`：音频更新被接受并调度播放。
 - `platform-color-mode.json`：通过 AppControl 切换深色/浅色，并恢复第一次切换前记录的模式。
+- `platform-diagnostics.json`：读取无障碍状态以及 system/keyboard/navigation 避让区域。
 - `layout-options.json`：精简说明开关、Header 随内容滚走以及恢复卡片说明。
 
 连接一台已解锁的设备后，运行默认或具名场景：

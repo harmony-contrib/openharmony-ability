@@ -442,11 +442,11 @@
     },
     {
       "name": "demo_p5_desc",
-      "value": "通过 plugin-audio 示例写入更长的内置 WAV，再让 AVPlayer 以 90% 音量开始或替换演示播放器。"
+      "value": "通过 plugin-audio 示例写入更长的内置 WAV，再以 90% 音量开始或替换演示播放器。暂停、继续和释放会更新同一个具名会话，不需要新的音源。"
     },
     {
       "name": "demo_p5_verify",
-      "value": "更新被接受后，播放会异步调度。该插件使用 STREAM_USAGE_NOTIFICATION，因此静音模式或通知音量被静音时可能听不到声音。"
+      "value": "更新被接受并调度播放；暂停、继续和释放会对演示会话返回接受。插件使用 STREAM_USAGE_NOTIFICATION，因此静音模式或通知音量被静音时可能听不到声音。"
     },
     {
       "name": "demo_p5_action",
@@ -603,6 +603,66 @@
     {
       "name": "demo_details_show",
       "value": "显示说明"
+    },
+    {
+      "name": "demo_p5_action_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "demo_p5_action_resume",
+      "value": "继续"
+    },
+    {
+      "name": "demo_p5_action_release",
+      "value": "释放"
+    },
+    {
+      "name": "demo_p10_title",
+      "value": "无障碍状态"
+    },
+    {
+      "name": "demo_p10_desc",
+      "value": "通过 AccessibilityClient 读取字体缩放、屏幕朗读和触摸探索状态，不修改任何设置。"
+    },
+    {
+      "name": "demo_p10_verify",
+      "value": "每次查询返回当前值；平台拒绝会显示为错误。屏幕朗读与触摸探索查询可能需要系统权限。"
+    },
+    {
+      "name": "demo_p10_action_font",
+      "value": "读取字体缩放"
+    },
+    {
+      "name": "demo_p10_action_screen_reader",
+      "value": "读取屏幕朗读"
+    },
+    {
+      "name": "demo_p10_action_touch",
+      "value": "读取触摸探索"
+    },
+    {
+      "name": "demo_p11_title",
+      "value": "避让区域查询"
+    },
+    {
+      "name": "demo_p11_desc",
+      "value": "通过 WindowClient 查询组件窗口的 system、keyboard 与 navigation indicator 避让区域。"
+    },
+    {
+      "name": "demo_p11_verify",
+      "value": "每次查询返回可见性和各边尺寸；值为平台像素，区域隐藏时可能为零。"
+    },
+    {
+      "name": "demo_p11_action_system",
+      "value": "系统区域"
+    },
+    {
+      "name": "demo_p11_action_keyboard",
+      "value": "键盘区域"
+    },
+    {
+      "name": "demo_p11_action_navigation",
+      "value": "导航区域"
     }
   ]
 }

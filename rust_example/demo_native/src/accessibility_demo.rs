@@ -17,6 +17,30 @@ pub async fn demo_announce(text: String) -> Result<()> {
         })
         .await
 }
+
+/// Reads the current font scale from the Ability configuration.
+#[napi]
+pub async fn demo_accessibility_font_scale() -> Result<f64> {
+    AccessibilityClient::new(&super::current_app()?)?
+        .get_font_scale()
+        .await
+}
+
+/// Reports whether the screen reader is currently enabled.
+#[napi]
+pub async fn demo_accessibility_screen_reader_enabled() -> Result<bool> {
+    AccessibilityClient::new(&super::current_app()?)?
+        .is_open_accessibility()
+        .await
+}
+
+/// Reports whether touch exploration is currently enabled.
+#[napi]
+pub async fn demo_accessibility_touch_explore_enabled() -> Result<bool> {
+    AccessibilityClient::new(&super::current_app()?)?
+        .is_touch_explore_enabled()
+        .await
+}
 /// Logs initial and changed API-23 reduced-motion state.
 #[napi]
 pub async fn demo_observe_motion() -> Result<()> {

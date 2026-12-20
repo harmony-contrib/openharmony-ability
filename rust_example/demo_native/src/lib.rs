@@ -661,3 +661,37 @@ pub async fn play_audio_demo() -> Result<()> {
         )
         .await
 }
+
+async fn update_audio_demo(play: bool, release: bool) -> Result<()> {
+    use openharmony_ability_plugin_audio::{AudioClient, AudioUpdateRequest};
+    let app = current_app()?;
+    AudioClient::new(&app)?
+        .update(
+            AudioUpdateRequest {
+                player: "demo".into(),
+                replace: false,
+                release,
+                play,
+                volume: 0.9,
+                report_errors: true,
+                label: "Demo tone".into(),
+            },
+            None,
+        )
+        .await
+}
+
+#[napi]
+pub async fn pause_audio_demo() -> Result<()> {
+    update_audio_demo(false, false).await
+}
+
+#[napi]
+pub async fn resume_audio_demo() -> Result<()> {
+    update_audio_demo(true, false).await
+}
+
+#[napi]
+pub async fn release_audio_demo() -> Result<()> {
+    update_audio_demo(false, true).await
+}

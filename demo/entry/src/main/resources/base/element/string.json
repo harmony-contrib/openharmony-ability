@@ -442,11 +442,11 @@
     },
     {
       "name": "demo_p5_desc",
-      "value": "Writes a longer bundled WAV through the plugin-audio example, then asks AVPlayer to replace or start the demo player at 90% volume."
+      "value": "Writes a longer bundled WAV through the plugin-audio example, then starts or replaces the demo player at 90% volume. Pause, Resume, and Release update the same named session without a new source."
     },
     {
       "name": "demo_p5_verify",
-      "value": "The update is accepted and playback is scheduled. The plugin uses STREAM_USAGE_NOTIFICATION, so silent mode or muted notification volume can make it inaudible."
+      "value": "The update is accepted and playback is scheduled; pause/resume/release are accepted for the demo session. The plugin uses STREAM_USAGE_NOTIFICATION, so silent mode or muted notification volume can make it inaudible."
     },
     {
       "name": "demo_p5_action",
@@ -603,6 +603,66 @@
     {
       "name": "demo_details_show",
       "value": "Show details"
+    },
+    {
+      "name": "demo_p5_action_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "demo_p5_action_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "demo_p5_action_release",
+      "value": "Release"
+    },
+    {
+      "name": "demo_p10_title",
+      "value": "Accessibility state"
+    },
+    {
+      "name": "demo_p10_desc",
+      "value": "Reads the font scale, screen-reader state, and touch-exploration state through AccessibilityClient without changing settings."
+    },
+    {
+      "name": "demo_p10_verify",
+      "value": "Each query resolves with the current value. A platform rejection is shown as an error; the screen-reader and touch-guide queries may require system privileges."
+    },
+    {
+      "name": "demo_p10_action_font",
+      "value": "Read font scale"
+    },
+    {
+      "name": "demo_p10_action_screen_reader",
+      "value": "Read screen reader"
+    },
+    {
+      "name": "demo_p10_action_touch",
+      "value": "Read touch exploration"
+    },
+    {
+      "name": "demo_p11_title",
+      "value": "Avoid-area query"
+    },
+    {
+      "name": "demo_p11_desc",
+      "value": "Queries the component window system, keyboard, and navigation-indicator avoid areas through WindowClient."
+    },
+    {
+      "name": "demo_p11_verify",
+      "value": "Each query resolves with visibility and edge sizes. Values are platform pixels and may be zero when the area is hidden."
+    },
+    {
+      "name": "demo_p11_action_system",
+      "value": "System area"
+    },
+    {
+      "name": "demo_p11_action_keyboard",
+      "value": "Keyboard area"
+    },
+    {
+      "name": "demo_p11_action_navigation",
+      "value": "Navigation area"
     }
   ]
 }

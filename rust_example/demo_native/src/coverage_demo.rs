@@ -1,9 +1,11 @@
 //! Demo-only read paths for registered plugins that do not need a dedicated demo shim yet.
 use napi_derive_ohos::napi;
 use napi_ohos::Result;
+use openharmony_ability::AvoidAreaType;
 use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
 use openharmony_ability_plugin_deep_link::DeepLinkExt;
+use openharmony_ability_plugin_window::WindowExt;
 
 /// Reads the delivery-time `want.uri` without consuming it. An empty string means no URI was delivered.
 #[napi]
@@ -38,4 +40,27 @@ pub async fn demo_set_color_mode(color_mode: i32) -> Result<()> {
         .app_control()?
         .set_color_mode(color_mode)
         .await
+}
+
+/// Queries the component window avoid area: 0 = system, 1 = keyboard, 2 = navigation indicator.
+#[napi]
+pub async fn demo_window_avoid_area(kind: i32) -> Result<String> {
+    let area_type = match kind {
+        0 => AvoidAreaType::System,
+        1 => AvoidAreaType::Keyboard,
+        2 => AvoidAreaType::NavigationIndicator,
+        _ => AvoidAreaType::Cutout,
+    };
+    let area = super::current_app()?
+        .window()?
+        .query_avoid_area(area_type)
+        .await?;
+    Ok(format!(
+        "visible={}; top={}px bottom={}px left={}px right={}px",
+        area.visible,
+        area.top_rect.height,
+        area.bottom_rect.height,
+        area.left_rect.width,
+        area.right_rect.width
+    ))
 }

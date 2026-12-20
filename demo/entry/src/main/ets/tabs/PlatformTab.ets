@@ -16,6 +16,13 @@ import {
   demoDeepLinkLatestUri,
   demoAutostartEnabled,
   demoSetColorMode,
+  demoAccessibilityFontScale,
+  demoAccessibilityScreenReaderEnabled,
+  demoAccessibilityTouchExploreEnabled,
+  demoWindowAvoidArea,
+  pauseAudioDemo,
+  resumeAudioDemo,
+  releaseAudioDemo,
 } from "libdemo_native.so";
 import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
@@ -132,6 +139,62 @@ export struct PlatformTab {
       this.state.audioResult = `✓ audio update accepted; playback scheduled${ringerNote}`;
     } catch (error) {
       this.state.audioResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleAudioControl(action: string) {
+    this.state.busyKey = "audio";
+    this.state.audioResult = "";
+    try {
+      if (action === "pause") {
+        await pauseAudioDemo();
+        this.state.audioResult = "✓ audio pause update accepted";
+      } else if (action === "resume") {
+        await resumeAudioDemo();
+        this.state.audioResult = "✓ audio resume update accepted";
+      } else {
+        await releaseAudioDemo();
+        this.state.audioResult = "✓ audio release update accepted";
+      }
+    } catch (error) {
+      this.state.audioResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleAccessibilityState(action: string) {
+    this.state.busyKey = "accessibility-state";
+    this.state.accessibilityStateResult = "";
+    try {
+      if (action === "font") {
+        const scale = await demoAccessibilityFontScale();
+        this.state.accessibilityStateResult = `✓ font scale=${scale}`;
+      } else if (action === "screen-reader") {
+        const enabled = await demoAccessibilityScreenReaderEnabled();
+        this.state.accessibilityStateResult = `✓ screen reader enabled=${enabled}`;
+      } else {
+        const enabled = await demoAccessibilityTouchExploreEnabled();
+        this.state.accessibilityStateResult = `✓ touch exploration enabled=${enabled}`;
+      }
+    } catch (error) {
+      this.state.accessibilityStateResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleWindowAvoidArea(kind: number) {
+    this.state.busyKey = "window-avoid-area";
+    this.state.windowAvoidAreaResult = "";
+    try {
+      const area = await demoWindowAvoidArea(kind);
+      const name = kind === 0 ? "system" : kind === 1 ? "keyboard" : "navigation";
+      this.state.windowAvoidAreaResult = `✓ ${name} avoid-area: ${area}`;
+    } catch (error) {
+      this.state.windowAvoidAreaResult = `✗ ${String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -372,6 +435,15 @@ export struct PlatformTab {
               new DemoButton($r("app.string.demo_p5_action"), (): void => {
                 this.handlePlayAudio();
               }),
+              new DemoButton($r("app.string.demo_p5_action_pause"), (): void => {
+                this.handleAudioControl("pause");
+              }),
+              new DemoButton($r("app.string.demo_p5_action_resume"), (): void => {
+                this.handleAudioControl("resume");
+              }),
+              new DemoButton($r("app.string.demo_p5_action_release"), (): void => {
+                this.handleAudioControl("release");
+              }),
             ],
           })
           DemoCard({
@@ -447,6 +519,50 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p9_action_restore"), (): void => {
                 this.handleRestoreColorMode();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-10",
+            reference:
+              "Plugin: AccessibilityBridgePlugin · Methods: get_font_scale / is_open_accessibility / is_touch_explore_enabled",
+            eyebrow: "ACCESSIBILITY STATE",
+            title: $r("app.string.demo_p10_title"),
+            description: $r("app.string.demo_p10_desc"),
+            verify: $r("app.string.demo_p10_verify"),
+            statusText: this.state.accessibilityStateResult,
+            state: this.state.stateOf("accessibility-state", this.state.accessibilityStateResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p10_action_font"), (): void => {
+                this.handleAccessibilityState("font");
+              }),
+              new DemoButton($r("app.string.demo_p10_action_screen_reader"), (): void => {
+                this.handleAccessibilityState("screen-reader");
+              }),
+              new DemoButton($r("app.string.demo_p10_action_touch"), (): void => {
+                this.handleAccessibilityState("touch");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-11",
+            reference:
+              "Plugin: WindowBridgePlugin · Method: WindowClient::query_avoid_area · API: ohos.window",
+            eyebrow: "AVOID AREA",
+            title: $r("app.string.demo_p11_title"),
+            description: $r("app.string.demo_p11_desc"),
+            verify: $r("app.string.demo_p11_verify"),
+            statusText: this.state.windowAvoidAreaResult,
+            state: this.state.stateOf("window-avoid-area", this.state.windowAvoidAreaResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p11_action_system"), (): void => {
+                this.handleWindowAvoidArea(0);
+              }),
+              new DemoButton($r("app.string.demo_p11_action_keyboard"), (): void => {
+                this.handleWindowAvoidArea(1);
+              }),
+              new DemoButton($r("app.string.demo_p11_action_navigation"), (): void => {
+                this.handleWindowAvoidArea(2);
               }),
             ],
           })

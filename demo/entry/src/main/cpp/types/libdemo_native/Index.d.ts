@@ -41,6 +41,12 @@ export declare function createDemoWebview(): Promise<void>;
 
 export declare function demoAnnounce(text: string): Promise<void>;
 
+export declare function demoAccessibilityFontScale(): Promise<number>;
+
+export declare function demoAccessibilityScreenReaderEnabled(): Promise<boolean>;
+
+export declare function demoAccessibilityTouchExploreEnabled(): Promise<boolean>;
+
 /** Returns false below API 21, on unsupported device types, and when autostart is disabled. */
 export declare function demoAutostartEnabled(): Promise<boolean>;
 
@@ -119,6 +125,9 @@ export declare function demoSetColorMode(colorMode: number): Promise<void>;
 
 export declare function demoSetStatusBar(request: WindowStatusBarRequest): Promise<void>;
 
+/** Queries the component window avoid area: 0 = system, 1 = keyboard, 2 = navigation. */
+export declare function demoWindowAvoidArea(kind: number): Promise<string>;
+
 export declare function demoStopMotion(): Promise<void>;
 
 /**
@@ -142,6 +151,12 @@ export declare function demoWebviewSyncUrl(id: string): string;
 export declare function evaluateDemoWebviewScript(): Promise<string>;
 
 export declare function playAudioDemo(): Promise<void>;
+
+export declare function pauseAudioDemo(): Promise<void>;
+
+export declare function resumeAudioDemo(): Promise<void>;
+
+export declare function releaseAudioDemo(): Promise<void>;
 
 export declare function setBackgroundColor(color: string): Promise<void>;
 

@@ -131,6 +131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the first change. Terminate, restart, and hide remain outside automation.
 - Add `platform-safe.json` and `platform-color-mode.json` scenarios for announcement delivery,
   both Deep Link reads, Autostart, theme switching, and mode restoration.
+- Add PLATFORM-10 accessibility-state reads, PLATFORM-11 window avoid-area queries, and
+  pause/resume/release controls on the audio card, with a `platform-diagnostics` scenario.
 
 ### Changed
 
