@@ -131,6 +131,7 @@ closing the window.
 | PLATFORM-12 | System state snapshot | `SystemStateClient::thermal_level`, `displays`, `available_area`, `bundle_code_dir`, `network_status`, `power_status` | Each read-only query returns its snapshot; `network_status` requires the declared `GET_NETWORK_INFO` permission. |
 | PLATFORM-13 | Clipboard round-trip | `ClipboardClient::write_text`, `read_text`, `clear` through the clipboard facade | Write/clear update the system clipboard; read returns text or surfaces the platform authorization error. Writes overwrite the clipboard. |
 | PLATFORM-14 | Notification show and dismiss | `NotificationClient::show`, `dismiss` | The platform returns an accepted boolean; display and tap routing depend on notification permission and runtime settings. |
+| PLATFORM-15 | Window geometry | `WindowClient::get_window_rects` | Main window and drawable rectangles report width, height, left, and top without changing window state. |
 
 ### Resource
 
@@ -159,6 +160,7 @@ output.
 | Platform diagnostics | `platform-diagnostics`: PLATFORM-10 font scale/screen reader/touch exploration and PLATFORM-11 three avoid-area queries | Permission-dependent accessibility state is surfaced explicitly. |
 | System state | `platform-system-state`: PLATFORM-12 thermal, displays, available area, code directory, network, and power reads | Network availability and values depend on the device and declared permission. |
 | Clipboard / Notification | Manual buttons on PLATFORM-13/14 because they change system state or may show an authorization prompt | Clipboard read needs paste authorization; writes overwrite the clipboard; notification display needs permission. |
+| Window geometry | `platform-window`: PLATFORM-15 main-window/client rectangles | `file_icon` and sandbox `trash_item` returned platform errors on this device; Files open/reveal and Window prompt/cursor/fullscreen remain manual or conditional. |
 | Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
 | Layout preferences | `layout-options`: hide verification/reference blocks, scroll the large header away, and restore details | Visually confirm the preferred density on the target screen. |
 | Search and filter | `search-filter`: `clipboard` narrows to PLATFORM-13; Clear then `thermal` narrows to PLATFORM-12 | Confirm filtered card position, IME/Chinese input, and keyboard behavior on the target screen. |
@@ -248,6 +250,7 @@ Checked-in scenarios:
 - `platform-diagnostics.json`: accessibility state reads and system/keyboard/navigation avoid areas.
 - `platform-system-state.json`: thermal, display, available-area, code-directory, network, and
   power snapshots.
+- `platform-window.json`: main-window/client rectangle snapshot.
 - `layout-options.json`: compact detail toggle, scroll-away header, and restore of card details.
 - `search-filter.json`: English technical-term filtering, clear, and a second query.
 

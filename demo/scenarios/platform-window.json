@@ -1,0 +1,12 @@
+{
+  "name": "platform-window",
+  "description": "Read the main window/client rectangles without changing window state.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "click", "id": "PLATFORM-15-action-0" },
+    { "action": "waitForText", "text": "window rects:", "scroll": "down" },
+    { "action": "screenshot", "name": "platform-window" }
+  ]
+}

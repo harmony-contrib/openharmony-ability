@@ -84,6 +84,7 @@ export class PlatformDemoState {
   systemStateResult: string = "";
   clipboardResult: string = "";
   notificationResult: string = "";
+  windowGeometryResult: string = "";
   colorModeResult: string = "";
   previousColorMode: number = -1;
   previousColorModeCaptured: boolean = false;

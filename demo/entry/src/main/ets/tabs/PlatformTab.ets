@@ -34,6 +34,7 @@ import {
   demoClipboardClear,
   demoNotificationShow,
   demoNotificationDismiss,
+  demoWindowRects,
 } from "libdemo_native.so";
 import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
@@ -277,6 +278,19 @@ export struct PlatformTab {
       }
     } catch (error) {
       this.state.notificationResult = `✗ notification ${action}: ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleWindowGeometry() {
+    this.state.busyKey = "window-geometry";
+    this.state.windowGeometryResult = "";
+    try {
+      const rects = await demoWindowRects();
+      this.state.windowGeometryResult = `✓ window rects: ${rects}`;
+    } catch (error) {
+      this.state.windowGeometryResult = `✗ window rects: ${String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -718,6 +732,22 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p14_action_dismiss"), (): void => {
                 this.handleNotification("dismiss");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-15",
+            reference:
+              "Plugin: WindowBridgePlugin · Method: WindowClient::get_window_rects · API: ohos.window",
+            eyebrow: "WINDOW · GEOMETRY",
+            title: $r("app.string.demo_p15_title"),
+            description: $r("app.string.demo_p15_desc"),
+            verify: $r("app.string.demo_p15_verify"),
+            statusText: this.state.windowGeometryResult,
+            state: this.state.stateOf("window-geometry", this.state.windowGeometryResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p15_action"), (): void => {
+                this.handleWindowGeometry();
               }),
             ],
           })

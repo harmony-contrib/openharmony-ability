@@ -751,6 +751,22 @@
     {
       "name": "demo_search_clear",
       "value": "清除"
+    },
+    {
+      "name": "demo_p15_title",
+      "value": "窗口几何信息"
+    },
+    {
+      "name": "demo_p15_desc",
+      "value": "读取主窗口矩形与 drawable 矩形，不修改窗口状态。"
+    },
+    {
+      "name": "demo_p15_verify",
+      "value": "两个矩形都成功返回，并报告平台像素的宽、高、left、top。"
+    },
+    {
+      "name": "demo_p15_action",
+      "value": "读取窗口矩形"
     }
   ]
 }

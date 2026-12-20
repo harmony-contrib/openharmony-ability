@@ -203,3 +203,20 @@ pub async fn demo_notification_dismiss() -> Result<bool> {
         .dismiss("bridge-lab-demo".into())
         .await
 }
+
+/// Reads the main window and drawable rectangles without changing window state.
+#[napi]
+pub async fn demo_window_rects() -> Result<String> {
+    let (window_rect, drawable_rect) = super::current_app()?.window()?.get_window_rects(0).await?;
+    Ok(format!(
+        "window={}x{}+{}+{}; drawable={}x{}+{}+{}",
+        window_rect.width,
+        window_rect.height,
+        window_rect.left,
+        window_rect.top,
+        drawable_rect.width,
+        drawable_rect.height,
+        drawable_rect.left,
+        drawable_rect.top
+    ))
+}

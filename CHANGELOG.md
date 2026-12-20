@@ -140,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Register `ClipboardPlugin` and `NotificationPlugin` in the demo and add PLATFORM-13/14 for
   clipboard write/read/clear and notification show/dismiss. These permission- or
   side-effect-gated paths stay manual and are documented in the verification matrix.
+- Add the PLATFORM-15 window-rectangle query through the existing Window plugin, with the
+  `platform-window` scenario. Files `file_icon` and sandbox `trash_item` returned platform errors
+  on the test device, so they are documented as limitations rather than shipped as failing cards.
 
 ### Changed
 

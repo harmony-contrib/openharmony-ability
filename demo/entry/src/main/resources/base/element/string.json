@@ -751,6 +751,22 @@
     {
       "name": "demo_search_clear",
       "value": "Clear"
+    },
+    {
+      "name": "demo_p15_title",
+      "value": "Window geometry"
+    },
+    {
+      "name": "demo_p15_desc",
+      "value": "Reads the main window rectangle and drawable rectangle without changing window state."
+    },
+    {
+      "name": "demo_p15_verify",
+      "value": "Both rectangles resolve and report width, height, left, and top in platform pixels."
+    },
+    {
+      "name": "demo_p15_action",
+      "value": "Read window rects"
     }
   ]
 }

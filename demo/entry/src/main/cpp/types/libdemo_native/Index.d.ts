@@ -152,6 +152,8 @@ export declare function demoNotificationShow(): Promise<boolean>;
 
 export declare function demoNotificationDismiss(): Promise<boolean>;
 
+export declare function demoWindowRects(): Promise<string>;
+
 /**
  * Demo: native synchronous cookie read through the ArkWeb `CookieManager`
  * (`ohos-web-binding`), with no ArkTS bridge round trip and no `Env`.

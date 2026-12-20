@@ -125,6 +125,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-12 | 系统状态快照 | `SystemStateClient::thermal_level`、`displays`、`available_area`、`bundle_code_dir`、`network_status`、`power_status` | 每次只读查询返回对应快照；`network_status` 需要已声明的 `GET_NETWORK_INFO` 权限。 |
 | PLATFORM-13 | 剪贴板往返 | 通过剪贴板 facade 调用 `ClipboardClient::write_text`、`read_text`、`clear` | 写入和清空更新系统剪贴板；读取返回文本或显示平台授权错误。写入会覆盖剪贴板。 |
 | PLATFORM-14 | 通知展示与清除 | `NotificationClient::show`、`dismiss` | 平台返回 accepted 布尔值；实际展示和点击路由取决于通知权限与运行状态。 |
+| PLATFORM-15 | 窗口几何信息 | `WindowClient::get_window_rects` | 主窗口矩形与 drawable 矩形返回宽、高、left、top，不改变窗口状态。 |
 
 ### 资源（Resource）
 
@@ -152,6 +153,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | 平台诊断 | `platform-diagnostics`：PLATFORM-10 字体缩放/屏幕朗读/触摸探索，PLATFORM-11 三种避让区域 | 依赖权限的无障碍状态会明确显示出来。 |
 | 系统状态 | `platform-system-state`：PLATFORM-12 温控、显示、可用区域、代码目录、网络、电源读取 | 网络可用性和结果取决于设备与已声明权限。 |
 | 剪贴板 / 通知 | PLATFORM-13/14 的人工按钮，因为它们会改变系统状态或可能弹出授权提示 | 剪贴板读取需要粘贴授权；写入会覆盖剪贴板；通知展示需要权限。 |
+| 窗口几何 | `platform-window`：PLATFORM-15 主窗口/客户区矩形 | 本机 `file_icon` 与沙箱 `trash_item` 返回平台错误；Files 的 open/reveal 和 Window 的 prompt/cursor/fullscreen 仍需人工或条件验证。 |
 | 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
 | 布局偏好 | `layout-options`：隐藏验证内容/验证参考、滚走大 Header、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
 | 搜索与筛选 | `search-filter`：`clipboard` 筛出 PLATFORM-13；清除后用 `thermal` 筛出 PLATFORM-12 | 在目标屏幕上确认筛出卡片的位置、中文输入法和键盘行为。 |
@@ -235,6 +237,7 @@ pnpm run test:demo
 - `platform-color-mode.json`：通过 AppControl 切换深色/浅色，并恢复第一次切换前记录的模式。
 - `platform-diagnostics.json`：读取无障碍状态以及 system/keyboard/navigation 避让区域。
 - `platform-system-state.json`：温控、显示、可用区域、代码目录、网络和电源快照。
+- `platform-window.json`：主窗口/client 矩形快照。
 - `layout-options.json`：精简说明开关、Header 随内容滚走以及恢复卡片说明。
 - `search-filter.json`：英文技术词过滤、清除后再次查询。
 
