@@ -4,22 +4,23 @@ This report records per-device results for the Native Bridge Lab demo. Both devi
 same ARM64 debug HAP built from the PR branch with the actual Rust `demo_native` library and the
 ArkTS bridge; each run is driven through the checked-in JSON scenarios.
 
-- Report date: 2026-12-20 (Asia/Shanghai)
-- PR / commit: [#170](https://github.com/harmony-contrib/openharmony-ability/pull/170) at `1ce959e`
+- Report date: 2026-12-21 (Asia/Shanghai; the tablet run began 2026-12-20)
+- HAP code commits: tablet baseline at `1ce959e`; phone baseline at `3d52b83` (includes review hardening)
 - Build: debug HAP, `arm64-v8a`, local signing, actual Rust native library + ArkTS bridge
 - Runner: `pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/<name>.json`
-- Host gates for the same commit: `pnpm run test:demo` 14/14, CI `Lint` passed
+- Host gates on the PR branch: `pnpm run test:demo` 16/16, CI `Lint` passed
 
-The scenario suite at commit `1ce959e` had 13 scenarios / 180 steps (subsequent review hardening
+The scenario suite at commit `1ce959e` had 13 scenarios / 180 steps. Review commit `3d52b83`
 mounted `NavigationBottomTabBarComponent` in `Index.ets`, expanded `platform-navigation.json` to
-14 steps to assert rendered `Overview` / `Checks` bottom-bar labels for 184 total steps, aligned
-`PLATFORM-16` account/updater probes to HMS `AccountKit` / `AppGalleryKit` `@syscap` declarations,
-and fixed `WHAT THIS VERIFIES` English casing in `layout-options.json`). Device results are kept
-separate from host tests; the CI runner does not have a device.
+14 steps to assert rendered `Overview` / `Checks` bottom-bar labels for **184 total steps**,
+aligned `PLATFORM-16` account/updater probes to HMS `AccountKit` / `AppGalleryKit` `@syscap`
+declarations, and fixed `WHAT THIS VERIFIES` English casing in `layout-options.json`. The tablet
+baseline below stays on `1ce959e`; the phone baseline was rebuilt and rerun on `3d52b83`. Device
+results are kept separate from host tests; the CI runner does not have a device.
 
 ## Device A — HUAWEI MatePad Pro 12-inch 2024 (MRO-W10)
 
-**Status: tablet baseline complete — 13/13 scenarios, 180/180 steps passed.**
+**Status: tablet baseline complete on `1ce959e` — 13/13 scenarios, 180/180 steps passed.**
 
 ### Identity and build
 
@@ -84,40 +85,57 @@ service configuration were not added in this demo, so their login/update UI was 
 - `open-file` / `reveal-in-dir`, Window cursor/title/fullscreen, menu/statusbar surfaces and
   destructive AppControl actions remain manual or conditional.
 
-## Device B — phone (pending)
+## Device B — HUAWEI nova 13 (BLK-AL80)
 
-**Status: awaiting phone run.** This section is intentionally blank until the phone is attached;
-do not copy tablet values here.
+**Status: phone baseline complete on audited `3d52b83` — 13/13 scenarios, 184/184 steps passed.**
 
-To fill this section after switching device:
+### Identity and build
 
-1. Install the ARM64 debug HAP built from the same commit and keep the screen unlocked.
-2. Record `const.product.model`, `const.product.name`, `const.ohos.fullname` /
-   `const.product.software.version`, `const.ohos.apiversion`, `const.product.cpu.abilist`, and
-   `const.product.devicetype`.
-3. Run all 13 scenarios and record each pass/fail and step count; record the device's display,
-   density, refresh rate, available area, window/drawable rectangles, and avoid-area values from
-   the cards.
-4. Re-run capability gates and note any phone-specific differences (navigation and statusbar are
-   the expected conditional surfaces to compare).
-
-### Identity and build (to fill)
-
-| Field | Phone value |
+| Field | Value |
 |---|---|
-| Product | _pending_ |
-| OS / SP | _pending_ |
-| API level | _pending_ |
-| ABI / device type | _pending_ |
-| Locale | _pending_ |
-| HAP | ARM64 debug HAP, same commit |
-| Test date | _pending_ |
+| Product | HUAWEI nova 13 (BLK-AL80), phone |
+| OS | OpenHarmony 7.0.0.111, SP16 (`BLK-AL80 7.0.0.111(SP16C00E111R4P2)`) |
+| API level | 26 |
+| ABI / device type | arm64-v8a / phone |
+| Locale | zh_CN |
+| HAP | ARM64 debug HAP, code commit `3d52b83` (includes review hardening), real Rust `demo_native` + ArkTS bridge |
+| Test date | 2026-12-21 |
 
-### Scenario results (to fill)
+### Scenario results
 
-Use the same 13-row table as Device A, with actual phone results and step counts.
+All 13 scenarios passed on the audited HAP: `bridge-lab-smoke` 26/26, `bridge-safe-suite` 8/8,
+`layout-options` 17/17, `platform-audio` 16/16, `platform-color-mode` 16/16, `platform-safe`
+13/13, `platform-diagnostics` 16/16, `platform-system-state` 16/16, `platform-window` 6/6,
+`platform-capabilities` 14/14, `platform-navigation` 14/14 (including rendered `Overview` /
+`Checks` labels), `platform-interactions` 10/10, and `search-filter` 12/12 — **184/184 steps**.
 
-### Display, window, and platform measurements (to fill)
+The first phone run exposed a runner/layout issue rather than a platform failure: the
+single-column cards are taller, so the original 12-swipe auto-location budget did not reach lower
+cards. Four scenarios missed a below-fold result or button (`bridge-lab-smoke`, `platform-safe`,
+`platform-audio`, `platform-interactions`). The runner now defaults to 32 swipes, supports
+`scroll` on `waitForButton`, and allows 30 seconds for scroll-enabled waits while keeping
+non-scrolling waits at 15 seconds. After these changes and the audit rebuild, all 13 scenarios
+passed on the phone.
 
-Record display size/density/refresh, available area, window/drawable rectangles, avoid-area
-values, accessibility state, thermal/network/power, and capability gates separately for the phone.
+### Display, window, and platform measurements
+
+The system-selected default display is **1084 × 2412 at (0, 0)**, density **3**, refresh rate
+**60 Hz**, default display `true`, with available area **1084 × 2412 at (0, 0)**. The main window
+rectangle is **1084 × 2412 at (0, 0)** and the drawable rectangle is also **1084 × 2412 at (0, 0)**.
+
+The system avoid area at capture was visible at the top only: **top 105 px**, bottom/left/right
+0 px. The navigation-indicator avoid area was visible at the bottom only: **bottom 84 px**,
+top/left/right 0 px. The keyboard area returned `visible=true` with all four edges 0 px and no
+active keyboard inset at capture.
+
+Accessibility state at capture: font scale **1**, screen reader **false**, touch exploration
+**false**. Thermal level was **0**; network was **online=true, metered=true**; power reported
+**hasBattery=true, onBattery=false**. Capability gates on the phone are **menu=false,
+navigation=true, statusbar=false, account=true, updater=true**. The audited probes use
+`SystemCapability.AuthenticationServices.HuaweiID.Auth` for account and
+`SystemCapability.AppGalleryService.Distribution.Update` for updater; the booleans mean only that
+those syscaps exist, since Account Kit / AppGallery service configuration was not added.
+
+Manual clipboard, notification-permission, Files extension and conditional plugin UI flows were
+not repeated on the phone; the 13 scenario results above cover the automated device bridge,
+WebView, platform read, layout/search, navigation, Window prompt and URL scheme paths.

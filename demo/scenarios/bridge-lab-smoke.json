@@ -14,17 +14,18 @@
     { "action": "waitForText", "text": "run JavaScript Ext demo" },
     { "action": "screenshot", "name": "webview-mounted" },
     { "action": "click", "id": "WEBVIEW-02-action-1" },
-    { "action": "waitForText", "text": "document.title = \"run javascript demo\"" },
+    { "action": "waitForText", "text": "document.title = \"run javascript demo\"", "scroll": "down" },
     { "action": "click", "id": "WEBVIEW-02-action-4" },
-    { "action": "waitForText", "text": "WebView visibility=false" },
+    { "action": "waitForText", "text": "WebView visibility=false", "scroll": "down" },
     {
       "action": "waitForButton",
       "id": "WEBVIEW-02-action-4",
-      "text": ["Show WebView", "显示 WebView"]
+      "text": ["Show WebView", "显示 WebView"],
+      "scroll": "up"
     },
     { "action": "click", "id": "WEBVIEW-02-action-4" },
-    { "action": "waitForText", "text": "WebView visibility=true" },
-    { "action": "waitForText", "text": "run JavaScript Ext demo" },
+    { "action": "waitForText", "text": "WebView visibility=true", "scroll": "down" },
+    { "action": "waitForText", "text": "run JavaScript Ext demo", "scroll": "down" },
     { "action": "click", "id": "tab-bridge" },
     { "action": "waitForText", "text": "BRIDGE-01" },
     { "action": "click", "id": "tab-webview" },
