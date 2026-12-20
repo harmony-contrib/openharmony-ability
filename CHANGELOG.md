@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Allow `native_ability` (and its local unit tests) to compile against pre-API-26 SDK declarations
+  (such as HarmonyOS 6.1.1 / API 24) by typing the guarded `zLevelAboveParentLoosened` assignment
+  through a local `SubWindowOptions` extension. Runtime behavior is unchanged: the field is still
+  only set when `deviceInfo.sdkApiVersion >= 26` (#167).
 - **Breaking (behavioral)**: a failed window-creation settlement (`registered = false`) is now
   terminal. `OpenHarmonyApp::is_window_ready` returns `false` and `is_window_failed` returns `true`
   for a failed window until the same id settles successfully or the session resets;
