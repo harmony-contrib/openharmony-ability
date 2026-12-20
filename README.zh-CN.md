@@ -8,6 +8,8 @@
 
 发布说明见 [changelog](CHANGELOG.md)，内置插件契约规范见 [docs/plugin-development-standard.md](docs/plugin-development-standard.md)。
 
+能在 demo 中呈现的后续模块与贡献优先级见 [未来贡献方向](docs/future-contribution-directions.md)。
+
 ## 架构
 
 ![架构图](fixtures/openharmony-ability.png)

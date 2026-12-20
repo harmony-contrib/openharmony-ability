@@ -8,6 +8,8 @@ English | [简体中文](README.zh-CN.md)
 
 See the [changelog](CHANGELOG.md) for release notes and [docs/plugin-development-standard.md](docs/plugin-development-standard.md) for the plugin contract specification.
 
+For demo-visible module ideas and contribution priorities, see [docs/future-contribution-directions.md](docs/future-contribution-directions.md).
+
 ## Architecture
 
 ![Architecture](fixtures/openharmony-ability.png)
