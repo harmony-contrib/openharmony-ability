@@ -146,6 +146,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add PLATFORM-16 capability probes for conditional menu, navigation, statusbar, account, and
   updater surfaces using syscap, API level, and device type, with the `platform-capabilities`
   scenario. The probes do not register those plugins or open external service UI.
+- Register `NavigationPlugin` and add PLATFORM-17 tabs show/select/close, PLATFORM-18 Window
+  prompt with Cancel dismissal, and PLATFORM-19 URL scheme declaration check with a viewData
+  skill for `ohos-ability-demo`. Add `platform-navigation` and `platform-interactions` scenarios.
 
 ### Changed
 

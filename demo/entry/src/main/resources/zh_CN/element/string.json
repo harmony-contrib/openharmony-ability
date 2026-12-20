@@ -799,6 +799,62 @@
     {
       "name": "demo_p16_action_updater",
       "value": "探测更新"
+    },
+    {
+      "name": "demo_p17_title",
+      "value": "导航标签栏"
+    },
+    {
+      "name": "demo_p17_description",
+      "value": "通过 NavigationBridgePlugin 显示双标签底部导航栏，切换到第二个标签，然后清除导航栏。可用“关闭标签栏”恢复正常页面。"
+    },
+    {
+      "name": "demo_p17_verify",
+      "value": "set_tabs、select_tab、close_tabs 均成功；原生底部导航栏出现并被移除。"
+    },
+    {
+      "name": "demo_p17_action_show",
+      "value": "显示标签栏"
+    },
+    {
+      "name": "demo_p17_action_select",
+      "value": "选择第二个"
+    },
+    {
+      "name": "demo_p17_action_close",
+      "value": "关闭标签栏"
+    },
+    {
+      "name": "demo_p18_title",
+      "value": "窗口提示框"
+    },
+    {
+      "name": "demo_p18_description",
+      "value": "显示带 OK 与 Cancel 按钮的系统提示框。结果是所选按钮索引；点 Cancel 或外部区域可关闭。"
+    },
+    {
+      "name": "demo_p18_verify",
+      "value": "show_prompt 返回 0（OK）或 1（Cancel/外部）；关闭后不残留提示框。"
+    },
+    {
+      "name": "demo_p18_action_show",
+      "value": "显示提示框"
+    },
+    {
+      "name": "demo_p19_title",
+      "value": "URL scheme 声明"
+    },
+    {
+      "name": "demo_p19_description",
+      "value": "对 EntryAbility 在 module.json5 中声明的 viewData scheme 调用 check_url_scheme。"
+    },
+    {
+      "name": "demo_p19_verify",
+      "value": "已声明的 ohos-ability-demo 被接受；未声明的 scheme 会返回错误。"
+    },
+    {
+      "name": "demo_p19_action_check",
+      "value": "检查 scheme"
     }
   ]
 }

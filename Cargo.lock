@@ -101,6 +101,7 @@ dependencies = [
  "openharmony-ability-plugin-deep-link",
  "openharmony-ability-plugin-fault-injection",
  "openharmony-ability-plugin-files",
+ "openharmony-ability-plugin-navigation",
  "openharmony-ability-plugin-notification",
  "openharmony-ability-plugin-permission",
  "openharmony-ability-plugin-resource",

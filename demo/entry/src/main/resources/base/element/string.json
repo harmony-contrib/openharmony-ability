@@ -799,6 +799,62 @@
     {
       "name": "demo_p16_action_updater",
       "value": "Probe updater"
+    },
+    {
+      "name": "demo_p17_title",
+      "value": "Navigation tabs"
+    },
+    {
+      "name": "demo_p17_description",
+      "value": "Shows a two-tab bottom navigation bar through NavigationBridgePlugin, switches to the second tab, and clears the bar again. Use Close tabs to restore the normal page."
+    },
+    {
+      "name": "demo_p17_verify",
+      "value": "set_tabs, select_tab, and close_tabs resolve; the native bottom bar appears and is removed."
+    },
+    {
+      "name": "demo_p17_action_show",
+      "value": "Show tabs"
+    },
+    {
+      "name": "demo_p17_action_select",
+      "value": "Select second"
+    },
+    {
+      "name": "demo_p17_action_close",
+      "value": "Close tabs"
+    },
+    {
+      "name": "demo_p18_title",
+      "value": "Window prompt"
+    },
+    {
+      "name": "demo_p18_description",
+      "value": "Shows a system alert with OK and Cancel buttons. The result is the selected button index; tap Cancel or outside to dismiss."
+    },
+    {
+      "name": "demo_p18_verify",
+      "value": "show_prompt resolves with index 0 for OK or 1 for Cancel/outside; no prompt remains after dismissal."
+    },
+    {
+      "name": "demo_p18_action_show",
+      "value": "Show prompt"
+    },
+    {
+      "name": "demo_p19_title",
+      "value": "URL scheme declaration"
+    },
+    {
+      "name": "demo_p19_description",
+      "value": "Calls check_url_scheme for the viewData scheme declared by EntryAbility in module.json5."
+    },
+    {
+      "name": "demo_p19_verify",
+      "value": "The declared scheme ohos-ability-demo is accepted; undeclared schemes would return an error."
+    },
+    {
+      "name": "demo_p19_action_check",
+      "value": "Check scheme"
     }
   ]
 }

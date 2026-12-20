@@ -35,6 +35,11 @@ import {
   demoNotificationShow,
   demoNotificationDismiss,
   demoWindowRects,
+  demoNavigationShowTabs,
+  demoNavigationSelectTab,
+  demoNavigationCloseTabs,
+  demoWindowPrompt,
+  demoUrlCheckScheme,
 } from "libdemo_native.so";
 import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
@@ -303,6 +308,53 @@ export struct PlatformTab {
     const probe = demoConditionalCapability(kind);
     this.state.capabilityResult = `✓ capability ${kind}: supported=${probe.supported}; ${probe.basis}`;
     this.state.busyKey = "";
+  }
+
+  async handleNavigation(action: string) {
+    this.state.busyKey = "navigation";
+    this.state.navigationResult = "";
+    try {
+      if (action === "show") {
+        await demoNavigationShowTabs();
+        this.state.navigationResult = "✓ navigation tabs shown";
+      } else if (action === "select") {
+        await demoNavigationSelectTab();
+        this.state.navigationResult = "✓ navigation tab selected";
+      } else {
+        await demoNavigationCloseTabs();
+        this.state.navigationResult = "✓ navigation tabs closed";
+      }
+    } catch (error) {
+      this.state.navigationResult = `✗ navigation ${action}: ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleWindowPrompt() {
+    this.state.busyKey = "window-prompt";
+    this.state.promptResult = "";
+    try {
+      const index = await demoWindowPrompt();
+      this.state.promptResult = `✓ prompt button index=${index}`;
+    } catch (error) {
+      this.state.promptResult = `✗ prompt: ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleUrlScheme() {
+    this.state.busyKey = "url-scheme";
+    this.state.urlSchemeResult = "";
+    try {
+      const scheme = await demoUrlCheckScheme();
+      this.state.urlSchemeResult = `✓ URL scheme declared: ${scheme}`;
+    } catch (error) {
+      this.state.urlSchemeResult = `✗ URL scheme: ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
   }
 
   async handleOpenUrl() {
@@ -785,6 +837,60 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p16_action_updater"), (): void => {
                 this.handleCapability("updater");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-17",
+            reference:
+              "Plugin: NavigationBridgePlugin · Methods: set_tabs / select_tab / close_tabs · Window: 0",
+            eyebrow: "NAVIGATION · TABS",
+            title: $r("app.string.demo_p17_title"),
+            description: $r("app.string.demo_p17_description"),
+            verify: $r("app.string.demo_p17_verify"),
+            statusText: this.state.navigationResult,
+            state: this.state.stateOf("navigation", this.state.navigationResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p17_action_show"), (): void => {
+                this.handleNavigation("show");
+              }),
+              new DemoButton($r("app.string.demo_p17_action_select"), (): void => {
+                this.handleNavigation("select");
+              }),
+              new DemoButton($r("app.string.demo_p17_action_close"), (): void => {
+                this.handleNavigation("close");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-18",
+            reference:
+              "Plugin: WindowBridgePlugin · Method: WindowClient::show_prompt · Buttons: OK / Cancel",
+            eyebrow: "WINDOW · PROMPT",
+            title: $r("app.string.demo_p18_title"),
+            description: $r("app.string.demo_p18_description"),
+            verify: $r("app.string.demo_p18_verify"),
+            statusText: this.state.promptResult,
+            state: this.state.stateOf("window-prompt", this.state.promptResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p18_action_show"), (): void => {
+                this.handleWindowPrompt();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-19",
+            reference:
+              "Plugin: UrlBridgePlugin · Method: UrlClient::check_url_scheme · Scheme: ohos-ability-demo",
+            eyebrow: "URL · CHECK SCHEME",
+            title: $r("app.string.demo_p19_title"),
+            description: $r("app.string.demo_p19_description"),
+            verify: $r("app.string.demo_p19_verify"),
+            statusText: this.state.urlSchemeResult,
+            state: this.state.stateOf("url-scheme", this.state.urlSchemeResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p19_action_check"), (): void => {
+                this.handleUrlScheme();
               }),
             ],
           })

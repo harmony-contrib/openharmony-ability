@@ -133,6 +133,9 @@ closing the window.
 | PLATFORM-14 | Notification show and dismiss | `NotificationClient::show`, `dismiss` | The platform returns an accepted boolean; display and tap routing depend on notification permission and runtime settings. |
 | PLATFORM-15 | Window geometry | `WindowClient::get_window_rects` | Main window and drawable rectangles report width, height, left, and top without changing window state. |
 | PLATFORM-16 | Conditional capability gate | `canIUse`, `deviceInfo.sdkApiVersion`, and `deviceInfo.deviceType` for menu/navigation/statusbar/account/updater | Each probe reports `supported=true/false` and its basis without registering a plugin or opening account/update UI. |
+| PLATFORM-17 | Navigation tabs | `NavigationClient::set_tabs`, `select_tab`, `close_tabs` | The two-tab bottom bar appears, selects the second tab, and is removed again; use Close tabs to restore the page. |
+| PLATFORM-18 | Window prompt | `WindowClient::show_prompt` with OK/Cancel | The result is button index 0 or 1; tapping Cancel or outside dismisses the prompt. |
+| PLATFORM-19 | URL scheme declaration | `UrlClient::check_url_scheme("ohos-ability-demo")` | The viewData scheme declared by EntryAbility resolves; undeclared schemes return an error. |
 
 ### Resource
 
@@ -163,6 +166,8 @@ output.
 | Clipboard / Notification | Manual buttons on PLATFORM-13/14 because they change system state or may show an authorization prompt | Clipboard read needs paste authorization; writes overwrite the clipboard; notification display needs permission. |
 | Window geometry | `platform-window`: PLATFORM-15 main-window/client rectangles | `file_icon` and sandbox `trash_item` returned platform errors on this device; Files open/reveal and Window prompt/cursor/fullscreen remain manual or conditional. |
 | Conditional capability gate | `platform-capabilities`: PLATFORM-16 posts syscap/device gates for menu, navigation, statusbar, account, and updater | A `supported=true` result is a prerequisite only; real plugin integration and service configuration remain manual. |
+| Navigation tabs | `platform-navigation`: show, select, and close the two-tab bottom bar | Verify the native bar visually on a supported mobile surface and always finish with Close tabs. |
+| Window prompt / URL scheme | `platform-interactions`: dismiss the system prompt with Cancel and check the declared URL scheme | The prompt requires a visible system dialog; URL check verifies manifest declaration, not link opening. |
 | Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
 | Layout preferences | `layout-options`: hide verification/reference blocks, scroll the large header away, and restore details | Visually confirm the preferred density on the target screen. |
 | Search and filter | `search-filter`: `clipboard` narrows to PLATFORM-13; Clear then `thermal` narrows to PLATFORM-12 | Confirm filtered card position, IME/Chinese input, and keyboard behavior on the target screen. |
@@ -180,13 +185,14 @@ The demo registers these plugins in `EntryAbility.ets`:
 | System state | `SystemStatePlugin` | Platform tab, PLATFORM-12 |
 | Clipboard | `ClipboardPlugin` | Platform tab, PLATFORM-13; read is authorization-gated and writes overwrite the system clipboard |
 | Notification | `NotificationPlugin` | Platform tab, PLATFORM-14; show may request notification permission |
+| Navigation | `NavigationPlugin` | Platform tab, PLATFORM-17; mobile navigation surface, use Close tabs to restore |
 | Conditional surfaces | Capability probe only (`canIUse` / `deviceInfo`); no plugin registered yet | Platform tab, PLATFORM-16 |
 | Diagnostics | `FaultInjectionPlugin` | Bridge tab |
 | Resources | `ResourcePlugin` | Resource tab |
 | App lifecycle | `AppControlPlugin` | Registered; PLATFORM-09 automates only `set-color-mode`. terminate/restart/hide stay manual because they have side effects. |
 
-Plugins that are not registered in this unified demo include account, menu, navigation, statusbar,
-and updater. PLATFORM-16 gates their device/service prerequisites; they still need extra platform,
+Plugins that are not registered in this unified demo include account, menu, statusbar, and updater.
+PLATFORM-16 gates their device/service prerequisites; they still need extra platform,
 device, or account
 setup and should be added in separate feature-focused PRs rather than expanding every run of the
 phone smoke suite.
@@ -257,6 +263,8 @@ Checked-in scenarios:
 - `platform-window.json`: main-window/client rectangle snapshot.
 - `platform-capabilities.json`: syscap/device-type gates for menu, navigation, statusbar,
   account, and updater.
+- `platform-navigation.json`: show, select, and close the navigation plugin's bottom bar.
+- `platform-interactions.json`: dismiss the Window prompt and verify the declared URL scheme.
 - `layout-options.json`: compact detail toggle, scroll-away header, and restore of card details.
 - `search-filter.json`: English technical-term filtering, clear, and a second query.
 

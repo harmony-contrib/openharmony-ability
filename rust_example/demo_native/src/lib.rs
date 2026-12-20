@@ -34,6 +34,7 @@ use openharmony_ability_plugin_fault_injection::{
 use openharmony_ability_plugin_files::{
     dialog_type, FileDialogFilter, FileDialogOptions, FilesExt,
 };
+use openharmony_ability_plugin_navigation::NavigationBridgePlugin;
 use openharmony_ability_plugin_notification::NotificationBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
@@ -528,6 +529,8 @@ fn openharmony_app(app: OpenHarmonyApp) {
         .expect("demo clipboard facade must be registered");
     app.register_plugin(NotificationBridgePlugin)
         .expect("demo notification facade must be registered");
+    app.register_plugin(NavigationBridgePlugin::new())
+        .expect("demo navigation facade must be registered");
     hilog_info!(format!(
         "init context => module={:?}, base={:?}, cache={:?}, temp={:?}, pref={:?}, locales={:?}",
         app.module_name(),

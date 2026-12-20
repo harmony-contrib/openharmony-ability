@@ -86,6 +86,9 @@ export class PlatformDemoState {
   notificationResult: string = "";
   windowGeometryResult: string = "";
   capabilityResult: string = "";
+  navigationResult: string = "";
+  promptResult: string = "";
+  urlSchemeResult: string = "";
   colorModeResult: string = "";
   previousColorMode: number = -1;
   previousColorModeCaptured: boolean = false;

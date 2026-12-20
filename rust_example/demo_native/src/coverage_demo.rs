@@ -6,9 +6,13 @@ use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
 use openharmony_ability_plugin_clipboard::ClipboardExt;
 use openharmony_ability_plugin_deep_link::DeepLinkExt;
+use openharmony_ability_plugin_navigation::{
+    NavigationExt, NavigationSetTabsRequest, NavigationTabItem,
+};
 use openharmony_ability_plugin_notification::{NotificationClient, ShowNotificationRequest};
 use openharmony_ability_plugin_system_state::SystemStateExt;
-use openharmony_ability_plugin_window::WindowExt;
+use openharmony_ability_plugin_url::UrlExt;
+use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
 
 /// Reads the delivery-time `want.uri` without consuming it. An empty string means no URI was delivered.
 #[napi]
@@ -219,4 +223,73 @@ pub async fn demo_window_rects() -> Result<String> {
         drawable_rect.left,
         drawable_rect.top
     ))
+}
+
+/// Shows a small two-tab bottom bar owned by the navigation plugin.
+#[napi]
+pub async fn demo_navigation_show_tabs() -> Result<()> {
+    super::current_app()?
+        .navigation()?
+        .set_tabs(NavigationSetTabsRequest {
+            window_id: 0,
+            tabs: vec![
+                NavigationTabItem {
+                    title: "Overview".into(),
+                    symbol: None,
+                    icon_png: None,
+                    badge: None,
+                    window_id: 0,
+                },
+                NavigationTabItem {
+                    title: "Checks".into(),
+                    symbol: None,
+                    icon_png: None,
+                    badge: Some("2".into()),
+                    window_id: 0,
+                },
+            ],
+            selected: 0,
+        })
+        .await
+}
+
+/// Selects the second demo tab through the navigation plugin.
+#[napi]
+pub async fn demo_navigation_select_tab() -> Result<()> {
+    super::current_app()?.navigation()?.select_tab(0, 1).await
+}
+
+/// Removes the demo bottom bar and restores the normal page chrome.
+#[napi]
+pub async fn demo_navigation_close_tabs() -> Result<()> {
+    super::current_app()?.navigation()?.close_tabs(0).await
+}
+
+/// Shows a two-button system prompt; the caller must dismiss it by tapping a button.
+#[napi]
+pub async fn demo_window_prompt() -> Result<u32> {
+    super::current_app()?
+        .window()?
+        .show_prompt(WindowPromptRequest {
+            window_id: 0,
+            message: "Native Bridge Lab prompt".into(),
+            detail: Some("Choose OK or Cancel to return the selected button index.".into()),
+            buttons: vec!["OK".into(), "Cancel".into()],
+            cancel_index: Some(1),
+            cancel_on_touch_outside: true,
+            x: None,
+            y: None,
+        })
+        .await
+}
+
+/// Verifies the viewData skill declared in this demo Ability's manifest.
+#[napi]
+pub async fn demo_url_check_scheme() -> Result<String> {
+    let scheme = "ohos-ability-demo";
+    super::current_app()?
+        .url()?
+        .check_url_scheme(scheme)
+        .await?;
+    Ok(scheme.into())
 }
