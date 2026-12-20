@@ -33,6 +33,7 @@ struct Index {
   private avoidAreaHandler?: (options: window.AvoidAreaOptions) => void = undefined;
 
   aboutToAppear(): void {
+    AppStorage.setOrCreate("demoShowDetails", true);
     try {
       if (demoWindowStage !== null) {
         this.mainWindow = demoWindowStage.getMainWindowSync();

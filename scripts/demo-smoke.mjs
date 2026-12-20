@@ -365,11 +365,19 @@ async function executeStep(step) {
     return;
   }
   if (step.action === "scroll") {
-    const layout = await dumpLayout();
-    if (!swipeContent(layout, step.direction)) {
-      throw new Error("Scrollable list not found");
+    let layout = await dumpLayout();
+    const before = collectTexts(layout).slice(0, 30).join("|");
+    const retries = step.retries ?? 2;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (!swipeContent(layout, step.direction)) {
+        throw new Error("Scrollable list not found");
+      }
+      await delay(step.waitMs ?? 500);
+      layout = await dumpLayout();
+      if (collectTexts(layout).slice(0, 30).join("|") !== before) {
+        break;
+      }
     }
-    await delay(step.waitMs ?? 500);
     return;
   }
   throw new Error(`Unsupported scenario action: ${step.action}`);

@@ -65,7 +65,11 @@ hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
 - **操作按钮**——触发检查的一个或多个按钮。依赖已挂载 WebView 的控件会在挂载成功前保持
   禁用，并显示简短提示。
 - **状态和结果**——状态徽标为 `未运行 / 运行中 / 通过 / 失败`；非空闲状态还会显示页面
-  收到的原始结果或错误文本。结果只保存在当前页面实例的内存中，应用重启后不会保留。
+收到的原始结果或错误文本。结果只保存在当前页面实例的内存中，应用重启后不会保留。
+
+简洁的标题区与标签栏一起固定在顶部，内容在它们下方滚动。用标题区上的 **收起说明 / 显示说明**
+按钮可隐藏“验证内容”和“验证参考”区块，获得更紧凑的视图；该设置由所有卡片共享，并在当前
+应用会话的标签切换间保留。
 
 `通过` 表示 Rust 调用及其 ArkTS 验收检查均正常返回、没有抛错。系统弹窗、通知权限和跳转到
 其他应用仍需在设备上人工观察；卡片不能替代设备日志。
@@ -135,6 +139,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | 平台安全读取 | `platform-safe`：PLATFORM-03 播报调用、PLATFORM-07 两种 URI 读取、PLATFORM-08 自启动查询 | PLATFORM-03 只有在屏幕朗读/无障碍服务启用时才会真正朗读。 |
 | 音频 | `platform-audio`：PLATFORM-05 更新被接受并调度播放 | 是否能听到取决于铃声/通知音量。 |
 | 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
+| 布局偏好 | `layout-options`：隐藏验证内容/验证参考、滚走大 Header、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
 | 其他系统界面 | — | PLATFORM-01 状态栏、PLATFORM-02 权限弹窗、PLATFORM-04 外部浏览器、PLATFORM-06 文件选择器、WEBVIEW-03 ContentSlot、WEBVIEW-04/SUBWINDOW-01 子窗口、RESOURCE-01 资源注入。 |
 
 ## 插件覆盖矩阵
@@ -210,6 +215,7 @@ pnpm run test:demo
 - `platform-safe.json`：播报调用、两种 Deep Link 读取、Autostart 查询。
 - `platform-audio.json`：音频更新被接受并调度播放。
 - `platform-color-mode.json`：通过 AppControl 切换深色/浅色，并恢复第一次切换前记录的模式。
+- `layout-options.json`：精简说明开关、Header 随内容滚走以及恢复卡片说明。
 
 连接一台已解锁的设备后，运行默认或具名场景：
 
@@ -251,7 +257,7 @@ pnpm run demo:smoke -- --help
 | `waitForButton` | `id` 或 `text`；可选 `text` 别名、`timeoutMs` | 等待可见按钮出现且渲染文案匹配；用于动态按钮文案变化后的确认。 |
 | `screenshot` | `name` | 指定 `--capture` 时，把设备屏幕保存为 `<name>.jpeg`。 |
 | `wait` | 正数 `ms` | 在步骤之间暂停。 |
-| `scroll` | `direction` 为 `"up"` 或 `"down"`；可选 `waitMs` | 在活动列表中滑动一次；卡片展开后可用来滚到结果区域。 |
+| `scroll` | `direction` 为 `"up"` 或 `"down"`；可选 `waitMs`、`retries` | 在活动列表中滑动一次；可见内容未变化时自动重试；卡片展开后可用来滚到结果区域。 |
 
 每一步都必须成功；失败会停止场景、返回非零退出码，并把失败截图写到 `demo/build/`。设备
 必须已解锁，runner 不会输入密码或绕过锁屏。如果首次运行出现系统权限弹窗，runner 会选择

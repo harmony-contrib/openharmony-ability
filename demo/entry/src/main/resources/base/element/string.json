@@ -595,6 +595,14 @@
     {
       "name": "demo_reference_label",
       "value": "Reference"
+    },
+    {
+      "name": "demo_details_hide",
+      "value": "Hide details"
+    },
+    {
+      "name": "demo_details_show",
+      "value": "Show details"
     }
   ]
 }

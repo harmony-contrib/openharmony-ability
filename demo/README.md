@@ -66,8 +66,13 @@ Every `DemoCard` uses the same structure:
 - **Actions** — one or more buttons that trigger the check. Controls that need a mounted WebView
   stay disabled until a mount succeeds, with a short explanation.
 - **Status and result** — the badge is `Not run`, `Running`, `Passed`, or `Failed`; a non-idle
-  state also shows the raw result or error text returned to the page. Results are in memory for
+state also shows the raw result or error text returned to the page. Results are in memory for
   the current page instance and are not persisted across app restarts.
+
+The compact title header and the tab bar stay pinned above the scrolling content. Use the
+header's **Hide details / Show details** button to hide the What this verifies and Reference blocks
+for a compact view. The setting is shared by all cards and survives tab switches for the current
+app session.
 
 `Passed` means the Rust call and its ArkTS acceptance checks returned without throwing. System
 dialogs, notification permissions, and external app switches still need to be observed on the
@@ -140,6 +145,7 @@ output.
 | Platform safe reads | `platform-safe`: PLATFORM-03 announcement delivery, PLATFORM-07 both URI reads, PLATFORM-08 autostart query | PLATFORM-03 is only spoken while a screen reader/accessibility service is active. |
 | Audio | `platform-audio`: PLATFORM-05 accepted update and scheduled playback | Audibility depends on ringer/notification volume. |
 | Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
+| Layout preferences | `layout-options`: hide verification/reference blocks, scroll the large header away, and restore details | Visually confirm the preferred density on the target screen. |
 | Other system surfaces | — | PLATFORM-01 status bar, PLATFORM-02 interruption permission prompt, PLATFORM-04 external browser, PLATFORM-06 file picker, WEBVIEW-03 ContentSlot, WEBVIEW-04/SUBWINDOW-01 second window, RESOURCE-01 resource injection. |
 
 ## Plugin coverage map
@@ -220,6 +226,7 @@ Checked-in scenarios:
 - `platform-audio.json`: accepted audio update and scheduled playback.
 - `platform-color-mode.json`: dark/light color mode through AppControl and restore of the
   originally captured mode.
+- `layout-options.json`: compact detail toggle, scroll-away header, and restore of card details.
 
 With one unlocked device connected, run the default or a named scenario:
 
@@ -262,7 +269,7 @@ code changes are needed to reorder or combine steps:
 | `waitForButton` | `id` or `text`; optional `text` aliases, `timeoutMs` | Wait until a visible button exists and its rendered label matches; use this after a dynamic label change. |
 | `screenshot` | `name` | When `--capture` is set, save the device screen as `<name>.jpeg`. |
 | `wait` | positive `ms` | Pause between steps. |
-| `scroll` | `direction`: `"up"` or `"down"`; optional `waitMs` | Swipe the active list once. Use after a card expands so its result can be read. |
+| `scroll` | `direction`: `"up"` or `"down"`; optional `waitMs`, `retries` | Swipe the active list once, retrying when the visible content did not move. Use after a card expands so its result can be read. |
 
 Each step must succeed; a failure stops the scenario, exits non-zero, and saves a failure
 screenshot under `demo/build/`. The device must be unlocked: the runner never enters a passcode

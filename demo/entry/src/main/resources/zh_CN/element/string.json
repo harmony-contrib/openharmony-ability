@@ -595,6 +595,14 @@
     {
       "name": "demo_reference_label",
       "value": "验证参考"
+    },
+    {
+      "name": "demo_details_hide",
+      "value": "收起说明"
+    },
+    {
+      "name": "demo_details_show",
+      "value": "显示说明"
     }
   ]
 }

@@ -34,6 +34,7 @@ export struct DemoCard {
   @Prop disabled: boolean = false;
   @Prop disabledHint: ResourceStr = "";
   @Prop buttons: Array<DemoButton> = [];
+  @StorageLink("demoShowDetails") showDetails: boolean = true;
 
   private statusColor(): ResourceColor {
     if (this.state === DemoCheckState.Running) {
@@ -133,7 +134,7 @@ export struct DemoCard {
       .width("100%")
       .alignItems(HorizontalAlign.Start)
 
-      if (this.verify !== "") {
+      if (this.showDetails && this.verify !== "") {
         Column({ space: 4 }) {
           Text($r("app.string.demo_what_verifies"))
             .fontSize(9)
@@ -152,7 +153,7 @@ export struct DemoCard {
         .borderRadius(12);
       }
 
-      if (this.reference !== "") {
+      if (this.showDetails && this.reference !== "") {
         Column({ space: 3 }) {
           Text($r("app.string.demo_reference_label"))
             .fontSize(9)

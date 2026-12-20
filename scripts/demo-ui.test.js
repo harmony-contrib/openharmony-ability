@@ -239,6 +239,34 @@ test("every demo card has a non-empty technical reference and localized label", 
   }
 });
 
+test("the shared detail toggle hides both metadata blocks and the slim title header stays above tabs", () => {
+  const header = readFileSync(join(etsDir, "components/AppHeader.ets"), "utf8");
+  const card = readFileSync(join(etsDir, "components/DemoCard.ets"), "utf8");
+  const index = readFileSync(join(etsDir, "pages/Index.ets"), "utf8");
+  assert.match(header, /@StorageLink\("demoShowDetails"\)\s+showDetails: boolean/);
+  assert.match(header, /\.id\("toggle-card-details"\)/);
+  assert.match(card, /this\.showDetails && this\.verify !== ""/);
+  assert.match(card, /this\.showDetails && this\.reference !== ""/);
+  assert.match(index, /AppHeader\(\{ apiVersion: deviceInfo\.sdkApiVersion \}\)/);
+  assert.ok(
+    index.indexOf("AppHeader({") < index.indexOf("TabBar({"),
+    "AppHeader must appear before the pinned TabBar",
+  );
+  assert.match(index, /AppStorage\.setOrCreate\("demoShowDetails", true\)/);
+  for (const name of ["BridgeTab.ets", "WebviewTab.ets", "PlatformTab.ets", "ResourceTab.ets"]) {
+    const tab = readFileSync(join(etsDir, "tabs", name), "utf8");
+    assert.doesNotMatch(tab, /AppHeader\(/);
+  }
+  for (const [locale, strings] of Object.entries({
+    base: loadStrings("base"),
+    en_US: loadStrings("en_US"),
+    zh_CN: loadStrings("zh_CN"),
+  })) {
+    assert.ok(strings.demo_details_hide?.trim(), `${locale} is missing demo_details_hide`);
+    assert.ok(strings.demo_details_show?.trim(), `${locale} is missing demo_details_show`);
+  }
+});
+
 test("base and dark themes define the same color keys with accessible text contrast", () => {
   const base = loadColors("base/element/color.json");
   const dark = loadColors("dark/element/color.json");
