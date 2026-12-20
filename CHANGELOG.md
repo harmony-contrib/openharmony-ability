@@ -112,6 +112,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`is_continuation_restore`, `take_continuation_data`, `set_continue_snapshot`); the separate
   continuation facade crate was removed.
 
+### Fixed
+
+- Allow `native_ability` to compile against SDK declarations that predate API 26 by typing the
+  guarded `zLevelAboveParentLoosened` assignment through a local `SubWindowOptions` extension.
+  Runtime behavior is unchanged: the field is still only set when `deviceInfo.sdkApiVersion >= 26`.
+  Fixes #167.
+
 ## [1.0.0-beta.3]
 
 All 24 Rust crates and 21 ArkTS HAR packages now share `1.0.0-beta.3`.
