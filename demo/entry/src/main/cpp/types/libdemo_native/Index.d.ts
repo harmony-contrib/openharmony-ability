@@ -142,6 +142,16 @@ export declare function demoSystemNetworkStatus(): Promise<string>;
 
 export declare function demoSystemPowerStatus(): Promise<string>;
 
+export declare function demoClipboardWrite(): Promise<void>;
+
+export declare function demoClipboardRead(): Promise<string>;
+
+export declare function demoClipboardClear(): Promise<void>;
+
+export declare function demoNotificationShow(): Promise<boolean>;
+
+export declare function demoNotificationDismiss(): Promise<boolean>;
+
 /**
  * Demo: native synchronous cookie read through the ArkWeb `CookieManager`
  * (`ohos-web-binding`), with no ArkTS bridge round trip and no `Env`.

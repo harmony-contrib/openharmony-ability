@@ -122,6 +122,8 @@ closing the window.
 | PLATFORM-10 | Accessibility state | `AccessibilityClient::get_font_scale`, `is_open_accessibility`, `is_touch_explore_enabled` | Each read-only query resolves and reports the current value; a system-permission rejection is shown as an error. |
 | PLATFORM-11 | Avoid-area query | `WindowClient::query_avoid_area` for system, keyboard, and navigation indicators | Each query returns visibility and edge sizes; values are platform pixels and may be zero when hidden. |
 | PLATFORM-12 | System state snapshot | `SystemStateClient::thermal_level`, `displays`, `available_area`, `bundle_code_dir`, `network_status`, `power_status` | Each read-only query returns its snapshot; `network_status` requires the declared `GET_NETWORK_INFO` permission. |
+| PLATFORM-13 | Clipboard round-trip | `ClipboardClient::write_text`, `read_text`, `clear` through the clipboard facade | Write/clear update the system clipboard; read returns text or surfaces the platform authorization error. Writes overwrite the clipboard. |
+| PLATFORM-14 | Notification show and dismiss | `NotificationClient::show`, `dismiss` | The platform returns an accepted boolean; display and tap routing depend on notification permission and runtime settings. |
 
 ### Resource
 
@@ -149,6 +151,7 @@ output.
 | Audio | `platform-audio`: PLATFORM-05 play, pause, resume, release updates accepted | Audibility depends on ringer/notification volume. |
 | Platform diagnostics | `platform-diagnostics`: PLATFORM-10 font scale/screen reader/touch exploration and PLATFORM-11 three avoid-area queries | Permission-dependent accessibility state is surfaced explicitly. |
 | System state | `platform-system-state`: PLATFORM-12 thermal, displays, available area, code directory, network, and power reads | Network availability and values depend on the device and declared permission. |
+| Clipboard / Notification | Manual buttons on PLATFORM-13/14 because they change system state or may show an authorization prompt | Clipboard read needs paste authorization; writes overwrite the clipboard; notification display needs permission. |
 | Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
 | Layout preferences | `layout-options`: hide verification/reference blocks, scroll the large header away, and restore details | Visually confirm the preferred density on the target screen. |
 | Other system surfaces | — | PLATFORM-01 status bar, PLATFORM-02 interruption permission prompt, PLATFORM-04 external browser, PLATFORM-06 file picker, WEBVIEW-03 ContentSlot, WEBVIEW-04/SUBWINDOW-01 second window, RESOURCE-01 resource injection. |
@@ -163,12 +166,14 @@ The demo registers these plugins in `EntryAbility.ets`:
 | Web | `WebviewPlugin`, `WebviewSyncPlugin` | WebView tab |
 | Platform | `WindowPlugin`, `PermissionPlugin`, `AccessibilityPlugin`, `UrlPlugin`, `AudioPlugin`, `FilesPlugin`, `DeepLinkPlugin`, `AutostartPlugin` | Platform tab |
 | System state | `SystemStatePlugin` | Platform tab, PLATFORM-12 |
+| Clipboard | `ClipboardPlugin` | Platform tab, PLATFORM-13; read is authorization-gated and writes overwrite the system clipboard |
+| Notification | `NotificationPlugin` | Platform tab, PLATFORM-14; show may request notification permission |
 | Diagnostics | `FaultInjectionPlugin` | Bridge tab |
 | Resources | `ResourcePlugin` | Resource tab |
 | App lifecycle | `AppControlPlugin` | Registered; PLATFORM-09 automates only `set-color-mode`. terminate/restart/hide stay manual because they have side effects. |
 
-Plugins that are not registered in this unified demo include account, clipboard, menu, navigation,
-notification, statusbar, and updater. They need extra platform, device, or account
+Plugins that are not registered in this unified demo include account, menu, navigation, statusbar,
+and updater. They need extra platform, device, or account
 setup and should be added in separate feature-focused PRs rather than expanding every run of the
 phone smoke suite.
 

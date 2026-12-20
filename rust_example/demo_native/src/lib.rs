@@ -26,6 +26,7 @@ use openharmony_ability::{
 use openharmony_ability_derive::ability;
 use openharmony_ability_plugin_app_control::AppControlBridgePlugin;
 use openharmony_ability_plugin_autostart::AutostartBridgePlugin;
+use openharmony_ability_plugin_clipboard::ClipboardBridgePlugin;
 use openharmony_ability_plugin_deep_link::DeepLinkBridgePlugin;
 use openharmony_ability_plugin_fault_injection::{
     FaultInjectionBridgePlugin, FaultInjectionExt, FaultOutcomeWire, FaultRuleWire,
@@ -33,6 +34,7 @@ use openharmony_ability_plugin_fault_injection::{
 use openharmony_ability_plugin_files::{
     dialog_type, FileDialogFilter, FileDialogOptions, FilesExt,
 };
+use openharmony_ability_plugin_notification::NotificationBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
 use openharmony_ability_plugin_system_state::SystemStateBridgePlugin;
@@ -522,6 +524,10 @@ fn openharmony_app(app: OpenHarmonyApp) {
     }
     app.register_plugin(SystemStateBridgePlugin::new())
         .expect("demo system-state facade must be registered");
+    app.register_plugin(ClipboardBridgePlugin)
+        .expect("demo clipboard facade must be registered");
+    app.register_plugin(NotificationBridgePlugin)
+        .expect("demo notification facade must be registered");
     hilog_info!(format!(
         "init context => module={:?}, base={:?}, cache={:?}, temp={:?}, pref={:?}, locales={:?}",
         app.module_name(),

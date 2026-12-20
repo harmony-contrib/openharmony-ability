@@ -29,6 +29,11 @@ import {
   demoSystemBundleCodeDir,
   demoSystemNetworkStatus,
   demoSystemPowerStatus,
+  demoClipboardWrite,
+  demoClipboardRead,
+  demoClipboardClear,
+  demoNotificationShow,
+  demoNotificationDismiss,
 } from "libdemo_native.so";
 import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
@@ -231,6 +236,46 @@ export struct PlatformTab {
       }
     } catch (error) {
       this.state.systemStateResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleClipboard(action: string) {
+    this.state.busyKey = "clipboard";
+    this.state.clipboardResult = "";
+    try {
+      if (action === "write") {
+        await demoClipboardWrite();
+        this.state.clipboardResult = "✓ clipboard write accepted";
+      } else if (action === "read") {
+        const text = await demoClipboardRead();
+        this.state.clipboardResult =
+          text === "" ? "✓ clipboard read: empty" : `✓ clipboard read: ${text}`;
+      } else {
+        await demoClipboardClear();
+        this.state.clipboardResult = "✓ clipboard cleared";
+      }
+    } catch (error) {
+      this.state.clipboardResult = `✗ clipboard ${action}: ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleNotification(action: string) {
+    this.state.busyKey = "notification";
+    this.state.notificationResult = "";
+    try {
+      if (action === "show") {
+        const accepted = await demoNotificationShow();
+        this.state.notificationResult = `✓ notification show accepted=${accepted}`;
+      } else {
+        const accepted = await demoNotificationDismiss();
+        this.state.notificationResult = `✓ notification dismiss accepted=${accepted}`;
+      }
+    } catch (error) {
+      this.state.notificationResult = `✗ notification ${action}: ${String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -630,6 +675,47 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p12_action_power"), (): void => {
                 this.handleSystemState("power");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-13",
+            reference:
+              "Plugin: ClipboardBridgePlugin · Methods: ClipboardClient::write_text / read_text / clear · API: OH_Pasteboard",
+            eyebrow: "CLIPBOARD",
+            title: $r("app.string.demo_p13_title"),
+            description: $r("app.string.demo_p13_desc"),
+            verify: $r("app.string.demo_p13_verify"),
+            statusText: this.state.clipboardResult,
+            state: this.state.stateOf("clipboard", this.state.clipboardResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p13_action_write"), (): void => {
+                this.handleClipboard("write");
+              }),
+              new DemoButton($r("app.string.demo_p13_action_read"), (): void => {
+                this.handleClipboard("read");
+              }),
+              new DemoButton($r("app.string.demo_p13_action_clear"), (): void => {
+                this.handleClipboard("clear");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-14",
+            reference:
+              "Plugin: NotificationBridgePlugin · Methods: NotificationClient::show / dismiss · API: ohos.notification",
+            eyebrow: "NOTIFICATION",
+            title: $r("app.string.demo_p14_title"),
+            description: $r("app.string.demo_p14_desc"),
+            verify: $r("app.string.demo_p14_verify"),
+            statusText: this.state.notificationResult,
+            state: this.state.stateOf("notification", this.state.notificationResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p14_action_show"), (): void => {
+                this.handleNotification("show");
+              }),
+              new DemoButton($r("app.string.demo_p14_action_dismiss"), (): void => {
+                this.handleNotification("dismiss");
               }),
             ],
           })

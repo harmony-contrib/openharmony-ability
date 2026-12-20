@@ -699,6 +699,50 @@
     {
       "name": "demo_p12_action_power",
       "value": "Power"
+    },
+    {
+      "name": "demo_p13_title",
+      "value": "Clipboard round-trip"
+    },
+    {
+      "name": "demo_p13_desc",
+      "value": "Writes a fixed demo string to the system clipboard, reads the current text when authorization is available, and clears the board. Writing and clearing overwrite the system clipboard."
+    },
+    {
+      "name": "demo_p13_verify",
+      "value": "Write and clear update the native pasteboard; read returns the current text or surfaces the platform authorization error."
+    },
+    {
+      "name": "demo_p13_action_write",
+      "value": "Write demo text"
+    },
+    {
+      "name": "demo_p13_action_read",
+      "value": "Read clipboard"
+    },
+    {
+      "name": "demo_p13_action_clear",
+      "value": "Clear clipboard"
+    },
+    {
+      "name": "demo_p14_title",
+      "value": "Notification show and dismiss"
+    },
+    {
+      "name": "demo_p14_desc",
+      "value": "Publishes a tagged notification through NotificationBridgePlugin and dismisses the same tag. The system may ask for notification permission."
+    },
+    {
+      "name": "demo_p14_verify",
+      "value": "The platform returns an accepted boolean; actual display and tap delivery depend on notification permission and runtime settings."
+    },
+    {
+      "name": "demo_p14_action_show",
+      "value": "Show notification"
+    },
+    {
+      "name": "demo_p14_action_dismiss",
+      "value": "Dismiss notification"
     }
   ]
 }

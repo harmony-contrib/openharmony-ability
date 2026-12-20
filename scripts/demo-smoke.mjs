@@ -310,6 +310,15 @@ async function waitForTextStep(step) {
     let attempts = 0;
     let layout = await dumpLayout();
     while (!matches(layout) && Date.now() < deadline) {
+      const deny = findText(layout, denyPermissionLabels);
+      if (deny) {
+        const center = boundsCenter(deny.bounds);
+        h("shell", `uitest uiInput click ${center.x} ${center.y}`);
+        console.log("  declined an OS permission prompt (the runner grants no permissions)");
+        await delay(700);
+        layout = await dumpLayout();
+        continue;
+      }
       if (attempts < maxScrolls && swipeContent(layout, step.scroll)) {
         attempts += 1;
         await delay(450);

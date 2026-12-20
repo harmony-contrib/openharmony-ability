@@ -117,6 +117,8 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-10 | 无障碍状态 | `AccessibilityClient::get_font_scale`、`is_open_accessibility`、`is_touch_explore_enabled` | 每次只读查询返回当前值；被系统权限拒绝时会显示为错误。 |
 | PLATFORM-11 | 避让区域查询 | 针对 system、keyboard、navigation indicator 调用 `WindowClient::query_avoid_area` | 每次查询返回可见性和各边尺寸；值为平台像素，区域隐藏时可能为零。 |
 | PLATFORM-12 | 系统状态快照 | `SystemStateClient::thermal_level`、`displays`、`available_area`、`bundle_code_dir`、`network_status`、`power_status` | 每次只读查询返回对应快照；`network_status` 需要已声明的 `GET_NETWORK_INFO` 权限。 |
+| PLATFORM-13 | 剪贴板往返 | 通过剪贴板 facade 调用 `ClipboardClient::write_text`、`read_text`、`clear` | 写入和清空更新系统剪贴板；读取返回文本或显示平台授权错误。写入会覆盖剪贴板。 |
+| PLATFORM-14 | 通知展示与清除 | `NotificationClient::show`、`dismiss` | 平台返回 accepted 布尔值；实际展示和点击路由取决于通知权限与运行状态。 |
 
 ### 资源（Resource）
 
@@ -143,6 +145,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | 音频 | `platform-audio`：PLATFORM-05 播放、暂停、继续、释放更新被接受 | 是否能听到取决于铃声/通知音量。 |
 | 平台诊断 | `platform-diagnostics`：PLATFORM-10 字体缩放/屏幕朗读/触摸探索，PLATFORM-11 三种避让区域 | 依赖权限的无障碍状态会明确显示出来。 |
 | 系统状态 | `platform-system-state`：PLATFORM-12 温控、显示、可用区域、代码目录、网络、电源读取 | 网络可用性和结果取决于设备与已声明权限。 |
+| 剪贴板 / 通知 | PLATFORM-13/14 的人工按钮，因为它们会改变系统状态或可能弹出授权提示 | 剪贴板读取需要粘贴授权；写入会覆盖剪贴板；通知展示需要权限。 |
 | 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
 | 布局偏好 | `layout-options`：隐藏验证内容/验证参考、滚走大 Header、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
 | 其他系统界面 | — | PLATFORM-01 状态栏、PLATFORM-02 权限弹窗、PLATFORM-04 外部浏览器、PLATFORM-06 文件选择器、WEBVIEW-03 ContentSlot、WEBVIEW-04/SUBWINDOW-01 子窗口、RESOURCE-01 资源注入。 |
@@ -157,12 +160,14 @@ demo 在 `EntryAbility.ets` 中注册了以下插件：
 | Web | `WebviewPlugin`、`WebviewSyncPlugin` | WebView 标签 |
 | 平台 | `WindowPlugin`、`PermissionPlugin`、`AccessibilityPlugin`、`UrlPlugin`、`AudioPlugin`、`FilesPlugin`、`DeepLinkPlugin`、`AutostartPlugin` | 平台标签 |
 | 系统状态 | `SystemStatePlugin` | 平台标签，`PLATFORM-12` |
+| 剪贴板 | `ClipboardPlugin` | 平台标签，`PLATFORM-13`；读取受授权限制，写入会覆盖系统剪贴板 |
+| 通知 | `NotificationPlugin` | 平台标签，`PLATFORM-14`；展示可能请求通知权限 |
 | 诊断 | `FaultInjectionPlugin` | 桥接标签 |
 | 资源 | `ResourcePlugin` | 资源标签 |
 | 应用生命周期 | `AppControlPlugin` | 已注册；PLATFORM-09 只自动化安全的 `set-color-mode`。terminate/restart/hide 仍有副作用，保持人工验证。 |
 
-尚未在这个统一 demo 中注册的插件包括 account、clipboard、menu、navigation、notification、
-statusbar 和 updater。它们需要额外的平台、设备或账号配置，应按功能拆成单独的
+尚未在这个统一 demo 中注册的插件包括 account、menu、navigation、statusbar 和 updater。
+它们需要额外的平台、设备或账号配置，应按功能拆成单独的
 PR，而不是不断扩大手机 smoke 套件。
 
 ## 在设备上运行

@@ -1,10 +1,12 @@
 //! Demo-only read paths for registered plugins that do not need a dedicated demo shim yet.
 use napi_derive_ohos::napi;
-use napi_ohos::Result;
+use napi_ohos::{Error, Result};
 use openharmony_ability::AvoidAreaType;
 use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
+use openharmony_ability_plugin_clipboard::ClipboardExt;
 use openharmony_ability_plugin_deep_link::DeepLinkExt;
+use openharmony_ability_plugin_notification::{NotificationClient, ShowNotificationRequest};
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_window::WindowExt;
 
@@ -142,4 +144,62 @@ pub async fn demo_system_power_status() -> Result<String> {
         "hasBattery={}; onBattery={}",
         status.has_battery, status.on_battery
     ))
+}
+
+/// Writes a fixed demo string to the system clipboard.
+#[napi]
+pub async fn demo_clipboard_write() -> Result<()> {
+    super::current_app()?
+        .clipboard()?
+        .write_text("Native Bridge Lab clipboard demo")
+        .await
+        .map_err(|error| Error::from_reason(error.to_string()))
+}
+
+/// Reads the current clipboard text; this may require paste authorization.
+#[napi]
+pub async fn demo_clipboard_read() -> Result<String> {
+    let text = super::current_app()?
+        .clipboard()?
+        .read_text()
+        .await
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    Ok(text.unwrap_or_default())
+}
+
+/// Clears the system clipboard.
+#[napi]
+pub async fn demo_clipboard_clear() -> Result<()> {
+    super::current_app()?
+        .clipboard()?
+        .clear()
+        .await
+        .map_err(|error| Error::from_reason(error.to_string()))
+}
+
+/// Publishes a tagged demo notification; the platform may ask for notification permission.
+#[napi]
+pub async fn demo_notification_show() -> Result<bool> {
+    NotificationClient::new(&super::current_app()?)?
+        .show(ShowNotificationRequest {
+            tag: "bridge-lab-demo".into(),
+            title: "Native Bridge Lab".into(),
+            body: "A notification published through ohos.notification.".into(),
+            actions: vec![],
+            silent: None,
+            group: None,
+            sender_name: None,
+            image: None,
+            avatar: None,
+            slot: None,
+        })
+        .await
+}
+
+/// Dismisses the tagged demo notification if it exists.
+#[napi]
+pub async fn demo_notification_dismiss() -> Result<bool> {
+    NotificationClient::new(&super::current_app()?)?
+        .dismiss("bridge-lab-demo".into())
+        .await
 }

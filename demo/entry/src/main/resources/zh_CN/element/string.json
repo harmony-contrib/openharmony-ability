@@ -699,6 +699,50 @@
     {
       "name": "demo_p12_action_power",
       "value": "电源"
+    },
+    {
+      "name": "demo_p13_title",
+      "value": "剪贴板往返"
+    },
+    {
+      "name": "demo_p13_desc",
+      "value": "向系统剪贴板写入固定演示文本，在获得授权时读取当前文本，并可清空剪贴板。写入和清空会覆盖系统剪贴板。"
+    },
+    {
+      "name": "demo_p13_verify",
+      "value": "写入和清空更新原生剪贴板；读取返回当前文本，或显示平台的授权错误。"
+    },
+    {
+      "name": "demo_p13_action_write",
+      "value": "写入演示文本"
+    },
+    {
+      "name": "demo_p13_action_read",
+      "value": "读取剪贴板"
+    },
+    {
+      "name": "demo_p13_action_clear",
+      "value": "清空剪贴板"
+    },
+    {
+      "name": "demo_p14_title",
+      "value": "通知展示与清除"
+    },
+    {
+      "name": "demo_p14_desc",
+      "value": "通过 NotificationBridgePlugin 发布带标签的通知，并按同一标签清除。系统可能请求通知权限。"
+    },
+    {
+      "name": "demo_p14_verify",
+      "value": "平台返回 accepted 布尔值；实际展示和点击路由取决于通知权限与运行状态。"
+    },
+    {
+      "name": "demo_p14_action_show",
+      "value": "显示通知"
+    },
+    {
+      "name": "demo_p14_action_dismiss",
+      "value": "清除通知"
     }
   ]
 }

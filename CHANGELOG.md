@@ -137,6 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thermal, display, available-area, code-directory, network, and power snapshots, and add the
   `platform-system-state` scenario. Declare the `GET_NETWORK_INFO` permission used by the
   network query.
+- Register `ClipboardPlugin` and `NotificationPlugin` in the demo and add PLATFORM-13/14 for
+  clipboard write/read/clear and notification show/dismiss. These permission- or
+  side-effect-gated paths stay manual and are documented in the verification matrix.
 
 ### Changed
 
