@@ -24,6 +24,12 @@ import {
 } from "./WindowRectSampler";
 import { applySystemWindowDecorations, inactiveContainerColor } from "./WindowModeResolver";
 
+// API 26 adds this option. A local extension keeps the HAR compilable with older SDK declarations
+// while the runtime SDK-version guard below still controls whether it is sent.
+export interface SubWindowOptionsWithLoosenedZLevel extends window.SubWindowOptions {
+  zLevelAboveParentLoosened?: boolean;
+}
+
 export const INDEPENDENT_WINDOW_ID_PARAMETER = "openharmony.ability.windowId";
 
 export interface WindowEntry {
@@ -139,7 +145,7 @@ function buildSubWindowOptions(
   opts: SubWindowOptions,
   allowLoosenedZLevel: boolean,
 ): window.SubWindowOptions {
-  const windowOptions: window.SubWindowOptions = {
+  const windowOptions: SubWindowOptionsWithLoosenedZLevel = {
     title: "",
     decorEnabled: false,
     isModal: opts.modal ?? false,
