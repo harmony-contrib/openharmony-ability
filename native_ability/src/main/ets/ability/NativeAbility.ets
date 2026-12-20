@@ -705,9 +705,10 @@ export class NativeAbility extends UIAbility {
     if (!this.acceptingLifecycle || !this.windowStageActive) {
       return false;
     }
-    if (this.onPrepareToTerminate()) {
-      return true;
-    }
+    // Run the module lifecycle probes first: they dispatch the cancellable
+    // PrepareToTerminate event to Rust. Only when no probe vetoes the exit do
+    // we hand the request to the close interceptors (requestWindowClose), which
+    // convert it into the deferred WindowCloseRequested flow.
     let prevent = false;
     this.forEachLifecycle((lifecycle) => {
       const probe = lifecycle.windowStageEventCallback.onPrepareToTerminate;
@@ -726,7 +727,10 @@ export class NativeAbility extends UIAbility {
         }
       }
     });
-    return prevent;
+    if (prevent) {
+      return true;
+    }
+    return this.onPrepareToTerminate();
   }
 
   onPrepareToTerminate(): boolean {
