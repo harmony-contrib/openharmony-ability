@@ -61,6 +61,7 @@ hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
   `NODE CONTENT SLOT · API 20`。
 - **标题和说明**——用户可见的操作及其背后的机制。
 - **验证内容（What this verifies）**——这张卡片明确的通过条件。
+- **验证参考（Reference）**——这张卡片实际调用的插件、方法与 API/能力，便于把结果追溯到库接口。
 - **操作按钮**——触发检查的一个或多个按钮。依赖已挂载 WebView 的控件会在挂载成功前保持
   禁用，并显示简短提示。
 - **状态和结果**——状态徽标为 `未运行 / 运行中 / 通过 / 失败`；非空闲状态还会显示页面
@@ -108,6 +109,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-06 | 结构化打开与保存对话框 | `ohos.files` 选择器参数 | 返回选中的路径、保存路径或取消状态。 |
 | PLATFORM-07 | 读取会话 Want URI | 不消费地调用 `DeepLinkClient::get_initial_uri` / `get_latest_uri` | 两个调用都返回成功；未收到 URI 时，空结果也是有效结果。 |
 | PLATFORM-08 | 查询自启动状态 | `AutostartClient::is_enabled` | 调用返回成功；设备或 API 不支持时，`false` 也可接受。 |
+| PLATFORM-09 | 安全颜色模式 | 通过 `AppControlClient` 调用 AppControl 的 `set_color_mode` | 请求的深色/浅色/跟随系统模式生效；恢复原模式会回到第一次切换前记录的值。不使用 terminate/restart/hide。 |
 
 ### 资源（Resource）
 
@@ -121,6 +123,20 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | --- | --- | --- | --- |
 | SUBWINDOW-01 | 子窗口控制 | `demo_sub_window` 拥有自己的 `demo_sub_native` DefaultXComponent | WebView 挂载、键盘避让查询和关闭窗口都在这个窗口内正常响应。 |
 
+## 自动化与人工验证
+
+`demo:smoke` 明确区分“自动点击能证明什么”和“仍需观察设备输出什么”。所有已提交场景位于
+`demo/scenarios/`；人工项仍需要观察系统界面或真实设备输出。
+
+| 领域 | 自动覆盖 | 仍需人工/设备观察 |
+| --- | --- | --- |
+| 默认流程 | `bridge-lab-smoke`：BRIDGE-01、WEBVIEW-01、WEBVIEW-02 的 JavaScript 与隐藏/显示文案、切页保持 | — |
+| Bridge 安全套件 | `bridge-safe-suite`：BRIDGE-01 至 BRIDGE-06、BRIDGE-08 结果重置 | BRIDGE-07 仍需系统返回手势确认拦截器的下一次生效。 |
+| 平台安全读取 | `platform-safe`：PLATFORM-03 播报调用、PLATFORM-07 两种 URI 读取、PLATFORM-08 自启动查询 | PLATFORM-03 只有在屏幕朗读/无障碍服务启用时才会真正朗读。 |
+| 音频 | `platform-audio`：PLATFORM-05 更新被接受并调度播放 | 是否能听到取决于铃声/通知音量。 |
+| 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
+| 其他系统界面 | — | PLATFORM-01 状态栏、PLATFORM-02 权限弹窗、PLATFORM-04 外部浏览器、PLATFORM-06 文件选择器、WEBVIEW-03 ContentSlot、WEBVIEW-04/SUBWINDOW-01 子窗口、RESOURCE-01 资源注入。 |
+
 ## 插件覆盖矩阵
 
 demo 在 `EntryAbility.ets` 中注册了以下插件：
@@ -132,7 +148,7 @@ demo 在 `EntryAbility.ets` 中注册了以下插件：
 | 平台 | `WindowPlugin`、`PermissionPlugin`、`AccessibilityPlugin`、`UrlPlugin`、`AudioPlugin`、`FilesPlugin`、`DeepLinkPlugin`、`AutostartPlugin` | 平台标签 |
 | 诊断 | `FaultInjectionPlugin` | 桥接标签 |
 | 资源 | `ResourcePlugin` | 资源标签 |
-| 应用生命周期 | `AppControlPlugin` | 已注册，但有意不加入自动检查：terminate/restart/hide 有副作用 |
+| 应用生命周期 | `AppControlPlugin` | 已注册；PLATFORM-09 只自动化安全的 `set-color-mode`。terminate/restart/hide 仍有副作用，保持人工验证。 |
 
 尚未在这个统一 demo 中注册的插件包括 account、clipboard、menu、navigation、notification、
 statusbar、system-state 和 updater。它们需要额外的平台、设备或账号配置，应按功能拆成单独的
@@ -187,20 +203,32 @@ pnpm run test:demo
 `tab-webview`、`tab-platform`、`tab-resource`；卡片动作使用 `<CHECK-ID>-action-<index>`，
 例如 `BRIDGE-01-action-0` 或 `WEBVIEW-02-action-4`。
 
-连接一台已解锁的设备后，`pnpm run demo:smoke` 默认执行
-`demo/scenarios/bridge-lab-smoke.json`（启动、登录、WebView 挂载、JavaScript、隐藏/显示
-动态文案和切页保持）。仓库里另有一个 Bridge 安全套件示例：
+已提交场景：
+
+- `bridge-lab-smoke.json`（默认）：启动、登录、WebView 挂载、JavaScript、隐藏/显示动态文案和切页保持。
+- `bridge-safe-suite.json`：Bridge 安全套件与结果重置。
+- `platform-safe.json`：播报调用、两种 Deep Link 读取、Autostart 查询。
+- `platform-audio.json`：音频更新被接受并调度播放。
+- `platform-color-mode.json`：通过 AppControl 切换深色/浅色，并恢复第一次切换前记录的模式。
+
+连接一台已解锁的设备后，运行默认或具名场景：
 
 ```powershell
+pnpm run demo:smoke
 pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suite.json
 ```
 
-`demo/scenarios/platform-audio.json` 是第三个示例，用来触发音频卡片的更新路径；它断言
-“更新被接受”的结果，不把“能听到声音”作为通过条件（可听性还取决于设备铃声模式和通知音量）。
+没有设备时也可以检查场景格式、列出步骤或查看参数：
+
+```powershell
+pnpm run demo:smoke -- --validate --scenario demo/scenarios/platform-safe.json
+pnpm run demo:smoke -- --list --scenario demo/scenarios/platform-safe.json
+pnpm run demo:smoke -- --help
+```
 
 其他参数：`--build` 先运行 Hvigor，`--skip-install` 使用设备上已安装的应用，`--device <id>`
-在多设备连接时选择目标，`--capture <directory>` 保存 `screenshot` 步骤的 JPEG 截图。
-场景只是有序 JSON 列表，重新排序或组合步骤不需要修改 runner：
+在多设备连接时选择目标，`--capture <directory>` 保存 `screenshot` 步骤的 JPEG 截图。未知参数
+会直接报错。场景只是有序 JSON 列表，重新排序或组合步骤不需要修改 runner：
 
 ```json
 {
@@ -219,7 +247,7 @@ pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suit
 | --- | --- | --- |
 | `launch` | 可选 `waitMs` | 强制停止并启动 `com.ohos.ability_demo`。 |
 | `click` | `id` 或 `text`；可选 `scroll: "none"`、`maxScrolls`、`waitMs` | 按稳定 ID 或精确文案查找可见按钮；找不到时先在当前列表向下、再向上滑动，点击按钮中心后等待。 |
-| `waitForText` | `text`；可选 `absent`、`timeoutMs` | 轮询 UI 树直到文本出现；`absent` 为 `true` 时等待文本消失。 |
+| `waitForText` | `text`（单个字符串或候选列表）；可选 `scroll: "up" \| "down"`、`maxScrolls`、`absent`、`timeoutMs` | 轮询 UI 树直到任一候选文本出现；`absent` 为 `true` 时等待全部消失；指定 `scroll` 时自动滚动当前列表继续查找。 |
 | `waitForButton` | `id` 或 `text`；可选 `text` 别名、`timeoutMs` | 等待可见按钮出现且渲染文案匹配；用于动态按钮文案变化后的确认。 |
 | `screenshot` | `name` | 指定 `--capture` 时，把设备屏幕保存为 `<name>.jpeg`。 |
 | `wait` | 正数 `ms` | 在步骤之间暂停。 |
@@ -246,11 +274,13 @@ pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suit
 ## 新增或修改检查
 
 1. 每张卡片只保留一条桥接路径或一项插件能力；当操作需要不同前置条件时，拆成多张卡片。
-2. 填好 `eyebrow`、`title`、`description` 和 `verify`，不要让操作按钮独自承担机制说明。
+2. 填好 `eyebrow`、`title`、`description`、`verify` 和 `reference`；在 reference 中写出
+   实际的插件、方法与 API/能力，不要让操作按钮独自承担机制说明。
 3. 每个 handler 必须设置独立的 busy key，在 `finally` 中清除，并只向自己的结果状态写入
    `✓ ...` 或 `✗ ...`；不要把一张卡片的状态复用于无关操作。
 4. 用户可见的操作按钮用祈使句并保持具体，例如 `Run login`、`Mount WebView`、
    `Count raw entries`；API 级别或变体放在路径标签或说明中。
 5. 如果控件依赖前置状态，应先禁用并提示需要完成什么，而不是让它直接失败；重置状态只影响
    这张检查卡片。
-6. 修改卡片时，在同一个变更里同步更新本文件和 [README.md](README.md) 中的测试地图。
+6. 修改卡片时，在同一个变更里同步更新本文件和 [README.md](README.md) 中的测试地图与
+   自动化/人工矩阵；如果流程可以安全自动化，再在至少一个场景中配置稳定的 action ID。

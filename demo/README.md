@@ -61,6 +61,8 @@ Every `DemoCard` uses the same structure:
   `NODE CONTENT SLOT · API 20`.
 - **Title and description** — the user-visible operation and the mechanism behind it.
 - **What this verifies** — the concrete pass condition for the card.
+- **Reference** — the plugin, method, and API/capability exercised by the card, so a result can be
+  traced back to the library surface.
 - **Actions** — one or more buttons that trigger the check. Controls that need a mounted WebView
   stay disabled until a mount succeeds, with a short explanation.
 - **Status and result** — the badge is `Not run`, `Running`, `Passed`, or `Failed`; a non-idle
@@ -111,6 +113,7 @@ closing the window.
 | PLATFORM-06 | Structured open and save dialogs | `ohos.files` picker options | Selected or saved paths, or cancellation, return to the card. |
 | PLATFORM-07 | Read session want URIs | `DeepLinkClient::get_initial_uri` / `get_latest_uri` without consuming | Both calls resolve; an empty URI is a valid "no URI delivered" result. |
 | PLATFORM-08 | Query autostart status | `AutostartClient::is_enabled` | The query resolves; `false` is accepted when the device or API level is unsupported. |
+| PLATFORM-09 | Safe color mode | AppControl `set_color_mode` through `AppControlClient` | The requested dark/light/follow-system mode applies; Restore previous returns to the mode captured before the first change. Terminate/restart/hide are never used. |
 
 ### Resource
 
@@ -124,6 +127,21 @@ closing the window.
 | --- | --- | --- | --- |
 | SUBWINDOW-01 | Sub-window controls | `demo_sub_window` owns its own `demo_sub_native` DefaultXComponent | WebView mount, keyboard inset query, and close all respond in this window. |
 
+## Automated vs manual verification
+
+`demo:smoke` is intentionally explicit about what it proves. All checked-in scenarios are in
+`demo/scenarios/`; manual items still require observing a system surface or the actual device
+output.
+
+| Area | Automated coverage | Manual/device observation still needed |
+| --- | --- | --- |
+| Default flow | `bridge-lab-smoke`: BRIDGE-01, WEBVIEW-01, WEBVIEW-02 JavaScript + Hide/Show label, tab persistence | — |
+| Bridge safety | `bridge-safe-suite`: BRIDGE-01 through BRIDGE-06, BRIDGE-08 result reset | BRIDGE-07 needs the system back gesture to prove the interceptor's next use. |
+| Platform safe reads | `platform-safe`: PLATFORM-03 announcement delivery, PLATFORM-07 both URI reads, PLATFORM-08 autostart query | PLATFORM-03 is only spoken while a screen reader/accessibility service is active. |
+| Audio | `platform-audio`: PLATFORM-05 accepted update and scheduled playback | Audibility depends on ringer/notification volume. |
+| Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
+| Other system surfaces | — | PLATFORM-01 status bar, PLATFORM-02 interruption permission prompt, PLATFORM-04 external browser, PLATFORM-06 file picker, WEBVIEW-03 ContentSlot, WEBVIEW-04/SUBWINDOW-01 second window, RESOURCE-01 resource injection. |
+
 ## Plugin coverage map
 
 The demo registers these plugins in `EntryAbility.ets`:
@@ -135,7 +153,7 @@ The demo registers these plugins in `EntryAbility.ets`:
 | Platform | `WindowPlugin`, `PermissionPlugin`, `AccessibilityPlugin`, `UrlPlugin`, `AudioPlugin`, `FilesPlugin`, `DeepLinkPlugin`, `AutostartPlugin` | Platform tab |
 | Diagnostics | `FaultInjectionPlugin` | Bridge tab |
 | Resources | `ResourcePlugin` | Resource tab |
-| App lifecycle | `AppControlPlugin` | Registered, intentionally not automated: terminate/restart/hide have side effects |
+| App lifecycle | `AppControlPlugin` | Registered; PLATFORM-09 automates only `set-color-mode`. terminate/restart/hide stay manual because they have side effects. |
 
 Plugins that are not registered in this unified demo include account, clipboard, menu, navigation,
 notification, statusbar, system-state, and updater. They need extra platform, device, or account
@@ -193,22 +211,35 @@ Clickable controls have stable IDs: tabs use `tab-bridge`, `tab-webview`, `tab-p
 `tab-resource`; card actions use `<CHECK-ID>-action-<index>`, for example
 `BRIDGE-01-action-0` or `WEBVIEW-02-action-4`.
 
-With one unlocked device connected, `pnpm run demo:smoke` runs
-`demo/scenarios/bridge-lab-smoke.json` (launch, login, WebView mount, JavaScript, dynamic
-Hide/Show label, and tab persistence). Another checked-in example is the Bridge suite flow:
+Checked-in scenarios:
+
+- `bridge-lab-smoke.json` (default): launch, login, WebView mount, JavaScript, dynamic Hide/Show
+  label, and tab persistence.
+- `bridge-safe-suite.json`: Bridge safe suite and result reset.
+- `platform-safe.json`: announcement delivery, both Deep Link reads, and Autostart status.
+- `platform-audio.json`: accepted audio update and scheduled playback.
+- `platform-color-mode.json`: dark/light color mode through AppControl and restore of the
+  originally captured mode.
+
+With one unlocked device connected, run the default or a named scenario:
 
 ```powershell
+pnpm run demo:smoke
 pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suite.json
 ```
 
-`demo/scenarios/platform-audio.json` is a third example that exercises the audio card's update
-path; it asserts the accepted update result, not audible sound (audibility also depends on the
-device ringer and notification volume).
+Validate/list a scenario without a device, or inspect the flags:
+
+```powershell
+pnpm run demo:smoke -- --validate --scenario demo/scenarios/platform-safe.json
+pnpm run demo:smoke -- --list --scenario demo/scenarios/platform-safe.json
+pnpm run demo:smoke -- --help
+```
 
 Other flags: `--build` runs Hvigor first, `--skip-install` uses the installed app, `--device <id>`
 selects a device when several are connected, and `--capture <directory>` saves JPEG screenshots
-for `screenshot` steps. A scenario is an ordered JSON list; no runner code changes are needed to
-reorder or combine steps:
+for `screenshot` steps. Unknown flags are rejected. A scenario is an ordered JSON list; no runner
+code changes are needed to reorder or combine steps:
 
 ```json
 {
@@ -227,7 +258,7 @@ reorder or combine steps:
 | --- | --- | --- |
 | `launch` | optional `waitMs` | Force-stop and launch `com.ohos.ability_demo`. |
 | `click` | `id` or `text`; optional `scroll: "none"`, `maxScrolls`, `waitMs` | Find a visible button by stable ID or exact text; if missing, scroll the active list down and then up, click its center, and wait. |
-| `waitForText` | `text`; optional `absent`, `timeoutMs` | Poll the UI tree until the text is present, or absent when `absent` is `true`. |
+| `waitForText` | `text` (string or list of alternatives); optional `scroll: "up" \| "down"`, `maxScrolls`, `absent`, `timeoutMs` | Poll the UI tree until any candidate text is present, or all are absent when `absent` is `true`; with `scroll`, search the active list automatically. |
 | `waitForButton` | `id` or `text`; optional `text` aliases, `timeoutMs` | Wait until a visible button exists and its rendered label matches; use this after a dynamic label change. |
 | `screenshot` | `name` | When `--capture` is set, save the device screen as `<name>.jpeg`. |
 | `wait` | positive `ms` | Pause between steps. |
@@ -256,13 +287,14 @@ selects **Don't allow / 不允许** and continues; it never grants a permission.
 
 1. Keep one bridge path or one plugin capability per card. Split a card when its actions need
    different prerequisites.
-2. Fill `eyebrow`, `title`, `description`, and `verify`; do not rely on an action label to explain
-   the mechanism.
+2. Fill `eyebrow`, `title`, `description`, `verify`, and `reference`; list the actual plugin,
+   method, and API/capability in the reference instead of relying on an action label.
 3. Every handler must set a distinct busy key, clear it in `finally`, and write either `✓ ...` or
    `✗ ...` into its own result state. Do not reuse another card's status for unrelated work.
 4. Keep user-facing actions imperative and specific: `Run login`, `Mount WebView`, `Count raw
    entries`. Put API-level variants in the eyebrow or description.
 5. If a control depends on a prior state, disable it and say what to do first instead of letting
    it fail. Keep the status reset local to the check.
-6. Add the card to the test map in both this file and [README.zh-CN.md](README.zh-CN.md) in the
-   same change.
+6. Add the card to the test map and automated/manual matrix in both this file and
+   [README.zh-CN.md](README.zh-CN.md) in the same change, then update its stable action IDs in at
+   least one scenario when the flow is safe to automate.

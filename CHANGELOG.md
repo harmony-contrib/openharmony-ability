@@ -126,6 +126,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leave AppControl's destructive actions out of automated checks.
 - Add a dark color resource set, bilingual `demo_*` string resources and localized tab/card copy.
   Runtime result strings from Rust and platform errors remain verbatim.
+- Add the safe PLATFORM-09 color-mode card and demo-only `AppControlClient::set_color_mode`
+  wrapper for dark, light, and follow-system modes with an explicit restore of the mode captured
+  before the first change. Terminate, restart, and hide remain outside automation.
+- Add `platform-safe.json` and `platform-color-mode.json` scenarios for announcement delivery,
+  both Deep Link reads, Autostart, theme switching, and mode restoration.
 
 ### Changed
 
@@ -139,6 +144,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Increase interactive targets to at least 44vp, subscribe to system avoid-area changes, center
   content at a 1100vp maximum width, and switch Bridge/Platform cards to two columns on wide
   screens. All light/dark text and status color pairs used by the demo meet 4.5:1 contrast.
+- Give every card a localized Reference footer naming the plugin, method, and API or capability
+  that it exercises.
+- Refresh the embedded WebView page with a compact status card, clear action hierarchy,
+  responsive spacing, and light/dark color-scheme support while preserving the existing
+  JavaScript hooks and page title.
 
 ### Fixed
 
@@ -155,9 +165,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add `demo/README.md` and `demo/README.zh-CN.md` with a quick-start guide, a card-by-card test
   map, device run instructions, signing guidance, plugin coverage matrix, scenario schema and
-  actions,
-  troubleshooting for audio ringer/notification volume and accessibility announcements, and rules
-  for adding checks; link them from the matching English and Chinese root READMEs.
+  actions, an automated-versus-manual verification matrix, troubleshooting for audio ringer/notification
+  volume and accessibility announcements, and rules for adding checks; link them from the matching
+  English and Chinese root READMEs.
 
 ### Tests
 
@@ -167,6 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add a repeatable `pnpm run demo:smoke` device runner for ordered JSON scenarios. It locates
   controls by stable action ID or rendered text, scrolls inside the active list, waits for
   dynamic labels, never grants OS permission prompts, and can capture milestone screenshots.
+  The runner rejects unknown flags, supports `--validate`, `--list`, and `--help` without a device,
+  and `waitForText` accepts candidate lists plus optional automatic scrolling.
 
 ## [1.0.0-beta.3]
 
