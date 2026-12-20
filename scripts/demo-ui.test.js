@@ -214,6 +214,31 @@ test("demo check IDs are unique and documented in the test map", () => {
   }
 });
 
+test("every demo card has a non-empty technical reference and localized label", () => {
+  const ids = collectCheckIds();
+  const referenceIds = new Set();
+  for (const file of collectEtsFiles(etsDir)) {
+    const source = readFileSync(file, "utf8");
+    for (const match of source.matchAll(
+      /checkId:\s*"([A-Z]+-\d+)",\s*\n\s*reference:\s*"([^"]+)"/g,
+    )) {
+      referenceIds.add(match[1]);
+    }
+  }
+  assert.equal(
+    referenceIds.size,
+    ids.length,
+    `expected a reference after every checkId, got ${referenceIds.size}/${ids.length}`,
+  );
+  for (const [locale, strings] of Object.entries({
+    base: loadStrings("base"),
+    en_US: loadStrings("en_US"),
+    zh_CN: loadStrings("zh_CN"),
+  })) {
+    assert.ok(strings.demo_reference_label?.trim(), `${locale} is missing demo_reference_label`);
+  }
+});
+
 test("base and dark themes define the same color keys with accessible text contrast", () => {
   const base = loadColors("base/element/color.json");
   const dark = loadColors("dark/element/color.json");
@@ -325,6 +350,26 @@ test("demo scenarios are valid ordered click flows and reject malformed steps", 
   assert.throws(
     () => validateScenario({ name: "bad", steps: [{ action: "scroll", direction: "sideways" }] }),
     /scroll needs direction/,
+  );
+  assert.doesNotThrow(() =>
+    validateScenario({
+      name: "alternatives",
+      steps: [
+        {
+          action: "waitForText",
+          text: ["first result", "second result"],
+          scroll: "down",
+        },
+      ],
+    }),
+  );
+  assert.throws(
+    () =>
+      validateScenario({
+        name: "bad",
+        steps: [{ action: "waitForText", text: ["ok"], scroll: "sideways" }],
+      }),
+    /waitForText scroll must be/,
   );
 });
 

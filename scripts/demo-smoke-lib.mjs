@@ -45,8 +45,12 @@ export function validateScenario(scenario) {
         throw new Error(`${where} ${step.action} needs an id or text target`);
       }
     }
-    if (step.action === "waitForText" && !isNonEmptyString(step.text)) {
-      throw new Error(`${where} waitForText needs a non-empty text`);
+    if (
+      step.action === "waitForText" &&
+      !isNonEmptyString(step.text) &&
+      !isNonEmptyStringList(step.text)
+    ) {
+      throw new Error(`${where} waitForText needs non-empty text or a non-empty list of texts`);
     }
     if (step.action === "screenshot" && !isNonEmptyString(step.name)) {
       throw new Error(`${where} screenshot needs a non-empty name`);
@@ -56,6 +60,15 @@ export function validateScenario(scenario) {
     }
     if (step.action === "scroll" && step.direction !== "up" && step.direction !== "down") {
       throw new Error(`${where} scroll needs direction "up" or "down"`);
+    }
+    if (
+      (step.action === "click" || step.action === "waitForText") &&
+      step.scroll !== undefined &&
+      step.scroll !== "up" &&
+      step.scroll !== "down" &&
+      !(step.action === "click" && step.scroll === "none")
+    ) {
+      throw new Error(`${where} ${step.action} scroll must be "up" or "down"`);
     }
   }
   return scenario;

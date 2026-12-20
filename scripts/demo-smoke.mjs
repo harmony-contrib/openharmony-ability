@@ -26,24 +26,67 @@ const localLayout = join(tmpdir(), `openharmony-demo-smoke-${process.pid}.json`)
 const denyPermissionLabels = ["不允许", "Don't allow", "Not allow"];
 
 const argv = process.argv.slice(2);
-const options = {
-  build: argv.includes("--build"),
-  skipInstall: argv.includes("--skip-install"),
-  device: valueAfter("--device"),
-  capture: valueAfter("--capture"),
-  scenario: valueAfter("--scenario") ?? defaultScenario,
-};
+const usage = [
+  'Usage: pnpm run demo:smoke -- [options]',
+  '',
+  'Options:',
+  '  --scenario <path>   Scenario JSON (default: demo/scenarios/bridge-lab-smoke.json)',
+  '  --device <id>      Device id when more than one is connected',
+  '  --capture <dir>    Save screenshot steps under this directory',
+  '  --build            Rebuild the signed HAP before installing',
+  '  --skip-install     Use the installed HAP',
+  '  --validate         Validate the scenario without touching a device',
+  '  --list             Print the ordered steps without touching a device',
+  '  --help             Show this help',
+].join("\n");
 
-function valueAfter(flag) {
-  const index = argv.indexOf(flag);
-  if (index < 0) {
-    return undefined;
+function parseOptions(args) {
+  const parsed = {
+    build: false,
+    skipInstall: false,
+    validate: false,
+    list: false,
+    help: false,
+    device: undefined,
+    capture: undefined,
+    scenario: defaultScenario,
+  };
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === "--build") {
+      parsed.build = true;
+    } else if (argument === "--skip-install") {
+      parsed.skipInstall = true;
+    } else if (argument === "--validate") {
+      parsed.validate = true;
+    } else if (argument === "--list") {
+      parsed.list = true;
+    } else if (argument === "--help") {
+      parsed.help = true;
+    } else if (argument === "--device" || argument === "--capture" || argument === "--scenario") {
+      const value = args[index + 1];
+      if (!value || value.startsWith("--")) {
+        throw new Error(`${argument} needs a value\n\n${usage}`);
+      }
+      parsed[argument.slice(2)] = value;
+      index += 1;
+    } else {
+      throw new Error(`Unknown option: ${argument}\n\n${usage}`);
+    }
   }
-  const value = argv[index + 1];
-  if (!value || value.startsWith("--")) {
-    throw new Error(`${flag} needs a value`);
-  }
-  return value;
+  return parsed;
+}
+
+let options;
+try {
+  options = parseOptions(argv);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+if (options.help) {
+  console.log(usage);
+  process.exit(0);
 }
 
 function run(command, args, runOptions = {}) {
@@ -104,27 +147,20 @@ function selectDevice() {
   return devices[0];
 }
 
-const device = selectDevice();
-const h = (...args) => run("hdc", ["-t", device, ...args]).output;
-const allowedActions = new Set([
-  "launch",
-  "click",
-  "waitForText",
-  "waitForButton",
-  "screenshot",
-  "wait",
-  "scroll",
-]);
+let device = "";
+let h = (..._args) => {
+  throw new Error("No device selected");
+};
+
+function attachDevice() {
+  device = selectDevice();
+  h = (...args) => run("hdc", ["-t", device, ...args]).output;
+}
 
 function loadScenario() {
   const scenarioPath = resolve(repoRoot, options.scenario);
   const scenario = JSON.parse(readFileSync(scenarioPath, "utf8"));
   validateScenario(scenario);
-  for (const step of scenario.steps) {
-    if (!allowedActions.has(step.action)) {
-      throw new Error(`Unsupported scenario action: ${step.action}`);
-    }
-  }
   return scenario;
 }
 
@@ -262,6 +298,38 @@ function capture(name) {
   console.log(`  screenshot ${target}`);
 }
 
+async function waitForTextStep(step) {
+  const labels = Array.isArray(step.text) ? step.text : [step.text];
+  const matches = (layout) =>
+    step.absent === true
+      ? labels.every((label) => !hasText(layout, label))
+      : labels.some((label) => hasText(layout, label));
+  if (step.absent !== true && (step.scroll === "up" || step.scroll === "down")) {
+    const deadline = Date.now() + (step.timeoutMs ?? 15000);
+    const maxScrolls = step.maxScrolls ?? 12;
+    let attempts = 0;
+    let layout = await dumpLayout();
+    while (!matches(layout) && Date.now() < deadline) {
+      if (attempts < maxScrolls && swipeContent(layout, step.scroll)) {
+        attempts += 1;
+        await delay(450);
+      } else {
+        await delay(350);
+      }
+      layout = await dumpLayout();
+    }
+    if (!matches(layout)) {
+      throw new Error(`Timed out waiting for text ${JSON.stringify(labels)}`);
+    }
+    return;
+  }
+  await waitForLayout(
+    matches,
+    `text ${step.absent === true ? "to be absent" : ""} ${JSON.stringify(labels)}`,
+    step.timeoutMs ?? 15000,
+  );
+}
+
 async function executeStep(step) {
   if (step.action === "launch") {
     h("shell", "aa force-stop com.ohos.ability_demo");
@@ -277,11 +345,7 @@ async function executeStep(step) {
     return;
   }
   if (step.action === "waitForText") {
-    await waitForLayout(
-      (layout) => (step.absent === true ? !hasText(layout, step.text) : hasText(layout, step.text)),
-      `text ${step.absent === true ? "to be absent" : ""} "${step.text}"`,
-      step.timeoutMs ?? 15000,
-    );
+    await waitForTextStep(step);
     return;
   }
   if (step.action === "waitForButton") {
@@ -338,24 +402,36 @@ let currentStep = -1;
 try {
   scenario = loadScenario();
   console.log(`Scenario: ${scenario.name} (${scenario.steps.length} steps)`);
-  buildDemo();
-  if (!options.skipInstall) {
-    if (!existsSync(hapPath)) {
-      throw new Error(
-        `Signed HAP not found at ${hapPath}. Build it first or run: pnpm run demo:smoke -- --build`,
-      );
+  if (options.validate || options.list) {
+    if (options.validate) {
+      console.log(`Scenario "${scenario.name}" is valid (${scenario.steps.length} steps).`);
     }
-    console.log("Installing signed demo HAP...");
-    h("install", "-r", hapPath);
+    if (options.list) {
+      for (const [index, step] of scenario.steps.entries()) {
+        console.log(`[${index + 1}/${scenario.steps.length}] ${describeStep(step)}`);
+      }
+    }
+  } else {
+    attachDevice();
+    buildDemo();
+    if (!options.skipInstall) {
+      if (!existsSync(hapPath)) {
+        throw new Error(
+          `Signed HAP not found at ${hapPath}. Build it first or run: pnpm run demo:smoke -- --build`,
+        );
+      }
+      console.log("Installing signed demo HAP...");
+      h("install", "-r", hapPath);
+    }
+    for (const [index, step] of scenario.steps.entries()) {
+      currentStep = index;
+      console.log(`[${index + 1}/${scenario.steps.length}] ${describeStep(step)}`);
+      await executeStep(step);
+    }
+    console.log(
+      `Demo scenario "${scenario.name}" passed: ${scenario.steps.length}/${scenario.steps.length} steps`,
+    );
   }
-  for (const [index, step] of scenario.steps.entries()) {
-    currentStep = index;
-    console.log(`[${index + 1}/${scenario.steps.length}] ${describeStep(step)}`);
-    await executeStep(step);
-  }
-  console.log(
-    `Demo scenario "${scenario.name}" passed: ${scenario.steps.length}/${scenario.steps.length} steps`,
-  );
 } catch (error) {
   const where =
     scenario && currentStep >= 0
