@@ -10,6 +10,49 @@ The app is organized as four tabs: **Bridge**, **WebView**, **Platform**, and **
 `demo_native` component root stays in the tree so it is not torn down when switching tabs. It is
 kept at a minimal size on other tabs and expands into a live preview on the WebView tab.
 
+## Quick start
+
+Prerequisites: DevEco Studio and its HarmonyOS SDK, pnpm, an unlocked arm64 device connected over
+USB, and `ohrs` available after installing the workspace dependencies. The commands below use
+Windows paths; substitute your DevEco Studio/SDK locations on other hosts.
+
+1. Install workspace dependencies and build/copy both native modules:
+
+```powershell
+pnpm install --frozen-lockfile
+
+Push-Location rust_example\demo_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_native\dist\arm64-v8a\libdemo_native.so demo\entry\libs\arm64-v8a\
+
+Push-Location rust_example\demo_sub_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_sub_native\dist\arm64-v8a\libdemo_sub_native.so demo\entry\libs\arm64-v8a\
+```
+
+2. Open `demo` in DevEco Studio and enable **File > Project Structure > Signing Configs >
+   Automatically generate signature**. This writes machine-local signing data into
+   `demo/build-profile.json5`; do not commit it.
+
+3. Build the signed HAP, install it, and start the demo:
+
+```powershell
+$env:DEVECO_SDK_HOME = 'C:\Program Files\Huawei\DevEco Studio\sdk'
+Push-Location demo
+& 'C:\Program Files\Huawei\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+Pop-Location
+
+hdc install -r demo\entry\build\default\outputs\default\entry-default-signed.hap
+hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
+```
+
+4. Optional verification: `pnpm run test:demo` runs the host contract tests, and
+   `pnpm run demo:smoke -- --skip-install` drives the default device scenario. Use
+   `pnpm run demo:smoke -- --build` to rebuild first. See [Run on a device](#run-on-a-device) for
+   detailed setup, signing, and troubleshooting.
+
 ## Reading a card
 
 Every `DemoCard` uses the same structure:

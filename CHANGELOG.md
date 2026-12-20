@@ -153,8 +153,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Docs
 
-- Add `demo/README.md` and `demo/README.zh-CN.md` with a card-by-card test map, device run
-  instructions, signing guidance, plugin coverage matrix, scenario schema and actions,
+- Add `demo/README.md` and `demo/README.zh-CN.md` with a quick-start guide, a card-by-card test
+  map, device run instructions, signing guidance, plugin coverage matrix, scenario schema and
+  actions,
   troubleshooting for audio ringer/notification volume and accessibility announcements, and rules
   for adding checks; link them from the matching English and Chinese root READMEs.
 

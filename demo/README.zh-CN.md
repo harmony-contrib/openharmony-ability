@@ -10,6 +10,49 @@
 在切换标签时保持在组件树中，不会随标签卸载；它在其他标签上收缩到最小尺寸，在 WebView
 标签上展开为实时预览。
 
+## 快速开始
+
+前置条件：安装 DevEco Studio 及其 HarmonyOS SDK、pnpm，通过 USB 连接一台已解锁的 arm64
+设备；安装 workspace 依赖后 `ohrs` 应可用。以下命令使用 Windows 路径，其他主机请替换为
+本机 DevEco Studio 和 SDK 的位置。
+
+1. 安装 workspace 依赖，构建并复制两个原生模块：
+
+```powershell
+pnpm install --frozen-lockfile
+
+Push-Location rust_example\demo_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_native\dist\arm64-v8a\libdemo_native.so demo\entry\libs\arm64-v8a\
+
+Push-Location rust_example\demo_sub_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_sub_native\dist\arm64-v8a\libdemo_sub_native.so demo\entry\libs\arm64-v8a\
+```
+
+2. 在 DevEco Studio 中打开 `demo`，进入 **File > Project Structure > Signing Configs**，开启
+   **Automatically generate signature**。这会生成本机签名数据到 `demo/build-profile.json5`，
+   不要提交该文件。
+
+3. 构建签名 HAP、安装并启动 demo：
+
+```powershell
+$env:DEVECO_SDK_HOME = 'C:\Program Files\Huawei\DevEco Studio\sdk'
+Push-Location demo
+& 'C:\Program Files\Huawei\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+Pop-Location
+
+hdc install -r demo\entry\build\default\outputs\default\entry-default-signed.hap
+hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
+```
+
+4. 可选验证：`pnpm run test:demo` 运行宿主机契约测试，
+   `pnpm run demo:smoke -- --skip-install` 驱动默认设备场景；需要先重新构建时用
+   `pnpm run demo:smoke -- --build`。详细环境、签名和故障排查见
+   [在设备上运行](#在设备上运行)。
+
 ## 如何阅读一张检查卡片
 
 每张 `DemoCard` 都使用同一结构：
