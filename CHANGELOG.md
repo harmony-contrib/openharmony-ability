@@ -133,6 +133,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both Deep Link reads, Autostart, theme switching, and mode restoration.
 - Add PLATFORM-10 accessibility-state reads, PLATFORM-11 window avoid-area queries, and
   pause/resume/release controls on the audio card, with a `platform-diagnostics` scenario.
+- Register `SystemStatePlugin` in the demo, add demo-only read wrappers and PLATFORM-12 for
+  thermal, display, available-area, code-directory, network, and power snapshots, and add the
+  `platform-system-state` scenario. Declare the `GET_NETWORK_INFO` permission used by the
+  network query.
 
 ### Changed
 

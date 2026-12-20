@@ -5,6 +5,7 @@ use openharmony_ability::AvoidAreaType;
 use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
 use openharmony_ability_plugin_deep_link::DeepLinkExt;
+use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_window::WindowExt;
 
 /// Reads the delivery-time `want.uri` without consuming it. An empty string means no URI was delivered.
@@ -62,5 +63,83 @@ pub async fn demo_window_avoid_area(kind: i32) -> Result<String> {
         area.bottom_rect.height,
         area.left_rect.width,
         area.right_rect.width
+    ))
+}
+
+/// Reads the current platform thermal level.
+#[napi]
+pub async fn demo_system_thermal_level() -> Result<i32> {
+    super::current_app()?.system_state()?.thermal_level().await
+}
+
+/// Formats the current display snapshots as a plain diagnostic string.
+#[napi]
+pub async fn demo_system_displays() -> Result<String> {
+    let displays = super::current_app()?.system_state()?.displays().await?;
+    Ok(displays
+        .iter()
+        .map(|display| {
+            let area = display
+                .available_area
+                .as_ref()
+                .map(|area| format!("{}x{}+{}+{}", area.width, area.height, area.left, area.top))
+                .unwrap_or_else(|| "none".into());
+            format!(
+                "#{} {}x{} density={} refresh={:?} default={} area={}",
+                display.id,
+                display.width,
+                display.height,
+                display.density_pixels,
+                display.refresh_rate,
+                display.is_default,
+                area
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; "))
+}
+
+/// Reads the default display available area as a plain diagnostic string.
+#[napi]
+pub async fn demo_system_available_area() -> Result<String> {
+    let area = super::current_app()?
+        .system_state()?
+        .available_area()
+        .await?;
+    Ok(format!(
+        "left={} top={} width={} height={}",
+        area.left, area.top, area.width, area.height
+    ))
+}
+
+/// Reads the bundle's code directory path.
+#[napi]
+pub async fn demo_system_bundle_code_dir() -> Result<String> {
+    super::current_app()?
+        .system_state()?
+        .bundle_code_dir()
+        .await
+}
+
+/// Reads whether the device network is online and metered.
+#[napi]
+pub async fn demo_system_network_status() -> Result<String> {
+    let status = super::current_app()?
+        .system_state()?
+        .network_status()
+        .await?;
+    Ok(format!(
+        "online={}; metered={}",
+        status.online, status.metered
+    ))
+}
+
+/// Reads whether the device has a battery and is currently running on it.
+#[napi]
+pub async fn demo_system_power_status() -> Result<String> {
+    let status = super::current_app()?.system_state()?.power_status().await?;
+    Ok(format!(
+        "hasBattery={}; onBattery={}",
+        status.has_battery, status.on_battery
     ))
 }

@@ -130,6 +130,18 @@ export declare function demoWindowAvoidArea(kind: number): Promise<string>;
 
 export declare function demoStopMotion(): Promise<void>;
 
+export declare function demoSystemThermalLevel(): Promise<number>;
+
+export declare function demoSystemDisplays(): Promise<string>;
+
+export declare function demoSystemAvailableArea(): Promise<string>;
+
+export declare function demoSystemBundleCodeDir(): Promise<string>;
+
+export declare function demoSystemNetworkStatus(): Promise<string>;
+
+export declare function demoSystemPowerStatus(): Promise<string>;
+
 /**
  * Demo: native synchronous cookie read through the ArkWeb `CookieManager`
  * (`ohos-web-binding`), with no ArkTS bridge round trip and no `Env`.

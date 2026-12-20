@@ -35,6 +35,7 @@ use openharmony_ability_plugin_files::{
 };
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
+use openharmony_ability_plugin_system_state::SystemStateBridgePlugin;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_webview::{
     fetch_cookies_sync, WebviewBridgePlugin, WebviewCallbacksBuilder, WebviewClient,
@@ -519,6 +520,8 @@ fn openharmony_app(app: OpenHarmonyApp) {
     if let Err(error) = app.register_plugin(ResourceBridgePlugin::new()) {
         hilog_info!(format!("failed to register resource facade: {error}").as_str());
     }
+    app.register_plugin(SystemStateBridgePlugin::new())
+        .expect("demo system-state facade must be registered");
     hilog_info!(format!(
         "init context => module={:?}, base={:?}, cache={:?}, temp={:?}, pref={:?}, locales={:?}",
         app.module_name(),

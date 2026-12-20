@@ -46,6 +46,9 @@
       {
         "name": "ohos.permission.LOCK_WINDOW_CURSOR",
       },
+      {
+        "name": "ohos.permission.GET_NETWORK_INFO",
+      },
     ],
   },
 }

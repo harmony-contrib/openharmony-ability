@@ -81,6 +81,7 @@ export class PlatformDemoState {
   deepLinkResult: string = "";
   autostartResult: string = "";
   windowAvoidAreaResult: string = "";
+  systemStateResult: string = "";
   colorModeResult: string = "";
   previousColorMode: number = -1;
   previousColorModeCaptured: boolean = false;

@@ -663,6 +663,42 @@
     {
       "name": "demo_p11_action_navigation",
       "value": "Navigation area"
+    },
+    {
+      "name": "demo_p12_title",
+      "value": "System state snapshot"
+    },
+    {
+      "name": "demo_p12_desc",
+      "value": "Reads thermal level, display snapshots, available area, bundle code directory, network state, and power state through SystemStateClient."
+    },
+    {
+      "name": "demo_p12_verify",
+      "value": "Each read-only query resolves and reports the current snapshot; network_status requires the declared GET_NETWORK_INFO permission."
+    },
+    {
+      "name": "demo_p12_action_thermal",
+      "value": "Thermal"
+    },
+    {
+      "name": "demo_p12_action_displays",
+      "value": "Displays"
+    },
+    {
+      "name": "demo_p12_action_area",
+      "value": "Available area"
+    },
+    {
+      "name": "demo_p12_action_code_dir",
+      "value": "Code directory"
+    },
+    {
+      "name": "demo_p12_action_network",
+      "value": "Network"
+    },
+    {
+      "name": "demo_p12_action_power",
+      "value": "Power"
     }
   ]
 }

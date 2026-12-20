@@ -1,0 +1,22 @@
+{
+  "name": "platform-system-state",
+  "description": "Read-only System State diagnostics through the newly registered plugin.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "click", "id": "PLATFORM-12-action-0" },
+    { "action": "waitForText", "text": "thermal level=", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-12-action-1" },
+    { "action": "waitForText", "text": "displays:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-12-action-2" },
+    { "action": "waitForText", "text": "available area:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-12-action-3" },
+    { "action": "waitForText", "text": "bundle code dir:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-12-action-4" },
+    { "action": "waitForText", "text": "network:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-12-action-5" },
+    { "action": "waitForText", "text": "power:", "scroll": "down" },
+    { "action": "screenshot", "name": "platform-system-state" }
+  ]
+}

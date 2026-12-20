@@ -23,6 +23,12 @@ import {
   pauseAudioDemo,
   resumeAudioDemo,
   releaseAudioDemo,
+  demoSystemThermalLevel,
+  demoSystemDisplays,
+  demoSystemAvailableArea,
+  demoSystemBundleCodeDir,
+  demoSystemNetworkStatus,
+  demoSystemPowerStatus,
 } from "libdemo_native.so";
 import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
@@ -195,6 +201,36 @@ export struct PlatformTab {
       this.state.windowAvoidAreaResult = `✓ ${name} avoid-area: ${area}`;
     } catch (error) {
       this.state.windowAvoidAreaResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleSystemState(action: string) {
+    this.state.busyKey = "system-state";
+    this.state.systemStateResult = "";
+    try {
+      if (action === "thermal") {
+        const level = await demoSystemThermalLevel();
+        this.state.systemStateResult = `✓ thermal level=${level}`;
+      } else if (action === "displays") {
+        const displays = await demoSystemDisplays();
+        this.state.systemStateResult = `✓ displays: ${displays}`;
+      } else if (action === "area") {
+        const area = await demoSystemAvailableArea();
+        this.state.systemStateResult = `✓ available area: ${area}`;
+      } else if (action === "code-dir") {
+        const path = await demoSystemBundleCodeDir();
+        this.state.systemStateResult = `✓ bundle code dir: ${path}`;
+      } else if (action === "network") {
+        const status = await demoSystemNetworkStatus();
+        this.state.systemStateResult = `✓ network: ${status}`;
+      } else {
+        const status = await demoSystemPowerStatus();
+        this.state.systemStateResult = `✓ power: ${status}`;
+      }
+    } catch (error) {
+      this.state.systemStateResult = `✗ ${String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -563,6 +599,37 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p11_action_navigation"), (): void => {
                 this.handleWindowAvoidArea(2);
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-12",
+            reference:
+              "Plugin: SystemStateBridgePlugin · Methods: thermal_level / displays / available_area / bundle_code_dir / network_status / power_status",
+            eyebrow: "SYSTEM STATE",
+            title: $r("app.string.demo_p12_title"),
+            description: $r("app.string.demo_p12_desc"),
+            verify: $r("app.string.demo_p12_verify"),
+            statusText: this.state.systemStateResult,
+            state: this.state.stateOf("system-state", this.state.systemStateResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p12_action_thermal"), (): void => {
+                this.handleSystemState("thermal");
+              }),
+              new DemoButton($r("app.string.demo_p12_action_displays"), (): void => {
+                this.handleSystemState("displays");
+              }),
+              new DemoButton($r("app.string.demo_p12_action_area"), (): void => {
+                this.handleSystemState("area");
+              }),
+              new DemoButton($r("app.string.demo_p12_action_code_dir"), (): void => {
+                this.handleSystemState("code-dir");
+              }),
+              new DemoButton($r("app.string.demo_p12_action_network"), (): void => {
+                this.handleSystemState("network");
+              }),
+              new DemoButton($r("app.string.demo_p12_action_power"), (): void => {
+                this.handleSystemState("power");
               }),
             ],
           })

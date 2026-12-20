@@ -102,6 +102,7 @@ dependencies = [
  "openharmony-ability-plugin-files",
  "openharmony-ability-plugin-permission",
  "openharmony-ability-plugin-resource",
+ "openharmony-ability-plugin-system-state",
  "openharmony-ability-plugin-url",
  "openharmony-ability-plugin-webview",
  "openharmony-ability-plugin-window",

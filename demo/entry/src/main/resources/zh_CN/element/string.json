@@ -663,6 +663,42 @@
     {
       "name": "demo_p11_action_navigation",
       "value": "导航区域"
+    },
+    {
+      "name": "demo_p12_title",
+      "value": "系统状态快照"
+    },
+    {
+      "name": "demo_p12_desc",
+      "value": "通过 SystemStateClient 读取温控等级、显示快照、可用区域、模块代码目录、网络状态和电源状态。"
+    },
+    {
+      "name": "demo_p12_verify",
+      "value": "每次只读查询返回当前快照；network_status 需要已声明的 GET_NETWORK_INFO 权限。"
+    },
+    {
+      "name": "demo_p12_action_thermal",
+      "value": "温控等级"
+    },
+    {
+      "name": "demo_p12_action_displays",
+      "value": "显示信息"
+    },
+    {
+      "name": "demo_p12_action_area",
+      "value": "可用区域"
+    },
+    {
+      "name": "demo_p12_action_code_dir",
+      "value": "代码目录"
+    },
+    {
+      "name": "demo_p12_action_network",
+      "value": "网络"
+    },
+    {
+      "name": "demo_p12_action_power",
+      "value": "电源"
     }
   ]
 }
