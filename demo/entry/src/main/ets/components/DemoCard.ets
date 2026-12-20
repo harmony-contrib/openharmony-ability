@@ -28,6 +28,7 @@ export struct DemoCard {
   @Prop title: ResourceStr = "";
   @Prop description: ResourceStr = "";
   @Prop verify: ResourceStr = "";
+  @Prop reference: string = "";
   @Prop statusText: string = "";
   @Prop state: DemoCheckState = DemoCheckState.Idle;
   @Prop disabled: boolean = false;
@@ -149,6 +150,22 @@ export struct DemoCard {
         .padding(11)
         .backgroundColor($r("app.color.verify_bg"))
         .borderRadius(12);
+      }
+
+      if (this.reference !== "") {
+        Column({ space: 3 }) {
+          Text($r("app.string.demo_reference_label"))
+            .fontSize(9)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r("app.color.accent"))
+            .letterSpacing(1)
+          Text(this.reference)
+            .fontSize(11)
+            .fontColor($r("app.color.text_hint"))
+            .lineHeight(16)
+        }
+        .width("100%")
+        .alignItems(HorizontalAlign.Start);
       }
 
       if (this.buttons.length > 0) {

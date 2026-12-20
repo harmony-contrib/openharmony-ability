@@ -200,6 +200,7 @@ export struct WebviewTab {
         })
         DemoCard({
           checkId: "WEBVIEW-01",
+          reference: "Plugin: WebviewPlugin · Method: createDemoWebview · API: FrameNode",
           eyebrow: "WEBVIEW LIFECYCLE",
           title: $r("app.string.demo_w1_title"),
           description: $r("app.string.demo_w1_desc"),
@@ -220,6 +221,8 @@ export struct WebviewTab {
         })
         DemoCard({
           checkId: "WEBVIEW-02",
+          reference:
+            "Plugins: WebviewPlugin / WebviewSyncPlugin · Methods: style, script, sync queries",
           eyebrow: "WEBVIEW RUNTIME",
           title: $r("app.string.demo_w2_title"),
           description: $r("app.string.demo_w2_desc"),
@@ -253,6 +256,8 @@ export struct WebviewTab {
         })
         DemoCard({
           checkId: "WEBVIEW-03",
+          reference:
+            "Plugins: WebviewPlugin + NodeSurfacePlugin · Method: ContentSlot mount/release · API 20",
           eyebrow: "NODE CONTENT SLOT · API 20",
           title: $r("app.string.demo_w3_title"),
           description: $r("app.string.demo_w3_desc"),
@@ -291,6 +296,7 @@ export struct WebviewTab {
         }
         DemoCard({
           checkId: "WEBVIEW-04",
+          reference: "Module: demo_sub_native · Window: SubWindowPage · API: DefaultXComponent",
           eyebrow: "MULTI-WINDOW",
           title: $r("app.string.demo_w4_title"),
           description: $r("app.string.demo_w4_desc"),

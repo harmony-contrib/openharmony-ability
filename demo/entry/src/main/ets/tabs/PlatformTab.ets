@@ -1,4 +1,5 @@
 import { demoWindowStage } from "../entryability/EntryAbility";
+import { common, ConfigurationConstant } from "@kit.AbilityKit";
 import accessibility from "@ohos.accessibility";
 import audio from "@ohos.multimedia.audio";
 import {
@@ -14,6 +15,7 @@ import {
   demoDeepLinkInitialUri,
   demoDeepLinkLatestUri,
   demoAutostartEnabled,
+  demoSetColorMode,
 } from "libdemo_native.so";
 import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
@@ -205,6 +207,71 @@ export struct PlatformTab {
     }
   }
 
+  private colorModeName(mode: number): string {
+    if (mode === 0) {
+      return "dark";
+    }
+    if (mode === 1) {
+      return "light";
+    }
+    return "follow-system";
+  }
+
+  private currentColorMode(): number {
+    if (demoWindowStage === null) {
+      throw new Error("WindowStage is not ready");
+    }
+    const context = demoWindowStage.getMainWindowSync().getUIContext().getHostContext() as
+      | common.UIAbilityContext
+      | undefined;
+    if (context === undefined) {
+      throw new Error("Ability context is not ready");
+    }
+    const mode = context.config.colorMode;
+    if (mode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK) {
+      return 0;
+    }
+    if (mode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
+      return 1;
+    }
+    return 2;
+  }
+
+  async handleColorMode(mode: number) {
+    this.state.busyKey = "color-mode";
+    this.state.colorModeResult = "";
+    try {
+      if (!this.state.previousColorModeCaptured) {
+        this.state.previousColorMode = this.currentColorMode();
+        this.state.previousColorModeCaptured = true;
+      }
+      await demoSetColorMode(mode);
+      this.state.colorModeResult = `✓ color mode request: ${this.colorModeName(mode)}; restore target: ${this.colorModeName(this.state.previousColorMode)}`;
+    } catch (error) {
+      this.state.colorModeResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleRestoreColorMode() {
+    this.state.busyKey = "color-mode";
+    this.state.colorModeResult = "";
+    try {
+      if (!this.state.previousColorModeCaptured) {
+        this.state.colorModeResult = "✓ no color mode change to restore";
+        return;
+      }
+      await demoSetColorMode(this.state.previousColorMode);
+      this.state.colorModeResult = `✓ restored previous color mode: ${this.colorModeName(this.state.previousColorMode)}`;
+      this.state.previousColorModeCaptured = false;
+    } catch (error) {
+      this.state.colorModeResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
   build() {
     Scroll() {
       Column({ space: 14 }) {
@@ -216,6 +283,8 @@ export struct PlatformTab {
         GridRow({ columns: { sm: 1, md: 2, lg: 2 }, gutter: { x: 14, y: 14 } }) {
           DemoCard({
             checkId: "PLATFORM-01",
+            reference:
+              "Plugin: WindowBridgePlugin · Method: WindowClient::set_status_bar · API: ohos.window",
             eyebrow: "WINDOW · API 12",
             title: $r("app.string.demo_p1_title"),
             description: $r("app.string.demo_p1_desc"),
@@ -239,6 +308,8 @@ export struct PlatformTab {
           })
           DemoCard({
             checkId: "PLATFORM-02",
+            reference:
+              "Plugin: PermissionBridgePlugin · Method: request_permissions · API: ohos.permission.MICROPHONE",
             eyebrow: "PERMISSION",
             title: $r("app.string.demo_p2_title"),
             description: $r("app.string.demo_p2_desc"),
@@ -253,6 +324,8 @@ export struct PlatformTab {
           })
           DemoCard({
             checkId: "PLATFORM-03",
+            reference:
+              "Plugin: AccessibilityBridgePlugin · Methods: send_event / observe_reduce_motion",
             eyebrow: "ACCESSIBILITY · API 23",
             title: $r("app.string.demo_p3_title"),
             description: $r("app.string.demo_p3_desc"),
@@ -273,6 +346,7 @@ export struct PlatformTab {
           })
           DemoCard({
             checkId: "PLATFORM-04",
+            reference: "Plugin: UrlBridgePlugin · Method: open-url · API: context.openLink",
             eyebrow: "URL",
             title: $r("app.string.demo_p4_title"),
             description: $r("app.string.demo_p4_desc"),
@@ -287,6 +361,7 @@ export struct PlatformTab {
           })
           DemoCard({
             checkId: "PLATFORM-05",
+            reference: "Plugin: AudioBridgePlugin · Method: AudioClient::update · API: AVPlayer",
             eyebrow: "AUDIO",
             title: $r("app.string.demo_p5_title"),
             description: $r("app.string.demo_p5_desc"),
@@ -301,6 +376,7 @@ export struct PlatformTab {
           })
           DemoCard({
             checkId: "PLATFORM-06",
+            reference: "Plugin: FilesBridgePlugin · Method: show_file_dialog · API: ohos.files",
             eyebrow: "FILES",
             title: $r("app.string.demo_p6_title"),
             description: $r("app.string.demo_p6_desc"),
@@ -318,6 +394,7 @@ export struct PlatformTab {
           })
           DemoCard({
             checkId: "PLATFORM-07",
+            reference: "Plugin: DeepLinkBridgePlugin · Methods: get_initial_uri / get_latest_uri",
             eyebrow: "DEEP LINK",
             title: $r("app.string.demo_p7_title"),
             description: $r("app.string.demo_p7_desc"),
@@ -335,6 +412,7 @@ export struct PlatformTab {
           })
           DemoCard({
             checkId: "PLATFORM-08",
+            reference: "Plugin: AutostartBridgePlugin · Method: AutostartClient::is_enabled",
             eyebrow: "AUTOSTART · API 21+",
             title: $r("app.string.demo_p8_title"),
             description: $r("app.string.demo_p8_desc"),
@@ -344,6 +422,31 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p8_action"), (): void => {
                 this.handleAutostartQuery();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-09",
+            reference:
+              "Plugin: AppControlBridgePlugin · Method: AppControlClient::set_color_mode · API: applicationContext.setColorMode",
+            eyebrow: "APP CONTROL · COLOR MODE",
+            title: $r("app.string.demo_p9_title"),
+            description: $r("app.string.demo_p9_desc"),
+            verify: $r("app.string.demo_p9_verify"),
+            statusText: this.state.colorModeResult,
+            state: this.state.stateOf("color-mode", this.state.colorModeResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p9_action_dark"), (): void => {
+                this.handleColorMode(0);
+              }),
+              new DemoButton($r("app.string.demo_p9_action_light"), (): void => {
+                this.handleColorMode(1);
+              }),
+              new DemoButton($r("app.string.demo_p9_action_system"), (): void => {
+                this.handleColorMode(2);
+              }),
+              new DemoButton($r("app.string.demo_p9_action_restore"), (): void => {
+                this.handleRestoreColorMode();
               }),
             ],
           })

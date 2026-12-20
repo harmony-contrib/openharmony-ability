@@ -114,6 +114,9 @@ export declare function demoResourceManagerReady(): boolean;
  */
 export declare function demoResourceRawDirCount(): number;
 
+/** Changes only the app color mode: 0 = dark, 1 = light, 2 = follow system. */
+export declare function demoSetColorMode(colorMode: number): Promise<void>;
+
 export declare function demoSetStatusBar(request: WindowStatusBarRequest): Promise<void>;
 
 export declare function demoStopMotion(): Promise<void>;

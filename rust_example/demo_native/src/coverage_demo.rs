@@ -1,6 +1,7 @@
 //! Demo-only read paths for registered plugins that do not need a dedicated demo shim yet.
 use napi_derive_ohos::napi;
 use napi_ohos::Result;
+use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
 use openharmony_ability_plugin_deep_link::DeepLinkExt;
 
@@ -28,4 +29,13 @@ pub async fn demo_deep_link_latest_uri() -> Result<String> {
 #[napi]
 pub async fn demo_autostart_enabled() -> Result<bool> {
     super::current_app()?.autostart()?.is_enabled().await
+}
+
+/// Changes only the application's color mode: 0 = dark, 1 = light, 2 = follow system.
+#[napi]
+pub async fn demo_set_color_mode(color_mode: i32) -> Result<()> {
+    super::current_app()?
+        .app_control()?
+        .set_color_mode(color_mode)
+        .await
 }

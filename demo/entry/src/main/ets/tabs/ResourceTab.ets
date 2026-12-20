@@ -44,6 +44,8 @@ export struct ResourceTab {
         })
         DemoCard({
           checkId: "RESOURCE-01",
+          reference:
+            "Plugin: ResourceBridgePlugin · Method: resourceManager injection · API: ohos.resource",
           eyebrow: "OHOS.RESOURCE",
           title: $r("app.string.demo_r1_title"),
           description: $r("app.string.demo_r1_desc"),

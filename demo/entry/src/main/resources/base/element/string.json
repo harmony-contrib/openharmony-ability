@@ -563,6 +563,38 @@
     {
       "name": "demo_suite_busy_hint",
       "value": "Wait for the current check to finish before running or clearing the suite."
+    },
+    {
+      "name": "demo_p9_title",
+      "value": "Color mode"
+    },
+    {
+      "name": "demo_p9_desc",
+      "value": "Requests the app light, dark, or follow-system color mode through AppControl, then offers an explicit restore to the mode captured before the first change. Terminate, restart, and hide are not used."
+    },
+    {
+      "name": "demo_p9_verify",
+      "value": "The set-color-mode request resolves and the UI resources switch theme; Restore previous returns to the captured mode. This verifies only the safe color-mode subset of AppControl."
+    },
+    {
+      "name": "demo_p9_action_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "demo_p9_action_light",
+      "value": "Light"
+    },
+    {
+      "name": "demo_p9_action_system",
+      "value": "Follow system"
+    },
+    {
+      "name": "demo_p9_action_restore",
+      "value": "Restore previous"
+    },
+    {
+      "name": "demo_reference_label",
+      "value": "Reference"
     }
   ]
 }

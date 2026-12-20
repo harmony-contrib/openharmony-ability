@@ -9,6 +9,7 @@ export struct DemoGridItem {
   @Prop title: ResourceStr = "";
   @Prop description: ResourceStr = "";
   @Prop verify: ResourceStr = "";
+  @Prop reference: string = "";
   @Prop statusText: string = "";
   @Prop state: DemoCheckState = DemoCheckState.Idle;
   @Prop disabled: boolean = false;
@@ -23,6 +24,7 @@ export struct DemoGridItem {
         title: this.title,
         description: this.description,
         verify: this.verify,
+        reference: this.reference,
         statusText: this.statusText,
         state: this.state,
         disabled: this.disabled,

@@ -146,6 +146,7 @@ export struct BridgeTab {
         })
         FullDemoCard({
           checkId: "BRIDGE-08",
+          reference: "Method: safe suite · Sequence: BRIDGE-01..06 · Reset: local UI only",
           eyebrow: "SAFE SMOKE SUITE",
           title: $r("app.string.demo_suite_title"),
           description: $r("app.string.demo_suite_desc"),
@@ -168,6 +169,8 @@ export struct BridgeTab {
         GridRow({ columns: { sm: 1, md: 2, lg: 2 }, gutter: { x: 14, y: 14 } }) {
           DemoCard({
             checkId: "BRIDGE-01",
+            reference:
+              "Plugin: DemoLoginPlugin · Method: demo.login authorize · Transport: worker → TSFN → Promise",
             eyebrow: "ASYNC PLUGIN",
             title: $r("app.string.demo_b1_title"),
             description: $r("app.string.demo_b1_desc"),
@@ -182,6 +185,8 @@ export struct BridgeTab {
           })
           DemoCard({
             checkId: "BRIDGE-02",
+            reference:
+              "Plugin: DemoMainThreadPlugin · Method: inspect · API: with_main_thread_bridge(...).call_sync",
             eyebrow: "MAIN-THREAD SYNC",
             title: $r("app.string.demo_b2_title"),
             description: $r("app.string.demo_b2_desc"),
@@ -196,6 +201,7 @@ export struct BridgeTab {
           })
           DemoCard({
             checkId: "BRIDGE-03",
+            reference: "Plugin: DemoMainThreadPlugin · Path: worker → TSFN → main thread → worker",
             eyebrow: "WORKER → TSFN → MAIN THREAD",
             title: $r("app.string.demo_b3_title"),
             description: $r("app.string.demo_b3_desc"),
@@ -210,6 +216,8 @@ export struct BridgeTab {
           })
           DemoCard({
             checkId: "BRIDGE-04",
+            reference:
+              "Plugin: DemoTypedPlugin · Method: echo/reverse · Types: std.string + std.bytes",
             eyebrow: "TYPED N-API · SCALARS + BYTES",
             title: $r("app.string.demo_b4_title"),
             description: $r("app.string.demo_b4_desc"),
@@ -224,6 +232,8 @@ export struct BridgeTab {
           })
           DemoCard({
             checkId: "BRIDGE-05",
+            reference:
+              "Plugin: DemoTypedPlugin · Method: profile · Type: demo.Profile (#[napi(object)])",
             eyebrow: "TYPED N-API · NAMED OBJECT",
             title: $r("app.string.demo_b5_title"),
             description: $r("app.string.demo_b5_desc"),
@@ -238,6 +248,8 @@ export struct BridgeTab {
           })
           DemoCard({
             checkId: "BRIDGE-06",
+            reference:
+              "Plugin: FaultInjectionPlugin · Method: registerDispatchHook · Scope: async + sync dispatch",
             eyebrow: "FAULT INJECTION",
             title: $r("app.string.demo_b6_title"),
             description: $r("app.string.demo_b6_desc"),
@@ -252,6 +264,7 @@ export struct BridgeTab {
           })
           DemoCard({
             checkId: "BRIDGE-07",
+            reference: "Method: toggleBackPressIntercept · Capability: ArkUI onBackPress()",
             eyebrow: "BACK PRESS",
             title: $r("app.string.demo_b7_title"),
             description: $r("app.string.demo_b7_desc"),

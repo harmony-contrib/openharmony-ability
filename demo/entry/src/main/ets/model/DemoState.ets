@@ -79,6 +79,9 @@ export class PlatformDemoState {
   fileDialogResult: string = "";
   deepLinkResult: string = "";
   autostartResult: string = "";
+  colorModeResult: string = "";
+  previousColorMode: number = -1;
+  previousColorModeCaptured: boolean = false;
 
   stateOf(key: string, result: string): DemoCheckState {
     return demoCheckStateOf(this.busyKey, key, result);

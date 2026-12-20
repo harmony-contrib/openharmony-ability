@@ -563,6 +563,38 @@
     {
       "name": "demo_suite_busy_hint",
       "value": "请等待当前检查完成，再运行或清空套件。"
+    },
+    {
+      "name": "demo_p9_title",
+      "value": "颜色模式"
+    },
+    {
+      "name": "demo_p9_desc",
+      "value": "通过 AppControl 请求应用切换浅色、深色或跟随系统，并在第一次切换前记录原模式，之后可显式恢复。不使用 terminate、restart 或 hide。"
+    },
+    {
+      "name": "demo_p9_verify",
+      "value": "set-color-mode 请求成功返回且界面资源切换主题；恢复原模式回到第一次切换前的值。仅验证 AppControl 的安全子集。"
+    },
+    {
+      "name": "demo_p9_action_dark",
+      "value": "深色"
+    },
+    {
+      "name": "demo_p9_action_light",
+      "value": "浅色"
+    },
+    {
+      "name": "demo_p9_action_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "demo_p9_action_restore",
+      "value": "恢复原模式"
+    },
+    {
+      "name": "demo_reference_label",
+      "value": "验证参考"
     }
   ]
 }
