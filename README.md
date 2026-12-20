@@ -34,7 +34,7 @@ OpenHarmony applications are callback-driven around the central `app.run_loop(|e
 - `crates/plugin-*` — 20 typed Rust plugin facade crates
 - `native_ability` — Core `@ohos-rs/ability` ArkTS host package
 - `plugins/*` — 20 `@ohos-rs/ability-plugin-*` ArkTS HAR packages paired 1:1 with `crates/plugin-*`
-- `demo` — Unified HarmonyOS demo project
+- [`demo`](demo/README.md) — Unified HarmonyOS demo project and its on-device test map
 - `rust_example/demo_native` & `rust_example/demo_sub_native` — Main and sub-window native demo modules
 
 ### Built-in Paired Plugins

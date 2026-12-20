@@ -41,6 +41,15 @@ export declare function createDemoWebview(): Promise<void>;
 
 export declare function demoAnnounce(text: string): Promise<void>;
 
+/** Returns false below API 21, on unsupported device types, and when autostart is disabled. */
+export declare function demoAutostartEnabled(): Promise<boolean>;
+
+/** Reads the delivery-time `want.uri` without consuming it; empty means no URI was delivered. */
+export declare function demoDeepLinkInitialUri(): Promise<string>;
+
+/** Reads the latest `want.uri` without consuming it; empty means no URI was delivered. */
+export declare function demoDeepLinkLatestUri(): Promise<string>;
+
 /**
  * End-to-end self-check for the fault-injection plugin (migrated from the former BridgeHost
  * built-in): arms an error rule on `demo.login/authorize` and expects the injected marker on

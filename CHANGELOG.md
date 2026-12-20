@@ -112,6 +112,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`is_continuation_restore`, `take_continuation_data`, `set_continue_snapshot`); the separate
   continuation facade crate was removed.
 
+### Added
+
+- Add stable check IDs (`BRIDGE-01` through `RESOURCE-01`) and action IDs to the demo cards,
+  document them in the demo README test map, and add configurable JSON click scenarios under
+  `demo/scenarios/` with a local runner (`pnpm run demo:smoke`). The default scenario covers
+  launch, async login, WebView mount, JavaScript evaluation, dynamic Hide/Show labels, and tab
+  persistence; a second example drives the Bridge safe suite and result reset.
+- Add `Run safe bridge suite` and `Clear results` to the Bridge tab, sequencing six
+  non-destructive checks and resetting only their in-memory UI results.
+- Surface Deep Link initial/latest URI reads and the Autostart status query with demo-only native
+  wrappers and Platform cards; record the full registered/not-registered plugin coverage map and
+  leave AppControl's destructive actions out of automated checks.
+- Add a dark color resource set, bilingual `demo_*` string resources and localized tab/card copy.
+  Runtime result strings from Rust and platform errors remain verbatim.
+
+### Changed
+
+- Redesign the unified demo as `Native Bridge Lab`: regroup checks into Bridge, WebView, Platform,
+  and Resource tabs; give every card an explicit mechanism, pass condition, status badge, and raw
+  result; keep the main-window native surface alive across tab changes; and make the sub-window
+  layout usable on phone and tablet screens.
+- Split the demo page shell, headers, native surface, and each tab into dedicated ArkTS
+  components with a typed demo-only run-state model; async results now persist across tab changes
+  without changing any library contract.
+- Increase interactive targets to at least 44vp, subscribe to system avoid-area changes, center
+  content at a 1100vp maximum width, and switch Bridge/Platform cards to two columns on wide
+  screens. All light/dark text and status color pairs used by the demo meet 4.5:1 contrast.
+
+### Fixed
+
+- Refresh dynamic demo action labels (Hide/Show WebView, Back Press toggle, ContentSlot
+  mount/release) after state changes, and keep the Bridge suite controls disabled while another
+  check is running.
+- Make the demo audio card report the accepted update separately from scheduled playback, use a
+  longer 1.2-second tone at 90% volume, and append a ringer-mode hint when the notification stream
+  may be muted. The accessibility announcement card now notes when its service is disabled.
+- Respect ancestor scroll clipping when the device smoke locates a button, and add a `scroll`
+  scenario action so expanded card results can be brought into view before assertions.
+
+### Docs
+
+- Add `demo/README.md` and `demo/README.zh-CN.md` with a card-by-card test map, device run
+  instructions, signing guidance, plugin coverage matrix, scenario schema and actions,
+  troubleshooting for audio ringer/notification volume and accessibility announcements, and rules
+  for adding checks; link them from the matching English and Chinese root READMEs.
+
+### Tests
+
+- Add `pnpm run test:demo` host tests for check-ID/document synchronization, light/dark contrast
+  and color-key parity, localized resource coverage, 44vp targets, scenario validation, and the
+  device layout-parser fixtures, and run it in the PR lint workflow.
+- Add a repeatable `pnpm run demo:smoke` device runner for ordered JSON scenarios. It locates
+  controls by stable action ID or rendered text, scrolls inside the active list, waits for
+  dynamic labels, never grants OS permission prompts, and can capture milestone screenshots.
+
 ## [1.0.0-beta.3]
 
 All 24 Rust crates and 21 ArkTS HAR packages now share `1.0.0-beta.3`.

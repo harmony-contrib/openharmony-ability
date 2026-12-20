@@ -1,0 +1,213 @@
+# Native Bridge Lab（demo）
+
+[English](README.md) | 简体中文
+
+`demo` 是 `openharmony-ability` 的统一可运行示例。它不是产品界面：每张卡片只隔离
+`demo_native` 或 `demo_sub_native` 模块中的一条调用路径，写明它验证什么，并报告最近一次
+运行的真实结果。
+
+应用分为四个标签：**桥接**、**WebView**、**平台**、**资源**。`demo_native` 的组件根节点
+在切换标签时保持在组件树中，不会随标签卸载；它在其他标签上收缩到最小尺寸，在 WebView
+标签上展开为实时预览。
+
+## 如何阅读一张检查卡片
+
+每张 `DemoCard` 都使用同一结构：
+
+- **路径标签（Eyebrow）**——正在验证的桥接路径或平台 API，例如 `ASYNC PLUGIN` 或
+  `NODE CONTENT SLOT · API 20`。
+- **标题和说明**——用户可见的操作及其背后的机制。
+- **验证内容（What this verifies）**——这张卡片明确的通过条件。
+- **操作按钮**——触发检查的一个或多个按钮。依赖已挂载 WebView 的控件会在挂载成功前保持
+  禁用，并显示简短提示。
+- **状态和结果**——状态徽标为 `未运行 / 运行中 / 通过 / 失败`；非空闲状态还会显示页面
+  收到的原始结果或错误文本。结果只保存在当前页面实例的内存中，应用重启后不会保留。
+
+`通过` 表示 Rust 调用及其 ArkTS 验收检查均正常返回、没有抛错。系统弹窗、通知权限和跳转到
+其他应用仍需在设备上人工观察；卡片不能替代设备日志。
+
+## 测试地图
+
+### 桥接（Bridge）
+
+| ID | 卡片 | 被测路径 | 通过信号 |
+| --- | --- | --- | --- |
+| BRIDGE-01 | Worker 登录往返 | Rust worker → TSFN → `DemoLoginPlugin` Promise → Rust future | 具名 `demo.login` 的 provider 结果返回 Rust。 |
+| BRIDGE-02 | 主线程同步检查 | `with_main_thread_bridge(...).call_sync` → `DemoMainThreadPlugin` | 响应报告当前 UI 上下文有效，且执行方式为 `sync-main-thread`。 |
+| BRIDGE-03 | Worker 发起的同步调用 | Rust worker → TSFN → 主线程同步插件 → worker | worker 收到结果，实际执行仍在主线程。 |
+| BRIDGE-04 | 字符串与字节数组往返 | 经 `DemoTypedPlugin` 传递 `std.string` 与 `std.bytes` | 字符串被回显，反转后的字节数组顺序符合预期。 |
+| BRIDGE-05 | 自定义 `demo.Profile` 往返 | 应用定义的 `#[napi(object)]` 请求与响应 | `visitCount` 递增，具名对象完整返回。 |
+| BRIDGE-06 | 分发钩子自检 | `ohos.fault-injection` 的异步与同步分发钩子 | 观察到注入的失败，规则已清除，重试成功。 |
+| BRIDGE-07 | 原生命中返回拦截状态 | `toggleBackPressIntercept` 与 ArkUI `onBackPress()` | 开关翻转 Rust 侧标志，下一次返回操作遵循该状态。 |
+| BRIDGE-08 | 按顺序运行桥接检查 | `Run safe bridge suite` 依次执行 BRIDGE-01 至 BRIDGE-06 | 摘要显示 6/6 通过；`Clear results` 将所有卡片恢复为未运行，但不会切换返回拦截开关。 |
+
+### WebView
+
+| ID | 卡片 | 被测路径 | 通过信号 |
+| --- | --- | --- | --- |
+| WEBVIEW-01 | 挂载原生 WebView | `createDemoWebview`、组合节点树和底部固定三种方式 | 预览标题显示已挂载，并渲染 `demoweb://index` 页面。 |
+| WEBVIEW-02 | 样式、脚本与同步查询 | 背景修改、JavaScript 执行、同步 Cookie/URL 读取、显隐切换 | 每个操作都更新实时 WebView，或返回同步查询结果。 |
+| WEBVIEW-03 | 承载原生 NodeContent | API 20 `demoNativeWebview()` 与 ArkUI `ContentSlot` 挂载/释放 | 卡片下方出现 ContentSlot 画面，释放后消失。 |
+| WEBVIEW-04 | 打开第二个原生会话 | `demo_sub_window` → `pages/SubWindowPage` → `demo_sub_native` | 第二个窗口出现，拥有独立的 DefaultXComponent 与运行时。 |
+
+WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_sub_window` 在子窗口内拥有
+自己的控件，可挂载 WebView、查询键盘避让值并关闭窗口。
+
+### 平台（Platform）
+
+| ID | 卡片 | 被测路径 | 通过信号 |
+| --- | --- | --- | --- |
+| PLATFORM-01 | 状态栏外观 | 通过 `WindowBridgePlugin` 发起 `ohos.window` 状态栏请求 | 状态栏颜色与请求一致，导航栏属性保持不变。 |
+| PLATFORM-02 | 麦克风权限请求 | 从 Rust 异步申请 `ohos.permission.MICROPHONE` | 本次运行只触发一次系统弹窗，返回的结果码显示在卡片中。 |
+| PLATFORM-03 | 无障碍播报与减弱动态效果 | `ohos.accessibility` 播报及 API 23 动态效果监听 | 播报调用返回成功、监听已订阅，停止后释放该监听；只有启用屏幕朗读/无障碍服务后才会真正朗读，未启用时卡片会显示提示。 |
+| PLATFORM-04 | 打开外部链接 | `ohos.url` / `context.openLink` | 系统浏览器交接完成，URL 插件没有报错。 |
+| PLATFORM-05 | 播放内置演示音频 | 使用 1.2 秒内置 WAV、以 90% 音量更新 `ohos.audio` AVPlayer | 更新被接受后异步调度播放；插件使用 `STREAM_USAGE_NOTIFICATION`，静音/振动模式下卡片会给出可能听不到声音的提示。 |
+| PLATFORM-06 | 结构化打开与保存对话框 | `ohos.files` 选择器参数 | 返回选中的路径、保存路径或取消状态。 |
+| PLATFORM-07 | 读取会话 Want URI | 不消费地调用 `DeepLinkClient::get_initial_uri` / `get_latest_uri` | 两个调用都返回成功；未收到 URI 时，空结果也是有效结果。 |
+| PLATFORM-08 | 查询自启动状态 | `AutostartClient::is_enabled` | 调用返回成功；设备或 API 不支持时，`false` 也可接受。 |
+
+### 资源（Resource）
+
+| ID | 卡片 | 被测路径 | 通过信号 |
+| --- | --- | --- | --- |
+| RESOURCE-01 | 原生资源管理器注入 | Ability 级 `ohos.resource` 把 `resourceManager` 推入 Rust | 注入检查返回已安装，raw 目录统计返回非负条数。 |
+
+### 子窗口（Sub-window）
+
+| ID | 卡片 | 被测路径 | 通过信号 |
+| --- | --- | --- | --- |
+| SUBWINDOW-01 | 子窗口控制 | `demo_sub_window` 拥有自己的 `demo_sub_native` DefaultXComponent | WebView 挂载、键盘避让查询和关闭窗口都在这个窗口内正常响应。 |
+
+## 插件覆盖矩阵
+
+demo 在 `EntryAbility.ets` 中注册了以下插件：
+
+| 领域 | 插件 | 界面 |
+| --- | --- | --- |
+| 桥接 | `DemoLoginPlugin`、`DemoMainThreadPlugin`、`DemoTypedPlugin` | 桥接标签 |
+| Web | `WebviewPlugin`、`WebviewSyncPlugin` | WebView 标签 |
+| 平台 | `WindowPlugin`、`PermissionPlugin`、`AccessibilityPlugin`、`UrlPlugin`、`AudioPlugin`、`FilesPlugin`、`DeepLinkPlugin`、`AutostartPlugin` | 平台标签 |
+| 诊断 | `FaultInjectionPlugin` | 桥接标签 |
+| 资源 | `ResourcePlugin` | 资源标签 |
+| 应用生命周期 | `AppControlPlugin` | 已注册，但有意不加入自动检查：terminate/restart/hide 有副作用 |
+
+尚未在这个统一 demo 中注册的插件包括 account、clipboard、menu、navigation、notification、
+statusbar、system-state 和 updater。它们需要额外的平台、设备或账号配置，应按功能拆成单独的
+PR，而不是不断扩大手机 smoke 套件。
+
+## 在设备上运行
+
+`pnpm install --frozen-lockfile` 会安装 workspace 依赖和 `ohpm-rs`。为已连接的 arm64
+设备构建两个 native 模块，并把 `.so` 复制到 `demo/entry/libs/arm64-v8a/`：
+
+```powershell
+Push-Location rust_example\demo_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_native\dist\arm64-v8a\libdemo_native.so demo\entry\libs\arm64-v8a\
+
+Push-Location rust_example\demo_sub_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_sub_native\dist\arm64-v8a\libdemo_sub_native.so demo\entry\libs\arm64-v8a\
+```
+
+使用本机 HarmonyOS 调试签名：在 DevEco Studio 中打开 `demo`，进入 **File > Project
+Structure > Signing Configs**，启用 **Automatically generate signature**。DevEco 会把本机
+证书路径和加密后的签名材料写入 `demo/build-profile.json5`，不要提交这份本机签名配置。
+
+在仓库根目录构建、安装并启动：
+
+```powershell
+$env:DEVECO_SDK_HOME = 'C:\Program Files\Huawei\DevEco Studio\sdk'
+Push-Location demo
+& 'C:\Program Files\Huawei\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+Pop-Location
+
+hdc install -r demo\entry\build\default\outputs\default\entry-default-signed.hap
+hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
+```
+
+用 `hdc shell "aa dump -l"` 验证 Ability 在前台，再用
+`snapshot_display -f /data/local/tmp/openharmony-demo.jpeg` 和 `hdc file recv` 抓取设备截图。
+
+## 可配置的设备点击场景
+
+契约测试只依赖宿主机，并在 CI 中运行：
+
+```powershell
+pnpm run test:demo
+```
+
+测试会校验 demo 检查 ID 与本测试地图同步、浅色/深色对比度和颜色键一致、布局解析器，以及
+`demo/scenarios/` 下的 JSON 场景格式。可点击控件都有稳定 ID：标签使用 `tab-bridge`、
+`tab-webview`、`tab-platform`、`tab-resource`；卡片动作使用 `<CHECK-ID>-action-<index>`，
+例如 `BRIDGE-01-action-0` 或 `WEBVIEW-02-action-4`。
+
+连接一台已解锁的设备后，`pnpm run demo:smoke` 默认执行
+`demo/scenarios/bridge-lab-smoke.json`（启动、登录、WebView 挂载、JavaScript、隐藏/显示
+动态文案和切页保持）。仓库里另有一个 Bridge 安全套件示例：
+
+```powershell
+pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suite.json
+```
+
+`demo/scenarios/platform-audio.json` 是第三个示例，用来触发音频卡片的更新路径；它断言
+“更新被接受”的结果，不把“能听到声音”作为通过条件（可听性还取决于设备铃声模式和通知音量）。
+
+其他参数：`--build` 先运行 Hvigor，`--skip-install` 使用设备上已安装的应用，`--device <id>`
+在多设备连接时选择目标，`--capture <directory>` 保存 `screenshot` 步骤的 JPEG 截图。
+场景只是有序 JSON 列表，重新排序或组合步骤不需要修改 runner：
+
+```json
+{
+  "name": "bridge-safe-suite",
+  "steps": [
+    { "action": "launch" },
+    { "action": "click", "id": "BRIDGE-08-action-0" },
+    { "action": "waitForText", "text": "6/6 safe checks passed", "timeoutMs": 30000 },
+    { "action": "click", "id": "BRIDGE-08-action-1" },
+    { "action": "waitForText", "text": "6/6 safe checks passed", "absent": true }
+  ]
+}
+```
+
+| 动作 | 字段 | 行为 |
+| --- | --- | --- |
+| `launch` | 可选 `waitMs` | 强制停止并启动 `com.ohos.ability_demo`。 |
+| `click` | `id` 或 `text`；可选 `scroll: "none"`、`maxScrolls`、`waitMs` | 按稳定 ID 或精确文案查找可见按钮；找不到时先在当前列表向下、再向上滑动，点击按钮中心后等待。 |
+| `waitForText` | `text`；可选 `absent`、`timeoutMs` | 轮询 UI 树直到文本出现；`absent` 为 `true` 时等待文本消失。 |
+| `waitForButton` | `id` 或 `text`；可选 `text` 别名、`timeoutMs` | 等待可见按钮出现且渲染文案匹配；用于动态按钮文案变化后的确认。 |
+| `screenshot` | `name` | 指定 `--capture` 时，把设备屏幕保存为 `<name>.jpeg`。 |
+| `wait` | 正数 `ms` | 在步骤之间暂停。 |
+| `scroll` | `direction` 为 `"up"` 或 `"down"`；可选 `waitMs` | 在活动列表中滑动一次；卡片展开后可用来滚到结果区域。 |
+
+每一步都必须成功；失败会停止场景、返回非零退出码，并把失败截图写到 `demo/build/`。设备
+必须已解锁，runner 不会输入密码或绕过锁屏。如果首次运行出现系统权限弹窗，runner 会选择
+**不允许 / Don't allow** 后继续，不会授予任何权限。
+
+## 故障排查
+
+| 症状 | 原因与处理 |
+| --- | --- |
+| Hvigor 对 `DEVECO_SDK_HOME` 报 `00303217` | 把 `DEVECO_SDK_HOME` 指向 DevEco Studio 安装目录下的 SDK 根目录，例如 `C:\Program Files\Huawei\DevEco Studio\sdk`。 |
+| `SignHap` 报 `storeFile` 无效 | 签名路径属于另一台机器。为当前 checkout 在 DevEco Studio 中开启 **Automatically generate signature**，且不要提交生成结果。 |
+| `aa start` 返回 `10106102` / “device screen is locked” | 解锁手机或平板并保持亮屏；开发者模式不会替用户自动解锁。 |
+| `snapshot_display` 提示后缀必须是 `.jpeg` | 设备截图使用 `.jpeg` 后缀，再用 `hdc file recv` 拉回本机。 |
+| `hdc install` 返回 `9568320` / “no signature file” | HAP 未签名。请通过已配置的签名生成签名产物 `entry-default-signed.hap`。 |
+| `hdc install` 返回 `9568257` / “fail to verify pkcs7 file” | 设备拒绝了该证书链。请使用 DevEco Studio 为当前设备生成的调试 Profile，不要使用通用的 OpenHarmony 证书链。 |
+| `hdc install` 返回 `9568423` / UDID 不在 Profile 中 | 调试 Profile 是为另一台设备签发的。连接当前设备后在 DevEco Studio 中重新启用自动签名并重新构建。 |
+| 音频卡片显示通过但没有声音 | `ohos.audio` 使用 `STREAM_USAGE_NOTIFICATION` 渲染。设备处于静音/振动模式或通知音量被静音时，AVPlayer 仍会完整播放但听不到声音。把铃声模式切回正常或提高通知音量后再次点“播放演示音频”；卡片能读取铃声模式时会显示静音/振动提示。 |
+| 无障碍播报卡片通过但没有朗读 | `announceForAccessibility` 只把事件交给已启用的无障碍服务，不会自己合成语音。请开启屏幕朗读（如 TalkBack）后再次点“播报”；卡片能读取状态时会显示无障碍服务未启用的提示。 |
+
+## 新增或修改检查
+
+1. 每张卡片只保留一条桥接路径或一项插件能力；当操作需要不同前置条件时，拆成多张卡片。
+2. 填好 `eyebrow`、`title`、`description` 和 `verify`，不要让操作按钮独自承担机制说明。
+3. 每个 handler 必须设置独立的 busy key，在 `finally` 中清除，并只向自己的结果状态写入
+   `✓ ...` 或 `✗ ...`；不要把一张卡片的状态复用于无关操作。
+4. 用户可见的操作按钮用祈使句并保持具体，例如 `Run login`、`Mount WebView`、
+   `Count raw entries`；API 级别或变体放在路径标签或说明中。
+5. 如果控件依赖前置状态，应先禁用并提示需要完成什么，而不是让它直接失败；重置状态只影响
+   这张检查卡片。
+6. 修改卡片时，在同一个变更里同步更新本文件和 [README.md](README.md) 中的测试地图。

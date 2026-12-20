@@ -34,7 +34,7 @@ OpenHarmony 应用以中央 `app.run_loop(|event| ...)` 事件循环为核心驱
 - `crates/plugin-*` — 20 个强类型 Rust 插件门面 crate
 - `native_ability` — `@ohos-rs/ability` 核心 ArkTS 宿主包
 - `plugins/*` — 与 `crates/plugin-*` 1:1 成对的 20 个 `@ohos-rs/ability-plugin-*` ArkTS HAR 包
-- `demo` — 统一 HarmonyOS 示例与真机回归工程
+- [`demo`](demo/README.zh-CN.md) — 统一 HarmonyOS 示例与真机回归工程，附中文真机测试地图与运行说明
 - `rust_example/demo_native` 与 `rust_example/demo_sub_native` — 主窗口与子窗口 native 示例模块
 
 ### 内置成对插件

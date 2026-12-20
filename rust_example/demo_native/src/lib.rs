@@ -1,4 +1,5 @@
 pub mod accessibility_demo;
+mod coverage_demo;
 mod login_bridge;
 mod main_thread_bridge;
 pub mod native_webview;
@@ -652,7 +653,7 @@ pub async fn play_audio_demo() -> Result<()> {
                 replace: true,
                 release: false,
                 play: true,
-                volume: 0.5,
+                volume: 0.9,
                 report_errors: true,
                 label: "Demo tone".into(),
             },

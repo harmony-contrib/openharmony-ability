@@ -1,0 +1,225 @@
+# Native Bridge Lab (demo)
+
+English | [简体中文](README.zh-CN.md)
+
+`demo` is the unified, runnable showcase for `openharmony-ability`. It is not a product UI:
+each card isolates one path across the `demo_native` or `demo_sub_native` module, states what it
+verifies, and reports the actual result of the latest run.
+
+The app is organized as four tabs: **Bridge**, **WebView**, **Platform**, and **Resource**. The
+`demo_native` component root stays in the tree so it is not torn down when switching tabs. It is
+kept at a minimal size on other tabs and expands into a live preview on the WebView tab.
+
+## Reading a card
+
+Every `DemoCard` uses the same structure:
+
+- **Eyebrow** — the bridge path or platform API being exercised, such as `ASYNC PLUGIN` or
+  `NODE CONTENT SLOT · API 20`.
+- **Title and description** — the user-visible operation and the mechanism behind it.
+- **What this verifies** — the concrete pass condition for the card.
+- **Actions** — one or more buttons that trigger the check. Controls that need a mounted WebView
+  stay disabled until a mount succeeds, with a short explanation.
+- **Status and result** — the badge is `Not run`, `Running`, `Passed`, or `Failed`; a non-idle
+  state also shows the raw result or error text returned to the page. Results are in memory for
+  the current page instance and are not persisted across app restarts.
+
+`Passed` means the Rust call and its ArkTS acceptance checks returned without throwing. System
+dialogs, notification permissions, and external app switches still need to be observed on the
+device; the card is not a replacement for the device logs.
+
+## Test map
+
+### Bridge
+
+| ID | Card | Path under test | Pass signal |
+| --- | --- | --- | --- |
+| BRIDGE-01 | Worker login round-trip | Rust worker → TSFN → `DemoLoginPlugin` Promise → Rust future | The named `demo.login` provider result returns to Rust. |
+| BRIDGE-02 | Main-thread inspection | `with_main_thread_bridge(...).call_sync` → `DemoMainThreadPlugin` | The response reports an active UI context and `sync-main-thread`. |
+| BRIDGE-03 | Worker-originated sync call | Rust worker → TSFN → main-thread sync plugin → worker | The worker receives the result while execution stays on the main thread. |
+| BRIDGE-04 | String and byte-array round-trip | `std.string` and `std.bytes` through `DemoTypedPlugin` | The string is echoed and the reversed bytes match the expected order. |
+| BRIDGE-05 | Custom `demo.Profile` round-trip | Application-defined `#[napi(object)]` request and response | `visitCount` increments and the named object returns intact. |
+| BRIDGE-06 | Dispatch-hook self-check | `ohos.fault-injection` async and sync dispatch hooks | Injected failures are observed, rules are cleared, and retries succeed. |
+| BRIDGE-07 | Native interceptor state | `toggleBackPressIntercept` and ArkUI `onBackPress()` | The toggle flips the Rust flag and the next back press uses that state. |
+| BRIDGE-08 | Run the Bridge checks in order | `Run safe bridge suite` composes BRIDGE-01 through BRIDGE-06 | The summary reports 6/6 passed; `Clear results` returns every card to Not run without toggling the back interceptor. |
+
+### WebView
+
+| ID | Card | Path under test | Pass signal |
+| --- | --- | --- | --- |
+| WEBVIEW-01 | Mount a native WebView | `createDemoWebview`, composed node-tree, and bottom-pinned variants | The surface header says `WebView mounted` and the `demoweb://index` page renders. |
+| WEBVIEW-02 | Style, script, and sync queries | Background change, JavaScript evaluation, sync cookie and URL reads, visibility | Each action updates the live WebView or returns a sync query result. |
+| WEBVIEW-03 | Host a native NodeContent | API 20 `demoNativeWebview()` plus ArkUI `ContentSlot` mount/release | The ContentSlot surface appears below the card and disappears after release. |
+| WEBVIEW-04 | Open a second native session | `demo_sub_window` → `pages/SubWindowPage` → `demo_sub_native` | A second window opens with an independent DefaultXComponent and runtime. |
+
+The WebView runtime card stays disabled until a lifecycle card reports a successful mount.
+`demo_sub_window` has its own controls for mounting a WebView, querying its keyboard inset, and
+closing the window.
+
+### Platform
+
+| ID | Card | Path under test | Pass signal |
+| --- | --- | --- | --- |
+| PLATFORM-01 | Status bar appearance | `ohos.window` status-bar request through `WindowBridgePlugin` | Requested status colors match while navigation-bar properties stay unchanged. |
+| PLATFORM-02 | Microphone request | Async `ohos.permission.MICROPHONE` request from Rust | The system prompt runs once and returned result codes appear in the card. |
+| PLATFORM-03 | Announcement and reduced motion | `ohos.accessibility` announcement and API 23 motion observation | The announcement call resolves, observation starts, and stopping it retires the observation. The announcement is only spoken while a screen reader/accessibility service is active; the card appends a hint when it is off. |
+| PLATFORM-04 | Open an external link | `ohos.url` / `context.openLink` | The system browser handoff resolves without a plugin error. |
+| PLATFORM-05 | Play the bundled demo tone | `ohos.audio` AVPlayer update with a 1.2s bundled WAV at 90% volume | The update is accepted and playback is scheduled; the card warns when the ringer is silent/vibrate because the plugin uses `STREAM_USAGE_NOTIFICATION`. |
+| PLATFORM-06 | Structured open and save dialogs | `ohos.files` picker options | Selected or saved paths, or cancellation, return to the card. |
+| PLATFORM-07 | Read session want URIs | `DeepLinkClient::get_initial_uri` / `get_latest_uri` without consuming | Both calls resolve; an empty URI is a valid "no URI delivered" result. |
+| PLATFORM-08 | Query autostart status | `AutostartClient::is_enabled` | The query resolves; `false` is accepted when the device or API level is unsupported. |
+
+### Resource
+
+| ID | Card | Path under test | Pass signal |
+| --- | --- | --- | --- |
+| RESOURCE-01 | Native resource injection | Ability-scoped `ohos.resource` pushes `resourceManager` into Rust | Injection reports installed and the raw-directory count is non-negative. |
+
+### Sub-window
+
+| ID | Card | Path under test | Pass signal |
+| --- | --- | --- | --- |
+| SUBWINDOW-01 | Sub-window controls | `demo_sub_window` owns its own `demo_sub_native` DefaultXComponent | WebView mount, keyboard inset query, and close all respond in this window. |
+
+## Plugin coverage map
+
+The demo registers these plugins in `EntryAbility.ets`:
+
+| Area | Plugin | UI |
+| --- | --- | --- |
+| Bridge | `DemoLoginPlugin`, `DemoMainThreadPlugin`, `DemoTypedPlugin` | Bridge tab |
+| Web | `WebviewPlugin`, `WebviewSyncPlugin` | WebView tab |
+| Platform | `WindowPlugin`, `PermissionPlugin`, `AccessibilityPlugin`, `UrlPlugin`, `AudioPlugin`, `FilesPlugin`, `DeepLinkPlugin`, `AutostartPlugin` | Platform tab |
+| Diagnostics | `FaultInjectionPlugin` | Bridge tab |
+| Resources | `ResourcePlugin` | Resource tab |
+| App lifecycle | `AppControlPlugin` | Registered, intentionally not automated: terminate/restart/hide have side effects |
+
+Plugins that are not registered in this unified demo include account, clipboard, menu, navigation,
+notification, statusbar, system-state, and updater. They need extra platform, device, or account
+setup and should be added in separate feature-focused PRs rather than expanding every run of the
+phone smoke suite.
+
+## Run on a device
+
+`pnpm install --frozen-lockfile` installs the workspace packages and `ohpm-rs`. Build both native
+modules for the connected arm64 device and copy their `.so` files into `demo/entry/libs/arm64-v8a/`:
+
+```powershell
+Push-Location rust_example\demo_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_native\dist\arm64-v8a\libdemo_native.so demo\entry\libs\arm64-v8a\
+
+Push-Location rust_example\demo_sub_native
+ohrs build --arch arm64
+Pop-Location
+Copy-Item rust_example\demo_sub_native\dist\arm64-v8a\libdemo_sub_native.so demo\entry\libs\arm64-v8a\
+```
+
+Use a local HarmonyOS debug signature. In DevEco Studio, open `demo`, go to **File > Project
+Structure > Signing Configs**, and enable **Automatically generate signature**. It writes
+machine-local certificate paths and encrypted signing material into `demo/build-profile.json5`.
+Do not commit that local signing configuration.
+
+Build, install, and launch from the repository root:
+
+```powershell
+$env:DEVECO_SDK_HOME = 'C:\Program Files\Huawei\DevEco Studio\sdk'
+Push-Location demo
+& 'C:\Program Files\Huawei\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+Pop-Location
+
+hdc install -r demo\entry\build\default\outputs\default\entry-default-signed.hap
+hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
+```
+
+Verify the foreground Ability with `hdc shell "aa dump -l"`, then capture the screen with
+`snapshot_display -f /data/local/tmp/openharmony-demo.jpeg` and `hdc file recv`.
+
+## Configurable device scenarios
+
+The contract tests are host-only and run in CI:
+
+```powershell
+pnpm run test:demo
+```
+
+They check the demo check IDs against this test map, validate light/dark contrast and color-key
+parity, exercise the layout parser, and validate the JSON scenarios under `demo/scenarios/`.
+Clickable controls have stable IDs: tabs use `tab-bridge`, `tab-webview`, `tab-platform`, and
+`tab-resource`; card actions use `<CHECK-ID>-action-<index>`, for example
+`BRIDGE-01-action-0` or `WEBVIEW-02-action-4`.
+
+With one unlocked device connected, `pnpm run demo:smoke` runs
+`demo/scenarios/bridge-lab-smoke.json` (launch, login, WebView mount, JavaScript, dynamic
+Hide/Show label, and tab persistence). Another checked-in example is the Bridge suite flow:
+
+```powershell
+pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suite.json
+```
+
+`demo/scenarios/platform-audio.json` is a third example that exercises the audio card's update
+path; it asserts the accepted update result, not audible sound (audibility also depends on the
+device ringer and notification volume).
+
+Other flags: `--build` runs Hvigor first, `--skip-install` uses the installed app, `--device <id>`
+selects a device when several are connected, and `--capture <directory>` saves JPEG screenshots
+for `screenshot` steps. A scenario is an ordered JSON list; no runner code changes are needed to
+reorder or combine steps:
+
+```json
+{
+  "name": "bridge-safe-suite",
+  "steps": [
+    { "action": "launch" },
+    { "action": "click", "id": "BRIDGE-08-action-0" },
+    { "action": "waitForText", "text": "6/6 safe checks passed", "timeoutMs": 30000 },
+    { "action": "click", "id": "BRIDGE-08-action-1" },
+    { "action": "waitForText", "text": "6/6 safe checks passed", "absent": true }
+  ]
+}
+```
+
+| Action | Fields | Behavior |
+| --- | --- | --- |
+| `launch` | optional `waitMs` | Force-stop and launch `com.ohos.ability_demo`. |
+| `click` | `id` or `text`; optional `scroll: "none"`, `maxScrolls`, `waitMs` | Find a visible button by stable ID or exact text; if missing, scroll the active list down and then up, click its center, and wait. |
+| `waitForText` | `text`; optional `absent`, `timeoutMs` | Poll the UI tree until the text is present, or absent when `absent` is `true`. |
+| `waitForButton` | `id` or `text`; optional `text` aliases, `timeoutMs` | Wait until a visible button exists and its rendered label matches; use this after a dynamic label change. |
+| `screenshot` | `name` | When `--capture` is set, save the device screen as `<name>.jpeg`. |
+| `wait` | positive `ms` | Pause between steps. |
+| `scroll` | `direction`: `"up"` or `"down"`; optional `waitMs` | Swipe the active list once. Use after a card expands so its result can be read. |
+
+Each step must succeed; a failure stops the scenario, exits non-zero, and saves a failure
+screenshot under `demo/build/`. The device must be unlocked: the runner never enters a passcode
+or bypasses a lock screen. If the operating system shows a first-run permission prompt, the runner
+selects **Don't allow / 不允许** and continues; it never grants a permission.
+
+## Troubleshooting
+
+| Symptom | Cause and action |
+| --- | --- |
+| Hvigor reports `00303217` for `DEVECO_SDK_HOME` | Point `DEVECO_SDK_HOME` at the DevEco Studio SDK root, for example `C:\Program Files\Huawei\DevEco Studio\sdk`. |
+| `SignHap` reports an invalid `storeFile` | The signing paths belong to another machine. Enable **Automatically generate signature** in DevEco Studio for this checkout and do not commit the result. |
+| `aa start` returns `10106102` / "device screen is locked" | Unlock the phone or tablet and keep it awake; developer mode deliberately cannot unlock it for you. |
+| `snapshot_display` says the suffix must be `.jpeg` | Save the device screenshot with a `.jpeg` suffix before using `hdc file recv`. |
+| `hdc install` returns `9568320` / "no signature file" | The HAP is unsigned. Build the signed output (`entry-default-signed.hap`) through a configured signing config. |
+| `hdc install` returns `9568257` / "fail to verify pkcs7 file" | The device rejected the certificate chain. Use a debug profile generated for this device by DevEco Studio instead of a generic OpenHarmony chain. |
+| `hdc install` returns `9568423` / device UDID not in profile | The debug profile was issued for another device. Re-enable automatic signing in DevEco Studio with this device connected, then rebuild. |
+| The audio card passes but the tone is inaudible | `ohos.audio` renders with `STREAM_USAGE_NOTIFICATION`. If the device is in silent/vibrate mode or notification volume is muted, the AVPlayer still completes but produces no audible sound. Switch the ringer to normal or raise notification volume, then tap Play demo tone again; the card also shows a silent/vibrate hint when it can read the ringer mode. |
+| The announcement card passes but nothing is read aloud | `announceForAccessibility` delivers an event to the active accessibility service; it does not synthesize audio by itself. Enable a screen reader (for example TalkBack), then tap Announce again. The card appends an accessibility-service-off hint when it can read the state. |
+
+## Adding or changing a check
+
+1. Keep one bridge path or one plugin capability per card. Split a card when its actions need
+   different prerequisites.
+2. Fill `eyebrow`, `title`, `description`, and `verify`; do not rely on an action label to explain
+   the mechanism.
+3. Every handler must set a distinct busy key, clear it in `finally`, and write either `✓ ...` or
+   `✗ ...` into its own result state. Do not reuse another card's status for unrelated work.
+4. Keep user-facing actions imperative and specific: `Run login`, `Mount WebView`, `Count raw
+   entries`. Put API-level variants in the eyebrow or description.
+5. If a control depends on a prior state, disable it and say what to do first instead of letting
+   it fail. Keep the status reset local to the check.
+6. Add the card to the test map in both this file and [README.zh-CN.md](README.zh-CN.md) in the
+   same change.

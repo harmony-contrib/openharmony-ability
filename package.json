@@ -14,6 +14,8 @@
     "prepare": "prek install",
     "pack": "ohpm-rs pack --workspace --output dist",
     "test:release": "node --test scripts/release.test.js",
+    "test:demo": "node --test scripts/demo-ui.test.js",
+    "demo:smoke": "node scripts/demo-smoke.mjs",
     "release:sync": "node scripts/sync-release.js",
     "postinstall": "node scripts/ensure-ohpm.js && pnpm run install:ohpm"
   },
