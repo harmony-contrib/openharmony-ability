@@ -143,6 +143,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the PLATFORM-15 window-rectangle query through the existing Window plugin, with the
   `platform-window` scenario. Files `file_icon` and sandbox `trash_item` returned platform errors
   on the test device, so they are documented as limitations rather than shipped as failing cards.
+- Add PLATFORM-16 capability probes for conditional menu, navigation, statusbar, account, and
+  updater surfaces using syscap, API level, and device type, with the `platform-capabilities`
+  scenario. The probes do not register those plugins or open external service UI.
 
 ### Changed
 

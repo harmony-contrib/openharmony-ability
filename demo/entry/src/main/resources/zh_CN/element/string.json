@@ -767,6 +767,38 @@
     {
       "name": "demo_p15_action",
       "value": "读取窗口矩形"
+    },
+    {
+      "name": "demo_p16_title",
+      "value": "条件能力探测"
+    },
+    {
+      "name": "demo_p16_desc",
+      "value": "探测 menu、navigation、statusbar、account、updater 的设备前置条件。它不会注册这些服务，也不会打开登录或更新界面。"
+    },
+    {
+      "name": "demo_p16_verify",
+      "value": "每个探测返回 supported=true/false，并附带 syscap、API 或设备类型依据；false 时后续条件动作保持禁用。"
+    },
+    {
+      "name": "demo_p16_action_menu",
+      "value": "探测菜单"
+    },
+    {
+      "name": "demo_p16_action_navigation",
+      "value": "探测导航"
+    },
+    {
+      "name": "demo_p16_action_statusbar",
+      "value": "探测状态栏"
+    },
+    {
+      "name": "demo_p16_action_account",
+      "value": "探测账号"
+    },
+    {
+      "name": "demo_p16_action_updater",
+      "value": "探测更新"
     }
   ]
 }

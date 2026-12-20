@@ -767,6 +767,38 @@
     {
       "name": "demo_p15_action",
       "value": "Read window rects"
+    },
+    {
+      "name": "demo_p16_title",
+      "value": "Conditional capability gate"
+    },
+    {
+      "name": "demo_p16_desc",
+      "value": "Probes device prerequisites for menu, navigation, status bar, account, and updater surfaces. It never registers those services or opens login/update UI."
+    },
+    {
+      "name": "demo_p16_verify",
+      "value": "Each probe reports supported=true/false with its syscap, API, or device-type basis; false keeps conditional actions gated."
+    },
+    {
+      "name": "demo_p16_action_menu",
+      "value": "Probe menu"
+    },
+    {
+      "name": "demo_p16_action_navigation",
+      "value": "Probe navigation"
+    },
+    {
+      "name": "demo_p16_action_statusbar",
+      "value": "Probe statusbar"
+    },
+    {
+      "name": "demo_p16_action_account",
+      "value": "Probe account"
+    },
+    {
+      "name": "demo_p16_action_updater",
+      "value": "Probe updater"
     }
   ]
 }

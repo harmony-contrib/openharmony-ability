@@ -41,6 +41,7 @@ import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
 import { SectionIntro } from "../components/SectionIntro";
 import { DemoSearchBar } from "../components/DemoSearchBar";
 import { PlatformDemoState } from "../model/DemoState";
+import { demoConditionalCapability } from "../model/DemoCapabilities";
 @Component
 export struct PlatformTab {
   @ObjectLink state: PlatformDemoState;
@@ -294,6 +295,14 @@ export struct PlatformTab {
     } finally {
       this.state.busyKey = "";
     }
+  }
+
+  handleCapability(kind: string): void {
+    this.state.busyKey = "capability";
+    this.state.capabilityResult = "";
+    const probe = demoConditionalCapability(kind);
+    this.state.capabilityResult = `✓ capability ${kind}: supported=${probe.supported}; ${probe.basis}`;
+    this.state.busyKey = "";
   }
 
   async handleOpenUrl() {
@@ -748,6 +757,34 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p15_action"), (): void => {
                 this.handleWindowGeometry();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-16",
+            reference:
+              "Capability probe · canIUse / deviceInfo · gates for Menu / Navigation / Statusbar / Account / Updater",
+            eyebrow: "CONDITIONAL CAPABILITIES",
+            title: $r("app.string.demo_p16_title"),
+            description: $r("app.string.demo_p16_desc"),
+            verify: $r("app.string.demo_p16_verify"),
+            statusText: this.state.capabilityResult,
+            state: this.state.stateOf("capability", this.state.capabilityResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p16_action_menu"), (): void => {
+                this.handleCapability("menu");
+              }),
+              new DemoButton($r("app.string.demo_p16_action_navigation"), (): void => {
+                this.handleCapability("navigation");
+              }),
+              new DemoButton($r("app.string.demo_p16_action_statusbar"), (): void => {
+                this.handleCapability("statusbar");
+              }),
+              new DemoButton($r("app.string.demo_p16_action_account"), (): void => {
+                this.handleCapability("account");
+              }),
+              new DemoButton($r("app.string.demo_p16_action_updater"), (): void => {
+                this.handleCapability("updater");
               }),
             ],
           })

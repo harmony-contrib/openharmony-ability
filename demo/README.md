@@ -132,6 +132,7 @@ closing the window.
 | PLATFORM-13 | Clipboard round-trip | `ClipboardClient::write_text`, `read_text`, `clear` through the clipboard facade | Write/clear update the system clipboard; read returns text or surfaces the platform authorization error. Writes overwrite the clipboard. |
 | PLATFORM-14 | Notification show and dismiss | `NotificationClient::show`, `dismiss` | The platform returns an accepted boolean; display and tap routing depend on notification permission and runtime settings. |
 | PLATFORM-15 | Window geometry | `WindowClient::get_window_rects` | Main window and drawable rectangles report width, height, left, and top without changing window state. |
+| PLATFORM-16 | Conditional capability gate | `canIUse`, `deviceInfo.sdkApiVersion`, and `deviceInfo.deviceType` for menu/navigation/statusbar/account/updater | Each probe reports `supported=true/false` and its basis without registering a plugin or opening account/update UI. |
 
 ### Resource
 
@@ -161,6 +162,7 @@ output.
 | System state | `platform-system-state`: PLATFORM-12 thermal, displays, available area, code directory, network, and power reads | Network availability and values depend on the device and declared permission. |
 | Clipboard / Notification | Manual buttons on PLATFORM-13/14 because they change system state or may show an authorization prompt | Clipboard read needs paste authorization; writes overwrite the clipboard; notification display needs permission. |
 | Window geometry | `platform-window`: PLATFORM-15 main-window/client rectangles | `file_icon` and sandbox `trash_item` returned platform errors on this device; Files open/reveal and Window prompt/cursor/fullscreen remain manual or conditional. |
+| Conditional capability gate | `platform-capabilities`: PLATFORM-16 posts syscap/device gates for menu, navigation, statusbar, account, and updater | A `supported=true` result is a prerequisite only; real plugin integration and service configuration remain manual. |
 | Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
 | Layout preferences | `layout-options`: hide verification/reference blocks, scroll the large header away, and restore details | Visually confirm the preferred density on the target screen. |
 | Search and filter | `search-filter`: `clipboard` narrows to PLATFORM-13; Clear then `thermal` narrows to PLATFORM-12 | Confirm filtered card position, IME/Chinese input, and keyboard behavior on the target screen. |
@@ -178,12 +180,14 @@ The demo registers these plugins in `EntryAbility.ets`:
 | System state | `SystemStatePlugin` | Platform tab, PLATFORM-12 |
 | Clipboard | `ClipboardPlugin` | Platform tab, PLATFORM-13; read is authorization-gated and writes overwrite the system clipboard |
 | Notification | `NotificationPlugin` | Platform tab, PLATFORM-14; show may request notification permission |
+| Conditional surfaces | Capability probe only (`canIUse` / `deviceInfo`); no plugin registered yet | Platform tab, PLATFORM-16 |
 | Diagnostics | `FaultInjectionPlugin` | Bridge tab |
 | Resources | `ResourcePlugin` | Resource tab |
 | App lifecycle | `AppControlPlugin` | Registered; PLATFORM-09 automates only `set-color-mode`. terminate/restart/hide stay manual because they have side effects. |
 
 Plugins that are not registered in this unified demo include account, menu, navigation, statusbar,
-and updater. They need extra platform, device, or account
+and updater. PLATFORM-16 gates their device/service prerequisites; they still need extra platform,
+device, or account
 setup and should be added in separate feature-focused PRs rather than expanding every run of the
 phone smoke suite.
 
@@ -251,6 +255,8 @@ Checked-in scenarios:
 - `platform-system-state.json`: thermal, display, available-area, code-directory, network, and
   power snapshots.
 - `platform-window.json`: main-window/client rectangle snapshot.
+- `platform-capabilities.json`: syscap/device-type gates for menu, navigation, statusbar,
+  account, and updater.
 - `layout-options.json`: compact detail toggle, scroll-away header, and restore of card details.
 - `search-filter.json`: English technical-term filtering, clear, and a second query.
 

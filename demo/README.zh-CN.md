@@ -126,6 +126,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-13 | 剪贴板往返 | 通过剪贴板 facade 调用 `ClipboardClient::write_text`、`read_text`、`clear` | 写入和清空更新系统剪贴板；读取返回文本或显示平台授权错误。写入会覆盖剪贴板。 |
 | PLATFORM-14 | 通知展示与清除 | `NotificationClient::show`、`dismiss` | 平台返回 accepted 布尔值；实际展示和点击路由取决于通知权限与运行状态。 |
 | PLATFORM-15 | 窗口几何信息 | `WindowClient::get_window_rects` | 主窗口矩形与 drawable 矩形返回宽、高、left、top，不改变窗口状态。 |
+| PLATFORM-16 | 条件能力探测 | 通过 `canIUse`、`deviceInfo.sdkApiVersion`、`deviceInfo.deviceType` 探测 menu/navigation/statusbar/account/updater | 每个探测返回 `supported=true/false` 及依据，不注册插件，也不打开登录或更新界面。 |
 
 ### 资源（Resource）
 
@@ -154,6 +155,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | 系统状态 | `platform-system-state`：PLATFORM-12 温控、显示、可用区域、代码目录、网络、电源读取 | 网络可用性和结果取决于设备与已声明权限。 |
 | 剪贴板 / 通知 | PLATFORM-13/14 的人工按钮，因为它们会改变系统状态或可能弹出授权提示 | 剪贴板读取需要粘贴授权；写入会覆盖剪贴板；通知展示需要权限。 |
 | 窗口几何 | `platform-window`：PLATFORM-15 主窗口/客户区矩形 | 本机 `file_icon` 与沙箱 `trash_item` 返回平台错误；Files 的 open/reveal 和 Window 的 prompt/cursor/fullscreen 仍需人工或条件验证。 |
+| 条件能力探测 | `platform-capabilities`：PLATFORM-16 输出 menu、navigation、statusbar、account、updater 的系统能力/设备前置条件 | `supported=true` 只是前置条件；真正插件接入与服务配置仍需人工。 |
 | 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
 | 布局偏好 | `layout-options`：隐藏验证内容/验证参考、滚走大 Header、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
 | 搜索与筛选 | `search-filter`：`clipboard` 筛出 PLATFORM-13；清除后用 `thermal` 筛出 PLATFORM-12 | 在目标屏幕上确认筛出卡片的位置、中文输入法和键盘行为。 |
@@ -171,12 +173,13 @@ demo 在 `EntryAbility.ets` 中注册了以下插件：
 | 系统状态 | `SystemStatePlugin` | 平台标签，`PLATFORM-12` |
 | 剪贴板 | `ClipboardPlugin` | 平台标签，`PLATFORM-13`；读取受授权限制，写入会覆盖系统剪贴板 |
 | 通知 | `NotificationPlugin` | 平台标签，`PLATFORM-14`；展示可能请求通知权限 |
+| 条件能力 | 仅能力探测（`canIUse` / `deviceInfo`）；尚未注册插件 | 平台标签，`PLATFORM-16` |
 | 诊断 | `FaultInjectionPlugin` | 桥接标签 |
 | 资源 | `ResourcePlugin` | 资源标签 |
 | 应用生命周期 | `AppControlPlugin` | 已注册；PLATFORM-09 只自动化安全的 `set-color-mode`。terminate/restart/hide 仍有副作用，保持人工验证。 |
 
 尚未在这个统一 demo 中注册的插件包括 account、menu、navigation、statusbar 和 updater。
-它们需要额外的平台、设备或账号配置，应按功能拆成单独的
+PLATFORM-16 会先检查它们的设备/服务前置条件；它们仍需要额外的平台、设备或账号配置，应按功能拆成单独的
 PR，而不是不断扩大手机 smoke 套件。
 
 ## 在设备上运行
@@ -238,6 +241,7 @@ pnpm run test:demo
 - `platform-diagnostics.json`：读取无障碍状态以及 system/keyboard/navigation 避让区域。
 - `platform-system-state.json`：温控、显示、可用区域、代码目录、网络和电源快照。
 - `platform-window.json`：主窗口/client 矩形快照。
+- `platform-capabilities.json`：menu、navigation、statusbar、account、updater 的系统能力/设备类型探测。
 - `layout-options.json`：精简说明开关、Header 随内容滚走以及恢复卡片说明。
 - `search-filter.json`：英文技术词过滤、清除后再次查询。
 
