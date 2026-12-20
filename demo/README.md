@@ -74,6 +74,13 @@ header's **Hide details / Show details** button to hide the What this verifies a
 for a compact view. The setting is shared by all cards and survives tab switches for the current
 app session.
 
+## Search and filter
+
+Each tab has a search field above its section intro. Typing filters that tab's cards immediately by
+Check ID, eyebrow, localized title, description, verify condition, and Reference. Multiple words
+are ANDed. The query is shared by all tabs, so switching tabs keeps the filter; the Clear button
+restores the full tab. Filtering only changes visibility and never resets check results or state.
+
 `Passed` means the Rust call and its ArkTS acceptance checks returned without throwing. System
 dialogs, notification permissions, and external app switches still need to be observed on the
 device; the card is not a replacement for the device logs.
@@ -154,6 +161,7 @@ output.
 | Clipboard / Notification | Manual buttons on PLATFORM-13/14 because they change system state or may show an authorization prompt | Clipboard read needs paste authorization; writes overwrite the clipboard; notification display needs permission. |
 | Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
 | Layout preferences | `layout-options`: hide verification/reference blocks, scroll the large header away, and restore details | Visually confirm the preferred density on the target screen. |
+| Search and filter | `search-filter`: `clipboard` narrows to PLATFORM-13; Clear then `thermal` narrows to PLATFORM-12 | Confirm filtered card position, IME/Chinese input, and keyboard behavior on the target screen. |
 | Other system surfaces | — | PLATFORM-01 status bar, PLATFORM-02 interruption permission prompt, PLATFORM-04 external browser, PLATFORM-06 file picker, WEBVIEW-03 ContentSlot, WEBVIEW-04/SUBWINDOW-01 second window, RESOURCE-01 resource injection. |
 
 ## Plugin coverage map
@@ -241,6 +249,7 @@ Checked-in scenarios:
 - `platform-system-state.json`: thermal, display, available-area, code-directory, network, and
   power snapshots.
 - `layout-options.json`: compact detail toggle, scroll-away header, and restore of card details.
+- `search-filter.json`: English technical-term filtering, clear, and a second query.
 
 With one unlocked device connected, run the default or a named scenario:
 
@@ -281,6 +290,7 @@ code changes are needed to reorder or combine steps:
 | `click` | `id` or `text`; optional `scroll: "none"`, `maxScrolls`, `waitMs` | Find a visible button by stable ID or exact text; if missing, scroll the active list down and then up, click its center, and wait. |
 | `waitForText` | `text` (string or list of alternatives); optional `scroll: "up" \| "down"`, `maxScrolls`, `absent`, `timeoutMs` | Poll the UI tree until any candidate text is present, or all are absent when `absent` is `true`; with `scroll`, search the active list automatically. |
 | `waitForButton` | `id` or `text`; optional `text` aliases, `timeoutMs` | Wait until a visible button exists and its rendered label matches; use this after a dynamic label change. |
+| `inputText` | `id`, `text`; optional `waitMs` | Focus a visible input by stable ID and type the text into it. |
 | `screenshot` | `name` | When `--capture` is set, save the device screen as `<name>.jpeg`. |
 | `wait` | positive `ms` | Pause between steps. |
 | `scroll` | `direction`: `"up"` or `"down"`; optional `waitMs`, `retries` | Swipe the active list once, retrying when the visible content did not move. Use after a card expands so its result can be read. |

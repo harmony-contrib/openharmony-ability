@@ -7,6 +7,7 @@ const SCENARIO_ACTIONS = new Set([
   "screenshot",
   "wait",
   "scroll",
+  "inputText",
 ]);
 
 function isNonEmptyString(value) {
@@ -60,6 +61,9 @@ export function validateScenario(scenario) {
     }
     if (step.action === "scroll" && step.direction !== "up" && step.direction !== "down") {
       throw new Error(`${where} scroll needs direction "up" or "down"`);
+    }
+    if (step.action === "inputText" && (!isNonEmptyString(step.id) || !isNonEmptyString(step.text))) {
+      throw new Error(`${where} inputText needs a non-empty id and text`);
     }
     if (
       (step.action === "click" || step.action === "waitForText") &&
@@ -210,6 +214,11 @@ export function findButtonById(layout, id) {
       String(attributes.type).toLowerCase() === "button" &&
       (attributes.clickable === true || attributes.clickable === "true"),
   );
+}
+
+/** Find a visible node (input, text, etc.) by its stable `.id(...)` value. */
+export function findNodeById(layout, id) {
+  return findButtonBy(layout, (attributes) => attributes.id === id);
 }
 
 /** Find a node whose text exactly matches one of `labels`. */

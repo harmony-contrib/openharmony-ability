@@ -161,6 +161,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add a shared Hide details / Show details toggle that hides card verification and reference
   blocks for a compact view, and replace the large hero with a compact title header that stays
   pinned above the tab bar while the tab content scrolls underneath.
+- Add per-tab instant search over check IDs, eyebrows, localized copy, verify conditions, and
+  References, with a shared query and explicit clear button. Add an `inputText` scenario action
+  and a `search-filter` scenario.
 
 ### Fixed
 

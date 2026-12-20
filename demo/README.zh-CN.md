@@ -71,6 +71,12 @@ hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
 按钮可隐藏“验证内容”和“验证参考”区块，获得更紧凑的视图；该设置由所有卡片共享，并在当前
 应用会话的标签切换间保留。
 
+## 搜索与筛选
+
+每个标签的内容区顶部都有搜索框。输入内容会立即按 Check ID、eyebrow、本地化标题、说明、
+验证条件和 Reference 过滤当前标签的卡片；多个词按 AND 匹配。查询由所有标签共享，切 tab
+后筛选保留；点“清除”恢复完整列表。筛选只影响可见性，不会重置检查结果或运行状态。
+
 `通过` 表示 Rust 调用及其 ArkTS 验收检查均正常返回、没有抛错。系统弹窗、通知权限和跳转到
 其他应用仍需在设备上人工观察；卡片不能替代设备日志。
 
@@ -148,6 +154,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | 剪贴板 / 通知 | PLATFORM-13/14 的人工按钮，因为它们会改变系统状态或可能弹出授权提示 | 剪贴板读取需要粘贴授权；写入会覆盖剪贴板；通知展示需要权限。 |
 | 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
 | 布局偏好 | `layout-options`：隐藏验证内容/验证参考、滚走大 Header、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
+| 搜索与筛选 | `search-filter`：`clipboard` 筛出 PLATFORM-13；清除后用 `thermal` 筛出 PLATFORM-12 | 在目标屏幕上确认筛出卡片的位置、中文输入法和键盘行为。 |
 | 其他系统界面 | — | PLATFORM-01 状态栏、PLATFORM-02 权限弹窗、PLATFORM-04 外部浏览器、PLATFORM-06 文件选择器、WEBVIEW-03 ContentSlot、WEBVIEW-04/SUBWINDOW-01 子窗口、RESOURCE-01 资源注入。 |
 
 ## 插件覆盖矩阵
@@ -229,6 +236,7 @@ pnpm run test:demo
 - `platform-diagnostics.json`：读取无障碍状态以及 system/keyboard/navigation 避让区域。
 - `platform-system-state.json`：温控、显示、可用区域、代码目录、网络和电源快照。
 - `layout-options.json`：精简说明开关、Header 随内容滚走以及恢复卡片说明。
+- `search-filter.json`：英文技术词过滤、清除后再次查询。
 
 连接一台已解锁的设备后，运行默认或具名场景：
 
@@ -268,6 +276,7 @@ pnpm run demo:smoke -- --help
 | `click` | `id` 或 `text`；可选 `scroll: "none"`、`maxScrolls`、`waitMs` | 按稳定 ID 或精确文案查找可见按钮；找不到时先在当前列表向下、再向上滑动，点击按钮中心后等待。 |
 | `waitForText` | `text`（单个字符串或候选列表）；可选 `scroll: "up" \| "down"`、`maxScrolls`、`absent`、`timeoutMs` | 轮询 UI 树直到任一候选文本出现；`absent` 为 `true` 时等待全部消失；指定 `scroll` 时自动滚动当前列表继续查找。 |
 | `waitForButton` | `id` 或 `text`；可选 `text` 别名、`timeoutMs` | 等待可见按钮出现且渲染文案匹配；用于动态按钮文案变化后的确认。 |
+| `inputText` | `id`、`text`；可选 `waitMs` | 按稳定 ID 聚焦可见输入框并输入文本。 |
 | `screenshot` | `name` | 指定 `--capture` 时，把设备屏幕保存为 `<name>.jpeg`。 |
 | `wait` | 正数 `ms` | 在步骤之间暂停。 |
 | `scroll` | `direction` 为 `"up"` 或 `"down"`；可选 `waitMs`、`retries` | 在活动列表中滑动一次；可见内容未变化时自动重试；卡片展开后可用来滚到结果区域。 |

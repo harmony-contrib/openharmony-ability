@@ -38,6 +38,7 @@ import {
 import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
 import { SectionIntro } from "../components/SectionIntro";
+import { DemoSearchBar } from "../components/DemoSearchBar";
 import { PlatformDemoState } from "../model/DemoState";
 @Component
 export struct PlatformTab {
@@ -419,6 +420,7 @@ export struct PlatformTab {
   build() {
     Scroll() {
       Column({ space: 14 }) {
+        DemoSearchBar()
         SectionIntro({
           kicker: "PLATFORM PLUGINS",
           title: $r("app.string.demo_platform_title"),

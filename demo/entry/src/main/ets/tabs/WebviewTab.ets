@@ -15,6 +15,7 @@ import {
 } from "libdemo_native.so";
 import { DemoButton, DemoCard } from "../components/DemoCard";
 import { SectionIntro } from "../components/SectionIntro";
+import { DemoSearchBar } from "../components/DemoSearchBar";
 import { WebViewDemoState } from "../model/DemoState";
 
 const DEMO_WEBVIEW_TAG = "demo_webview";
@@ -193,6 +194,7 @@ export struct WebviewTab {
   build() {
     Scroll() {
       Column({ space: 14 }) {
+        DemoSearchBar()
         SectionIntro({
           kicker: "ARKWEB",
           title: $r("app.string.demo_webview_title"),

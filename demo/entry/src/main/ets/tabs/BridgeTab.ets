@@ -1,6 +1,7 @@
 import { DemoButton, DemoCard as FullDemoCard } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
 import { SectionIntro } from "../components/SectionIntro";
+import { DemoSearchBar } from "../components/DemoSearchBar";
 import { BridgeDemoState, DemoCheckState } from "../model/DemoState";
 import {
   demoPluginLogin,
@@ -139,6 +140,7 @@ export struct BridgeTab {
   build() {
     Scroll() {
       Column({ space: 14 }) {
+        DemoSearchBar()
         SectionIntro({
           kicker: "CORE RUNTIME",
           title: $r("app.string.demo_bridge_title"),

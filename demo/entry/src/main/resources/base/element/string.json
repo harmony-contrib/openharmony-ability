@@ -743,6 +743,14 @@
     {
       "name": "demo_p14_action_dismiss",
       "value": "Dismiss notification"
+    },
+    {
+      "name": "demo_search_placeholder",
+      "value": "Search checks: ID, title, reference"
+    },
+    {
+      "name": "demo_search_clear",
+      "value": "Clear"
     }
   ]
 }

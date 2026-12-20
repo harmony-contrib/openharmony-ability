@@ -10,6 +10,7 @@ import {
   collectTexts,
   findButton,
   findButtonById,
+  findNodeById,
   findScroll,
   findText,
   hasText,
@@ -373,6 +374,20 @@ async function executeStep(step) {
     await delay(step.ms);
     return;
   }
+  if (step.action === "inputText") {
+    const layout = await dumpLayout();
+    const node = findNodeById(layout, step.id);
+    if (!node) {
+      throw new Error(`Input not found: ${step.id}`);
+    }
+    const center = boundsCenter(node.bounds);
+    h("shell", `uitest uiInput click ${center.x} ${center.y}`);
+    await delay(200);
+    const quoted = `'${step.text.replaceAll("'", "'\\''")}'`;
+    h("shell", `uitest uiInput inputText ${center.x} ${center.y} ${quoted}`);
+    await delay(step.waitMs ?? 400);
+    return;
+  }
   if (step.action === "scroll") {
     let layout = await dumpLayout();
     const before = collectTexts(layout).slice(0, 30).join("|");
@@ -410,6 +425,9 @@ function describeStep(step) {
   }
   if (step.action === "scroll") {
     return `scroll ${step.direction}`;
+  }
+  if (step.action === "inputText") {
+    return `input text ${step.id} = ${JSON.stringify(step.text)}`;
   }
   return step.action;
 }

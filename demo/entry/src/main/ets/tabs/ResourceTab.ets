@@ -1,6 +1,7 @@
 import { demoResourceManagerReady, demoResourceRawDirCount } from "libdemo_native.so";
 import { DemoButton, DemoCard } from "../components/DemoCard";
 import { SectionIntro } from "../components/SectionIntro";
+import { DemoSearchBar } from "../components/DemoSearchBar";
 import { ResourceDemoState } from "../model/DemoState";
 @Component
 export struct ResourceTab {
@@ -37,6 +38,7 @@ export struct ResourceTab {
   build() {
     Scroll() {
       Column({ space: 14 }) {
+        DemoSearchBar()
         SectionIntro({
           kicker: "RESOURCES",
           title: $r("app.string.demo_resource_title"),

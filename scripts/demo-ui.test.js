@@ -399,6 +399,17 @@ test("demo scenarios are valid ordered click flows and reject malformed steps", 
       }),
     /waitForText scroll must be/,
   );
+  assert.doesNotThrow(() =>
+    validateScenario({
+      name: "type",
+      steps: [{ action: "inputText", id: "demo-search-input", text: "clipboard" }],
+    }),
+  );
+  assert.throws(
+    () =>
+      validateScenario({ name: "bad", steps: [{ action: "inputText", id: "demo-search-input" }] }),
+    /inputText needs a non-empty id and text/,
+  );
 });
 
 test("smoke layout helpers locate buttons by stable id and stay within the viewport", async () => {

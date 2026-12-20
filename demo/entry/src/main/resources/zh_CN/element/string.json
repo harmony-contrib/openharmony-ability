@@ -743,6 +743,14 @@
     {
       "name": "demo_p14_action_dismiss",
       "value": "清除通知"
+    },
+    {
+      "name": "demo_search_placeholder",
+      "value": "搜索检查：ID、标题、参考"
+    },
+    {
+      "name": "demo_search_clear",
+      "value": "清除"
     }
   ]
 }
