@@ -1,3 +1,4 @@
+import window from "@ohos.window";
 import { demoWindowStage, SUB_WINDOW_NATIVE_MODULE } from "../entryability/EntryAbility";
 import { SUB_WINDOW_NAME } from "../pages/SubWindowPage";
 import {
@@ -19,64 +20,84 @@ import { DemoSearchBar } from "../components/DemoSearchBar";
 import { WebViewDemoState } from "../model/DemoState";
 
 const DEMO_WEBVIEW_TAG = "demo_webview";
+const COMPOSED_WEBVIEW_TAG = "demo_composed_webview";
+const BOTTOM_WEBVIEW_TAG = "demo_bottom_webview";
 @Component
 export struct WebviewTab {
   @ObjectLink state: WebViewDemoState;
 
-  async handleCreateWebview() {
+  private async mountWebview(
+    tag: string,
+    createAction: () => Promise<void>,
+    successMessage: string,
+  ) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    const replacingActive = this.state.mounted && this.state.activeTag === tag;
     this.state.busyKey = "webview-mount";
     this.state.lifecycleResult = "";
+    if (replacingActive) {
+      this.state.runtimeResult = "";
+    }
     try {
-      await createDemoWebview();
+      await createAction();
+      if (this.state.activeTag !== tag) {
+        this.state.runtimeResult = "";
+      }
+      this.state.activeTag = tag;
       this.state.visible = true;
       this.state.mounted = true;
-      this.state.lifecycleResult = "✓ standard WebView mounted in demo_native's component root";
+      this.state.lifecycleResult = successMessage;
     } catch (error) {
+      if (replacingActive) {
+        // WebviewPlugin removes any prior entry with the same ID before creating the replacement.
+        this.state.mounted = false;
+        this.state.visible = true;
+      }
       this.state.lifecycleResult = `✗ ${String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
+  }
+
+  async handleCreateWebview() {
+    await this.mountWebview(
+      DEMO_WEBVIEW_TAG,
+      () => createDemoWebview(),
+      "✓ standard WebView mounted in demo_native's component root",
+    );
   }
 
   async handleCreateComposedWebview() {
-    this.state.busyKey = "webview-mount";
-    this.state.lifecycleResult = "";
-    try {
-      await createComposedDemoWebview();
-      this.state.visible = true;
-      this.state.mounted = true;
-      this.state.lifecycleResult = "✓ WebView mounted under an ohos.node container tree";
-    } catch (error) {
-      this.state.lifecycleResult = `✗ ${String(error)}`;
-    } finally {
-      this.state.busyKey = "";
-    }
+    await this.mountWebview(
+      COMPOSED_WEBVIEW_TAG,
+      () => createComposedDemoWebview(),
+      "✓ WebView mounted under an ohos.node container tree",
+    );
   }
 
   async handleCreateBottomWebview() {
-    this.state.busyKey = "webview-mount";
-    this.state.lifecycleResult = "";
-    try {
-      await createBottomDemoWebview();
-      this.state.visible = true;
-      this.state.mounted = true;
-      this.state.lifecycleResult = "✓ WebView pinned to the bottom 30% of the native surface";
-    } catch (error) {
-      this.state.lifecycleResult = `✗ ${String(error)}`;
-    } finally {
-      this.state.busyKey = "";
-    }
+    await this.mountWebview(
+      BOTTOM_WEBVIEW_TAG,
+      () => createBottomDemoWebview(),
+      "✓ WebView pinned to the bottom 30% of the native surface",
+    );
   }
 
   async handleOpenSubWindow() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "sub-window";
     this.state.subWindowResult = "";
+    let subWindow: window.Window | undefined = undefined;
     try {
       const stage = demoWindowStage;
       if (stage === null) {
         throw new Error("WindowStage is not ready");
       }
-      const subWindow = await stage.createSubWindow(SUB_WINDOW_NAME);
+      subWindow = await stage.createSubWindow(SUB_WINDOW_NAME);
       const mainWindow = stage.getMainWindowSync();
       const mainRect = mainWindow.getWindowProperties().windowRect;
       const width = Math.min(760, Math.floor(mainRect.width * 0.7));
@@ -90,6 +111,13 @@ export struct WebviewTab {
       await subWindow.showWindow();
       this.state.subWindowResult = `✓ second window opened with its own '${SUB_WINDOW_NATIVE_MODULE}' root`;
     } catch (error) {
+      if (subWindow !== undefined) {
+        try {
+          await subWindow.destroyWindow();
+        } catch {
+          // Best-effort cleanup if a partially configured sub-window failed before showWindow.
+        }
+      }
       this.state.subWindowResult = `✗ ${String(error)}`;
     } finally {
       this.state.busyKey = "";
@@ -97,6 +125,9 @@ export struct WebviewTab {
   }
 
   handleMountNativeWebview() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "content-slot";
     this.state.nativeResult = "";
     try {
@@ -110,6 +141,9 @@ export struct WebviewTab {
   }
 
   async handleRemoveNativeWebview() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "content-slot";
     this.state.nativeResult = "";
     try {
@@ -125,13 +159,16 @@ export struct WebviewTab {
   }
 
   async handleToggleWebviewVisible() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "webview-runtime";
     this.state.runtimeResult = "";
     try {
       const nextVisible = !this.state.visible;
-      await setVisible(nextVisible);
+      await setVisible(nextVisible, this.state.activeTag);
       this.state.visible = nextVisible;
-      this.state.runtimeResult = `✓ WebView visibility=${nextVisible}`;
+      this.state.runtimeResult = `✓ WebView visibility=${nextVisible} (${this.state.activeTag})`;
     } catch (error) {
       this.state.runtimeResult = `✗ ${String(error)}`;
     } finally {
@@ -140,11 +177,14 @@ export struct WebviewTab {
   }
 
   async handleWebviewBackground() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "webview-runtime";
     this.state.runtimeResult = "";
     try {
-      await setBackgroundColor("#ffdddd");
-      this.state.runtimeResult = "✓ background set to #ffdddd";
+      await setBackgroundColor("#ffdddd", this.state.activeTag);
+      this.state.runtimeResult = `✓ background set to #ffdddd (${this.state.activeTag})`;
     } catch (error) {
       this.state.runtimeResult = `✗ ${String(error)}`;
     } finally {
@@ -153,10 +193,13 @@ export struct WebviewTab {
   }
 
   async handleWebviewScript() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "webview-runtime";
     this.state.runtimeResult = "";
     try {
-      const title = await evaluateDemoWebviewScript();
+      const title = await evaluateDemoWebviewScript(this.state.activeTag);
       this.state.runtimeResult = `✓ document.title = ${title}`;
     } catch (error) {
       this.state.runtimeResult = `✗ ${String(error)}`;
@@ -166,6 +209,9 @@ export struct WebviewTab {
   }
 
   handleSyncCookies() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "webview-runtime";
     this.state.runtimeResult = "";
     try {
@@ -179,10 +225,13 @@ export struct WebviewTab {
   }
 
   handleSyncUrl() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "webview-runtime";
     this.state.runtimeResult = "";
     try {
-      const url = demoWebviewSyncUrl(DEMO_WEBVIEW_TAG);
+      const url = demoWebviewSyncUrl(this.state.activeTag);
       this.state.runtimeResult = `✓ getUrl(): ${url}`;
     } catch (error) {
       this.state.runtimeResult = `✗ ${String(error)}`;

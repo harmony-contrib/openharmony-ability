@@ -1,6 +1,15 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync, readdirSync } = require("node:fs");
+const {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} = require("node:fs");
+const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 
 const repoRoot = resolve(__dirname, "..");
@@ -214,21 +223,45 @@ test("demo check IDs are unique and documented in the test map", () => {
   }
 });
 
+function extractDemoCardBlocks(source) {
+  const blocks = [];
+  const pattern = /\b(?:FullDemoCard|DemoCard)\(\{/g;
+  for (const match of source.matchAll(pattern)) {
+    let depth = 0;
+    const start = match.index + match[0].length - 2; // points at '('
+    for (let index = start; index < source.length; index += 1) {
+      const ch = source[index];
+      if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          blocks.push(source.slice(start + 2, index - 1));
+          break;
+        }
+      }
+    }
+  }
+  return blocks;
+}
+
 test("every demo card has a non-empty technical reference and localized label", () => {
   const ids = collectCheckIds();
   const referenceIds = new Set();
   for (const file of collectEtsFiles(etsDir)) {
     const source = readFileSync(file, "utf8");
-    for (const match of source.matchAll(
-      /checkId:\s*"([A-Z]+-\d+)",\s*\n\s*reference:\s*"([^"]+)"/g,
-    )) {
-      referenceIds.add(match[1]);
+    for (const body of extractDemoCardBlocks(source)) {
+      const checkMatch = /checkId:\s*"([A-Z]+-\d+)"/.exec(body);
+      const refMatch = /reference:\s*\n?\s*"([^"]+)"/.exec(body);
+      if (checkMatch && refMatch && refMatch[1].trim().length > 0) {
+        referenceIds.add(checkMatch[1]);
+      }
     }
   }
   assert.equal(
     referenceIds.size,
     ids.length,
-    `expected a reference after every checkId, got ${referenceIds.size}/${ids.length}`,
+    `expected a reference on every DemoCard, got ${referenceIds.size}/${ids.length}`,
   );
   for (const [locale, strings] of Object.entries({
     base: loadStrings("base"),
@@ -356,17 +389,65 @@ test("demo string references exist in base, en_US, and zh_CN; tab copy has no ha
   }
 });
 
-test("demo scenarios are valid ordered click flows and reject malformed steps", async () => {
-  const { validateScenario } = await smokeLib();
-  const smoke = JSON.parse(readFileSync(join(demoDir, "scenarios/bridge-lab-smoke.json"), "utf8"));
-  const suite = JSON.parse(readFileSync(join(demoDir, "scenarios/bridge-safe-suite.json"), "utf8"));
-  const audio = JSON.parse(readFileSync(join(demoDir, "scenarios/platform-audio.json"), "utf8"));
-  assert.equal(smoke.name, "bridge-lab-smoke");
-  assert.equal(suite.name, "bridge-safe-suite");
+function collectRenderedTargetIds() {
+  const ids = new Set();
+  const demoCardSource = readFileSync(join(etsDir, "components/DemoCard.ets"), "utf8");
+  assert.match(
+    demoCardSource,
+    /\.id\(`\$\{this\.checkId\}-action-\$\{index\}`\)/,
+    "DemoCard must assign `<checkId>-action-<index>` IDs to its buttons",
+  );
+  for (const file of collectEtsFiles(etsDir)) {
+    const source = readFileSync(file, "utf8");
+    for (const idCall of source.matchAll(/\.id\(([\s\S]*?)\)/g)) {
+      const expr = idCall[1];
+      if (expr.includes("${")) {
+        continue;
+      }
+      for (const literal of expr.matchAll(/"([^"]+)"/g)) {
+        ids.add(literal[1]);
+      }
+    }
+    for (const body of extractDemoCardBlocks(source)) {
+      const checkMatch = /checkId:\s*"([A-Z]+-\d+)"/.exec(body);
+      if (!checkMatch) {
+        continue;
+      }
+      const buttonCount = [...body.matchAll(/new DemoButton\(/g)].length;
+      for (let index = 0; index < buttonCount; index += 1) {
+        ids.add(`${checkMatch[1]}-action-${index}`);
+      }
+    }
+  }
+  return ids;
+}
+
+test("all checked-in demo scenarios validate, match rendered target IDs, and reject malformed steps", async () => {
+  const { parseSmokeOptions, validateScenario } = await smokeLib();
+  const scenariosDir = join(demoDir, "scenarios");
+  const scenarioFiles = readdirSync(scenariosDir)
+    .filter((name) => name.endsWith(".json"))
+    .sort();
+  assert.ok(
+    scenarioFiles.length >= 13,
+    `expected at least 13 checked-in scenarios, got ${scenarioFiles.length}`,
+  );
+  const renderedIds = collectRenderedTargetIds();
+  for (const file of scenarioFiles) {
+    const scenario = JSON.parse(readFileSync(join(scenariosDir, file), "utf8"));
+    assert.doesNotThrow(() => validateScenario(scenario), `${file} failed schema validation`);
+    assert.equal(`${scenario.name}.json`, file, `${file} name must match its filename`);
+    for (const [index, step] of scenario.steps.entries()) {
+      if (typeof step.id === "string") {
+        assert.ok(
+          renderedIds.has(step.id),
+          `${file} step ${index + 1} targets unknown UI id ${step.id}`,
+        );
+      }
+    }
+  }
+  const smoke = JSON.parse(readFileSync(join(scenariosDir, "bridge-lab-smoke.json"), "utf8"));
   assert.ok(smoke.steps.length >= 20);
-  assert.doesNotThrow(() => validateScenario(smoke));
-  assert.doesNotThrow(() => validateScenario(suite));
-  assert.doesNotThrow(() => validateScenario(audio));
   assert.throws(
     () => validateScenario({ name: "bad", steps: [{ action: "unknown" }] }),
     /unsupported action/,
@@ -379,6 +460,39 @@ test("demo scenarios are valid ordered click flows and reject malformed steps", 
     () => validateScenario({ name: "bad", steps: [{ action: "scroll", direction: "sideways" }] }),
     /scroll needs direction/,
   );
+  assert.throws(
+    () => validateScenario({ name: "bad", steps: [{ action: "screenshot", name: "../escape" }] }),
+    /screenshot needs a simple filename/,
+  );
+  assert.throws(
+    () => validateScenario({ name: "bad", steps: [{ action: "screenshot", name: ".." }] }),
+    /screenshot needs a simple filename/,
+  );
+  assert.throws(
+    () => validateScenario({ name: "bad", steps: [{ action: "screenshot", name: "..example" }] }),
+    /screenshot needs a simple filename/,
+  );
+  const layoutScenario = JSON.parse(
+    readFileSync(join(scenariosDir, "layout-options.json"), "utf8"),
+  );
+  const baseStrings = loadStrings("base");
+  const enStrings = loadStrings("en_US");
+  const zhStrings = loadStrings("zh_CN");
+  const layoutWaitTexts = layoutScenario.steps
+    .filter((step) => step.action === "waitForText" && Array.isArray(step.text))
+    .map((step) => step.text);
+  assert.deepEqual(layoutWaitTexts[0], [
+    baseStrings.demo_what_verifies,
+    zhStrings.demo_what_verifies,
+  ]);
+  assert.deepEqual(layoutWaitTexts[1], [
+    baseStrings.demo_reference_label,
+    zhStrings.demo_reference_label,
+  ]);
+  assert.deepEqual(layoutWaitTexts[2], [
+    enStrings.demo_what_verifies,
+    zhStrings.demo_what_verifies,
+  ]);
   assert.doesNotThrow(() =>
     validateScenario({
       name: "alternatives",
@@ -410,6 +524,39 @@ test("demo scenarios are valid ordered click flows and reject malformed steps", 
       validateScenario({ name: "bad", steps: [{ action: "inputText", id: "demo-search-input" }] }),
     /inputText needs a non-empty id and text/,
   );
+  const parsed = parseSmokeOptions([
+    "--",
+    "--validate",
+    "--scenario",
+    "demo/scenarios/platform-safe.json",
+  ]);
+  assert.equal(parsed.validate, true);
+  assert.equal(parsed.scenario, "demo/scenarios/platform-safe.json");
+});
+
+test("capability probes, WebView runtime routing, navigation slot, and sub-window search isolation match real contracts", () => {
+  const capabilities = readFileSync(join(etsDir, "model/DemoCapabilities.ets"), "utf8");
+  assert.match(capabilities, /SystemCapability\.AuthenticationServices\.HuaweiID\.Auth/);
+  assert.match(capabilities, /SystemCapability\.AppGalleryService\.Distribution\.Update/);
+  assert.doesNotMatch(capabilities, /SystemCapability\.Account\.AppAccount/);
+  assert.doesNotMatch(capabilities, /SystemCapability\.Update\.UpdateService/);
+
+  const webviewTab = readFileSync(join(etsDir, "tabs/WebviewTab.ets"), "utf8");
+  assert.match(webviewTab, /this\.state\.activeTag = tag/);
+  assert.match(webviewTab, /this\.mountWebview\(\s*DEMO_WEBVIEW_TAG/);
+  assert.match(webviewTab, /this\.mountWebview\(\s*COMPOSED_WEBVIEW_TAG/);
+  assert.match(webviewTab, /this\.mountWebview\(\s*BOTTOM_WEBVIEW_TAG/);
+  assert.match(webviewTab, /demoWebviewSyncUrl\(this\.state\.activeTag\)/);
+
+  const platformTab = readFileSync(join(etsDir, "tabs/PlatformTab.ets"), "utf8");
+  assert.match(platformTab, /deviceInfo\.sdkApiVersion < 19/);
+
+  const subWindow = readFileSync(join(etsDir, "pages/SubWindowPage.ets"), "utf8");
+  assert.match(subWindow, /checkId:\s*"SUBWINDOW-01"[\s\S]*?searchable:\s*false/);
+
+  const indexPage = readFileSync(join(etsDir, "pages/Index.ets"), "utf8");
+  assert.match(indexPage, /NavigationBottomTabBarComponent\(\{\s*windowId:\s*0\s*\}\)/);
+  assert.doesNotMatch(indexPage, /NavigationTopBarComponent/);
 });
 
 test("smoke layout helpers locate buttons by stable id and stay within the viewport", async () => {
@@ -476,4 +623,42 @@ test("smoke button lookup respects the active scroll clip instead of only the ro
   };
   assert.ok(findButtonById(layout, "fully-visible"));
   assert.equal(findButtonById(layout, "clipped"), null);
+});
+
+test("smoke deadline budgets shrink monotonically and screenshot publishing rejects active and dangling symlinks", async () => {
+  const { publishStagedScreenshot, remainingBudgetMs } = await smokeLib();
+  assert.equal(remainingBudgetMs(undefined, 60_000, 1_000), 60_000);
+  assert.equal(remainingBudgetMs(16_000, 60_000, 1_000), 15_000);
+  assert.equal(remainingBudgetMs(16_000, 60_000, 15_000), 1_000);
+  assert.throws(() => remainingBudgetMs(16_000, 60_000, 16_000), /Step deadline expired/);
+  assert.throws(() => remainingBudgetMs(16_000, 60_000, 16_500), /Step deadline expired/);
+
+  const sandbox = mkdtempSync(join(tmpdir(), "demo-smoke-shot-test-"));
+  try {
+    const staged = join(sandbox, "staged.jpeg");
+    const captureDir = join(sandbox, "captures");
+    const outsideExisting = join(sandbox, "outside-existing.jpeg");
+    const outsideMissing = join(sandbox, "outside-missing.jpeg");
+    writeFileSync(staged, "jpeg-bytes");
+    writeFileSync(outsideExisting, "keep-intact");
+
+    const written = publishStagedScreenshot(staged, captureDir, "clean-shot");
+    assert.equal(readFileSync(written, "utf8"), "jpeg-bytes");
+
+    symlinkSync(outsideExisting, join(captureDir, "active-link.jpeg"));
+    assert.throws(
+      () => publishStagedScreenshot(staged, captureDir, "active-link"),
+      /Refusing to overwrite|ELOOP/,
+    );
+    assert.equal(readFileSync(outsideExisting, "utf8"), "keep-intact");
+
+    symlinkSync(outsideMissing, join(captureDir, "dangling-link.jpeg"));
+    assert.throws(
+      () => publishStagedScreenshot(staged, captureDir, "dangling-link"),
+      /Refusing to overwrite|ELOOP/,
+    );
+    assert.equal(existsSync(outsideMissing), false);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });

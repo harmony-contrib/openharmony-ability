@@ -1,6 +1,10 @@
 import { deviceInfo } from "@kit.BasicServicesKit";
 import window from "@ohos.window";
 import { invokeNativeBackPressInterceptor } from "@ohos-rs/ability";
+import {
+  handleNavigationBackPress,
+  NavigationBottomTabBarComponent,
+} from "@ohos-rs/ability-plugin-navigation";
 import { demoWindowStage } from "../entryability/EntryAbility";
 import {
   BridgeDemoState,
@@ -71,6 +75,9 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (handleNavigationBackPress(this.getUIContext(), 0)) {
+      return true;
+    }
     const intercepted = invokeNativeBackPressInterceptor(MODULE_NAME);
     console.log(`native back press intercepted=${intercepted}`);
     return intercepted;
@@ -100,13 +107,14 @@ struct Index {
         NativeSurfacePanel({ state: this.webviewState, expanded: this.currentDemo === 1 })
       }
       .width("100%")
-      .height("100%")
+      .layoutWeight(1)
       .constraintSize({ maxWidth: 1100 })
       .padding({ left: 16, right: 16, top: this.safeTop, bottom: this.safeBottom })
+      NavigationBottomTabBarComponent({ windowId: 0 })
     }
     .width("100%")
     .height("100%")
-    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
     .backgroundColor($r("app.color.page_bg"));
   }
 }

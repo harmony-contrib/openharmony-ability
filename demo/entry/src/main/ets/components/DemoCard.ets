@@ -35,11 +35,15 @@ export struct DemoCard {
   @Prop state: DemoCheckState = DemoCheckState.Idle;
   @Prop disabled: boolean = false;
   @Prop disabledHint: ResourceStr = "";
+  @Prop searchable: boolean = true;
   @Prop buttons: Array<DemoButton> = [];
   @StorageLink("demoShowDetails") showDetails: boolean = true;
   @StorageLink("demoSearchQuery") searchQuery: string = "";
 
   private matchesSearch(): boolean {
+    if (!this.searchable) {
+      return true;
+    }
     const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     return demoMatchesSearch(
       this.searchQuery,

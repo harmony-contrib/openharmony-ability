@@ -12,7 +12,7 @@
     },
     {
       "action": "waitForText",
-      "text": ["What this verifies", "验证内容"],
+      "text": ["WHAT THIS VERIFIES", "验证内容"],
       "absent": true
     },
     {
@@ -33,7 +33,7 @@
       "id": "toggle-card-details",
       "text": ["Hide details", "收起说明"]
     },
-    { "action": "waitForText", "text": ["What this verifies", "验证内容"] },
+    { "action": "waitForText", "text": ["WHAT THIS VERIFIES", "验证内容"] },
     { "action": "screenshot", "name": "layout-options-restored" }
   ]
 }

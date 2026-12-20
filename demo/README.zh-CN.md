@@ -118,7 +118,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-02 | 麦克风权限请求 | 从 Rust 异步申请 `ohos.permission.MICROPHONE` | 本次运行只触发一次系统弹窗，返回的结果码显示在卡片中。 |
 | PLATFORM-03 | 无障碍播报与减弱动态效果 | `ohos.accessibility` 播报及 API 23 动态效果监听 | 播报调用返回成功、监听已订阅，停止后释放该监听；只有启用屏幕朗读/无障碍服务后才会真正朗读，未启用时卡片会显示提示。 |
 | PLATFORM-04 | 打开外部链接 | `ohos.url` / `context.openLink` | 系统浏览器交接完成，URL 插件没有报错。 |
-| PLATFORM-05 | 播放内置演示音频 | 使用 1.2 秒内置 WAV、以 90% 音量更新 `ohos.audio` AVPlayer | 更新被接受后异步调度播放；暂停、继续和释放会更新同一个具名会话，不需要新音源。插件使用 `STREAM_USAGE_NOTIFICATION`，静音/振动模式下卡片会给出可能听不到声音的提示。 |
+| PLATFORM-05 | 播放内置演示音频 | 使用 1.2 秒内置 WAV、以 90% 音量更新 `ohos.audio` AVPlayer | 更新被接受后异步调度播放；暂停、重播（无需新音源、将已暂停或播放完毕的会话从 0ms 重新播放）和释放会更新同一个具名会话。插件使用 `STREAM_USAGE_NOTIFICATION`，静音/振动模式下卡片会给出可能听不到声音的提示。 |
 | PLATFORM-06 | 结构化打开与保存对话框 | `ohos.files` 选择器参数 | 返回选中的路径、保存路径或取消状态。 |
 | PLATFORM-07 | 读取会话 Want URI | 不消费地调用 `DeepLinkClient::get_initial_uri` / `get_latest_uri` | 两个调用都返回成功；未收到 URI 时，空结果也是有效结果。 |
 | PLATFORM-08 | 查询自启动状态 | `AutostartClient::is_enabled` | 调用返回成功；设备或 API 不支持时，`false` 也可接受。 |
@@ -129,9 +129,9 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-13 | 剪贴板往返 | 通过剪贴板 facade 调用 `ClipboardClient::write_text`、`read_text`、`clear` | 写入和清空更新系统剪贴板；读取返回文本或显示平台授权错误。写入会覆盖剪贴板。 |
 | PLATFORM-14 | 通知展示与清除 | `NotificationClient::show`、`dismiss` | 平台返回 accepted 布尔值；实际展示和点击路由取决于通知权限与运行状态。 |
 | PLATFORM-15 | 窗口几何信息 | `WindowClient::get_window_rects` | 主窗口矩形与 drawable 矩形返回宽、高、left、top，不改变窗口状态。 |
-| PLATFORM-16 | 条件能力探测 | 通过 `canIUse`、`deviceInfo.sdkApiVersion`、`deviceInfo.deviceType` 探测 menu/navigation/statusbar/account/updater | 每个探测返回 `supported=true/false` 及依据，不注册插件，也不打开登录或更新界面。 |
+| PLATFORM-16 | 条件能力探测 | 通过 `canIUse`、`deviceInfo.sdkApiVersion`、`deviceInfo.deviceType` 探测 menu/navigation/statusbar/account/updater | 每个探测返回 `supported=true/false` 及依据，不调用未注册插件，也不打开登录或更新界面。 |
 | PLATFORM-17 | 导航标签栏 | `NavigationClient::set_tabs`、`select_tab`、`close_tabs` | 显示双标签底部导航栏、选中第二个标签、再移除导航栏；用“关闭标签栏”恢复正常页面。 |
-| PLATFORM-18 | 窗口提示框 | 使用 OK/Cancel 调用 `WindowClient::show_prompt` | 结果是按钮索引 0 或 1；点 Cancel 或外部区域关闭提示框。 |
+| PLATFORM-18 | 窗口提示框 | 使用 OK/Cancel 调用 `WindowClient::show_prompt`（API 19+） | API 19+ 上结果是按钮索引 0 或 1，点 Cancel 或外部区域关闭提示框；旧版系统返回 API 19+ 提示。 |
 | PLATFORM-19 | URL scheme 声明 | `UrlClient::check_url_scheme("ohos-ability-demo")` | EntryAbility 声明的 viewData scheme 解析成功；未声明 scheme 返回错误。 |
 
 ### 资源（Resource）
@@ -156,16 +156,16 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | 默认流程 | `bridge-lab-smoke`：BRIDGE-01、WEBVIEW-01、WEBVIEW-02 的 JavaScript 与隐藏/显示文案、切页保持 | — |
 | Bridge 安全套件 | `bridge-safe-suite`：BRIDGE-01 至 BRIDGE-06、BRIDGE-08 结果重置 | BRIDGE-07 仍需系统返回手势确认拦截器的下一次生效。 |
 | 平台安全读取 | `platform-safe`：PLATFORM-03 播报调用、PLATFORM-07 两种 URI 读取、PLATFORM-08 自启动查询 | PLATFORM-03 只有在屏幕朗读/无障碍服务启用时才会真正朗读。 |
-| 音频 | `platform-audio`：PLATFORM-05 播放、暂停、继续、释放更新被接受 | 是否能听到取决于铃声/通知音量。 |
+| 音频 | `platform-audio`：PLATFORM-05 播放、暂停、重播、释放更新被接受 | 是否能听到取决于铃声/通知音量。 |
 | 平台诊断 | `platform-diagnostics`：PLATFORM-10 字体缩放/屏幕朗读/触摸探索，PLATFORM-11 三种避让区域 | 依赖权限的无障碍状态会明确显示出来。 |
 | 系统状态 | `platform-system-state`：PLATFORM-12 温控、显示、可用区域、代码目录、网络、电源读取 | 网络可用性和结果取决于设备与已声明权限。 |
 | 剪贴板 / 通知 | PLATFORM-13/14 的人工按钮，因为它们会改变系统状态或可能弹出授权提示 | 剪贴板读取需要粘贴授权；写入会覆盖剪贴板；通知展示需要权限。 |
 | 窗口几何 | `platform-window`：PLATFORM-15 主窗口/客户区矩形 | 本机 `file_icon` 与沙箱 `trash_item` 返回平台错误；Files 的 open/reveal 和 Window 的 prompt/cursor/fullscreen 仍需人工或条件验证。 |
 | 条件能力探测 | `platform-capabilities`：PLATFORM-16 输出 menu、navigation、statusbar、account、updater 的系统能力/设备前置条件 | `supported=true` 只是前置条件；真正插件接入与服务配置仍需人工。 |
 | 导航标签栏 | `platform-navigation`：显示、选择、关闭双标签底部导航栏 | 在支持的移动端界面上目视确认原生导航栏，并始终以关闭标签栏收尾。 |
-| 窗口提示框 / URL scheme | `platform-interactions`：用 Cancel 关闭系统提示框并检查已声明 URL scheme | 提示框需要可见系统对话框；URL 检查只验证 manifest 声明，不验证打开链接。 |
+| 窗口提示框 / URL scheme | `platform-interactions`（API 19+）：用 Cancel 关闭系统提示框并检查已声明 URL scheme | 提示框依赖 API 19+（`AlertDialog.onDidDisappear`）与可见系统对话框；URL 检查只验证 manifest 声明，不验证打开链接。 |
 | 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
-| 布局偏好 | `layout-options`：隐藏验证内容/验证参考、滚走大 Header、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
+| 布局偏好 | `layout-options`：隐藏验证内容/验证参考、验证精简 Header 在滚动时保持固定、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
 | 搜索与筛选 | `search-filter`：`clipboard` 筛出 PLATFORM-13；清除后用 `thermal` 筛出 PLATFORM-12 | 在目标屏幕上确认筛出卡片的位置、中文输入法和键盘行为。 |
 | 其他系统界面 | — | PLATFORM-01 状态栏、PLATFORM-02 权限弹窗、PLATFORM-04 外部浏览器、PLATFORM-06 文件选择器、WEBVIEW-03 ContentSlot、WEBVIEW-04/SUBWINDOW-01 子窗口、RESOURCE-01 资源注入。 |
 
@@ -252,8 +252,8 @@ pnpm run test:demo
 - `platform-window.json`：主窗口/client 矩形快照。
 - `platform-capabilities.json`：menu、navigation、statusbar、account、updater 的系统能力/设备类型探测。
 - `platform-navigation.json`：显示、选择、关闭导航插件的底部标签栏。
-- `platform-interactions.json`：关闭 Window 提示框并检查声明的 URL scheme。
-- `layout-options.json`：精简说明开关、Header 随内容滚走以及恢复卡片说明。
+- `platform-interactions.json`（API 19+）：关闭 Window 提示框并检查声明的 URL scheme。
+- `layout-options.json`：精简说明开关、精简 Header 滚动固定以及恢复卡片说明。
 - `search-filter.json`：英文技术词过滤、清除后再次查询。
 
 连接一台已解锁的设备后，运行默认或具名场景：

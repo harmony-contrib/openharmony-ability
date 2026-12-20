@@ -125,7 +125,7 @@ closing the window.
 | PLATFORM-02 | Microphone request | Async `ohos.permission.MICROPHONE` request from Rust | The system prompt runs once and returned result codes appear in the card. |
 | PLATFORM-03 | Announcement and reduced motion | `ohos.accessibility` announcement and API 23 motion observation | The announcement call resolves, observation starts, and stopping it retires the observation. The announcement is only spoken while a screen reader/accessibility service is active; the card appends a hint when it is off. |
 | PLATFORM-04 | Open an external link | `ohos.url` / `context.openLink` | The system browser handoff resolves without a plugin error. |
-| PLATFORM-05 | Play the bundled demo tone | `ohos.audio` AVPlayer update with a 1.2s bundled WAV at 90% volume | The update is accepted and playback is scheduled. Pause, Resume, and Release update the same named session without a new source; the card warns when the ringer is silent/vibrate because the plugin uses `STREAM_USAGE_NOTIFICATION`. |
+| PLATFORM-05 | Play the bundled demo tone | `ohos.audio` AVPlayer update with a 1.2s bundled WAV at 90% volume | The update is accepted and playback is scheduled. Pause, Replay (restarts a paused or completed session from 0ms without a new source), and Release update the same named session; the card warns when the ringer is silent/vibrate because the plugin uses `STREAM_USAGE_NOTIFICATION`. |
 | PLATFORM-06 | Structured open and save dialogs | `ohos.files` picker options | Selected or saved paths, or cancellation, return to the card. |
 | PLATFORM-07 | Read session want URIs | `DeepLinkClient::get_initial_uri` / `get_latest_uri` without consuming | Both calls resolve; an empty URI is a valid "no URI delivered" result. |
 | PLATFORM-08 | Query autostart status | `AutostartClient::is_enabled` | The query resolves; `false` is accepted when the device or API level is unsupported. |
@@ -136,9 +136,9 @@ closing the window.
 | PLATFORM-13 | Clipboard round-trip | `ClipboardClient::write_text`, `read_text`, `clear` through the clipboard facade | Write/clear update the system clipboard; read returns text or surfaces the platform authorization error. Writes overwrite the clipboard. |
 | PLATFORM-14 | Notification show and dismiss | `NotificationClient::show`, `dismiss` | The platform returns an accepted boolean; display and tap routing depend on notification permission and runtime settings. |
 | PLATFORM-15 | Window geometry | `WindowClient::get_window_rects` | Main window and drawable rectangles report width, height, left, and top without changing window state. |
-| PLATFORM-16 | Conditional capability gate | `canIUse`, `deviceInfo.sdkApiVersion`, and `deviceInfo.deviceType` for menu/navigation/statusbar/account/updater | Each probe reports `supported=true/false` and its basis without registering a plugin or opening account/update UI. |
+| PLATFORM-16 | Conditional capability gate | `canIUse`, `deviceInfo.sdkApiVersion`, and `deviceInfo.deviceType` for menu/navigation/statusbar/account/updater | Each probe reports `supported=true/false` and its basis without invoking unregistered plugins or opening account/update UI. |
 | PLATFORM-17 | Navigation tabs | `NavigationClient::set_tabs`, `select_tab`, `close_tabs` | The two-tab bottom bar appears, selects the second tab, and is removed again; use Close tabs to restore the page. |
-| PLATFORM-18 | Window prompt | `WindowClient::show_prompt` with OK/Cancel | The result is button index 0 or 1; tapping Cancel or outside dismisses the prompt. |
+| PLATFORM-18 | Window prompt | `WindowClient::show_prompt` with OK/Cancel (API 19+) | On API 19+, the result is button index 0 or 1 and tapping Cancel or outside dismisses the prompt; older SDKs report the API 19+ guard. |
 | PLATFORM-19 | URL scheme declaration | `UrlClient::check_url_scheme("ohos-ability-demo")` | The viewData scheme declared by EntryAbility resolves; undeclared schemes return an error. |
 
 ### Resource
@@ -164,16 +164,16 @@ output.
 | Default flow | `bridge-lab-smoke`: BRIDGE-01, WEBVIEW-01, WEBVIEW-02 JavaScript + Hide/Show label, tab persistence | — |
 | Bridge safety | `bridge-safe-suite`: BRIDGE-01 through BRIDGE-06, BRIDGE-08 result reset | BRIDGE-07 needs the system back gesture to prove the interceptor's next use. |
 | Platform safe reads | `platform-safe`: PLATFORM-03 announcement delivery, PLATFORM-07 both URI reads, PLATFORM-08 autostart query | PLATFORM-03 is only spoken while a screen reader/accessibility service is active. |
-| Audio | `platform-audio`: PLATFORM-05 play, pause, resume, release updates accepted | Audibility depends on ringer/notification volume. |
+| Audio | `platform-audio`: PLATFORM-05 play, pause, replay, release updates accepted | Audibility depends on ringer/notification volume. |
 | Platform diagnostics | `platform-diagnostics`: PLATFORM-10 font scale/screen reader/touch exploration and PLATFORM-11 three avoid-area queries | Permission-dependent accessibility state is surfaced explicitly. |
 | System state | `platform-system-state`: PLATFORM-12 thermal, displays, available area, code directory, network, and power reads | Network availability and values depend on the device and declared permission. |
 | Clipboard / Notification | Manual buttons on PLATFORM-13/14 because they change system state or may show an authorization prompt | Clipboard read needs paste authorization; writes overwrite the clipboard; notification display needs permission. |
 | Window geometry | `platform-window`: PLATFORM-15 main-window/client rectangles | `file_icon` and sandbox `trash_item` returned platform errors on this device; Files open/reveal and Window prompt/cursor/fullscreen remain manual or conditional. |
 | Conditional capability gate | `platform-capabilities`: PLATFORM-16 posts syscap/device gates for menu, navigation, statusbar, account, and updater | A `supported=true` result is a prerequisite only; real plugin integration and service configuration remain manual. |
 | Navigation tabs | `platform-navigation`: show, select, and close the two-tab bottom bar | Verify the native bar visually on a supported mobile surface and always finish with Close tabs. |
-| Window prompt / URL scheme | `platform-interactions`: dismiss the system prompt with Cancel and check the declared URL scheme | The prompt requires a visible system dialog; URL check verifies manifest declaration, not link opening. |
+| Window prompt / URL scheme | `platform-interactions` (API 19+): dismiss the system prompt with Cancel and check the declared URL scheme | The prompt requires API 19+ (`AlertDialog.onDidDisappear`) and a visible system dialog; URL check verifies manifest declaration, not link opening. |
 | Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
-| Layout preferences | `layout-options`: hide verification/reference blocks, scroll the large header away, and restore details | Visually confirm the preferred density on the target screen. |
+| Layout preferences | `layout-options`: hide verification/reference blocks, verify the slim header stays pinned while content scrolls, and restore details | Visually confirm the preferred density on the target screen. |
 | Search and filter | `search-filter`: `clipboard` narrows to PLATFORM-13; Clear then `thermal` narrows to PLATFORM-12 | Confirm filtered card position, IME/Chinese input, and keyboard behavior on the target screen. |
 | Other system surfaces | — | PLATFORM-01 status bar, PLATFORM-02 interruption permission prompt, PLATFORM-04 external browser, PLATFORM-06 file picker, WEBVIEW-03 ContentSlot, WEBVIEW-04/SUBWINDOW-01 second window, RESOURCE-01 resource injection. |
 
@@ -268,8 +268,8 @@ Checked-in scenarios:
 - `platform-capabilities.json`: syscap/device-type gates for menu, navigation, statusbar,
   account, and updater.
 - `platform-navigation.json`: show, select, and close the navigation plugin's bottom bar.
-- `platform-interactions.json`: dismiss the Window prompt and verify the declared URL scheme.
-- `layout-options.json`: compact detail toggle, scroll-away header, and restore of card details.
+- `platform-interactions.json` (API 19+): dismiss the Window prompt and verify the declared URL scheme.
+- `layout-options.json`: compact detail toggle, pinned slim header while scrolling, and restore of card details.
 - `search-filter.json`: English technical-term filtering, clear, and a second query.
 
 With one unlocked device connected, run the default or a named scenario:

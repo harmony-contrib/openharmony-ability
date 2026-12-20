@@ -77,6 +77,7 @@ struct SubWindowPage {
       DemoCard({
         checkId: "SUBWINDOW-01",
         reference: "Module: demo_sub_native · Window: SubWindowPage · APIs: WebView, inset, close",
+        searchable: false,
         eyebrow: "SECOND MODULE",
         title: $r("app.string.demo_sub_card_title"),
         description: $r("app.string.demo_sub_card_desc"),

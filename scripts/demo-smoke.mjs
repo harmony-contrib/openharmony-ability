@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,10 @@ import {
   findScroll,
   findText,
   hasText,
+  isValidScreenshotName,
+  parseSmokeOptions,
+  publishStagedScreenshot,
+  remainingBudgetMs,
   validateScenario,
 } from "./demo-smoke-lib.mjs";
 
@@ -28,59 +32,22 @@ const denyPermissionLabels = ["不允许", "Don't allow", "Not allow"];
 
 const argv = process.argv.slice(2);
 const usage = [
-  'Usage: pnpm run demo:smoke -- [options]',
-  '',
-  'Options:',
-  '  --scenario <path>   Scenario JSON (default: demo/scenarios/bridge-lab-smoke.json)',
-  '  --device <id>      Device id when more than one is connected',
-  '  --capture <dir>    Save screenshot steps under this directory',
-  '  --build            Rebuild the signed HAP before installing',
-  '  --skip-install     Use the installed HAP',
-  '  --validate         Validate the scenario without touching a device',
-  '  --list             Print the ordered steps without touching a device',
-  '  --help             Show this help',
+  "Usage: pnpm run demo:smoke -- [options]",
+  "",
+  "Options:",
+  "  --scenario <path>   Scenario JSON (default: demo/scenarios/bridge-lab-smoke.json)",
+  "  --device <id>      Device id when more than one is connected",
+  "  --capture <dir>    Save screenshot steps under this directory",
+  "  --build            Rebuild the signed HAP before installing",
+  "  --skip-install     Use the installed HAP",
+  "  --validate         Validate the scenario without touching a device",
+  "  --list             Print the ordered steps without touching a device",
+  "  --help             Show this help",
 ].join("\n");
-
-function parseOptions(args) {
-  const parsed = {
-    build: false,
-    skipInstall: false,
-    validate: false,
-    list: false,
-    help: false,
-    device: undefined,
-    capture: undefined,
-    scenario: defaultScenario,
-  };
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index];
-    if (argument === "--build") {
-      parsed.build = true;
-    } else if (argument === "--skip-install") {
-      parsed.skipInstall = true;
-    } else if (argument === "--validate") {
-      parsed.validate = true;
-    } else if (argument === "--list") {
-      parsed.list = true;
-    } else if (argument === "--help") {
-      parsed.help = true;
-    } else if (argument === "--device" || argument === "--capture" || argument === "--scenario") {
-      const value = args[index + 1];
-      if (!value || value.startsWith("--")) {
-        throw new Error(`${argument} needs a value\n\n${usage}`);
-      }
-      parsed[argument.slice(2)] = value;
-      index += 1;
-    } else {
-      throw new Error(`Unknown option: ${argument}\n\n${usage}`);
-    }
-  }
-  return parsed;
-}
 
 let options;
 try {
-  options = parseOptions(argv);
+  options = parseSmokeOptions(argv, defaultScenario, usage);
 } catch (error) {
   console.error(error.message);
   process.exit(1);
@@ -90,14 +57,23 @@ if (options.help) {
   process.exit(0);
 }
 
+const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+const DEFAULT_CLEANUP_TIMEOUT_MS = 15_000;
+const DEFAULT_BUILD_TIMEOUT_MS = 600_000;
+
 function run(command, args, runOptions = {}) {
+  const timeout = runOptions.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const result = spawnSync(command, args, {
     cwd: runOptions.cwd ?? repoRoot,
     env: runOptions.env ?? process.env,
     encoding: "utf8",
+    timeout,
     windowsHide: true,
   });
   if (result.error) {
+    if (result.error.code === "ETIMEDOUT") {
+      throw new Error(`${command} ${args.join(" ")} timed out after ${timeout}ms`);
+    }
     throw new Error(`Unable to start ${command}: ${result.error.message}`);
   }
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
@@ -108,14 +84,19 @@ function run(command, args, runOptions = {}) {
 }
 
 function runShell(commandLine, runOptions = {}) {
+  const timeout = runOptions.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS;
   const result = spawnSync(commandLine, {
     cwd: runOptions.cwd ?? repoRoot,
     env: runOptions.env ?? process.env,
     encoding: "utf8",
     shell: true,
+    timeout,
     windowsHide: true,
   });
   if (result.error) {
+    if (result.error.code === "ETIMEDOUT") {
+      throw new Error(`Build timed out after ${timeout}ms`);
+    }
     throw new Error(`Unable to start build: ${result.error.message}`);
   }
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
@@ -152,10 +133,19 @@ let device = "";
 let h = (..._args) => {
   throw new Error("No device selected");
 };
+let hTimed = (_timeoutMs, ..._args) => {
+  throw new Error("No device selected");
+};
+let hDeadline = (_deadline, ..._args) => {
+  throw new Error("No device selected");
+};
 
 function attachDevice() {
   device = selectDevice();
-  h = (...args) => run("hdc", ["-t", device, ...args]).output;
+  hTimed = (timeoutMs, ...args) => run("hdc", ["-t", device, ...args], { timeoutMs }).output;
+  hDeadline = (deadline, ...args) =>
+    hTimed(remainingBudgetMs(deadline, DEFAULT_COMMAND_TIMEOUT_MS), ...args);
+  h = (...args) => hTimed(DEFAULT_COMMAND_TIMEOUT_MS, ...args);
 }
 
 function loadScenario() {
@@ -187,9 +177,21 @@ function buildDemo() {
   runShell(command, { cwd: demoDir, env });
 }
 
-async function dumpLayout() {
-  h("shell", `uitest dumpLayout -p ${remoteLayout}`);
-  h("file", "recv", remoteLayout, localLayout);
+async function sleepUntil(ms, deadline) {
+  if (deadline === undefined) {
+    await delay(ms);
+    return;
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    return;
+  }
+  await delay(Math.min(ms, remaining));
+}
+
+async function dumpLayout(deadline) {
+  hDeadline(deadline, "shell", `uitest dumpLayout -p ${remoteLayout}`);
+  hDeadline(deadline, "file", "recv", remoteLayout, localLayout);
   return JSON.parse(readFileSync(localLayout, "utf8"));
 }
 
@@ -198,22 +200,22 @@ async function waitForLayout(predicate, description, timeoutMs = 15000) {
   let lastError;
   while (Date.now() < deadline) {
     try {
-      const layout = await dumpLayout();
-      if (predicate(layout)) {
+      const layout = await dumpLayout(deadline);
+      if (predicate(layout) && Date.now() <= deadline) {
         return layout;
       }
       const deny = findText(layout, denyPermissionLabels);
-      if (deny) {
+      if (deny && Date.now() < deadline) {
         const center = boundsCenter(deny.bounds);
-        h("shell", `uitest uiInput click ${center.x} ${center.y}`);
+        hDeadline(deadline, "shell", `uitest uiInput click ${center.x} ${center.y}`);
         console.log("  declined an OS permission prompt (the runner grants no permissions)");
-        await delay(700);
+        await sleepUntil(700, deadline);
         continue;
       }
     } catch (error) {
       lastError = error;
     }
-    await delay(350);
+    await sleepUntil(350, deadline);
   }
   throw new Error(
     `Timed out waiting for ${description}${lastError ? ` (${lastError.message})` : ""}`,
@@ -239,7 +241,7 @@ function findTargetButton(layout, step) {
   return findButton(layout, targetLabels(step));
 }
 
-function swipeContent(layout, direction) {
+function swipeContent(layout, direction, deadline) {
   const scroll = findScroll(layout);
   if (!scroll) {
     return false;
@@ -254,7 +256,7 @@ function swipeContent(layout, direction) {
     direction === "down"
       ? Math.round(bounds.y1 + span * 0.35)
       : Math.round(bounds.y1 + span * 0.72);
-  h("shell", `uitest uiInput swipe ${bounds.x} ${fromY} ${bounds.x} ${toY} 700`);
+  hDeadline(deadline, "shell", `uitest uiInput swipe ${bounds.x} ${fromY} ${bounds.x} ${toY} 700`);
   return true;
 }
 
@@ -287,15 +289,28 @@ async function clickTarget(step) {
   await delay(step.waitMs ?? 600);
 }
 
+function saveDeviceScreenshot(directory, name, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS) {
+  if (!isValidScreenshotName(name)) {
+    throw new Error(`Invalid screenshot name: ${JSON.stringify(name)}`);
+  }
+  const stageDir = mkdtempSync(join(tmpdir(), "openharmony-demo-shot-"));
+  const stagedPath = join(stageDir, `${name}.jpeg`);
+  try {
+    const deadline = Date.now() + timeoutMs;
+    hDeadline(deadline, "shell", `snapshot_display -f ${remoteShot}`);
+    hDeadline(deadline, "file", "recv", remoteShot, stagedPath);
+    return publishStagedScreenshot(stagedPath, directory, name);
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
 function capture(name) {
   if (!options.capture) {
     return;
   }
   const directory = resolve(repoRoot, options.capture);
-  mkdirSync(directory, { recursive: true });
-  h("shell", `snapshot_display -f ${remoteShot}`);
-  const target = join(directory, `${name}.jpeg`);
-  h("file", "recv", remoteShot, target);
+  const target = saveDeviceScreenshot(directory, name);
   console.log(`  screenshot ${target}`);
 }
 
@@ -309,29 +324,39 @@ async function waitForTextStep(step) {
     const deadline = Date.now() + (step.timeoutMs ?? 15000);
     const maxScrolls = step.maxScrolls ?? 12;
     let attempts = 0;
-    let layout = await dumpLayout();
-    while (!matches(layout) && Date.now() < deadline) {
-      const deny = findText(layout, denyPermissionLabels);
-      if (deny) {
-        const center = boundsCenter(deny.bounds);
-        h("shell", `uitest uiInput click ${center.x} ${center.y}`);
-        console.log("  declined an OS permission prompt (the runner grants no permissions)");
-        await delay(700);
-        layout = await dumpLayout();
-        continue;
+    let lastError;
+    while (Date.now() < deadline) {
+      try {
+        const layout = await dumpLayout(deadline);
+        if (matches(layout) && Date.now() <= deadline) {
+          return;
+        }
+        const deny = findText(layout, denyPermissionLabels);
+        if (deny && Date.now() < deadline) {
+          const center = boundsCenter(deny.bounds);
+          hDeadline(deadline, "shell", `uitest uiInput click ${center.x} ${center.y}`);
+          console.log("  declined an OS permission prompt (the runner grants no permissions)");
+          await sleepUntil(700, deadline);
+          continue;
+        }
+        if (
+          attempts < maxScrolls &&
+          Date.now() < deadline &&
+          swipeContent(layout, step.scroll, deadline)
+        ) {
+          attempts += 1;
+          await sleepUntil(450, deadline);
+        } else {
+          await sleepUntil(350, deadline);
+        }
+      } catch (error) {
+        lastError = error;
+        await sleepUntil(200, deadline);
       }
-      if (attempts < maxScrolls && swipeContent(layout, step.scroll)) {
-        attempts += 1;
-        await delay(450);
-      } else {
-        await delay(350);
-      }
-      layout = await dumpLayout();
     }
-    if (!matches(layout)) {
-      throw new Error(`Timed out waiting for text ${JSON.stringify(labels)}`);
-    }
-    return;
+    throw new Error(
+      `Timed out waiting for text ${JSON.stringify(labels)}${lastError ? ` (${lastError.message})` : ""}`,
+    );
   }
   await waitForLayout(
     matches,
@@ -477,10 +502,11 @@ try {
   );
   try {
     const directory = join(repoRoot, "demo", "build");
-    mkdirSync(directory, { recursive: true });
-    h("shell", `snapshot_display -f ${remoteShot}`);
-    const target = join(directory, "demo-smoke-failure.jpeg");
-    h("file", "recv", remoteShot, target);
+    const target = saveDeviceScreenshot(
+      directory,
+      "demo-smoke-failure",
+      DEFAULT_CLEANUP_TIMEOUT_MS,
+    );
     console.error(`Failure screenshot: ${target}`);
   } catch {
     // A screenshot is best effort; preserve the original failure.
@@ -488,11 +514,15 @@ try {
   process.exitCode = 1;
 } finally {
   try {
-    h("shell", `rm -f ${remoteLayout} ${remoteShot}`);
+    hTimed(DEFAULT_CLEANUP_TIMEOUT_MS, "shell", `rm -f ${remoteLayout} ${remoteShot}`);
   } catch {
     // Device cleanup is best effort.
   }
-  if (existsSync(localLayout)) {
-    unlinkSync(localLayout);
+  try {
+    if (existsSync(localLayout)) {
+      unlinkSync(localLayout);
+    }
+  } catch {
+    // Local temp cleanup is best effort.
   }
 }

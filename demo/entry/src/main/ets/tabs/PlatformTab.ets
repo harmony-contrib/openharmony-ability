@@ -1,5 +1,6 @@
 import { demoWindowStage } from "../entryability/EntryAbility";
 import { common, ConfigurationConstant } from "@kit.AbilityKit";
+import { deviceInfo } from "@kit.BasicServicesKit";
 import accessibility from "@ohos.accessibility";
 import audio from "@ohos.multimedia.audio";
 import {
@@ -52,6 +53,9 @@ export struct PlatformTab {
   @ObjectLink state: PlatformDemoState;
 
   async handleStatusBar(enabled: boolean, lightContent: boolean, background?: number) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "status-bar";
     this.state.statusBarResult = "";
     try {
@@ -92,6 +96,9 @@ export struct PlatformTab {
   }
 
   async handlePermissionDemo() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "permission";
     this.state.permissionResult = "";
     try {
@@ -106,6 +113,9 @@ export struct PlatformTab {
   }
 
   async handleAccessibility(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "accessibility";
     this.state.accessibilityResult = "";
     try {
@@ -136,6 +146,9 @@ export struct PlatformTab {
   }
 
   async handlePlayAudio() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "audio";
     this.state.audioResult = "";
     try {
@@ -164,6 +177,9 @@ export struct PlatformTab {
   }
 
   async handleAudioControl(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "audio";
     this.state.audioResult = "";
     try {
@@ -172,7 +188,7 @@ export struct PlatformTab {
         this.state.audioResult = "✓ audio pause update accepted";
       } else if (action === "resume") {
         await resumeAudioDemo();
-        this.state.audioResult = "✓ audio resume update accepted";
+        this.state.audioResult = "✓ audio replay update accepted";
       } else {
         await releaseAudioDemo();
         this.state.audioResult = "✓ audio release update accepted";
@@ -185,6 +201,9 @@ export struct PlatformTab {
   }
 
   async handleAccessibilityState(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "accessibility-state";
     this.state.accessibilityStateResult = "";
     try {
@@ -206,6 +225,9 @@ export struct PlatformTab {
   }
 
   async handleWindowAvoidArea(kind: number) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "window-avoid-area";
     this.state.windowAvoidAreaResult = "";
     try {
@@ -220,6 +242,9 @@ export struct PlatformTab {
   }
 
   async handleSystemState(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "system-state";
     this.state.systemStateResult = "";
     try {
@@ -250,6 +275,9 @@ export struct PlatformTab {
   }
 
   async handleClipboard(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "clipboard";
     this.state.clipboardResult = "";
     try {
@@ -272,6 +300,9 @@ export struct PlatformTab {
   }
 
   async handleNotification(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "notification";
     this.state.notificationResult = "";
     try {
@@ -290,6 +321,9 @@ export struct PlatformTab {
   }
 
   async handleWindowGeometry() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "window-geometry";
     this.state.windowGeometryResult = "";
     try {
@@ -303,6 +337,9 @@ export struct PlatformTab {
   }
 
   handleCapability(kind: string): void {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "capability";
     this.state.capabilityResult = "";
     const probe = demoConditionalCapability(kind);
@@ -311,6 +348,9 @@ export struct PlatformTab {
   }
 
   async handleNavigation(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "navigation";
     this.state.navigationResult = "";
     try {
@@ -332,6 +372,13 @@ export struct PlatformTab {
   }
 
   async handleWindowPrompt() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    if (deviceInfo.sdkApiVersion < 19) {
+      this.state.promptResult = `✗ show_prompt AlertDialog completion requires API 19+ (current ${deviceInfo.sdkApiVersion})`;
+      return;
+    }
     this.state.busyKey = "window-prompt";
     this.state.promptResult = "";
     try {
@@ -345,6 +392,9 @@ export struct PlatformTab {
   }
 
   async handleUrlScheme() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "url-scheme";
     this.state.urlSchemeResult = "";
     try {
@@ -358,6 +408,9 @@ export struct PlatformTab {
   }
 
   async handleOpenUrl() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "url";
     this.state.urlResult = "";
     try {
@@ -371,6 +424,9 @@ export struct PlatformTab {
   }
 
   async handleFileDialogOpen() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "files";
     this.state.fileDialogResult = "";
     try {
@@ -385,6 +441,9 @@ export struct PlatformTab {
   }
 
   async handleFileDialogSave() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "files";
     this.state.fileDialogResult = "";
     try {
@@ -398,6 +457,9 @@ export struct PlatformTab {
   }
 
   async handleDeepLink(which: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "deep-link";
     this.state.deepLinkResult = "";
     try {
@@ -413,6 +475,9 @@ export struct PlatformTab {
   }
 
   async handleAutostartQuery() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "autostart";
     this.state.autostartResult = "";
     try {
@@ -458,6 +523,9 @@ export struct PlatformTab {
   }
 
   async handleColorMode(mode: number) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "color-mode";
     this.state.colorModeResult = "";
     try {
@@ -475,6 +543,9 @@ export struct PlatformTab {
   }
 
   async handleRestoreColorMode() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
     this.state.busyKey = "color-mode";
     this.state.colorModeResult = "";
     try {
@@ -865,8 +936,8 @@ export struct PlatformTab {
           DemoCard({
             checkId: "PLATFORM-18",
             reference:
-              "Plugin: WindowBridgePlugin · Method: WindowClient::show_prompt · Buttons: OK / Cancel",
-            eyebrow: "WINDOW · PROMPT",
+              "Plugin: WindowBridgePlugin · Method: WindowClient::show_prompt · Buttons: OK / Cancel · API 19+",
+            eyebrow: "WINDOW · PROMPT · API 19+",
             title: $r("app.string.demo_p18_title"),
             description: $r("app.string.demo_p18_description"),
             verify: $r("app.string.demo_p18_verify"),

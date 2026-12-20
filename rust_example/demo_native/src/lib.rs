@@ -435,29 +435,32 @@ pub async fn create_bottom_demo_webview() -> Result<()> {
 /// Proves the Rust → WebView JavaScript path. The bridge waits for `onControllerAttached` before
 /// calling ArkTS `WebviewController.runJavaScript`.
 #[napi]
-pub async fn evaluate_demo_webview_script() -> Result<String> {
+pub async fn evaluate_demo_webview_script(tag: Option<String>) -> Result<String> {
+    let target = tag.as_deref().unwrap_or(WEB_TAG);
     current_app()?
         .webview()?
-        .handle(WEB_TAG)
+        .handle(target)
         .evaluate_script("document.title")
         .await?
         .ok_or_else(|| Error::from_reason("WebView JavaScript returned no value"))
 }
 
 #[napi]
-pub async fn set_background_color(color: String) -> Result<()> {
+pub async fn set_background_color(color: String, tag: Option<String>) -> Result<()> {
+    let target = tag.as_deref().unwrap_or(WEB_TAG);
     current_app()?
         .webview()?
-        .handle(WEB_TAG)
+        .handle(target)
         .set_background_color(color)
         .await
 }
 
 #[napi]
-pub async fn set_visible(visible: bool) -> Result<()> {
+pub async fn set_visible(visible: bool, tag: Option<String>) -> Result<()> {
+    let target = tag.as_deref().unwrap_or(WEB_TAG);
     current_app()?
         .webview()?
-        .handle(WEB_TAG)
+        .handle(target)
         .set_visible(visible)
         .await
 }

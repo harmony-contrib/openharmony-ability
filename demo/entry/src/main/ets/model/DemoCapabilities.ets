@@ -7,8 +7,8 @@ export interface DemoCapabilityProbe {
 
 /**
  * Side-effect-free gates for plugins whose platform surfaces are conditional.
- * These probes describe the device before a follow-up card is allowed to call
- * the plugin; they never open account, updater, menu, or navigation UI.
+ * These probes describe device and service prerequisites without invoking
+ * unregistered plugins or opening external account, updater, menu, or tray UI.
  */
 export function demoConditionalCapability(kind: string): DemoCapabilityProbe {
   const api = deviceInfo.sdkApiVersion;
@@ -36,15 +36,21 @@ export function demoConditionalCapability(kind: string): DemoCapabilityProbe {
     };
   }
   if (kind === "account") {
-    const syscap = "SystemCapability.Account.AppAccount";
+    const syscap = "SystemCapability.AuthenticationServices.HuaweiID.Auth";
     return {
       supported: canIUse(syscap),
       basis: `${syscap}; Account Kit service must also be configured`,
     };
   }
-  const syscap = "SystemCapability.Update.UpdateService";
+  if (kind === "updater") {
+    const syscap = "SystemCapability.AppGalleryService.Distribution.Update";
+    return {
+      supported: canIUse(syscap),
+      basis: `${syscap}; AppGallery update service must also be configured`,
+    };
+  }
   return {
-    supported: canIUse(syscap),
-    basis: `${syscap}; AppGallery update service must also be configured`,
+    supported: false,
+    basis: `unknown capability probe '${kind}'; API ${api}`,
   };
 }

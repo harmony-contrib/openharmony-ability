@@ -37,14 +37,6 @@
       "value": "A guided, runnable map of Rust and ArkTS working together."
     },
     {
-      "name": "demo_header_module_chip",
-      "value": "module demo_native"
-    },
-    {
-      "name": "demo_header_typed_chip",
-      "value": "typed N-API"
-    },
-    {
       "name": "demo_tab_bridge",
       "value": "Bridge"
     },
@@ -442,11 +434,11 @@
     },
     {
       "name": "demo_p5_desc",
-      "value": "Writes a longer bundled WAV through the plugin-audio example, then starts or replaces the demo player at 90% volume. Pause, Resume, and Release update the same named session without a new source."
+      "value": "Writes a longer bundled WAV through the plugin-audio example, then starts or replaces the demo player at 90% volume. Pause, Replay (restarts a paused or completed session from 0ms without a new source), and Release update the same named session."
     },
     {
       "name": "demo_p5_verify",
-      "value": "The update is accepted and playback is scheduled; pause/resume/release are accepted for the demo session. The plugin uses STREAM_USAGE_NOTIFICATION, so silent mode or muted notification volume can make it inaudible."
+      "value": "The update is accepted and playback is scheduled; pause/replay/release are accepted for the demo session. The plugin uses STREAM_USAGE_NOTIFICATION, so silent mode or muted notification volume can make it inaudible."
     },
     {
       "name": "demo_p5_action",
@@ -610,7 +602,7 @@
     },
     {
       "name": "demo_p5_action_resume",
-      "value": "Resume"
+      "value": "Replay"
     },
     {
       "name": "demo_p5_action_release",
@@ -626,7 +618,7 @@
     },
     {
       "name": "demo_p10_verify",
-      "value": "Each query resolves with the current value. A platform rejection is shown as an error; the screen-reader and touch-guide queries may require system privileges."
+      "value": "Each query resolves with the current value (or the API 18+ guard for screen-reader state on older SDKs). A platform rejection is shown as an error; the screen-reader and touch-guide queries may require system privileges."
     },
     {
       "name": "demo_p10_action_font",
@@ -774,7 +766,7 @@
     },
     {
       "name": "demo_p16_desc",
-      "value": "Probes device prerequisites for menu, navigation, status bar, account, and updater surfaces. It never registers those services or opens login/update UI."
+      "value": "Probes device prerequisites for menu, navigation, status bar, account, and updater surfaces without invoking unregistered plugins or opening login/update UI."
     },
     {
       "name": "demo_p16_verify",
@@ -834,7 +826,7 @@
     },
     {
       "name": "demo_p18_verify",
-      "value": "show_prompt resolves with index 0 for OK or 1 for Cancel/outside; no prompt remains after dismissal."
+      "value": "On API 19+, show_prompt resolves with index 0 for OK or 1 for Cancel/outside and no prompt remains after dismissal; older SDKs report the API 19+ AlertDialog completion guard."
     },
     {
       "name": "demo_p18_action_show",

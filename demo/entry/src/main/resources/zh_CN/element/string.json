@@ -37,14 +37,6 @@
       "value": "一张可运行的 Rust × ArkTS 协作路线图。"
     },
     {
-      "name": "demo_header_module_chip",
-      "value": "模块 demo_native"
-    },
-    {
-      "name": "demo_header_typed_chip",
-      "value": "具名 N-API"
-    },
-    {
       "name": "demo_tab_bridge",
       "value": "桥接"
     },
@@ -442,11 +434,11 @@
     },
     {
       "name": "demo_p5_desc",
-      "value": "通过 plugin-audio 示例写入更长的内置 WAV，再以 90% 音量开始或替换演示播放器。暂停、继续和释放会更新同一个具名会话，不需要新的音源。"
+      "value": "通过 plugin-audio 示例写入更长的内置 WAV，再以 90% 音量开始或替换演示播放器。暂停、重播（无需新音源、将已暂停或播放完毕的会话从 0ms 重新播放）和释放会更新同一个具名会话。"
     },
     {
       "name": "demo_p5_verify",
-      "value": "更新被接受并调度播放；暂停、继续和释放会对演示会话返回接受。插件使用 STREAM_USAGE_NOTIFICATION，因此静音模式或通知音量被静音时可能听不到声音。"
+      "value": "更新被接受并调度播放；暂停、重播和释放会对演示会话返回接受。插件使用 STREAM_USAGE_NOTIFICATION，因此静音模式或通知音量被静音时可能听不到声音。"
     },
     {
       "name": "demo_p5_action",
@@ -610,7 +602,7 @@
     },
     {
       "name": "demo_p5_action_resume",
-      "value": "继续"
+      "value": "重播"
     },
     {
       "name": "demo_p5_action_release",
@@ -626,7 +618,7 @@
     },
     {
       "name": "demo_p10_verify",
-      "value": "每次查询返回当前值；平台拒绝会显示为错误。屏幕朗读与触摸探索查询可能需要系统权限。"
+      "value": "每次查询返回当前值（旧版系统上屏幕朗读查询会返回 API 18+ 提示）；平台拒绝会显示为错误。屏幕朗读与触摸探索查询可能需要系统权限。"
     },
     {
       "name": "demo_p10_action_font",
@@ -774,7 +766,7 @@
     },
     {
       "name": "demo_p16_desc",
-      "value": "探测 menu、navigation、statusbar、account、updater 的设备前置条件。它不会注册这些服务，也不会打开登录或更新界面。"
+      "value": "探测 menu、navigation、statusbar、account、updater 的设备前置条件，不会调用未注册插件，也不会打开登录或更新界面。"
     },
     {
       "name": "demo_p16_verify",
@@ -834,7 +826,7 @@
     },
     {
       "name": "demo_p18_verify",
-      "value": "show_prompt 返回 0（OK）或 1（Cancel/外部）；关闭后不残留提示框。"
+      "value": "API 19+ 上 show_prompt 返回 0（OK）或 1（Cancel/外部）且关闭后不残留提示框；旧版系统返回 API 19+ AlertDialog 完成回调提示。"
     },
     {
       "name": "demo_p18_action_show",

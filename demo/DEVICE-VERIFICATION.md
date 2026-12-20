@@ -10,8 +10,12 @@ ArkTS bridge; each run is driven through the checked-in JSON scenarios.
 - Runner: `pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/<name>.json`
 - Host gates for the same commit: `pnpm run test:demo` 14/14, CI `Lint` passed
 
-The scenario suite has 13 scenarios / 180 steps. Device results are kept separate from host tests;
-the CI runner does not have a device.
+The scenario suite at commit `1ce959e` had 13 scenarios / 180 steps (subsequent review hardening
+mounted `NavigationBottomTabBarComponent` in `Index.ets`, expanded `platform-navigation.json` to
+14 steps to assert rendered `Overview` / `Checks` bottom-bar labels for 184 total steps, aligned
+`PLATFORM-16` account/updater probes to HMS `AccountKit` / `AppGalleryKit` `@syscap` declarations,
+and fixed `WHAT THIS VERIFIES` English casing in `layout-options.json`). Device results are kept
+separate from host tests; the CI runner does not have a device.
 
 ## Device A — HUAWEI MatePad Pro 12-inch 2024 (MRO-W10)
 

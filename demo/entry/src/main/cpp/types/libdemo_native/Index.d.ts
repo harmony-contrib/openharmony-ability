@@ -182,7 +182,7 @@ export declare function demoWebviewSyncUrl(id: string): string;
  * Proves the Rust → WebView JavaScript path. The bridge waits for `onControllerAttached` before
  * calling ArkTS `WebviewController.runJavaScript`.
  */
-export declare function evaluateDemoWebviewScript(): Promise<string>;
+export declare function evaluateDemoWebviewScript(tag?: string): Promise<string>;
 
 export declare function playAudioDemo(): Promise<void>;
 
@@ -192,8 +192,8 @@ export declare function resumeAudioDemo(): Promise<void>;
 
 export declare function releaseAudioDemo(): Promise<void>;
 
-export declare function setBackgroundColor(color: string): Promise<void>;
+export declare function setBackgroundColor(color: string, tag?: string): Promise<void>;
 
-export declare function setVisible(visible: boolean): Promise<void>;
+export declare function setVisible(visible: boolean, tag?: string): Promise<void>;
 
 export declare function toggleBackPressIntercept(): boolean;

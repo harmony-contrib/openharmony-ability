@@ -17,7 +17,14 @@ import {
 export struct BridgeTab {
   @ObjectLink state: BridgeDemoState;
 
-  async handlePluginLogin() {
+  private isCardDisabled(key: string): boolean {
+    if (this.state.suiteRunning) {
+      return this.state.busyKey !== key;
+    }
+    return this.state.busyKey !== "" && this.state.busyKey !== key;
+  }
+
+  private async runPluginLogin() {
     this.state.busyKey = "login";
     this.state.loginResult = "";
     try {
@@ -29,7 +36,14 @@ export struct BridgeTab {
     }
   }
 
-  handleSyncPluginContext() {
+  async handlePluginLogin() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
+    await this.runPluginLogin();
+  }
+
+  private runSyncPluginContext() {
     this.state.busyKey = "sync-main";
     this.state.mainThreadResult = "";
     try {
@@ -41,7 +55,14 @@ export struct BridgeTab {
     }
   }
 
-  async handleSyncPluginFromWorker() {
+  handleSyncPluginContext() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
+    this.runSyncPluginContext();
+  }
+
+  private async runSyncPluginFromWorker() {
     this.state.busyKey = "sync-worker";
     this.state.syncFromWorkerResult = "";
     try {
@@ -53,7 +74,14 @@ export struct BridgeTab {
     }
   }
 
-  async handleFaultInjectionCheck() {
+  async handleSyncPluginFromWorker() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
+    await this.runSyncPluginFromWorker();
+  }
+
+  private async runFaultInjectionCheck() {
     this.state.busyKey = "fault";
     this.state.faultInjectionResult = "";
     try {
@@ -66,7 +94,14 @@ export struct BridgeTab {
     }
   }
 
-  async handleRawPayloadDemo() {
+  async handleFaultInjectionCheck() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
+    await this.runFaultInjectionCheck();
+  }
+
+  private async runRawPayloadDemo() {
     this.state.busyKey = "raw";
     this.state.rawPayloadResult = "";
     try {
@@ -80,7 +115,14 @@ export struct BridgeTab {
     }
   }
 
-  async handleProfileDemo() {
+  async handleRawPayloadDemo() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
+    await this.runRawPayloadDemo();
+  }
+
+  private async runProfileDemo() {
     this.state.busyKey = "profile";
     this.state.profileResult = "";
     try {
@@ -93,7 +135,17 @@ export struct BridgeTab {
     }
   }
 
+  async handleProfileDemo() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
+    await this.runProfileDemo();
+  }
+
   handleToggleBackIntercept() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
     this.state.interceptEnabled = toggleBackPressIntercept();
     this.state.interceptResult = this.state.interceptEnabled
       ? "✓ intercept is ON"
@@ -101,18 +153,18 @@ export struct BridgeTab {
   }
 
   async handleRunSuite() {
-    if (this.state.suiteRunning) {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
       return;
     }
     this.state.suiteRunning = true;
     this.state.suiteResult = "";
     try {
-      await this.handlePluginLogin();
-      this.handleSyncPluginContext();
-      await this.handleSyncPluginFromWorker();
-      await this.handleRawPayloadDemo();
-      await this.handleProfileDemo();
-      await this.handleFaultInjectionCheck();
+      await this.runPluginLogin();
+      this.runSyncPluginContext();
+      await this.runSyncPluginFromWorker();
+      await this.runRawPayloadDemo();
+      await this.runProfileDemo();
+      await this.runFaultInjectionCheck();
       const results = [
         this.state.loginResult,
         this.state.mainThreadResult,
@@ -134,6 +186,9 @@ export struct BridgeTab {
   }
 
   handleClearResults() {
+    if (this.state.suiteRunning || this.state.busyKey !== "") {
+      return;
+    }
     this.state.clearResults();
   }
 
@@ -179,6 +234,7 @@ export struct BridgeTab {
             verify: $r("app.string.demo_b1_verify"),
             statusText: this.state.loginResult,
             state: this.state.stateOf("login", this.state.loginResult),
+            disabled: this.isCardDisabled("login"),
             buttons: [
               new DemoButton($r("app.string.demo_b1_action"), (): void => {
                 this.handlePluginLogin();
@@ -195,6 +251,7 @@ export struct BridgeTab {
             verify: $r("app.string.demo_b2_verify"),
             statusText: this.state.mainThreadResult,
             state: this.state.stateOf("sync-main", this.state.mainThreadResult),
+            disabled: this.isCardDisabled("sync-main"),
             buttons: [
               new DemoButton($r("app.string.demo_b2_action"), (): void =>
                 this.handleSyncPluginContext(),
@@ -210,6 +267,7 @@ export struct BridgeTab {
             verify: $r("app.string.demo_b3_verify"),
             statusText: this.state.syncFromWorkerResult,
             state: this.state.stateOf("sync-worker", this.state.syncFromWorkerResult),
+            disabled: this.isCardDisabled("sync-worker"),
             buttons: [
               new DemoButton($r("app.string.demo_b3_action"), (): void => {
                 this.handleSyncPluginFromWorker();
@@ -226,6 +284,7 @@ export struct BridgeTab {
             verify: $r("app.string.demo_b4_verify"),
             statusText: this.state.rawPayloadResult,
             state: this.state.stateOf("raw", this.state.rawPayloadResult),
+            disabled: this.isCardDisabled("raw"),
             buttons: [
               new DemoButton($r("app.string.demo_b4_action"), (): void => {
                 this.handleRawPayloadDemo();
@@ -242,6 +301,7 @@ export struct BridgeTab {
             verify: $r("app.string.demo_b5_verify"),
             statusText: this.state.profileResult,
             state: this.state.stateOf("profile", this.state.profileResult),
+            disabled: this.isCardDisabled("profile"),
             buttons: [
               new DemoButton($r("app.string.demo_b5_action"), (): void => {
                 this.handleProfileDemo();
@@ -258,6 +318,7 @@ export struct BridgeTab {
             verify: $r("app.string.demo_b6_verify"),
             statusText: this.state.faultInjectionResult,
             state: this.state.stateOf("fault", this.state.faultInjectionResult),
+            disabled: this.isCardDisabled("fault"),
             buttons: [
               new DemoButton($r("app.string.demo_b6_action"), (): void => {
                 this.handleFaultInjectionCheck();
@@ -273,6 +334,7 @@ export struct BridgeTab {
             verify: $r("app.string.demo_b7_verify"),
             statusText: this.state.interceptResult,
             state: this.state.stateOf("back-press", this.state.interceptResult),
+            disabled: this.isCardDisabled("back-press"),
             buttons: [
               new DemoButton(
                 this.state.interceptEnabled

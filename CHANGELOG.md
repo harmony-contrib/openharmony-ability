@@ -116,100 +116,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`is_continuation_restore`, `take_continuation_data`, `set_continue_snapshot`); the separate
   continuation facade crate was removed.
 
-### Added
-
-- Add stable check IDs (`BRIDGE-01` through `RESOURCE-01`) and action IDs to the demo cards,
-  document them in the demo README test map, and add configurable JSON click scenarios under
-  `demo/scenarios/` with a local runner (`pnpm run demo:smoke`). The default scenario covers
-  launch, async login, WebView mount, JavaScript evaluation, dynamic Hide/Show labels, and tab
-  persistence; a second example drives the Bridge safe suite and result reset.
-- Add `Run safe bridge suite` and `Clear results` to the Bridge tab, sequencing six
-  non-destructive checks and resetting only their in-memory UI results.
-- Surface Deep Link initial/latest URI reads and the Autostart status query with demo-only native
-  wrappers and Platform cards; record the full registered/not-registered plugin coverage map and
-  leave AppControl's destructive actions out of automated checks.
-- Add a dark color resource set, bilingual `demo_*` string resources and localized tab/card copy.
-  Runtime result strings from Rust and platform errors remain verbatim.
-- Add the safe PLATFORM-09 color-mode card and demo-only `AppControlClient::set_color_mode`
-  wrapper for dark, light, and follow-system modes with an explicit restore of the mode captured
-  before the first change. Terminate, restart, and hide remain outside automation.
-- Add `platform-safe.json` and `platform-color-mode.json` scenarios for announcement delivery,
-  both Deep Link reads, Autostart, theme switching, and mode restoration.
-- Add PLATFORM-10 accessibility-state reads, PLATFORM-11 window avoid-area queries, and
-  pause/resume/release controls on the audio card, with a `platform-diagnostics` scenario.
-- Register `SystemStatePlugin` in the demo, add demo-only read wrappers and PLATFORM-12 for
-  thermal, display, available-area, code-directory, network, and power snapshots, and add the
-  `platform-system-state` scenario. Declare the `GET_NETWORK_INFO` permission used by the
-  network query.
-- Register `ClipboardPlugin` and `NotificationPlugin` in the demo and add PLATFORM-13/14 for
-  clipboard write/read/clear and notification show/dismiss. These permission- or
-  side-effect-gated paths stay manual and are documented in the verification matrix.
-- Add the PLATFORM-15 window-rectangle query through the existing Window plugin, with the
-  `platform-window` scenario. Files `file_icon` and sandbox `trash_item` returned platform errors
-  on the test device, so they are documented as limitations rather than shipped as failing cards.
-- Add PLATFORM-16 capability probes for conditional menu, navigation, statusbar, account, and
-  updater surfaces using syscap, API level, and device type, with the `platform-capabilities`
-  scenario. The probes do not register those plugins or open external service UI.
-- Register `NavigationPlugin` and add PLATFORM-17 tabs show/select/close, PLATFORM-18 Window
-  prompt with Cancel dismissal, and PLATFORM-19 URL scheme declaration check with a viewData
-  skill for `ohos-ability-demo`. Add `platform-navigation` and `platform-interactions` scenarios.
-- Add [demo/DEVICE-VERIFICATION.md](demo/DEVICE-VERIFICATION.md) with the complete MatePad Pro
-  12-inch tablet baseline (13/13 scenarios, 180/180 steps) and a pending phone section for the
-  next device.
-
-### Changed
-
-- Redesign the unified demo as `Native Bridge Lab`: regroup checks into Bridge, WebView, Platform,
-  and Resource tabs; give every card an explicit mechanism, pass condition, status badge, and raw
-  result; keep the main-window native surface alive across tab changes; and make the sub-window
-  layout usable on phone and tablet screens.
-- Split the demo page shell, headers, native surface, and each tab into dedicated ArkTS
-  components with a typed demo-only run-state model; async results now persist across tab changes
-  without changing any library contract.
-- Increase interactive targets to at least 44vp, subscribe to system avoid-area changes, center
-  content at a 1100vp maximum width, and switch Bridge/Platform cards to two columns on wide
-  screens. All light/dark text and status color pairs used by the demo meet 4.5:1 contrast.
-- Give every card a localized Reference footer naming the plugin, method, and API or capability
-  that it exercises.
-- Refresh the embedded WebView page with a compact status card, clear action hierarchy,
-  responsive spacing, and light/dark color-scheme support while preserving the existing
-  JavaScript hooks and page title.
-- Add a shared Hide details / Show details toggle that hides card verification and reference
-  blocks for a compact view, and replace the large hero with a compact title header that stays
-  pinned above the tab bar while the tab content scrolls underneath.
-- Add per-tab instant search over check IDs, eyebrows, localized copy, verify conditions, and
-  References, with a shared query and explicit clear button. Add an `inputText` scenario action
-  and a `search-filter` scenario.
-
-### Fixed
-
-- Refresh dynamic demo action labels (Hide/Show WebView, Back Press toggle, ContentSlot
-  mount/release) after state changes, and keep the Bridge suite controls disabled while another
-  check is running.
-- Make the demo audio card report the accepted update separately from scheduled playback, use a
-  longer 1.2-second tone at 90% volume, and append a ringer-mode hint when the notification stream
-  may be muted. The accessibility announcement card now notes when its service is disabled.
-- Respect ancestor scroll clipping when the device smoke locates a button, and add a `scroll`
-  scenario action so expanded card results can be brought into view before assertions.
-
-### Docs
-
-- Add `demo/README.md` and `demo/README.zh-CN.md` with a quick-start guide, a card-by-card test
-  map, device run instructions, signing guidance, plugin coverage matrix, scenario schema and
-  actions, an automated-versus-manual verification matrix, troubleshooting for audio ringer/notification
-  volume and accessibility announcements, and rules for adding checks; link them from the matching
-  English and Chinese root READMEs.
-
-### Tests
-
-- Add `pnpm run test:demo` host tests for check-ID/document synchronization, light/dark contrast
-  and color-key parity, localized resource coverage, 44vp targets, scenario validation, and the
-  device layout-parser fixtures, and run it in the PR lint workflow.
-- Add a repeatable `pnpm run demo:smoke` device runner for ordered JSON scenarios. It locates
-  controls by stable action ID or rendered text, scrolls inside the active list, waits for
-  dynamic labels, never grants OS permission prompts, and can capture milestone screenshots.
-  The runner rejects unknown flags, supports `--validate`, `--list`, and `--help` without a device,
-  and `waitForText` accepts candidate lists plus optional automatic scrolling.
+- Rebuild the unified `demo` app as `Native Bridge Lab` (#170): split the page shell, pinned header,
+  tabs, persistent `DefaultXComponent` surface, and sub-window into dedicated ArkTS components with
+  typed per-tab state, localized `base` / `en_US` / `zh_CN` copy, light/dark color palettes meeting
+  4.5:1 contrast, 44vp touch targets, a compact details toggle, and main-window card search/filter
+  isolated from the sub-window controls.
+- Expand demo verification to 33 stable check IDs (`BRIDGE-01..08`, `WEBVIEW-01..04`,
+  `PLATFORM-01..19`, `RESOURCE-01`, `SUBWINDOW-01`): add the Bridge safe suite with concurrency
+  guards, active WebView tag routing across standard/composed/bottom mounts, safe `AppControl`
+  color-mode switching and restore, audio pause/replay/release controls, read-only `SystemState`,
+  `Clipboard`, `Notification`, `Navigation` bottom-bar slots, window geometry/prompt (API 19+),
+  URL scheme declaration checks, and HMS/OpenHarmony capability prerequisite probes
+  ([demo/README.md](demo/README.md), [demo/README.zh-CN.md](demo/README.zh-CN.md),
+  [demo/DEVICE-VERIFICATION.md](demo/DEVICE-VERIFICATION.md)).
+- Add host contract tests (`pnpm run test:demo`, run in PR CI) and a configurable HDC scenario
+  runner (`pnpm run demo:smoke`) with 13 checked-in JSON scenarios under `demo/scenarios/`,
+  scroll-clipping-aware target lookup, deadline-bounded subprocess timeouts, atomic screenshot
+  publishing, and `--validate` / `--list` / `--help` offline modes.
 
 ## [1.0.0-beta.3]
 

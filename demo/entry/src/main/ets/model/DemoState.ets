@@ -55,6 +55,7 @@ export class BridgeDemoState {
 @Observed
 export class WebViewDemoState {
   busyKey: string = "";
+  activeTag: string = "demo_webview";
   visible: boolean = true;
   mounted: boolean = false;
   lifecycleResult: string = "";

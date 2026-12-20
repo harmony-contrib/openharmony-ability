@@ -8,7 +8,11 @@
     { "action": "click", "id": "PLATFORM-10-action-0" },
     { "action": "waitForText", "text": "font scale=", "scroll": "down" },
     { "action": "click", "id": "PLATFORM-10-action-1" },
-    { "action": "waitForText", "text": "screen reader enabled=", "scroll": "down" },
+    {
+      "action": "waitForText",
+      "text": ["screen reader enabled=", "isScreenReaderOpenSync requires API 18+"],
+      "scroll": "down"
+    },
     { "action": "click", "id": "PLATFORM-10-action-2" },
     { "action": "waitForText", "text": "touch exploration enabled=", "scroll": "down" },
     { "action": "click", "id": "PLATFORM-11-action-0" },
