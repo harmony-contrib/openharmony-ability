@@ -664,13 +664,14 @@ export class FilesPlugin extends AsyncPluginBase {
       if (typeof req.path !== "string" || !req.path.trim()) {
         throw new Error("reveal-in-dir.path must be a non-empty string");
       }
-      // Implicit viewData Want: no bundle/ability/module triple. The system
-      // resolves the file manager; vendor pinning is forbidden by the
-      // adaptation contract. The file manager reads the target from
-      // parameters.fileUri + parameters.external_storage_uuid ("LOCAL" is the
-      // local disk id), not from a top-level uri field.
+      // Implicit viewData Want targeting the filemanager://openDirectory skill
+      // (no vendor bundle/ability/module triple). Top-level `uri` selects the
+      // system file manager's directory-open skill instead of unrelated empty-URI
+      // viewData handlers, while the target folder itself is read from
+      // parameters.fileUri + parameters.external_storage_uuid ("LOCAL").
       const want: Want = {
         action: "ohos.want.action.viewData",
+        uri: "filemanager://openDirectory",
         parameters: {
           fileUri: mapToVirtualUri(req.path),
           external_storage_uuid: "LOCAL",
@@ -679,19 +680,32 @@ export class FilesPlugin extends AsyncPluginBase {
       try {
         await context.abilityContext.startAbility(want);
       } catch (error) {
-        // 16000019 / 16000001: no ability on this system matches the implicit
-        // Want — report explicitly unsupported. 16000011: the calling context
-        // was destroyed — report as a context failure.
+        // 16000019: no ability matches the implicit Want; 16000001: resolved
+        // ability does not exist; 801: capability not supported — report as
+        // explicitly unsupported. 16000011 / 16200001: calling context does not
+        // exist or has been released — report as a context failure.
         const err = error as BusinessError;
-        if (err.code === 16000019 || err.code === 16000001) {
+        const code = err?.code;
+        if (code === 16000019) {
           throw new Error(
             "reveal-in-dir is unsupported on this system: no ability matches " +
-              `the implicit viewData Want (${err.code})`,
+              "the implicit filemanager://openDirectory viewData Want (16000019)",
           );
         }
-        if (err.code === 16000011) {
+        if (code === 16000001) {
           throw new Error(
-            "reveal-in-dir failed: the calling ability context was destroyed (16000011)",
+            "reveal-in-dir is unsupported on this system: resolved file-manager " +
+              "ability does not exist (16000001)",
+          );
+        }
+        if (code === 801) {
+          throw new Error(
+            "reveal-in-dir is unsupported on this system: capability not supported (801)",
+          );
+        }
+        if (code === 16000011 || code === 16200001) {
+          throw new Error(
+            `reveal-in-dir failed: the calling ability context is no longer valid (${code})`,
           );
         }
         throw new Error(`reveal-in-dir startAbility failed: ${String(error)}`);

@@ -11,7 +11,7 @@ use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi_ohos::ValueType;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
 
 /// Fixed per-module window ID block size assigned by ArkTS `BridgeHostRegistry`.
@@ -95,14 +95,12 @@ pub(crate) struct WindowCreationRegistry {
     id_range: Mutex<WindowIdRange>,
     tsfn: RwLock<Option<CreateSubWindowTsfn>>,
     pending: Mutex<Option<HashMap<i64, PendingFloat>>>,
-    /// Creation ids settled with `registered = false`. They are terminal, not
-    /// ready: callers must clear their queued work and surface a failure.
-    /// Only `settle(id, true)` or `reset()` clears an entry.
-    failed: Mutex<HashSet<i64>>,
-    /// Subset of [`Self::failed`] already reported to the embedder by
-    /// [`Self::take_failed`] or [`Self::take_all_failed`], so each failure is
-    /// surfaced once while the failed state stays terminal.
-    failed_reported: Mutex<HashSet<i64>>,
+    /// Creation ids settled with `registered = false` (including rejected
+    /// platform creation and deferred creation canceled before show), mapped to
+    /// whether the failure has already been reported by [`Self::take_failed`]
+    /// or [`Self::take_all_failed`]. Entries stay terminal (not ready) until
+    /// `settle(id, true)` or `reset()`, while each failure is reported once.
+    failed: Mutex<HashMap<i64, bool>>,
 }
 
 impl Default for WindowCreationRegistry {
@@ -111,8 +109,7 @@ impl Default for WindowCreationRegistry {
             id_range: Mutex::new(WindowIdRange::default()),
             tsfn: RwLock::new(None),
             pending: Mutex::new(None),
-            failed: Mutex::new(HashSet::new()),
-            failed_reported: Mutex::new(HashSet::new()),
+            failed: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -140,8 +137,8 @@ impl WindowCreationRegistry {
     }
 
     /// Clears the window-creation TSFN, drains any unsettled pending entries, wakes
-    /// their waiters outside the mutex, and clears the failed / failed-reported
-    /// window-id sets during bridge-session teardown.
+    /// their waiters outside the mutex, and clears the failed / reported state
+    /// map during bridge-session teardown.
     pub(crate) fn reset(&self) {
         if let Ok(mut slot) = self.tsfn.write() {
             *slot = None;
@@ -153,14 +150,7 @@ impl WindowCreationRegistry {
                 .map(|map| map.into_values().filter_map(|p| p.waker).collect())
                 .unwrap_or_default()
         };
-        self.failed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-        self.failed_reported
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        self.failed_guard().clear();
         for waker in wakers {
             waker.wake();
         }
@@ -172,14 +162,8 @@ impl WindowCreationRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn failed_guard(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
+    fn failed_guard(&self) -> std::sync::MutexGuard<'_, HashMap<i64, bool>> {
         self.failed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn failed_reported_guard(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
-        self.failed_reported
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -292,30 +276,32 @@ impl WindowCreationRegistry {
     /// Whether window `id`'s creation chain settled with `registered = false`.
     /// This state is terminal until `settle(id, true)` or `reset()`.
     pub(crate) fn is_failed(&self, id: i64) -> bool {
-        self.failed_guard().contains(&id)
+        self.failed_guard().contains_key(&id)
     }
 
     /// Reports the failed marker for `id` once, returning whether this call
-    /// reported it. The failed state itself stays terminal; only
-    /// `settle(id, true)` or `reset()` clears it.
+    /// reported it. Checking and marking reported run atomically under the
+    /// single `failed` mutex so a concurrent `settle(id, true)` or `reset()`
+    /// cannot interleave.
     pub(crate) fn take_failed(&self, id: i64) -> bool {
-        if !self.is_failed(id) {
+        let mut failed = self.failed_guard();
+        let Some(reported) = failed.get_mut(&id) else {
             return false;
-        }
-        self.failed_reported_guard().insert(id)
+        };
+        !std::mem::replace(reported, true)
     }
 
     /// Reports every failed creation id not yet reported, marking them
     /// reported. The failed state stays terminal; ids are reported once.
     pub(crate) fn take_all_failed(&self) -> Vec<i64> {
-        let failed = self.failed_guard();
-        let mut reported = self.failed_reported_guard();
-        let fresh: Vec<i64> = failed
-            .iter()
-            .filter(|id| !reported.contains(id))
-            .copied()
-            .collect();
-        reported.extend(fresh.iter().copied());
+        let mut failed = self.failed_guard();
+        let mut fresh = Vec::new();
+        for (&id, reported) in failed.iter_mut() {
+            if !*reported {
+                *reported = true;
+                fresh.push(id);
+            }
+        }
         fresh
     }
 
@@ -351,10 +337,10 @@ impl WindowCreationRegistry {
             let mut failed = self.failed_guard();
             if registered {
                 failed.remove(&window_id);
-                self.failed_reported_guard().remove(&window_id);
-            } else if failed.insert(window_id) {
-                // A new failure starts unreported so the embedder sees it once.
-                self.failed_reported_guard().remove(&window_id);
+            } else {
+                // A new failure starts unreported (`false`); repeated `false`
+                // settlements for an already-failed id keep its reported flag.
+                failed.entry(window_id).or_insert(false);
             }
         }
         let waker = {
@@ -604,12 +590,22 @@ mod tests {
         assert!(reg.is_failed(C));
         assert_eq!(reg.take_all_failed(), vec![C]);
         assert!(reg.take_all_failed().is_empty());
+        // Repeated false settlement after reporting must not re-arm reporting.
+        reg.settle(C, false);
+        assert!(!reg.take_failed(C));
+        assert!(reg.take_all_failed().is_empty());
         assert!(reg.is_failed(C));
         assert!(!reg.is_ready(C));
         reg.settle(C, true);
         assert!(reg.is_ready(C));
         assert!(!reg.is_failed(C));
+        assert!(!reg.take_failed(C));
         assert!(reg.take_all_failed().is_empty());
+        // A fresh failure after recovery starts unreported again.
+        reg.register_pending(C);
+        reg.settle(C, false);
+        assert!(reg.take_failed(C));
+        assert!(!reg.take_failed(C));
     }
 
     #[test]

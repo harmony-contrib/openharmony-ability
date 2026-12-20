@@ -8,20 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - **Breaking (behavioral)**: a failed window-creation settlement (`registered = false`) is now
-  terminal. `OpenHarmonyApp::is_window_ready` returns `false` for a failed window until the same
-  id settles successfully or the session resets; `is_window_failed`, `take_window_failed` and
-  `take_failed_window_ids` report each failure once without clearing the failed state. A
-  synchronous `create_os_window` TSFN dispatch failure no longer leaves a failed marker for an id
-  the caller never received.
-- Add `MenuClient::is_active()` and `StatusBarClient::is_active()`; per-session Ability
-  re-initialization rebuilds the menu/status-bar bridge clients and reintroduces
-  `muda::set_menu_client(app, client)` and tray-icon's `set_ohos_app` replacement.
-- `NativeAbility.onPrepareToTerminateAsync` runs the lifecycle
-  `onPrepareToTerminate` probes before calling `requestWindowClose`, so a probe veto
-  stops the main-window close before `CloseRequested` is dispatched. Independent
-  windows (`NativeWindowAbility`) keep the per-window close flow only.
-- `reveal-in-dir` uses the implicit vendor-neutral `viewData` Want again, with explicit error
-  mapping for unsupported and context-destroyed results.
+  terminal. `OpenHarmonyApp::is_window_ready` returns `false` and `is_window_failed` returns `true`
+  for a failed window until the same id settles successfully or the session resets;
+  `take_window_failed` and `take_failed_window_ids` report each failure once without clearing the
+  terminal failed state. A synchronous `create_os_window` TSFN dispatch failure no longer leaves a
+  failed marker for an id the caller never received.
+- Add `MenuClient::is_active()` and `StatusBarClient::is_active()` so downstream menu and tray
+  adapters (such as `muda` and `tray-icon`) can detect retired session clients and rebuild them when
+  an Ability session is recreated.
+- `NativeAbility.onPrepareToTerminate` / `onPrepareToTerminateAsync` (invoked by the system for
+  Ability pre-termination when the host declares `ohos.permission.PREPARE_APP_TERMINATE`, such as
+  Dock/system close on API 15+ or Ability close on API 12–14; API 15+ title-bar close buttons
+  continue to route through per-window `windowWillClose`) run the lifecycle `onPrepareToTerminate`
+  probes before calling `requestWindowClose`, so an app-level probe veto stops termination before
+  `CloseRequested` is dispatched. Independent windows (`NativeWindowAbility`) keep the per-window
+  close flow only.
+- `reveal-in-dir` uses the implicit vendor-neutral `ohos.want.action.viewData` Want targeting
+  `uri: "filemanager://openDirectory"` (`parameters.fileUri` + `external_storage_uuid: "LOCAL"`),
+  with explicit error mapping for unsupported and invalid-context results.
 - **Breaking**: `StageEventType` no longer implements `From<i32>`; use `TryFrom<i32>` instead.
   Unknown stage-event codes now return the raw value so the lifecycle dispatcher can log and
   drop the event instead of panicking.
@@ -132,8 +136,8 @@ Package changelogs below contain capability-specific notes and existing release 
 ### Plugins
 
 - Add accessibility, Huawei Account, startup settings, clipboard, deep-link, fault-injection,
-  menu, navigation, notification, status-bar, system-state and AppGallery updater
-  packages.
+  menu, notification, status-bar, system-state and AppGallery updater
+  packages, plus Rust continuation and screenshot facades.
 - Expand WebView support with DOM storage, initialization scripts, URL/header/HTML loading,
   controller settings, HTTPS interception, async custom protocols, page/drag/window callbacks,
   PDF generation/printing, snapshots, viewport capture and pixel-color queries.
@@ -145,9 +149,8 @@ Package changelogs below contain capability-specific notes and existing release 
 - **Configuration**: clipboard factories require an application-specific `metadataMimeType`;
   notification factories require the application's response `scheme`. Keep these values in
   the application's factory configuration.
-- Startup enable/disable requests open system settings for user choice. WebView screenshots
-  and capture are provided by the WebView plugin; continuation state lives on `OpenHarmonyApp`
-  and needs no separate HAR.
+- Startup enable/disable requests open system settings for user choice. Screenshot delegates
+  to the WebView plugin; continuation uses core lifecycle state and needs no separate HAR.
 
 ### Fixes
 

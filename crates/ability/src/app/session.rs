@@ -239,32 +239,44 @@ impl OpenHarmonyApp {
         self.window_creation.create_os_window(params)
     }
 
-    /// Whether the ArkTS creation chain for window `id` has settled successfully
-    /// on this app. A failed settlement (`registered = false`) is not ready;
-    /// that failed state is terminal until a later successful settlement for
-    /// the same id or a session `reset`.
+    /// Whether window `id` is neither awaiting ArkTS creation settlement nor in
+    /// the terminal failed-creation state (`registered = false`) on this app.
+    ///
+    /// Note that this is a creation-gate query, not a live-window existence
+    /// check: the main window (`0`), unknown ids, and ids cleared on session
+    /// `reset` also read `true`. A `registered = false` settlement (including a
+    /// platform creation failure or a deferred window canceled before show)
+    /// keeps `is_window_ready(id)` `false` until a later `registered = true`
+    /// settlement for the same id or a session `reset`.
     #[cfg(feature = "window")]
     pub fn is_window_ready(&self, id: i64) -> bool {
         self.window_creation.is_ready(id)
     }
 
-    /// Whether window `id`'s creation chain settled with `registered = false`.
-    /// The failed state is terminal until a later successful settlement for
-    /// the same id or a session `reset`.
+    /// Whether window `id`'s creation chain settled without a registered OS
+    /// window (`registered = false`, including platform creation rejection or a
+    /// deferred window canceled before show).
+    ///
+    /// Idempotent query: does not consume the once-only report marker. The
+    /// failed state stays terminal until a later successful settlement for the
+    /// same id or a session `reset`.
     #[cfg(feature = "window")]
     pub fn is_window_failed(&self, id: i64) -> bool {
         self.window_creation.is_failed(id)
     }
 
-    /// Reports the failed marker for window `id` once, returning whether this
-    /// call reported it. Does not clear the terminal failed state.
+    /// Consumes the once-only failure-report marker for window `id` atomically,
+    /// returning `true` on the first report (`take_window_failed` or
+    /// [`Self::take_failed_window_ids`]) while keeping the failed state itself
+    /// terminal.
     #[cfg(feature = "window")]
     pub fn take_window_failed(&self, id: i64) -> bool {
         self.window_creation.take_failed(id)
     }
 
-    /// Reports every failed window-creation id not yet reported, marking them
-    /// reported. Does not clear the terminal failed state.
+    /// Consumes the once-only failure-report marker for every unreported failed
+    /// window-creation id atomically, returning the newly reported ids while
+    /// keeping their failed state terminal.
     #[cfg(feature = "window")]
     pub fn take_failed_window_ids(&self) -> Vec<i64> {
         self.window_creation.take_all_failed()
