@@ -2,6 +2,10 @@
 
 English | [简体中文](README.zh-CN.md)
 
+Per-device results are tracked in [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md): the MatePad
+Pro 12-inch tablet baseline is complete and the phone section is ready to fill after switching
+devices.
+
 `demo` is the unified, runnable showcase for `openharmony-ability`. It is not a product UI:
 each card isolates one path across the `demo_native` or `demo_sub_native` module, states what it
 verifies, and reports the actual result of the latest run.

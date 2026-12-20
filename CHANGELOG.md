@@ -149,6 +149,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Register `NavigationPlugin` and add PLATFORM-17 tabs show/select/close, PLATFORM-18 Window
   prompt with Cancel dismissal, and PLATFORM-19 URL scheme declaration check with a viewData
   skill for `ohos-ability-demo`. Add `platform-navigation` and `platform-interactions` scenarios.
+- Add [demo/DEVICE-VERIFICATION.md](demo/DEVICE-VERIFICATION.md) with the complete MatePad Pro
+  12-inch tablet baseline (13/13 scenarios, 180/180 steps) and a pending phone section for the
+  next device.
 
 ### Changed
 

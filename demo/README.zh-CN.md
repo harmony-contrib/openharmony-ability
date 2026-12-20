@@ -2,6 +2,9 @@
 
 [English](README.md) | 简体中文
 
+按设备记录的结果见 [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md)：MatePad Pro 12 寸平板基线已完成，
+手机部分将在切换设备后补填。
+
 `demo` 是 `openharmony-ability` 的统一可运行示例。它不是产品界面：每张卡片只隔离
 `demo_native` 或 `demo_sub_native` 模块中的一条调用路径，写明它验证什么，并报告最近一次
 运行的真实结果。
