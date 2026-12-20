@@ -1056,9 +1056,9 @@ export class WindowManager {
       hilog.warn(
         DOMAIN,
         "WindowManager",
-        'setWindowTitle %{public}d title="%{public}s" failed: %{public}s',
+        "setWindowTitle %{public}d (len=%{public}d) failed: %{public}s",
         hintWindowId,
-        title,
+        title.length,
         String(error),
       );
       throw error as Error;
@@ -1260,7 +1260,11 @@ export class WindowManager {
   }
 
   async setPointerVisible(visible: boolean): Promise<void> {
-    await pointer.setPointerVisible(visible);
+    try {
+      await pointer.setPointerVisible(visible);
+    } catch (error) {
+      throw error as Error;
+    }
   }
 
   getRealWindowId(windowId: number): number {

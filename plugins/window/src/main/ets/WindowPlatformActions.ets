@@ -319,18 +319,20 @@ export async function applyWindowStatusBar(
   context: BridgeCallContext,
 ): Promise<void> {
   assertCallActive(context);
+  const systemBarApi = win as object as WindowSystemBarApi;
+  if (
+    deviceInfo.deviceType === "2in1" ||
+    deviceInfo.deviceType === "pc" ||
+    typeof systemBarApi.setWindowSystemBarProperties !== "function" ||
+    typeof systemBarApi.setSpecificSystemBarEnabled !== "function"
+  ) {
+    throw new Error("Window status bar API is unavailable on this device");
+  }
   const properties: window.SystemBarProperties = {
     statusBarContentColor: request.lightContent ? "#ffffffff" : "#ff000000",
   };
   if (request.background !== undefined && request.background !== null) {
     properties.statusBarColor = colorArgbToHex(request.background);
-  }
-  const systemBarApi = win as object as WindowSystemBarApi;
-  if (
-    typeof systemBarApi.setWindowSystemBarProperties !== "function" ||
-    typeof systemBarApi.setSpecificSystemBarEnabled !== "function"
-  ) {
-    throw new Error("Window status bar API is unavailable on this device");
   }
   try {
     await systemBarApi.setWindowSystemBarProperties(properties);

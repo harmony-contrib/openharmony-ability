@@ -980,7 +980,7 @@ export class WindowPlugin extends AsyncPluginBase {
       display.getDisplayByIdSync(request.displayId);
     } catch (error) {
       throw new Error(
-        `set-bounds-on-display: invalid display ${request.displayId}: ${String(error)}`,
+        `set-bounds-on-display: display lookup failed for ${request.displayId}: ${String(error)}`,
       );
     }
     const manager = WindowManager.getInstance();

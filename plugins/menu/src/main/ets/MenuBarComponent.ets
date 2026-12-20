@@ -554,18 +554,26 @@ export struct MenuBarComponent {
       } catch {
         this.hostMenuKey = "";
       }
-      this.acceleratorMatcher = getAcceleratorMatcher(this.hostMenuKey);
+      if (this.hostMenuKey) {
+        this.acceleratorMatcher = getAcceleratorMatcher(this.hostMenuKey);
+      }
     }
     // Register callback for this window's menu data (MW-5)
     const windowKey = this.registryKey();
-    menubarVisibilityTracker.set(this.registryKey(), this.menubarVisible);
+    if (!windowKey) {
+      return;
+    }
+    menubarVisibilityTracker.set(windowKey, this.menubarVisible);
     this.menuCallback = {
       onMenubarItems: (items: MenuItemData[]): void => {
         this.setMenubarItems(items);
       },
       onMenubarVisible: (visible: boolean): void => {
         this.menubarVisible = visible;
-        menubarVisibilityTracker.set(this.registryKey(), visible);
+        const currentKey = this.registryKey();
+        if (currentKey) {
+          menubarVisibilityTracker.set(currentKey, visible);
+        }
       },
       onMenuPopupItems: (items: MenuItemData[], x: number, y: number): void => {
         this.setPopupItems(items);
@@ -624,7 +632,11 @@ export struct MenuBarComponent {
     this.menubarItemAreas.clear();
     // Unregister callback and handlers for this window
     const windowKey = this.registryKey();
-    if (this.menuCallback && unregisterMenuDataCallback(windowKey, this.menuCallback)) {
+    if (
+      windowKey &&
+      this.menuCallback &&
+      unregisterMenuDataCallback(windowKey, this.menuCallback)
+    ) {
       unregisterAcceleratorMatcher(windowKey);
       menubarVisibilityTracker.delete(windowKey);
     }

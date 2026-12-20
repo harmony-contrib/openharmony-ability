@@ -529,12 +529,16 @@ impl PointerInputData {
     /// Returns `true` when this pointer represents physical-mouse or cursor-button input
     /// rather than a touchscreen, stylus, or multi-finger touchpad gesture.
     ///
-    /// On 2-in-1 devices, ArkUI has no dedicated `Touchpad` source variant: two-finger
-    /// touchpad gestures report [`UIInputSourceType::Mouse`] paired with
-    /// [`UIInputToolType::Touchpad`] or [`UIInputToolType::Finger`] on [`UIInputEvent::Axis`],
-    /// which this method classifies as `false`. Direct [`UIInputEvent::Mouse`] cursor events
-    /// (including single-finger clickpad clicks and drags) and physical mouse events return
-    /// `true`.
+    /// Classification checks ArkUI metadata in priority order:
+    /// 1. [`UIInputEvent::Mouse`] always returns `true` (including single-finger clickpad
+    ///    clicks and drags).
+    /// 2. [`UIInputToolType::Mouse`] returns `true` regardless of event or source type.
+    /// 3. [`UIInputSourceType::Mouse`] returns `true` unless `tool_type` is
+    ///    [`UIInputToolType::Touchpad`], [`UIInputToolType::Finger`], or
+    ///    [`UIInputToolType::Pen`] (including [`UIInputToolType::Unknown`]; 2-in-1 touchpad
+    ///    gestures reporting [`UIInputSourceType::Mouse`] with [`UIInputToolType::Touchpad`]
+    ///    or [`UIInputToolType::Finger`] on [`UIInputEvent::Axis`] return `false`).
+    /// 4. All other combinations return `false`.
     #[must_use]
     pub fn is_mouse_pointer(&self) -> bool {
         is_mouse_input(self.event_type, self.source_type, self.tool_type)
