@@ -374,9 +374,17 @@ export class MenuPlugin extends AsyncPluginBase {
       }
     };
 
-    const hostContext =
-      (mainWindow.getUIContext().getHostContext() as common.UIAbilityContext | undefined) ??
-      context.abilityContext;
+    let hostContext: common.UIAbilityContext = context.abilityContext;
+    try {
+      const uiHost = mainWindow.getUIContext().getHostContext() as
+        | common.UIAbilityContext
+        | undefined;
+      if (uiHost !== undefined) {
+        hostContext = uiHost;
+      }
+    } catch {
+      hostContext = context.abilityContext;
+    }
     const executor = new PredefinedActionExecutor(
       (_code: number): Promise<void> => hostContext.terminateSelf(),
     );

@@ -119,7 +119,12 @@ export class AppControlPlugin extends SyncPluginBase {
           "restart requires API level 12+ on OpenHarmony (restartApp is unavailable)",
         );
       }
-      applicationContext.restartApp(want);
+      try {
+        applicationContext.restartApp(want);
+      } catch (error) {
+        hilog.error(DOMAIN, "AppControl", "restartApp failed: %{public}s", String(error));
+        throw error as Error;
+      }
       return { typeName: RESTART_RESPONSE_TYPE, value: new BridgeAcknowledgement(true) };
     }
 

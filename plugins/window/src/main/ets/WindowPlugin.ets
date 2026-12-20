@@ -282,16 +282,20 @@ export class WindowPlugin extends AsyncPluginBase {
       if (deviceInfo.sdkApiVersion < 14) {
         throw new Error("get-window-stack requires API 14 or later");
       }
-      const ordered = await window.getWindowsByCoordinate(request.displayId);
-      this.assertCallActive(context);
-      const ids: number[] = [];
-      for (const win of ordered) {
-        const id = aliases.get(win.getWindowProperties().id);
-        if (id !== undefined && !ids.includes(id)) {
-          ids.push(id);
+      try {
+        const ordered = await window.getWindowsByCoordinate(request.displayId);
+        this.assertCallActive(context);
+        const ids: number[] = [];
+        for (const win of ordered) {
+          const id = aliases.get(win.getWindowProperties().id);
+          if (id !== undefined && !ids.includes(id)) {
+            ids.push(id);
+          }
         }
+        return { typeName: STACK_RESPONSE_TYPE, value: new WindowStackResponse(ids) };
+      } catch (error) {
+        throw new Error(`get-window-stack failed: ${String(error)}`);
       }
-      return { typeName: STACK_RESPONSE_TYPE, value: new WindowStackResponse(ids) };
     }
 
     if (action === "show-prompt-choice") {
@@ -662,7 +666,11 @@ export class WindowPlugin extends AsyncPluginBase {
       const request = parseFlagRequest(payload);
       const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
-      await target.window.setWindowKeepScreenOn(request.on);
+      try {
+        await target.window.setWindowKeepScreenOn(request.on);
+      } catch (error) {
+        throw new Error(`set-keep-screen-on failed: ${String(error)}`);
+      }
       this.assertCallActive(context);
       return this.ack(true);
     }
@@ -701,7 +709,12 @@ export class WindowPlugin extends AsyncPluginBase {
       const request = parseWindowIdRequest(payload);
       const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
-      const realId = target.window.getWindowProperties().id;
+      let realId: number;
+      try {
+        realId = target.window.getWindowProperties().id;
+      } catch (error) {
+        throw new Error(`get-real-window-id failed: ${String(error)}`);
+      }
       if (!Number.isInteger(realId) || realId < 1 || realId > MAX_WINDOW_DIMENSION) {
         throw new Error(
           `get-real-window-id: window ${request.windowId} returned invalid id '${realId}'`,
@@ -788,7 +801,11 @@ export class WindowPlugin extends AsyncPluginBase {
       const request = parseWindowPrivacyRequest(payload, this.id, action);
       const target = await this.resolveTargetWindow(request.windowId, context);
       this.assertCallActive(context);
-      await target.window.setWindowPrivacyMode(request.enabled);
+      try {
+        await target.window.setWindowPrivacyMode(request.enabled);
+      } catch (error) {
+        throw new Error(`set-privacy-mode failed: ${String(error)}`);
+      }
       this.assertCallActive(context);
       return this.ack(true);
     }
@@ -959,7 +976,13 @@ export class WindowPlugin extends AsyncPluginBase {
     if (deviceInfo.sdkApiVersion < 15) {
       throw new Error("set-bounds-on-display requires API 15");
     }
-    display.getDisplayByIdSync(request.displayId);
+    try {
+      display.getDisplayByIdSync(request.displayId);
+    } catch (error) {
+      throw new Error(
+        `set-bounds-on-display: display lookup failed for ${request.displayId}: ${String(error)}`,
+      );
+    }
     const manager = WindowManager.getInstance();
     const target = await this.resolveTargetWindowAfterIntake(
       request.windowId,

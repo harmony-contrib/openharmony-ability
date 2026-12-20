@@ -51,6 +51,7 @@ export class NativeWindowAbility extends UIAbility {
   }
 
   protected async restoreApplication(want: Want): Promise<void> {
+    let startError: Error | undefined = undefined;
     try {
       await this.context.startAbility({
         bundleName: this.context.abilityInfo.bundleName,
@@ -63,8 +64,30 @@ export class NativeWindowAbility extends UIAbility {
         parameters: want.parameters,
         entities: want.entities,
       });
-    } finally {
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "NativeWindowAbility",
+        "restoreApplication startAbility failed: %{public}s",
+        String(error),
+      );
+      startError = error as Error;
+    }
+    try {
       await this.context.terminateSelf();
+    } catch (terminateError) {
+      hilog.warn(
+        DOMAIN,
+        "NativeWindowAbility",
+        "restoreApplication terminateSelf failed: %{public}s",
+        String(terminateError),
+      );
+      if (startError === undefined) {
+        throw terminateError as Error;
+      }
+    }
+    if (startError !== undefined) {
+      throw startError;
     }
   }
 

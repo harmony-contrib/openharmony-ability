@@ -277,6 +277,8 @@ export class PromptDialogs {
     this.sessions.add(cancel);
     try {
       return await session.run(targetWindow.getUIContext());
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error));
     } finally {
       this.sessions.delete(cancel);
     }
@@ -290,7 +292,12 @@ export class PromptDialogs {
     context: BridgeCallContext,
     subscribeTargetClose?: (cancel: () => void) => () => void,
   ): Promise<number> {
-    const ui: UIContext = targetWindow.getUIContext();
+    let ui: UIContext;
+    try {
+      ui = targetWindow.getUIContext();
+    } catch (error) {
+      throw new Error(`Context menu UIContext unavailable: ${String(error)}`);
+    }
     const prompt = ui.getPromptAction();
     const items: ContextMenuItem[] = [];
     request.buttons.forEach((label: string, index: number): void => {
@@ -454,6 +461,8 @@ export class PromptDialogs {
         ),
       ]);
       return await result;
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error));
     } finally {
       if (opened && !disappeared && closeTask === undefined && !completed) {
         close();

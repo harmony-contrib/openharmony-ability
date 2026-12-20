@@ -660,23 +660,8 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
     this.dispatchHooks.push(hook);
   }
 
-  invokeNativeSyncIfActive(
-    pluginId: string,
-    event: string,
-    requestTypeName: string,
-    responseTypeName: string,
-    value: ESObject,
-  ): ESObject | undefined {
-    if (!this.abilityReady || this.closing || this.disposed || !this.pluginManager.has(pluginId)) {
-      return undefined;
-    }
-    return this.invokeNativeSyncForPlugin(
-      pluginId,
-      event,
-      requestTypeName,
-      responseTypeName,
-      value,
-    );
+  canInvokeNativeSync(pluginId: string): boolean {
+    return this.abilityReady && !this.closing && !this.disposed && this.pluginManager.has(pluginId);
   }
 
   attachEventSink(

@@ -526,9 +526,21 @@ impl TouchInputData {
 }
 
 impl PointerInputData {
-    /// Returns `true` when this pointer represents mouse/cursor-button input rather than
-    /// a touchscreen, stylus, or multi-finger touchpad gesture.
-    pub(crate) fn is_mouse_pointer(&self) -> bool {
+    /// Returns `true` when this pointer represents physical-mouse or cursor-button input
+    /// rather than a touchscreen, stylus, or multi-finger touchpad gesture.
+    ///
+    /// Classification checks ArkUI metadata in priority order:
+    /// 1. [`UIInputEvent::Mouse`] always returns `true` (including single-finger clickpad
+    ///    clicks and drags).
+    /// 2. [`UIInputToolType::Mouse`] returns `true` regardless of event or source type.
+    /// 3. [`UIInputSourceType::Mouse`] returns `true` unless `tool_type` is
+    ///    [`UIInputToolType::Touchpad`], [`UIInputToolType::Finger`], or
+    ///    [`UIInputToolType::Pen`] (including [`UIInputToolType::Unknown`]; 2-in-1 touchpad
+    ///    gestures reporting [`UIInputSourceType::Mouse`] with [`UIInputToolType::Touchpad`]
+    ///    or [`UIInputToolType::Finger`] on [`UIInputEvent::Axis`] return `false`).
+    /// 4. All other combinations return `false`.
+    #[must_use]
+    pub fn is_mouse_pointer(&self) -> bool {
         is_mouse_input(self.event_type, self.source_type, self.tool_type)
     }
 
@@ -1130,22 +1142,64 @@ mod tests {
 
         #[cfg(feature = "api-22")]
         {
-            assert!(is_mouse_source_and_tool(
-                UIInputSourceType::Key,
-                UIInputToolType::Mouse
-            ));
-            assert!(is_mouse_source_and_tool(
-                UIInputSourceType::Joystick,
-                UIInputToolType::Mouse
-            ));
-            assert!(!is_mouse_source_and_tool(
-                UIInputSourceType::Key,
-                UIInputToolType::Unknown
-            ));
-            assert!(!is_mouse_source_and_tool(
-                UIInputSourceType::Joystick,
-                UIInputToolType::Joystick
-            ));
+            for (source_type, tool_type, expected) in [
+                (UIInputSourceType::Key, UIInputToolType::Mouse, true),
+                (UIInputSourceType::Joystick, UIInputToolType::Mouse, true),
+                (UIInputSourceType::Key, UIInputToolType::Unknown, false),
+                (
+                    UIInputSourceType::Joystick,
+                    UIInputToolType::Joystick,
+                    false,
+                ),
+            ] {
+                assert_eq!(
+                    is_mouse_source_and_tool(source_type, tool_type),
+                    expected,
+                    "api-22 source={source_type:?}, tool={tool_type:?}"
+                );
+                let mut pointer = pointer_input();
+                pointer.event_type = UIInputEvent::Axis;
+                pointer.source_type = source_type;
+                pointer.tool_type = tool_type;
+                assert_eq!(
+                    pointer.is_mouse_pointer(),
+                    expected,
+                    "api-22 PointerInputData::is_mouse_pointer mismatch for source={source_type:?}, tool={tool_type:?}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn pointer_is_mouse_pointer_handles_axis_and_unknown_events() {
+        let mut mouse_wheel = pointer_input();
+        mouse_wheel.event_type = UIInputEvent::Axis;
+        mouse_wheel.source_type = UIInputSourceType::Mouse;
+        mouse_wheel.tool_type = UIInputToolType::Mouse;
+        assert!(mouse_wheel.is_mouse_pointer());
+
+        let mut touchpad_scroll = mouse_wheel;
+        touchpad_scroll.tool_type = UIInputToolType::Touchpad;
+        assert!(!touchpad_scroll.is_mouse_pointer());
+
+        let mut touchpad_finger_scroll = mouse_wheel;
+        touchpad_finger_scroll.tool_type = UIInputToolType::Finger;
+        assert!(!touchpad_finger_scroll.is_mouse_pointer());
+
+        let mut pen_axis = mouse_wheel;
+        pen_axis.tool_type = UIInputToolType::Pen;
+        assert!(!pen_axis.is_mouse_pointer());
+
+        let mut unknown_event_mouse = pointer_input();
+        unknown_event_mouse.event_type = UIInputEvent::Unknown;
+        unknown_event_mouse.source_type = UIInputSourceType::Mouse;
+        unknown_event_mouse.tool_type = UIInputToolType::Unknown;
+        assert!(unknown_event_mouse.is_mouse_pointer());
+
+        let mut unknown_event_touch = pointer_input();
+        unknown_event_touch.event_type = UIInputEvent::Unknown;
+        unknown_event_touch.source_type = UIInputSourceType::TouchScreen;
+        unknown_event_touch.tool_type = UIInputToolType::Finger;
+        assert!(!unknown_event_touch.is_mouse_pointer());
     }
 }
