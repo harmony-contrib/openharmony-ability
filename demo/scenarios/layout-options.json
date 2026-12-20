@@ -1,0 +1,39 @@
+{
+  "name": "layout-options",
+  "description": "Verify the compact detail toggle hides verification/reference blocks, the small title header stays pinned while content scrolls, and details can be restored.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "toggle-card-details" },
+    {
+      "action": "waitForButton",
+      "id": "toggle-card-details",
+      "text": ["Show details", "显示说明"]
+    },
+    {
+      "action": "waitForText",
+      "text": ["WHAT THIS VERIFIES", "验证内容"],
+      "absent": true
+    },
+    {
+      "action": "waitForText",
+      "text": ["Reference", "验证参考"],
+      "absent": true
+    },
+    { "action": "screenshot", "name": "layout-options-compact" },
+    { "action": "wait", "ms": 700 },
+    { "action": "scroll", "direction": "down" },
+    { "action": "scroll", "direction": "down" },
+    { "action": "scroll", "direction": "down" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "wait", "ms": 800 },
+    { "action": "click", "id": "toggle-card-details" },
+    {
+      "action": "waitForButton",
+      "id": "toggle-card-details",
+      "text": ["Hide details", "收起说明"]
+    },
+    { "action": "waitForText", "text": ["WHAT THIS VERIFIES", "验证内容"] },
+    { "action": "screenshot", "name": "layout-options-restored" }
+  ]
+}

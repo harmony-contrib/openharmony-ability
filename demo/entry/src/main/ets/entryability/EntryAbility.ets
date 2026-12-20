@@ -12,6 +12,10 @@ import { ResourcePlugin } from "@ohos-rs/ability-plugin-resource";
 import { UrlPlugin } from "@ohos-rs/ability-plugin-url";
 import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
 import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
+import { SystemStatePlugin } from "@ohos-rs/ability-plugin-system-state";
+import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
+import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
+import { NavigationPlugin } from "@ohos-rs/ability-plugin-navigation";
 import {
   DemoLoginPlugin,
   DemoIdentityProvider,
@@ -43,6 +47,10 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new FaultInjectionPlugin()),
     new LazyPlugin(() => new AutostartPlugin()),
     new LazyPlugin(() => new AccessibilityPlugin()),
+    new LazyPlugin(() => new SystemStatePlugin()),
+    new LazyPlugin(() => new ClipboardPlugin()),
+    new LazyPlugin(() => new NotificationPlugin()),
+    new LazyPlugin(() => new NavigationPlugin()),
     new LazyPlugin(() => new DemoLoginPlugin(new DemoIdentityProvider())),
     new LazyPlugin(() => new DemoMainThreadPlugin()),
     new LazyPlugin(() => new DemoTypedPlugin()),

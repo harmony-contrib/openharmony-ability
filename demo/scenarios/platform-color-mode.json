@@ -1,0 +1,22 @@
+{
+  "name": "platform-color-mode",
+  "description": "Safely switch the demo between dark and light through AppControl set-color-mode, then restore the originally captured mode.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "click", "id": "PLATFORM-09-action-0" },
+    { "action": "wait", "ms": 900 },
+    { "action": "scroll", "direction": "down" },
+    { "action": "waitForText", "text": "color mode request: dark" },
+    { "action": "screenshot", "name": "color-mode-dark" },
+    { "action": "click", "id": "PLATFORM-09-action-1" },
+    { "action": "wait", "ms": 900 },
+    { "action": "waitForText", "text": "color mode request: light" },
+    { "action": "screenshot", "name": "color-mode-light" },
+    { "action": "click", "id": "PLATFORM-09-action-3" },
+    { "action": "wait", "ms": 900 },
+    { "action": "waitForText", "text": "restored previous color mode" },
+    { "action": "screenshot", "name": "color-mode-restored" }
+  ]
+}

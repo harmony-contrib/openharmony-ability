@@ -1,0 +1,20 @@
+{
+  "name": "platform-navigation",
+  "description": "Show, select, and close the navigation plugin's two-tab bottom bar.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "click", "id": "PLATFORM-17-action-0" },
+    { "action": "waitForText", "text": "navigation tabs shown", "scroll": "down" },
+    { "action": "waitForText", "text": "Overview" },
+    { "action": "waitForText", "text": "Checks" },
+    { "action": "click", "id": "PLATFORM-17-action-1" },
+    { "action": "waitForText", "text": "navigation tab selected", "scroll": "down" },
+    { "action": "waitForText", "text": "Overview" },
+    { "action": "click", "id": "PLATFORM-17-action-2" },
+    { "action": "waitForText", "text": "navigation tabs closed", "scroll": "down" },
+    { "action": "waitForText", "text": ["Overview", "Checks"], "absent": true },
+    { "action": "screenshot", "name": "platform-navigation" }
+  ]
+}

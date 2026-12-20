@@ -41,6 +41,21 @@ export declare function createDemoWebview(): Promise<void>;
 
 export declare function demoAnnounce(text: string): Promise<void>;
 
+export declare function demoAccessibilityFontScale(): Promise<number>;
+
+export declare function demoAccessibilityScreenReaderEnabled(): Promise<boolean>;
+
+export declare function demoAccessibilityTouchExploreEnabled(): Promise<boolean>;
+
+/** Returns false below API 21, on unsupported device types, and when autostart is disabled. */
+export declare function demoAutostartEnabled(): Promise<boolean>;
+
+/** Reads the delivery-time `want.uri` without consuming it; empty means no URI was delivered. */
+export declare function demoDeepLinkInitialUri(): Promise<string>;
+
+/** Reads the latest `want.uri` without consuming it; empty means no URI was delivered. */
+export declare function demoDeepLinkLatestUri(): Promise<string>;
+
 /**
  * End-to-end self-check for the fault-injection plugin (migrated from the former BridgeHost
  * built-in): arms an error rule on `demo.login/authorize` and expects the injected marker on
@@ -105,9 +120,49 @@ export declare function demoResourceManagerReady(): boolean;
  */
 export declare function demoResourceRawDirCount(): number;
 
+/** Changes only the app color mode: 0 = dark, 1 = light, 2 = follow system. */
+export declare function demoSetColorMode(colorMode: number): Promise<void>;
+
 export declare function demoSetStatusBar(request: WindowStatusBarRequest): Promise<void>;
 
+/** Queries the component window avoid area: 0 = system, 1 = keyboard, 2 = navigation. */
+export declare function demoWindowAvoidArea(kind: number): Promise<string>;
+
 export declare function demoStopMotion(): Promise<void>;
+
+export declare function demoSystemThermalLevel(): Promise<number>;
+
+export declare function demoSystemDisplays(): Promise<string>;
+
+export declare function demoSystemAvailableArea(): Promise<string>;
+
+export declare function demoSystemBundleCodeDir(): Promise<string>;
+
+export declare function demoSystemNetworkStatus(): Promise<string>;
+
+export declare function demoSystemPowerStatus(): Promise<string>;
+
+export declare function demoClipboardWrite(): Promise<void>;
+
+export declare function demoClipboardRead(): Promise<string>;
+
+export declare function demoClipboardClear(): Promise<void>;
+
+export declare function demoNotificationShow(): Promise<boolean>;
+
+export declare function demoNotificationDismiss(): Promise<boolean>;
+
+export declare function demoWindowRects(): Promise<string>;
+
+export declare function demoNavigationShowTabs(): Promise<void>;
+
+export declare function demoNavigationSelectTab(): Promise<void>;
+
+export declare function demoNavigationCloseTabs(): Promise<void>;
+
+export declare function demoWindowPrompt(): Promise<number>;
+
+export declare function demoUrlCheckScheme(): Promise<string>;
 
 /**
  * Demo: native synchronous cookie read through the ArkWeb `CookieManager`
@@ -127,12 +182,18 @@ export declare function demoWebviewSyncUrl(id: string): string;
  * Proves the Rust → WebView JavaScript path. The bridge waits for `onControllerAttached` before
  * calling ArkTS `WebviewController.runJavaScript`.
  */
-export declare function evaluateDemoWebviewScript(): Promise<string>;
+export declare function evaluateDemoWebviewScript(tag?: string): Promise<string>;
 
 export declare function playAudioDemo(): Promise<void>;
 
-export declare function setBackgroundColor(color: string): Promise<void>;
+export declare function pauseAudioDemo(): Promise<void>;
 
-export declare function setVisible(visible: boolean): Promise<void>;
+export declare function resumeAudioDemo(): Promise<void>;
+
+export declare function releaseAudioDemo(): Promise<void>;
+
+export declare function setBackgroundColor(color: string, tag?: string): Promise<void>;
+
+export declare function setVisible(visible: boolean, tag?: string): Promise<void>;
 
 export declare function toggleBackPressIntercept(): boolean;

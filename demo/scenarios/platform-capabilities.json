@@ -1,0 +1,20 @@
+{
+  "name": "platform-capabilities",
+  "description": "Probe syscap/device-type gates for menu, navigation, statusbar, account, and updater without opening external flows.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "click", "id": "PLATFORM-16-action-0" },
+    { "action": "waitForText", "text": "capability menu:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-16-action-1" },
+    { "action": "waitForText", "text": "capability navigation:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-16-action-2" },
+    { "action": "waitForText", "text": "capability statusbar:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-16-action-3" },
+    { "action": "waitForText", "text": "capability account:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-16-action-4" },
+    { "action": "waitForText", "text": "capability updater:", "scroll": "down" },
+    { "action": "screenshot", "name": "platform-capabilities" }
+  ]
+}

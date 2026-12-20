@@ -1,0 +1,18 @@
+{
+  "name": "search-filter",
+  "description": "Filter Platform cards by technical text, clear the query, and verify a second search.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "inputText", "id": "demo-search-input", "text": "clipboard" },
+    { "action": "waitForText", "text": "PLATFORM-13", "scroll": "down" },
+    { "action": "waitForText", "text": "PLATFORM-12", "absent": true },
+    { "action": "screenshot", "name": "search-clipboard" },
+    { "action": "click", "id": "demo-search-clear" },
+    { "action": "inputText", "id": "demo-search-input", "text": "thermal" },
+    { "action": "waitForText", "text": "PLATFORM-12", "scroll": "down" },
+    { "action": "waitForText", "text": "PLATFORM-13", "absent": true },
+    { "action": "screenshot", "name": "search-thermal" }
+  ]
+}

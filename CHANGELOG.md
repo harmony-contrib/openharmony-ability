@@ -116,6 +116,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`is_continuation_restore`, `take_continuation_data`, `set_continue_snapshot`); the separate
   continuation facade crate was removed.
 
+- Rebuild the unified `demo` app as `Native Bridge Lab` (#170): split the page shell, pinned header,
+  tabs, persistent `DefaultXComponent` surface, and sub-window into dedicated ArkTS components with
+  typed per-tab state, localized `base` / `en_US` / `zh_CN` copy, light/dark color palettes meeting
+  4.5:1 contrast, 44vp touch targets, a compact details toggle, and main-window card search/filter
+  isolated from the sub-window controls.
+- Expand demo verification to 33 stable check IDs (`BRIDGE-01..08`, `WEBVIEW-01..04`,
+  `PLATFORM-01..19`, `RESOURCE-01`, `SUBWINDOW-01`): add the Bridge safe suite with concurrency
+  guards, active WebView tag routing across standard/composed/bottom mounts, safe `AppControl`
+  color-mode switching and restore, audio pause/replay/release controls, read-only `SystemState`,
+  `Clipboard`, `Notification`, `Navigation` bottom-bar slots, window geometry/prompt (API 19+),
+  URL scheme declaration checks, and HMS/OpenHarmony capability prerequisite probes
+  ([demo/README.md](demo/README.md), [demo/README.zh-CN.md](demo/README.zh-CN.md),
+  [demo/DEVICE-VERIFICATION.md](demo/DEVICE-VERIFICATION.md)).
+- Add host contract tests (`pnpm run test:demo`, run in PR CI) and a configurable HDC scenario
+  runner (`pnpm run demo:smoke`) with 13 checked-in JSON scenarios under `demo/scenarios/`,
+  scroll-clipping-aware target lookup, deadline-bounded subprocess timeouts, atomic screenshot
+  publishing, and `--validate` / `--list` / `--help` offline modes.
+
 ## [1.0.0-beta.3]
 
 All 24 Rust crates and 21 ArkTS HAR packages now share `1.0.0-beta.3`.

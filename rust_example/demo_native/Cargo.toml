@@ -26,6 +26,10 @@ openharmony-ability-plugin-window = { workspace = true }
 openharmony-ability-plugin-deep-link = { workspace = true }
 openharmony-ability-plugin-fault-injection = { workspace = true }
 openharmony-ability-plugin-autostart = { workspace = true }
+openharmony-ability-plugin-system-state = { path = "../../crates/plugin-system-state" }
+openharmony-ability-plugin-clipboard = { path = "../../crates/plugin-clipboard" }
+openharmony-ability-plugin-notification = { path = "../../crates/plugin-notification" }
+openharmony-ability-plugin-navigation = { path = "../../crates/plugin-navigation" }
 ohos-hilog-binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-executor = { workspace = true }

@@ -1,4 +1,5 @@
 pub mod accessibility_demo;
+pub mod coverage_demo;
 mod login_bridge;
 mod main_thread_bridge;
 pub mod native_webview;
@@ -25,6 +26,7 @@ use openharmony_ability::{
 use openharmony_ability_derive::ability;
 use openharmony_ability_plugin_app_control::AppControlBridgePlugin;
 use openharmony_ability_plugin_autostart::AutostartBridgePlugin;
+use openharmony_ability_plugin_clipboard::ClipboardBridgePlugin;
 use openharmony_ability_plugin_deep_link::DeepLinkBridgePlugin;
 use openharmony_ability_plugin_fault_injection::{
     FaultInjectionBridgePlugin, FaultInjectionExt, FaultOutcomeWire, FaultRuleWire,
@@ -32,8 +34,11 @@ use openharmony_ability_plugin_fault_injection::{
 use openharmony_ability_plugin_files::{
     dialog_type, FileDialogFilter, FileDialogOptions, FilesExt,
 };
+use openharmony_ability_plugin_navigation::NavigationBridgePlugin;
+use openharmony_ability_plugin_notification::NotificationBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
+use openharmony_ability_plugin_system_state::SystemStateBridgePlugin;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_webview::{
     fetch_cookies_sync, WebviewBridgePlugin, WebviewCallbacksBuilder, WebviewClient,
@@ -430,29 +435,32 @@ pub async fn create_bottom_demo_webview() -> Result<()> {
 /// Proves the Rust → WebView JavaScript path. The bridge waits for `onControllerAttached` before
 /// calling ArkTS `WebviewController.runJavaScript`.
 #[napi]
-pub async fn evaluate_demo_webview_script() -> Result<String> {
+pub async fn evaluate_demo_webview_script(tag: Option<String>) -> Result<String> {
+    let target = tag.as_deref().unwrap_or(WEB_TAG);
     current_app()?
         .webview()?
-        .handle(WEB_TAG)
+        .handle(target)
         .evaluate_script("document.title")
         .await?
         .ok_or_else(|| Error::from_reason("WebView JavaScript returned no value"))
 }
 
 #[napi]
-pub async fn set_background_color(color: String) -> Result<()> {
+pub async fn set_background_color(color: String, tag: Option<String>) -> Result<()> {
+    let target = tag.as_deref().unwrap_or(WEB_TAG);
     current_app()?
         .webview()?
-        .handle(WEB_TAG)
+        .handle(target)
         .set_background_color(color)
         .await
 }
 
 #[napi]
-pub async fn set_visible(visible: bool) -> Result<()> {
+pub async fn set_visible(visible: bool, tag: Option<String>) -> Result<()> {
+    let target = tag.as_deref().unwrap_or(WEB_TAG);
     current_app()?
         .webview()?
-        .handle(WEB_TAG)
+        .handle(target)
         .set_visible(visible)
         .await
 }
@@ -518,6 +526,14 @@ fn openharmony_app(app: OpenHarmonyApp) {
     if let Err(error) = app.register_plugin(ResourceBridgePlugin::new()) {
         hilog_info!(format!("failed to register resource facade: {error}").as_str());
     }
+    app.register_plugin(SystemStateBridgePlugin::new())
+        .expect("demo system-state facade must be registered");
+    app.register_plugin(ClipboardBridgePlugin)
+        .expect("demo clipboard facade must be registered");
+    app.register_plugin(NotificationBridgePlugin)
+        .expect("demo notification facade must be registered");
+    app.register_plugin(NavigationBridgePlugin::new())
+        .expect("demo navigation facade must be registered");
     hilog_info!(format!(
         "init context => module={:?}, base={:?}, cache={:?}, temp={:?}, pref={:?}, locales={:?}",
         app.module_name(),
@@ -652,11 +668,45 @@ pub async fn play_audio_demo() -> Result<()> {
                 replace: true,
                 release: false,
                 play: true,
-                volume: 0.5,
+                volume: 0.9,
                 report_errors: true,
                 label: "Demo tone".into(),
             },
             Some(file.as_fd()),
         )
         .await
+}
+
+async fn update_audio_demo(play: bool, release: bool) -> Result<()> {
+    use openharmony_ability_plugin_audio::{AudioClient, AudioUpdateRequest};
+    let app = current_app()?;
+    AudioClient::new(&app)?
+        .update(
+            AudioUpdateRequest {
+                player: "demo".into(),
+                replace: false,
+                release,
+                play,
+                volume: 0.9,
+                report_errors: true,
+                label: "Demo tone".into(),
+            },
+            None,
+        )
+        .await
+}
+
+#[napi]
+pub async fn pause_audio_demo() -> Result<()> {
+    update_audio_demo(false, false).await
+}
+
+#[napi]
+pub async fn resume_audio_demo() -> Result<()> {
+    update_audio_demo(true, false).await
+}
+
+#[napi]
+pub async fn release_audio_demo() -> Result<()> {
+    update_audio_demo(false, true).await
 }
