@@ -1,5 +1,5 @@
 pub mod accessibility_demo;
-mod coverage_demo;
+pub mod coverage_demo;
 mod login_bridge;
 mod main_thread_bridge;
 pub mod native_webview;
