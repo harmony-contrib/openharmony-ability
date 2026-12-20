@@ -26,7 +26,7 @@ import { applySystemWindowDecorations, inactiveContainerColor } from "./WindowMo
 
 // API 26 adds this option. A local extension keeps the HAR compilable with older SDK declarations
 // while the runtime SDK-version guard below still controls whether it is sent.
-interface SubWindowOptionsWithLoosenedZLevel extends window.SubWindowOptions {
+export interface SubWindowOptionsWithLoosenedZLevel extends window.SubWindowOptions {
   zLevelAboveParentLoosened?: boolean;
 }
 

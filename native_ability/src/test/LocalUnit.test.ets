@@ -35,6 +35,7 @@ import { windowTitleBarNodeId } from "../main/ets/components/WindowTitleBar";
 import {
   ManagedWindowCreator,
   ManagedWindowCreatorHost,
+  SubWindowOptionsWithLoosenedZLevel,
   WindowEntry,
 } from "../main/ets/window/ManagedWindowCreator";
 import { WindowAvoidAreaEventWrap, WindowRectEventWrap } from "../main/ets/window/WindowEventTypes";
@@ -466,7 +467,7 @@ class StubComponentHostOwner implements ComponentHostOwner {
 
 interface RecordedChildCreation {
   name: string;
-  options?: window.SubWindowOptions;
+  options?: SubWindowOptionsWithLoosenedZLevel;
 }
 
 class StubNestedParentFloatWindow extends StubFloatWindow {
@@ -480,7 +481,7 @@ class StubNestedParentFloatWindow extends StubFloatWindow {
 
   async createSubWindowWithOptions(
     name: string,
-    options: window.SubWindowOptions,
+    options: SubWindowOptionsWithLoosenedZLevel,
   ): Promise<window.Window> {
     this.createdChildren.push({ name, options });
     return await this.childFactory();
@@ -502,7 +503,7 @@ class StubTrackedSubWindowStage {
 
   createSubWindowWithOptions(
     name: string,
-    options: window.SubWindowOptions,
+    options: SubWindowOptionsWithLoosenedZLevel,
   ): Promise<window.Window> {
     this.createdChildren.push({ name, options });
     return this.childFactory();

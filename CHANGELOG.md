@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Allow `native_ability` (and its local unit tests) to compile against pre-API-26 SDK declarations
+  (such as HarmonyOS 6.1.1 / API 24) by typing the guarded `zLevelAboveParentLoosened` assignment
+  through a local `SubWindowOptions` extension. Runtime behavior is unchanged: the field is still
+  only set when `deviceInfo.sdkApiVersion >= 26` (#167).
 - **Breaking (behavioral)**: a failed window-creation settlement (`registered = false`) is now
   terminal. `OpenHarmonyApp::is_window_ready` returns `false` and `is_window_failed` returns `true`
   for a failed window until the same id settles successfully or the session resets;
@@ -111,13 +115,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and continuation snapshot data is stored directly on `OpenHarmonyApp`
   (`is_continuation_restore`, `take_continuation_data`, `set_continue_snapshot`); the separate
   continuation facade crate was removed.
-
-### Fixed
-
-- Allow `native_ability` to compile against SDK declarations that predate API 26 by typing the
-  guarded `zLevelAboveParentLoosened` assignment through a local `SubWindowOptions` extension.
-  Runtime behavior is unchanged: the field is still only set when `deviceInfo.sdkApiVersion >= 26`.
-  Fixes #167.
 
 ## [1.0.0-beta.3]
 
