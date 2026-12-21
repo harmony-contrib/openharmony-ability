@@ -401,9 +401,14 @@ struct StatusBarAddWireRequest {
 
 #[derive(Clone, Debug)]
 pub struct StatusBarAddRequest {
-    /// RGBA pixels for the white (light-background) icon. None = no white icon.
+    /// RGBA pixels for the white (light-background) icon. When only one of
+    /// `white_icon` / `black_icon` is provided, the other variant is filled
+    /// with the same pixels (the ArkTS plugin falls back to the provided
+    /// variant). At least one variant is required.
     pub white_icon: Option<Vec<u8>>,
-    /// RGBA pixels for the black (template/dark-background) icon. None = no black icon.
+    /// RGBA pixels for the black (template/dark-background) icon. When only
+    /// one of `white_icon` / `black_icon` is provided, the other variant is
+    /// filled with the same pixels. At least one variant is required.
     pub black_icon: Option<Vec<u8>>,
     pub icon_size: u32,
     pub ability_name: String,
@@ -494,7 +499,13 @@ struct StatusBarUpdateIconWireRequest {
 
 #[derive(Clone, Debug)]
 pub struct StatusBarUpdateIconRequest {
+    /// RGBA pixels for the white (light-background) icon. When only one of
+    /// `white_icon` / `black_icon` is provided, the other variant is filled
+    /// with the same pixels. At least one variant is required.
     pub white_icon: Option<Vec<u8>>,
+    /// RGBA pixels for the black (template/dark-background) icon. When only
+    /// one of `white_icon` / `black_icon` is provided, the other variant is
+    /// filled with the same pixels. At least one variant is required.
     pub black_icon: Option<Vec<u8>>,
     pub icon_size: u32,
 }

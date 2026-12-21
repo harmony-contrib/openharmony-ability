@@ -54,7 +54,7 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 
 ## Runtime constraints
 
-- Call `add(StatusBarAddRequest)` before updates. Icons are square RGBA pixel buffers, with optional white and black variants.
+- Call `add(StatusBarAddRequest)` before updates. Icons are square RGBA pixel buffers, with optional white and black variants. At least one variant is required; when only one is provided, the other variant is filled with the same pixels.
 - The target device must provide `DeskTopExtensionKit.statusBarManager`. This is primarily a desktop/2-in-1 capability and is not guaranteed on every device.
 - Subscribe to icon and menu click events via `StatusBarClient::set_event_sender` or `StatusBarClient::subscribe_events` (receiving `StatusBarEvent`). Senders are instance-scoped to `StatusBarBridgePlugin` and cleared on `AbilityDestroyed`.
 - Both Rust and ArkTS depend on the menu package for shared behavior. Register the menu plugin separately if the application also uses window menus.

@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
-
+- `add-items` and `update-icon` accept a single icon variant: when only the white or only the black
+  icon is provided, the other variant is filled with the same pixels. At least one variant is
+  required.
+- On API 26+, `add-items` queries `isStatusBarCapabilitySupported` before allocating icons or
+  registering handlers; an unsupported device state or a failed query rejects the call.
 
 ## [1.0.0-beta.11] - 2026-12-17
 

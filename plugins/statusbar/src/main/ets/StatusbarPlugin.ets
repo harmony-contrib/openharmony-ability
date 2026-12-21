@@ -30,6 +30,7 @@ import {
   isStatusBarOwner,
   prepareStatusBarMenuGroups,
   releaseStatusBarOwner,
+  resolveStatusBarIcons,
   runStatusBarMutation,
 } from "./StatusBarUtils";
 
@@ -363,14 +364,10 @@ export class StatusbarPlugin extends AsyncPluginBase {
         }
         hilog.info(DOMAIN, "StatusbarPlugin", "add: black PixelMap %{public}s", pm ? "OK" : "NULL");
       }
-      const fallbackIcon = whitePm ?? blackPm;
-      if (!fallbackIcon) {
+      const icons = resolveStatusBarIcons(whitePm, blackPm);
+      if (!icons) {
         throw new Error("add: no valid icon data provided");
       }
-      const icons: statusBarManager.StatusBarIcon = {
-        white: whitePm ?? fallbackIcon,
-        black: blackPm ?? fallbackIcon,
-      };
 
       // Both add contracts flatten the quick operation into top-level fields.
       // Rebuild the nested shape expected by statusBarManager.addToStatusBar.
@@ -579,14 +576,10 @@ export class StatusbarPlugin extends AsyncPluginBase {
           newIconPixelMaps.push(pm);
         }
       }
-      const fallbackIcon = whitePm ?? blackPm;
-      if (!fallbackIcon) {
+      const icons = resolveStatusBarIcons(whitePm, blackPm);
+      if (!icons) {
         throw new Error("update-icon: no valid icon data provided");
       }
-      const icons: statusBarManager.StatusBarIcon = {
-        white: whitePm ?? fallbackIcon,
-        black: blackPm ?? fallbackIcon,
-      };
       return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
         try {
           if (this.disposed || !context.isActive()) {

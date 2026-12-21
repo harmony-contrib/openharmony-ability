@@ -59,6 +59,26 @@ export interface StatusBarIconRgba {
   black?: Uint8Array;
 }
 
+/**
+ * Resolves the white/black icon pair for `add-items` and `update-icon`.
+ * When only one variant is provided, the other variant is filled with the
+ * same PixelMap; when neither is provided, returns undefined so the caller
+ * rejects the request.
+ */
+export function resolveStatusBarIcons(
+  whitePm: image.PixelMap | undefined,
+  blackPm: image.PixelMap | undefined,
+): statusBarManager.StatusBarIcon | undefined {
+  const fallbackIcon = whitePm ?? blackPm;
+  if (!fallbackIcon) {
+    return undefined;
+  }
+  return {
+    white: whitePm ?? fallbackIcon,
+    black: blackPm ?? fallbackIcon,
+  };
+}
+
 interface StatusBarClickData {
   iconClickType?: string;
   menuCode?: string;

@@ -1,8 +1,9 @@
 # Device verification report
 
-This report records per-device results for the Native Bridge Lab demo. Both devices run the
-same ARM64 debug HAP built from the PR branch with the actual Rust `demo_native` library and the
-ArkTS bridge; each run is driven through the checked-in JSON scenarios.
+This report records per-device results for the Native Bridge Lab demo. Both devices run ARM64
+debug HAPs built from the PR branch with the actual Rust `demo_native` library and the ArkTS
+bridge; the tablet HAP is built from `1ce959e` and the phone HAP from review commit `3d52b83`
+(see the commit notes below). Each run is driven through the checked-in JSON scenarios.
 
 - Report date: 2026-12-21 (Asia/Shanghai; the tablet run began 2026-12-20)
 - HAP code commits: tablet baseline at `1ce959e`; phone baseline at `3d52b83` (includes review hardening)

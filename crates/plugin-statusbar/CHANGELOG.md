@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `StatusBarClient::is_active` reports whether its Ability session is still live, so per-session re-initialization can rebuild the bridge client.
 
+### Changed
+- `add` and `update-icon` accept a single icon variant: when only `white_icon` or only `black_icon` is provided, the other variant is filled with the same pixels. At least one variant is required.
+
 ## [1.0.0-beta.9](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-statusbar-v1.0.0-beta.8...openharmony-ability-plugin-statusbar-v1.0.0-beta.9) - 2026-12-17
 
 ### Other
