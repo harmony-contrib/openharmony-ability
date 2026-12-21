@@ -127,6 +127,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-17 | 导航标签栏 | `NavigationClient::set_tabs`、`select_tab`、`close_tabs` | 显示双标签底部导航栏、选中第二个标签、再移除导航栏；用“关闭标签栏”恢复正常页面。 |
 | PLATFORM-18 | 窗口提示框 | 使用 OK/Cancel 调用 `WindowClient::show_prompt`（API 19+） | API 19+ 上结果是按钮索引 0 或 1，点 Cancel 或外部区域关闭提示框；旧版系统返回 API 19+ 提示。 |
 | PLATFORM-19 | URL scheme 声明 | `UrlClient::check_url_scheme("ohos-ability-demo")` | EntryAbility 声明的 viewData scheme 解析成功；未声明 scheme 返回错误。 |
+| PLATFORM-20 | 权限生命周期 | `PermissionClient::check_status`、`request_permission`、`request_permission_in_settings` | 状态显示已授权或已拒绝；已授权时不重复请求；设置页路径需 API 12+，平台错误保留原文。 |
 
 ### 资源（Resource）
 

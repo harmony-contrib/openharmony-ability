@@ -847,6 +847,30 @@
     {
       "name": "demo_p19_action_check",
       "value": "Check scheme"
+    },
+    {
+      "name": "demo_p20_title",
+      "value": "Permission lifecycle"
+    },
+    {
+      "name": "demo_p20_description",
+      "value": "Reads the current microphone grant state, requests it only when not granted, and uses the API 12+ settings path for a denied permission. Button clicks are explicit; no prompt runs on render."
+    },
+    {
+      "name": "demo_p20_verify",
+      "value": "Status reports granted or denied; a granted state skips another request, and settings-path errors are shown verbatim."
+    },
+    {
+      "name": "demo_p20_action_status",
+      "value": "Refresh status"
+    },
+    {
+      "name": "demo_p20_action_request",
+      "value": "Request microphone"
+    },
+    {
+      "name": "demo_p20_action_settings",
+      "value": "Request in settings"
     }
   ]
 }

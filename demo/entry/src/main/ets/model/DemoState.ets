@@ -74,6 +74,7 @@ export class PlatformDemoState {
   busyKey: string = "";
   statusBarResult: string = "";
   permissionResult: string = "";
+  permissionLifecycleResult: string = "";
   accessibilityResult: string = "";
   accessibilityStateResult: string = "";
   urlResult: string = "";

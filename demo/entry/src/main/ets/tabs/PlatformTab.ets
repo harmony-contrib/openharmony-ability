@@ -10,6 +10,9 @@ import {
   demoSetStatusBar,
   playAudioDemo,
   demoRequestPermissionFromMainThread,
+  demoPermissionStatus,
+  demoPermissionRequest,
+  demoPermissionRequestInSettings,
   demoOpenUrl,
   demoFileDialogOpen,
   demoFileDialogSave,
@@ -107,6 +110,38 @@ export struct PlatformTab {
         result.length === 0 ? "✓ already requested" : `✓ result codes=${result.join(",")}`;
     } catch (error) {
       this.state.permissionResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handlePermissionLifecycle(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "permission-lifecycle";
+    this.state.permissionLifecycleResult = "";
+    try {
+      const status = await demoPermissionStatus();
+      const label =
+        status === 0 || status === 1
+          ? "granted"
+          : status === -1
+            ? "denied / not granted"
+            : `code ${status}`;
+      if (action === "status") {
+        this.state.permissionLifecycleResult = `✓ status=${status} (${label})`;
+      } else if (status === 0 || status === 1) {
+        this.state.permissionLifecycleResult = `✓ already granted; ${action} skipped`;
+      } else if (action === "request") {
+        const codes = await demoPermissionRequest();
+        this.state.permissionLifecycleResult = `✓ request codes=${codes.join(",")}`;
+      } else {
+        const codes = await demoPermissionRequestInSettings();
+        this.state.permissionLifecycleResult = `✓ settings codes=${codes.join(",")}`;
+      }
+    } catch (error) {
+      this.state.permissionLifecycleResult = `✗ ${String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -962,6 +997,28 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p19_action_check"), (): void => {
                 this.handleUrlScheme();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-20",
+            reference:
+              "Plugin: PermissionBridgePlugin · Methods: check_status / request_permission / request_permission_in_settings · API: abilityAccessCtrl",
+            eyebrow: "PERMISSION · LIFECYCLE",
+            title: $r("app.string.demo_p20_title"),
+            description: $r("app.string.demo_p20_description"),
+            verify: $r("app.string.demo_p20_verify"),
+            statusText: this.state.permissionLifecycleResult,
+            state: this.state.stateOf("permission-lifecycle", this.state.permissionLifecycleResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p20_action_status"), (): void => {
+                this.handlePermissionLifecycle("status");
+              }),
+              new DemoButton($r("app.string.demo_p20_action_request"), (): void => {
+                this.handlePermissionLifecycle("request");
+              }),
+              new DemoButton($r("app.string.demo_p20_action_settings"), (): void => {
+                this.handlePermissionLifecycle("settings");
               }),
             ],
           })

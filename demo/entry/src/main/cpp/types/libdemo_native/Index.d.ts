@@ -108,6 +108,12 @@ export declare function demoRemoveNativeWebview(): Promise<void>;
 
 export declare function demoRequestPermissionFromMainThread(): Promise<Array<number>>;
 
+export declare function demoPermissionStatus(): Promise<number>;
+
+export declare function demoPermissionRequest(): Promise<Array<number>>;
+
+export declare function demoPermissionRequestInSettings(): Promise<Array<number>>;
+
 /**
  * Demo: reports whether the `ohos.resource` wrapper has pushed the native resource manager
  * (it is installed from the Ability-scoped ArkTS `onInstall`, before UI rendering is required).

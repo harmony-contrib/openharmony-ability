@@ -15,11 +15,15 @@ ArkTS HAR `@ohos-rs/ability-plugin-permission` 成对使用：Rust 发起强类�
 | 插件 ID | `ohos.permission` |
 | 执行模式 | 异步：`AsyncBridge` / `invokeAsync` |
 | 前置 context | `ability` |
-| action | `request` |
-| request → response | `ohos.permission.PermissionRequest` → `ohos.permission.PermissionResponse` |
+| actions | `request`、`get-status`、`request-in-settings` |
+| request → response | `ohos.permission.PermissionRequest` → `ohos.permission.PermissionResponse { codes }`（`request` / `request-in-settings`）；`ohos.permission.PermissionRequest` → `ohos.permission.PermissionStatusResponse { statuses }`（`get-status`） |
 
 所有调用使用具名 N-API object，而不是 JSON 字符串。Rust 的 `permissions` 字段在 ArkTS 中对应
 `permissions`，返回的 `codes` 与输入权限列表按相同索引对齐。
+
+`get-status` 用应用自身的 `accessTokenId` 调用 `checkAccessTokenSync`，按输入顺序返回原始授权状态，
+不显示 UI。`request-in-settings` 在 API 12+ 调用 `requestPermissionOnSetting`，返回与 `request`
+相同顺序和错误语义的授权码。平台策略错误保留给调用方；插件不会绕过 manifest 声明或伪造授权结果。
 
 ## 接入
 
@@ -72,12 +76,22 @@ async fn request_camera(app: &OpenHarmonyApp) -> Result<()> {
         ])
         .await?;
 
-    for result in results {
+for result in results {
         // result.permission is the requested name; result.code is the system result.
         tracing::info!(permission = %result.permission, code = result.code);
     }
     Ok(())
 }
+```
+
+同一个 client 也提供只读状态查询和 API 12+ 设置页路径：
+
+```rust
+let statuses = app.permission()?.check_status("ohos.permission.MICROPHONE").await?;
+let settings_results = app
+    .permission()?
+    .request_permission_in_settings("ohos.permission.MICROPHONE")
+    .await?;
 ```
 
 这是 worker-safe 的异步 API：调用可以来自 Rust worker，桥接层通过 TSFN 回到 ArkTS，等待系统弹窗完成后
@@ -91,11 +105,15 @@ async fn request_camera(app: &OpenHarmonyApp) -> Result<()> {
   顺序始终与输入一致。
 - 系统授权弹窗完成后，ArkTS 会检查 `context.isActive()`；如果 Ability 已销毁，调用以错误结束，不返回
   已失效的结果。
+- `get-status` 按输入顺序返回原始 `GrantStatus`（`-1` 拒绝，`0`/`1` 已授权）；它不能区分从未申请和
+  曾经拒绝，也不会触发弹窗。
+- `request-in-settings` 仅 API 12+ 可用，低版本返回明确错误；`12100011` / `12100012` 等平台拒绝码
+  保留给调用方。
 
 ## 开发与排查
 
 ArkTS 侧必须校验输入 `typeName === "ohos.permission.PermissionRequest"`，并返回
-`"ohos.permission.PermissionResponse"`。新增 action 或修改字段时，Rust 和 ArkTS 的 typeName、插件 ID、
+`"ohos.permission.PermissionResponse"` 或 `"ohos.permission.PermissionStatusResponse"`。新增 action 或修改字段时，Rust 和 ArkTS 的 typeName、插件 ID、
 `requires`、执行模式必须同步更新；不得使用 JSON 序列化 API 传输 payload。
 
 完整的线程、生命周期、契约升级和验收要求见

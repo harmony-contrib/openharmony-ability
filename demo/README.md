@@ -133,6 +133,7 @@ closing the window.
 | PLATFORM-17 | Navigation tabs | `NavigationClient::set_tabs`, `select_tab`, `close_tabs` | The two-tab bottom bar appears, selects the second tab, and is removed again; use Close tabs to restore the page. |
 | PLATFORM-18 | Window prompt | `WindowClient::show_prompt` with OK/Cancel (API 19+) | On API 19+, the result is button index 0 or 1 and tapping Cancel or outside dismisses the prompt; older SDKs report the API 19+ guard. |
 | PLATFORM-19 | URL scheme declaration | `UrlClient::check_url_scheme("ohos-ability-demo")` | The viewData scheme declared by EntryAbility resolves; undeclared schemes return an error. |
+| PLATFORM-20 | Permission lifecycle | `PermissionClient::check_status`, `request_permission`, `request_permission_in_settings` | Status shows Granted or Denied; already-granted state skips a request; the settings path is API 12+ and platform errors are verbatim. |
 
 ### Resource
 

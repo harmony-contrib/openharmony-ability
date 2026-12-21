@@ -847,6 +847,30 @@
     {
       "name": "demo_p19_action_check",
       "value": "检查 scheme"
+    },
+    {
+      "name": "demo_p20_title",
+      "value": "权限生命周期"
+    },
+    {
+      "name": "demo_p20_description",
+      "value": "读取当前麦克风授权状态，仅在未授权时发起请求；被拒绝时使用 API 12+ 的设置页重申请路径。按钮均需手动点击，渲染时不触发弹窗。"
+    },
+    {
+      "name": "demo_p20_verify",
+      "value": "状态显示已授权或已拒绝；已授权时不重复请求，设置页路径错误保留平台原文。"
+    },
+    {
+      "name": "demo_p20_action_status",
+      "value": "刷新状态"
+    },
+    {
+      "name": "demo_p20_action_request",
+      "value": "请求麦克风"
+    },
+    {
+      "name": "demo_p20_action_settings",
+      "value": "在设置中申请"
     }
   ]
 }
