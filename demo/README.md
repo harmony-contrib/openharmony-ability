@@ -2,9 +2,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Per-device results are tracked in [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md): the MatePad
-Pro 12-inch tablet baseline is complete and the phone section is ready to fill after switching
-devices.
+Per-device results are tracked in [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md): both the MatePad
+Pro 12-inch tablet and HUAWEI nova 13 phone baselines are complete.
 
 `demo` is the unified, runnable showcase for `openharmony-ability`. It is not a product UI:
 each card isolates one path across the `demo_native` or `demo_sub_native` module, states what it
@@ -310,7 +309,7 @@ code changes are needed to reorder or combine steps:
 | `launch` | optional `waitMs` | Force-stop and launch `com.ohos.ability_demo`. |
 | `click` | `id` or `text`; optional `scroll: "none"`, `maxScrolls`, `waitMs` | Find a visible button by stable ID or exact text; if missing, scroll the active list down and then up, click its center, and wait. |
 | `waitForText` | `text` (string or list of alternatives); optional `scroll: "up" \| "down"`, `maxScrolls`, `absent`, `timeoutMs` | Poll the UI tree until any candidate text is present, or all are absent when `absent` is `true`; with `scroll`, search the active list automatically. |
-| `waitForButton` | `id` or `text`; optional `text` aliases, `timeoutMs` | Wait until a visible button exists and its rendered label matches; use this after a dynamic label change. |
+| `waitForButton` | `id` or `text`; optional `text` aliases, `scroll: "up" \| "down"`, `maxScrolls`, `timeoutMs` | Wait until a visible button exists and its rendered label matches; use `scroll` when the control is below or above the current phone viewport. |
 | `inputText` | `id`, `text`; optional `waitMs` | Focus a visible input by stable ID and type the text into it. |
 | `screenshot` | `name` | When `--capture` is set, save the device screen as `<name>.jpeg`. |
 | `wait` | positive `ms` | Pause between steps. |

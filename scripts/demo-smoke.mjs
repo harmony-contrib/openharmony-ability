@@ -21,6 +21,10 @@ import {
   validateScenario,
 } from "./demo-smoke-lib.mjs";
 
+// Single-column phone cards are taller than tablet grid rows, so locating a
+// lower card needs more swipes than the original 12-swipe tablet budget.
+const DEFAULT_MAX_SCROLLS = 32;
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const demoDir = join(repoRoot, "demo");
 const defaultScenario = "demo/scenarios/bridge-lab-smoke.json";
@@ -264,7 +268,7 @@ async function clickTarget(step) {
   let layout = await dumpLayout();
   let button = findTargetButton(layout, step);
   if (!button && step.scroll !== "none") {
-    const maxScrolls = step.maxScrolls ?? 12;
+    const maxScrolls = step.maxScrolls ?? DEFAULT_MAX_SCROLLS;
     for (const direction of ["down", "up"]) {
       for (let attempt = 0; attempt < maxScrolls && !button; attempt += 1) {
         if (!swipeContent(layout, direction)) {
@@ -321,8 +325,8 @@ async function waitForTextStep(step) {
       ? labels.every((label) => !hasText(layout, label))
       : labels.some((label) => hasText(layout, label));
   if (step.absent !== true && (step.scroll === "up" || step.scroll === "down")) {
-    const deadline = Date.now() + (step.timeoutMs ?? 15000);
-    const maxScrolls = step.maxScrolls ?? 12;
+    const deadline = Date.now() + (step.timeoutMs ?? 30000);
+    const maxScrolls = step.maxScrolls ?? DEFAULT_MAX_SCROLLS;
     let attempts = 0;
     let lastError;
     while (Date.now() < deadline) {
@@ -384,11 +388,30 @@ async function executeStep(step) {
     return;
   }
   if (step.action === "waitForButton") {
-    await waitForLayout(
-      (layout) => findTargetButton(layout, step) !== null,
-      `button ${step.id ?? JSON.stringify(step.text)}`,
-      step.timeoutMs ?? 15000,
-    );
+    if (step.scroll === "up" || step.scroll === "down") {
+      const deadline = Date.now() + (step.timeoutMs ?? 30000);
+      const maxScrolls = step.maxScrolls ?? DEFAULT_MAX_SCROLLS;
+      let attempts = 0;
+      let layout = await dumpLayout();
+      while (findTargetButton(layout, step) === null && Date.now() < deadline) {
+        if (attempts < maxScrolls && swipeContent(layout, step.scroll)) {
+          attempts += 1;
+          await delay(450);
+        } else {
+          await delay(350);
+        }
+        layout = await dumpLayout();
+      }
+      if (findTargetButton(layout, step) === null) {
+        throw new Error(`Timed out waiting for button ${step.id ?? JSON.stringify(step.text)}`);
+      }
+    } else {
+      await waitForLayout(
+        (layout) => findTargetButton(layout, step) !== null,
+        `button ${step.id ?? JSON.stringify(step.text)}`,
+        step.timeoutMs ?? 15000,
+      );
+    }
     return;
   }
   if (step.action === "screenshot") {

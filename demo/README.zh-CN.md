@@ -2,8 +2,8 @@
 
 [English](README.md) | 简体中文
 
-按设备记录的结果见 [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md)：MatePad Pro 12 寸平板基线已完成，
-手机部分将在切换设备后补填。
+按设备记录的结果见 [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md)：MatePad Pro 12 寸平板与
+HUAWEI nova 13 手机基线均已完成。
 
 `demo` 是 `openharmony-ability` 的统一可运行示例。它不是产品界面：每张卡片只隔离
 `demo_native` 或 `demo_sub_native` 模块中的一条调用路径，写明它验证什么，并报告最近一次
@@ -293,7 +293,7 @@ pnpm run demo:smoke -- --help
 | `launch` | 可选 `waitMs` | 强制停止并启动 `com.ohos.ability_demo`。 |
 | `click` | `id` 或 `text`；可选 `scroll: "none"`、`maxScrolls`、`waitMs` | 按稳定 ID 或精确文案查找可见按钮；找不到时先在当前列表向下、再向上滑动，点击按钮中心后等待。 |
 | `waitForText` | `text`（单个字符串或候选列表）；可选 `scroll: "up" \| "down"`、`maxScrolls`、`absent`、`timeoutMs` | 轮询 UI 树直到任一候选文本出现；`absent` 为 `true` 时等待全部消失；指定 `scroll` 时自动滚动当前列表继续查找。 |
-| `waitForButton` | `id` 或 `text`；可选 `text` 别名、`timeoutMs` | 等待可见按钮出现且渲染文案匹配；用于动态按钮文案变化后的确认。 |
+| `waitForButton` | `id` 或 `text`；可选 `text` 别名、`scroll: "up" \| "down"`、`maxScrolls`、`timeoutMs` | 等待可见按钮出现且渲染文案匹配；控件在当前手机视口下方或上方时可用 `scroll` 定位。 |
 | `inputText` | `id`、`text`；可选 `waitMs` | 按稳定 ID 聚焦可见输入框并输入文本。 |
 | `screenshot` | `name` | 指定 `--capture` 时，把设备屏幕保存为 `<name>.jpeg`。 |
 | `wait` | 正数 `ms` | 在步骤之间暂停。 |

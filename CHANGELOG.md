@@ -133,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runner (`pnpm run demo:smoke`) with 13 checked-in JSON scenarios under `demo/scenarios/`,
   scroll-clipping-aware target lookup, deadline-bounded subprocess timeouts, atomic screenshot
   publishing, and `--validate` / `--list` / `--help` offline modes.
+- Record per-device verification for the MatePad Pro 12-inch tablet and HUAWEI nova 13 phone in
+  [demo/DEVICE-VERIFICATION.md](demo/DEVICE-VERIFICATION.md), including the phone-discovered
+  single-column scroll budget and `waitForButton` scroll support.
 
 ## [1.0.0-beta.3]
 

@@ -5,7 +5,7 @@
     { "action": "launch" },
     { "action": "waitForText", "text": "Native Bridge Lab" },
     { "action": "click", "id": "tab-platform" },
-    { "action": "waitForText", "text": "PLATFORM-05" },
+    { "action": "waitForText", "text": "PLATFORM-05", "scroll": "down" },
     { "action": "click", "id": "PLATFORM-05-action-0" },
     { "action": "wait", "ms": 600 },
     { "action": "scroll", "direction": "down" },
