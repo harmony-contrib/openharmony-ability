@@ -13,7 +13,7 @@ const path = require("node:path");
 const args = process.argv.slice(2);
 const stateFile = process.env.HAR_RELEASE_TEST_STATE;
 const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-const command = path.basename(process.argv[1]);
+const command = path.basename(process.argv[1]).replace(/\.js$/i, "");
 state.calls.push({ command, args });
 function value(flag) { return args[args.indexOf(flag) + 1]; }
 function output(value) { console.log(JSON.stringify(value)); }
@@ -62,6 +62,37 @@ if (command === "ohpm-rs") {
 fs.writeFileSync(stateFile, JSON.stringify(state));
 `;
 
+// execFileSync cannot resolve .cmd shims without a shell on Windows. The
+// fixture's Node children therefore load this hook and redirect only the three
+// mock commands to the JavaScript mock; git and other commands stay real.
+const windowsHook = `'use strict';
+const childProcess = require("node:child_process");
+const path = require("node:path");
+const mocked = new Set(["ohpm-rs", "pnpm", "gh"]);
+function target(command) {
+  const base = path.basename(command).toLowerCase();
+  const name = base.endsWith(".exe") ? base.slice(0, -4) : base;
+  if (!mocked.has(name)) return null;
+  return { name, script: path.join(process.env.HAR_RELEASE_TEST_BIN, name + ".js") };
+}
+function normalize(args, options) {
+  return Array.isArray(args) ? { args, options: options || {} } : { args: [], options: args || {} };
+}
+function wrap(original) {
+  return function (command, args, options) {
+    const resolved = target(command);
+    const normalized = normalize(args, options);
+    if (resolved === null) return original.call(this, command, normalized.args, normalized.options);
+    return original.call(this, process.execPath, [resolved.script, ...normalized.args], {
+      ...normalized.options,
+      env: { ...process.env, ...(normalized.options.env || {}) },
+    });
+  };
+}
+childProcess.execFileSync = wrap(childProcess.execFileSync);
+childProcess.spawnSync = wrap(childProcess.spawnSync);
+`;
+
 function fixture(t, harChanged = true) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "har-release-test-"));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -71,8 +102,17 @@ function fixture(t, harChanged = true) {
   fs.mkdirSync(bin);
   const stateFile = path.join(tmpDir, "github.json");
   fs.writeFileSync(stateFile, JSON.stringify({ prs: [], calls: [] }));
+  const isWindows = process.platform === "win32";
+  const hookFile = path.join(bin, "release-test-hook.cjs");
+  if (isWindows) {
+    fs.writeFileSync(hookFile, windowsHook);
+  }
   for (const command of ["ohpm-rs", "pnpm", "gh"]) {
-    fs.writeFileSync(path.join(bin, command), mockCli, { mode: 0o755 });
+    if (isWindows) {
+      fs.writeFileSync(path.join(bin, `${command}.js`), mockCli);
+    } else {
+      fs.writeFileSync(path.join(bin, command), mockCli, { mode: 0o755 });
+    }
   }
   const env = {
     ...process.env,
@@ -81,6 +121,10 @@ function fixture(t, harChanged = true) {
     PR_JSON: "{}",
     HAR_RELEASE_TEST_STATE: stateFile,
   };
+  if (isWindows) {
+    env.HAR_RELEASE_TEST_BIN = bin;
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ""}--require "${hookFile.replaceAll("\\", "/")}"`;
+  }
   function run(command, args, overrides = {}) {
     return execFileSync(command, args, {
       cwd: repo,
@@ -103,6 +147,7 @@ function fixture(t, harChanged = true) {
   git("config", "user.name", "Release test");
   git("config", "user.email", "release-test@example.com");
   git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgSign", "false");
   git("config", "core.hooksPath", path.join(tmpDir, "hooks"));
   for (const name of ["sync-release.js", "create-har-release-pr.js", "install-ohpm.js"]) {
     write(`scripts/${name}`, fs.readFileSync(path.join(__dirname, name), "utf8"));
