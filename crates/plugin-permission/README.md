@@ -79,7 +79,7 @@ async fn request_camera(app: &OpenHarmonyApp) -> Result<()> {
         ])
         .await?;
 
-for result in results {
+    for result in results {
         // result.permission is the requested name; result.code is the system result.
         tracing::info!(permission = %result.permission, code = result.code);
     }
@@ -87,14 +87,22 @@ for result in results {
 }
 ```
 
-The same client also exposes the read-only status lookup and the API 12+ settings path:
+The same client also exposes the read-only status lookup and the API 12+ settings path. Inside an
+async function:
 
 ```rust
-let statuses = app.permission()?.check_status("ohos.permission.MICROPHONE").await?;
-let settings_results = app
-    .permission()?
-    .request_permission_in_settings("ohos.permission.MICROPHONE")
-    .await?;
+async fn check_microphone(app: &OpenHarmonyApp) -> Result<()> {
+    let statuses = app
+        .permission()?
+        .check_status("ohos.permission.MICROPHONE")
+        .await?;
+    let settings_results = app
+        .permission()?
+        .request_permission_in_settings("ohos.permission.MICROPHONE")
+        .await?;
+    // statuses and settings_results preserve the requested permission order.
+    Ok(())
+}
 ```
 
 The worker-safe async API transfers through TSFN to ArkTS, waits for authorization UI, then
@@ -116,9 +124,10 @@ returns owned Rust data. Do not block the ArkTS main thread or add a caller-side
 ## Development and troubleshooting
 
 ArkTS checks `typeName === "ohos.permission.PermissionRequest"` and returns
-`"ohos.permission.PermissionResponse"` or `"ohos.permission.PermissionStatusResponse"`. Update both implementations, tests and demo together
-when changing actions/fields. Keep plugin ID, execution and contexts aligned; do not serialize
-payloads with JSON APIs.
+`"ohos.permission.PermissionResponse"` or
+`"ohos.permission.PermissionStatusResponse"`. Update both implementations, tests and demo
+together when changing actions/fields. Keep plugin ID, execution and contexts aligned; do not
+serialize payloads with JSON APIs.
 
 See the [plugin development standard](../../docs/plugin-development-standard.md) and the
 [HAR README](../../plugins/permission/README.md).

@@ -76,7 +76,7 @@ async fn request_camera(app: &OpenHarmonyApp) -> Result<()> {
         ])
         .await?;
 
-for result in results {
+    for result in results {
         // result.permission is the requested name; result.code is the system result.
         tracing::info!(permission = %result.permission, code = result.code);
     }
@@ -84,14 +84,21 @@ for result in results {
 }
 ```
 
-同一个 client 也提供只读状态查询和 API 12+ 设置页路径：
+同一个 client 也提供只读状态查询和 API 12+ 设置页路径。在异步函数内：
 
 ```rust
-let statuses = app.permission()?.check_status("ohos.permission.MICROPHONE").await?;
-let settings_results = app
-    .permission()?
-    .request_permission_in_settings("ohos.permission.MICROPHONE")
-    .await?;
+async fn check_microphone(app: &OpenHarmonyApp) -> Result<()> {
+    let statuses = app
+        .permission()?
+        .check_status("ohos.permission.MICROPHONE")
+        .await?;
+    let settings_results = app
+        .permission()?
+        .request_permission_in_settings("ohos.permission.MICROPHONE")
+        .await?;
+    // statuses 和 settings_results 都保持请求权限的顺序。
+    Ok(())
+}
 ```
 
 这是 worker-safe 的异步 API：调用可以来自 Rust worker，桥接层通过 TSFN 回到 ArkTS，等待系统弹窗完成后
@@ -113,8 +120,9 @@ let settings_results = app
 ## 开发与排查
 
 ArkTS 侧必须校验输入 `typeName === "ohos.permission.PermissionRequest"`，并返回
-`"ohos.permission.PermissionResponse"` 或 `"ohos.permission.PermissionStatusResponse"`。新增 action 或修改字段时，Rust 和 ArkTS 的 typeName、插件 ID、
-`requires`、执行模式必须同步更新；不得使用 JSON 序列化 API 传输 payload。
+`"ohos.permission.PermissionResponse"` 或
+`"ohos.permission.PermissionStatusResponse"`。新增 action 或修改字段时，Rust 和 ArkTS 的
+typeName、插件 ID、`requires`、执行模式必须同步更新；不得使用 JSON 序列化 API 传输 payload。
 
 完整的线程、生命周期、契约升级和验收要求见
 [插件开发规范](../../docs/plugin-development-standard.md)。ArkTS 实现与装配细节见

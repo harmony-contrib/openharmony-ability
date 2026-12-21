@@ -58,7 +58,8 @@ Rust 侧也必须在 `#[ability]` 初始化器注册 `PermissionBridgePlugin`。
 - 系统调用失败、缺失结果或未授权的回退码为 `-1`；这让 Rust facade 能保持每项权限一一对应。
 - 请求完成后会检查 `context.isActive()`。若 Ability 已销毁，Promise 以错误结束而不是返回过期结果。
 - `get-status` 读取应用自身 `accessTokenId` 并逐一检查权限，不显示 UI，按输入顺序返回原始授权状态。
-- `request-in-settings` 仅在 `deviceInfo.sdkApiVersion >= 12` 时调用 `requestPermissionOnSetting`；不支持或策略拒绝时保留平台原始错误。
+- `request-in-settings` 仅在 `deviceInfo.sdkApiVersion >= 12` 时调用
+  `requestPermissionOnSetting`；不支持或策略拒绝时保留平台原始错误。
 - 调用方仍必须在应用 manifest 中声明权限；运行时插件不能替代该配置。
 
 ## 维护要求
