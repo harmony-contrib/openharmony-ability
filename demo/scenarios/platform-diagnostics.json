@@ -1,0 +1,26 @@
+{
+  "name": "platform-diagnostics",
+  "description": "Query accessibility state and window avoid areas through the registered Platform plugins.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "click", "id": "PLATFORM-10-action-0" },
+    { "action": "waitForText", "text": "font scale=", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-10-action-1" },
+    {
+      "action": "waitForText",
+      "text": ["screen reader enabled=", "isScreenReaderOpenSync requires API 18+"],
+      "scroll": "down"
+    },
+    { "action": "click", "id": "PLATFORM-10-action-2" },
+    { "action": "waitForText", "text": "touch exploration enabled=", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-11-action-0" },
+    { "action": "waitForText", "text": "system avoid-area:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-11-action-1" },
+    { "action": "waitForText", "text": "keyboard avoid-area:", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-11-action-2" },
+    { "action": "waitForText", "text": "navigation avoid-area:", "scroll": "down" },
+    { "action": "screenshot", "name": "platform-diagnostics" }
+  ]
+}

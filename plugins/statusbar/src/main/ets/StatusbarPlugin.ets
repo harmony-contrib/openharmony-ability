@@ -322,7 +322,18 @@ export class StatusbarPlugin extends AsyncPluginBase {
       // unsupported device. Check before allocating icons or changing handlers.
       // Older systems do not expose this query and retain their existing path.
       if (typeof statusBarManager.isStatusBarCapabilitySupported === "function") {
-        const supported = await statusBarManager.isStatusBarCapabilitySupported(abilityContext);
+        let supported: boolean;
+        try {
+          supported = await statusBarManager.isStatusBarCapabilitySupported(abilityContext);
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            "StatusbarPlugin",
+            "isStatusBarCapabilitySupported failed: %{public}s",
+            String(error),
+          );
+          throw error as Error;
+        }
         if (this.disposed || !context.isActive()) {
           throw new Error("Statusbar bridge session ended during capability query");
         }
@@ -334,11 +345,12 @@ export class StatusbarPlugin extends AsyncPluginBase {
       // Build icons object from RGBA data
       const newIconPixelMaps: image.PixelMap[] = [];
       const newMenuPixelMaps: image.PixelMap[] = [];
-      const icons: ESObject = {};
+      let whitePm: image.PixelMap | undefined = undefined;
+      let blackPm: image.PixelMap | undefined = undefined;
       if (request.whiteIcon && request.whiteIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.whiteIcon, request.iconSize);
         if (pm) {
-          icons.white = pm;
+          whitePm = pm;
           newIconPixelMaps.push(pm);
         }
         hilog.info(DOMAIN, "StatusbarPlugin", "add: white PixelMap %{public}s", pm ? "OK" : "NULL");
@@ -346,14 +358,19 @@ export class StatusbarPlugin extends AsyncPluginBase {
       if (request.blackIcon && request.blackIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.blackIcon, request.iconSize);
         if (pm) {
-          icons.black = pm;
+          blackPm = pm;
           newIconPixelMaps.push(pm);
         }
         hilog.info(DOMAIN, "StatusbarPlugin", "add: black PixelMap %{public}s", pm ? "OK" : "NULL");
       }
-      if (Object.keys(icons).length === 0) {
+      const fallbackIcon = whitePm ?? blackPm;
+      if (!fallbackIcon) {
         throw new Error("add: no valid icon data provided");
       }
+      const icons: statusBarManager.StatusBarIcon = {
+        white: whitePm ?? fallbackIcon,
+        black: blackPm ?? fallbackIcon,
+      };
 
       // Both add contracts flatten the quick operation into top-level fields.
       // Rebuild the nested shape expected by statusBarManager.addToStatusBar.
@@ -367,11 +384,13 @@ export class StatusbarPlugin extends AsyncPluginBase {
       // error". `request.abilityName` arrives as a JS string from a Rust String
       // field (never null/undefined), so `??` only fills when it is genuinely
       // absent. See spec §7.5.
-      const quickOperation: ESObject = {
-        abilityName: request.abilityName ?? abilityContext.abilityInfo.name,
+      const abilityName = request.abilityName ?? abilityContext.abilityInfo.name;
+      const moduleName = request.moduleName ?? abilityContext.abilityInfo.moduleName;
+      const quickOperation: statusBarManager.QuickOperation = {
+        abilityName,
         title: request.title,
         height: request.height,
-        moduleName: request.moduleName ?? abilityContext.abilityInfo.moduleName,
+        moduleName,
         loadingStatus: request.loadingStatus,
       };
       const rawMenuGroups = request.menuGroups ?? [];
@@ -395,20 +414,28 @@ export class StatusbarPlugin extends AsyncPluginBase {
           : new Error(String(validationError));
       }
 
-      const opts: ESObject = {
-        icons: icons,
-        quickOperation: quickOperation,
-        statusBarGroupMenu: statusBarGroupMenu,
-      };
-
-      if (request.hoverTips && request.hoverTips.length > 0 && request.hoverTips.length <= 128) {
-        opts.hoverTips = request.hoverTips;
-      }
+      const hoverTips =
+        request.hoverTips && request.hoverTips.length > 0 && request.hoverTips.length <= 128
+          ? request.hoverTips
+          : undefined;
+      const opts: statusBarManager.StatusBarItem =
+        hoverTips !== undefined
+          ? {
+              icons,
+              quickOperation,
+              statusBarGroupMenu,
+              hoverTips,
+            }
+          : {
+              icons,
+              quickOperation,
+              statusBarGroupMenu,
+            };
 
       hilog.info(
         DOMAIN,
         "StatusbarPlugin",
-        `add: quickOperation abilityName="${quickOperation.abilityName}" title="${quickOperation.title}" height=${quickOperation.height} moduleName=${quickOperation.moduleName} loadingStatus=${quickOperation.loadingStatus} menuLen=${statusBarGroupMenu.length}`,
+        `add: quickOperation abilityName="${abilityName}" title="${request.title}" height=${request.height} moduleName=${moduleName} loadingStatus=${request.loadingStatus} menuLen=${statusBarGroupMenu.length}`,
       );
 
       return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
@@ -536,24 +563,30 @@ export class StatusbarPlugin extends AsyncPluginBase {
       assertOptionalUint8Array(request.blackIcon as ESObject, "update-icon.blackIcon");
       const abilityContext = context.abilityContext;
       const newIconPixelMaps: image.PixelMap[] = [];
-      const icons: ESObject = {};
+      let whitePm: image.PixelMap | undefined = undefined;
+      let blackPm: image.PixelMap | undefined = undefined;
       if (request.whiteIcon && request.whiteIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.whiteIcon, request.iconSize);
         if (pm) {
-          icons.white = pm;
+          whitePm = pm;
           newIconPixelMaps.push(pm);
         }
       }
       if (request.blackIcon && request.blackIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.blackIcon, request.iconSize);
         if (pm) {
-          icons.black = pm;
+          blackPm = pm;
           newIconPixelMaps.push(pm);
         }
       }
-      if (Object.keys(icons).length === 0) {
+      const fallbackIcon = whitePm ?? blackPm;
+      if (!fallbackIcon) {
         throw new Error("update-icon: no valid icon data provided");
       }
+      const icons: statusBarManager.StatusBarIcon = {
+        white: whitePm ?? fallbackIcon,
+        black: blackPm ?? fallbackIcon,
+      };
       return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
         try {
           if (this.disposed || !context.isActive()) {

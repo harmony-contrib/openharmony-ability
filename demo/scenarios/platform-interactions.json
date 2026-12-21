@@ -1,0 +1,16 @@
+{
+  "name": "platform-interactions",
+  "description": "Dismiss a window prompt (API 19+) and verify the manifest-declared URL scheme.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "click", "id": "PLATFORM-18-action-0" },
+    { "action": "waitForButton", "text": "Cancel" },
+    { "action": "click", "text": "Cancel" },
+    { "action": "waitForText", "text": "prompt button index=1", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-19-action-0" },
+    { "action": "waitForText", "text": "URL scheme declared: ohos-ability-demo", "scroll": "down" },
+    { "action": "screenshot", "name": "platform-interactions" }
+  ]
+}

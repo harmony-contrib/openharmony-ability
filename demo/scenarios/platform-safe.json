@@ -1,0 +1,31 @@
+{
+  "name": "platform-safe",
+  "description": "Read-only/safe Platform checks: accessibility announcement delivery, both Deep Link reads, and Autostart status.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "waitForText", "text": "PLATFORM-03", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-03-action-0" },
+    { "action": "waitForText", "text": "announcement sent", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-07-action-0" },
+    {
+      "action": "waitForText",
+      "text": ["no URI delivered in this session", "initial URI:"],
+      "scroll": "down"
+    },
+    { "action": "click", "id": "PLATFORM-07-action-1" },
+    {
+      "action": "waitForText",
+      "text": ["no URI delivered in this session", "latest URI:"],
+      "scroll": "down"
+    },
+    { "action": "click", "id": "PLATFORM-08-action-0" },
+    {
+      "action": "waitForText",
+      "text": ["autostart reported enabled", "autostart reported false"],
+      "scroll": "down"
+    },
+    { "action": "screenshot", "name": "platform-safe" }
+  ]
+}

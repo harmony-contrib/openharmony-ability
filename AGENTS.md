@@ -2,13 +2,16 @@
 
 ## Project Overview
 
-`openharmony-ability` is a Rust + ArkTS framework for OpenHarmony (HarmonyOS) applications. Rust provides lifecycle management and typed, worker-safe plugin facades; the ArkTS `NativeAbility` package (`@ohos-rs/ability`) owns all platform objects and drives the real platform calls. The two sides communicate over an N-API bridge (`napi-ohos`) using stable named N-API types — **never JSON**. Native modules are built for `*-unknown-linux-ohos` targets; host `cargo test` is not supported because the OHOS system libraries it links exist only for the device targets. Licensed under MIT.
+`openharmony-ability` is a Rust + ArkTS framework for OpenHarmony (HarmonyOS) applications. Rust provides lifecycle management and typed, worker-safe plugin facades; the ArkTS `NativeAbility` package (`@ohos-rs/ability`) owns all platform objects and drives the real platform calls. The two sides communicate over an N-API bridge (`napi-ohos`) using stable named N-API types — **never JSON**. Native modules are built for `*-unknown-linux-ohos` targets; host `cargo test` cannot link crates that depend on OHOS NDK libraries (cross-compile unit test binaries via `ohrs cargo --arch arm64 -- test -p <crate> --lib --no-run`). Licensed under MIT.
 
 ## Build Commands
 
 ```bash
 # Check the whole workspace
 cargo check --workspace
+
+# Cross-compile unit test binary for an OHOS crate without running on host
+ohrs cargo --arch arm64 -- test -p openharmony-ability-plugin-<name> --lib --no-run
 
 # Lint: oxk lint for ArkTS/TS + clippy per OHOS arch with -D warnings
 pnpm run lint

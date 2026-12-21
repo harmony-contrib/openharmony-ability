@@ -9,6 +9,10 @@ export interface WindowIconRequest {
   size: number;
 }
 
+interface MissionWindowIconApi {
+  setMissionWindowIcon?: (icon: image.PixelMap) => Promise<void>;
+}
+
 export function parseWindowIconRequest(payload: BridgeTypedValue): WindowIconRequest {
   if (
     payload.typeName !== "ohos.window.WindowIconRequest" ||
@@ -47,7 +51,12 @@ export async function applyWindowIcon(
   let pixels: image.PixelMap;
   if (request.size === 0) {
     const resourceId = ability.abilityInfo.iconId || ability.applicationInfo.iconId;
-    const bytes = await ability.resourceManager.getMediaContent(resourceId);
+    let bytes: Uint8Array;
+    try {
+      bytes = await ability.resourceManager.getMediaContent(resourceId);
+    } catch (error) {
+      throw new Error(`Failed to read default window icon resource: ${String(error)}`);
+    }
     const source = image.createImageSource(bytes.buffer);
     try {
       pixels = await source.createPixelMap();
@@ -65,8 +74,14 @@ export async function applyWindowIcon(
   }
   try {
     if (!context.isActive()) throw new Error("Window icon call is no longer active");
-    await ability.setMissionWindowIcon(pixels);
+    const iconApi = ability as object as MissionWindowIconApi;
+    if (typeof iconApi.setMissionWindowIcon !== "function") {
+      throw new Error("setMissionWindowIcon is unavailable on this device");
+    }
+    await iconApi.setMissionWindowIcon(pixels);
     if (!context.isActive()) throw new Error("Window icon call is no longer active");
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error));
   } finally {
     await pixels.release();
   }

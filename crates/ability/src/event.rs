@@ -186,8 +186,11 @@ pub enum Event<'a> {
         uri: String,
     },
 
-    /// ability prepare-to-terminate event (PC/2in1 pre-close interception, API 15+)
-    /// alias UIAbility.onPrepareToTerminateAsync
+    /// Ability prepare-to-terminate event (2in1/tablet Ability pre-termination
+    /// interception when the host declares `ohos.permission.PREPARE_APP_TERMINATE`;
+    /// API 12–14 `UIAbility.onPrepareToTerminate`, API 15+ `onPrepareToTerminateAsync`).
+    /// Note: API 15+ title-bar close-button clicks route through per-window
+    /// `windowWillClose` -> [`Event::WindowCloseRequested`] instead.
     /// <https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-app-ability-uiability#onpreparetoterminateasync15>
     PrepareToTerminate {
         /// Answer slot on which the synchronous handler records prevention.

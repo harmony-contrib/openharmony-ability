@@ -78,7 +78,14 @@ export class AudioPlugin extends AsyncPluginBase {
     if (request.replace || request.release) {
       // Duplicate before any await or acknowledgement. Rust retains its source
       // descriptor until this call returns; the pipeline keeps this own handle.
-      const source = request.sourceFd === undefined ? undefined : fs.dup(request.sourceFd);
+      let source: fs.File | undefined;
+      if (request.sourceFd !== undefined) {
+        try {
+          source = fs.dup(request.sourceFd);
+        } catch (error) {
+          throw new Error(`Failed to duplicate audio source descriptor: ${String(error)}`);
+        }
+      }
       const closingSession = session;
       const closing = closingSession?.close() ?? Promise.resolve();
       session = undefined;

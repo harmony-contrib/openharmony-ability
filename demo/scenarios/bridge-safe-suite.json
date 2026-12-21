@@ -1,0 +1,14 @@
+{
+  "name": "bridge-safe-suite",
+  "description": "Example configurable flow: run the six safe Bridge checks, clear results, and verify the UI reset.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "BRIDGE-08" },
+    { "action": "click", "id": "BRIDGE-08-action-0" },
+    { "action": "waitForText", "text": "6/6 safe checks passed", "timeoutMs": 30000 },
+    { "action": "screenshot", "name": "bridge-suite-passed" },
+    { "action": "click", "id": "BRIDGE-08-action-1" },
+    { "action": "waitForText", "text": "6/6 safe checks passed", "absent": true },
+    { "action": "waitForText", "text": "demo-access-token", "absent": true }
+  ]
+}

@@ -15,7 +15,7 @@ Rust facade, paired with `@ohos-rs/ability-plugin-files` and callable from Rust 
 | Execution | `AsyncBridge` / `invokeAsync` |
 | Required context | `ability` |
 | actions | `file-dialog`, `trash-item`, `get-file-icon`, `open-file`, `reveal-in-dir` |
-| request → response | `DialogOptions` → `DialogResponse`; `TrashItemRequest` → `TrashItemResponse`; `FileIconRequest` → `FileIconResponse { png: Uint8Array }`; `OpenFileRequest` / `RevealInDirRequest` → `ohos.files.Acknowledgement { accepted }` |
+| request → response | `DialogOptions` → `DialogResponse`; `TrashItemRequest` → `TrashItemResponse`; `FileIconRequest` → `FileIconBytesResponse { png: Uint8Array }`; `OpenFileRequest` / `RevealInDirRequest` → `ohos.files.Acknowledgement { accepted }` |
 
 ## Integration
 

@@ -325,7 +325,10 @@ export class BridgeHostRegistry {
     const responses: ESObject[] = [];
     for (const hosts of BridgeHostRegistry.sessions.values()) {
       for (const host of hosts.values()) {
-        const response: ESObject | undefined = host.invokeNativeSyncIfActive(
+        if (!host.canInvokeNativeSync(pluginId)) {
+          continue;
+        }
+        const response: ESObject = host.invokeNativeSyncForPlugin(
           pluginId,
           event,
           requestTypeName,

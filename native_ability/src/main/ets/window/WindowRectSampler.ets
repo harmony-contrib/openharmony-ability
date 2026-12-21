@@ -1,4 +1,5 @@
 import { window } from "@kit.ArkUI";
+import { FrameNode } from "@ohos.arkui.node";
 import display from "@ohos.display";
 import { deviceInfo } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
@@ -22,6 +23,10 @@ export interface WindowPosition {
 export interface WindowAvoidAreaSnapshot {
   type: window.AvoidAreaType;
   area: window.AvoidArea;
+}
+
+interface DisplayAvailableAreaApi {
+  getAvailableArea?: () => Promise<display.Rect>;
 }
 
 const TYPE_FLOAT_NAVIGATION = 5 as window.AvoidAreaType;
@@ -319,7 +324,18 @@ export async function resolveWindowPosition(
     if (displayId === undefined) {
       return undefined;
     }
-    const props = win.getWindowProperties();
+    let props: window.WindowProperties;
+    try {
+      props = win.getWindowProperties();
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "resolveWindowPosition: getWindowProperties failed: %{public}s",
+        String(error),
+      );
+      throw error as Error;
+    }
     if (props.displayId === displayId) {
       return undefined;
     }
@@ -330,8 +346,26 @@ export async function resolveWindowPosition(
   if (deviceInfo.deviceType !== "phone" || displayId !== undefined) {
     return { x, y };
   }
-  const area = await display.getDefaultDisplaySync().getAvailableArea();
-  const rect = win.getWindowProperties().windowRect;
+  let area: display.Rect;
+  let rect: window.Rect;
+  try {
+    const defaultDisplay = display.getDefaultDisplaySync();
+    const availableAreaApi = defaultDisplay as object as DisplayAvailableAreaApi;
+    if (deviceInfo.sdkApiVersion >= 26 && typeof availableAreaApi.getAvailableArea === "function") {
+      area = await availableAreaApi.getAvailableArea();
+    } else {
+      area = { left: 0, top: 0, width: defaultDisplay.width, height: defaultDisplay.height };
+    }
+    rect = win.getWindowProperties().windowRect;
+  } catch (error) {
+    hilog.warn(
+      DOMAIN,
+      "WindowManager",
+      "resolveWindowPosition: phone bounds lookup failed: %{public}s",
+      String(error),
+    );
+    throw error as Error;
+  }
   return {
     x: Math.max(area.left, Math.min(x, area.left + Math.max(0, area.width - rect.width))),
     y: Math.max(area.top, Math.min(y, area.top + Math.max(0, area.height - rect.height))),
@@ -350,7 +384,12 @@ export function measureFloatTitleBarHeightPx(
   const decorations = storage?.get<boolean>("decorations") ?? true;
   const fullscreen = storage?.get<boolean>("fullscreen") ?? false;
   const expectedVisible = decorations && !fullscreen;
-  const node = win.getUIContext().getFrameNodeById(windowTitleBarNodeId(managedId));
+  let node: FrameNode | null | undefined;
+  try {
+    node = win.getUIContext().getFrameNodeById(windowTitleBarNodeId(managedId));
+  } catch (error) {
+    throw new Error(`Float window ${managedId} UIContext is unavailable: ${String(error)}`);
+  }
   if (!expectedVisible) {
     if (node !== null && node !== undefined && node.getUniqueId() > 0) {
       const rawHeight = node.getMeasuredSize().height;

@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - [**breaking**] a failed window-creation settlement (`registered = false`) is terminal:
-  `OpenHarmonyApp::is_window_ready` returns `false` for a failed window until a later successful
-  settlement for the same id or a session reset. Use the new `is_window_failed`,
-  `take_window_failed` and `take_failed_window_ids` to observe failures; each failure is reported
-  once and the failed state is not cleared by reporting.
+  `OpenHarmonyApp::is_window_ready` returns `false` and `is_window_failed` returns `true` for a
+  failed window until a later successful settlement for the same id or a session reset. Use
+  `take_window_failed` or `take_failed_window_ids` to consume each failure once without clearing
+  the terminal failed state.
 - A synchronous `create_os_window` dispatch failure cancels the pending gate without marking the
   id failed, since the caller never receives that id.
 

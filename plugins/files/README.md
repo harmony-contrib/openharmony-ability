@@ -49,9 +49,9 @@ This is host configuration; the named N-API request/response contract is unchang
 | `execution` | `async` |
 | `requires` | `["ability"]` |
 | Actions | `file-dialog`, `trash-item`, `get-file-icon`, `open-file`, `reveal-in-dir` |
-| request → response | `DialogOptions` → `DialogResponse`; `TrashItemRequest` → `TrashItemResponse`; `FileIconRequest` → `FileIconResponse { png: Uint8Array }`; `OpenFileRequest` / `RevealInDirRequest` → `ohos.files.Acknowledgement` |
+| request → response | `DialogOptions` → `DialogResponse`; `TrashItemRequest` → `TrashItemResponse`; `FileIconRequest` → `FileIconBytesResponse { png: Uint8Array }`; `OpenFileRequest` / `RevealInDirRequest` → `ohos.files.Acknowledgement` |
 
-`DialogOptions` includes `dialogType` (open/save/folder/mixed), `allowMany`, `defaultLocation` and `filters` (name/pattern pairs). `DialogResponse` returns `{ files: string[] }`, empty on cancellation. `trash-item` moves a file or directory to the system trash. `get-file-icon` returns a raw binary `Uint8Array` PNG (zero Base64, with a bounded 64-entry LRU cache; querying system file icons on some devices may require `ohos.permission.GET_FILE_ICON`). `open-file` opens a local file with the system viewer, and `reveal-in-dir` opens the enclosing folder in the system file manager through an implicit `ohos.want.action.viewData` Want (no vendor package pinned; systems without a matching handler report an unsupported error; on multi-handler systems the system may show an application picker).
+`DialogOptions` includes `dialogType` (open/save/folder/mixed), `allowMany`, `defaultLocation` and `filters` (name/pattern pairs). `DialogResponse` returns `{ files: string[] }`, empty on cancellation. `trash-item` moves a file or directory to the system trash. `get-file-icon` returns a raw binary `Uint8Array` PNG (zero Base64, with a bounded 64-entry LRU cache; querying system file icons on some devices may require `ohos.permission.GET_FILE_ICON`). `open-file` opens a local file with the system viewer, and `reveal-in-dir` opens the enclosing folder in the system file manager through an implicit `ohos.want.action.viewData` Want targeting `uri: "filemanager://openDirectory"` with `parameters.fileUri` and `external_storage_uuid: "LOCAL"` (no vendor package pinned; systems without a matching handler report an unsupported error).
 
 ## Behavior
 

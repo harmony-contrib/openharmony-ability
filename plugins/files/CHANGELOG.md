@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- `reveal-in-dir` uses the implicit vendor-neutral `ohos.want.action.viewData` Want again (`fileUri` virtual URI, `external_storage_uuid: LOCAL`, no bundle/ability/module pinning), without the PC/2in1 device gate; no matching handler maps to an explicit unsupported error.
+- `reveal-in-dir` uses the implicit vendor-neutral `ohos.want.action.viewData` Want targeting `uri: "filemanager://openDirectory"` (`parameters.fileUri` virtual URI, `external_storage_uuid: "LOCAL"`, no bundle/ability/module pinning), without the PC/2in1 device gate; no matching handler or unsupported capability maps to an explicit unsupported error.
 
 ## [1.0.0-beta.11] - 2026-12-17
 

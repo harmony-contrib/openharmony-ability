@@ -1015,7 +1015,19 @@ export class WindowManager {
       );
       return;
     }
-    await win.setWindowTopmost(topmost);
+    try {
+      await win.setWindowTopmost(topmost);
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "setWindowTopmost %{public}d topmost=%{public}s failed: %{public}s",
+        hintWindowId,
+        String(topmost),
+        String(error),
+      );
+      throw error as Error;
+    }
     hilog.info(
       DOMAIN,
       "WindowManager",
@@ -1038,7 +1050,19 @@ export class WindowManager {
         return;
       }
     }
-    await win.setWindowTitle(title);
+    try {
+      await win.setWindowTitle(title);
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "setWindowTitle %{public}d (len=%{public}d) failed: %{public}s",
+        hintWindowId,
+        title.length,
+        String(error),
+      );
+      throw error as Error;
+    }
     hilog.info(
       DOMAIN,
       "WindowManager",
@@ -1061,7 +1085,12 @@ export class WindowManager {
       maxWidth: maxWidth === 0 ? 0x7fffffff : maxWidth,
       maxHeight: maxHeight === 0 ? 0x7fffffff : maxHeight,
     };
-    await win.setWindowLimits(limits);
+    try {
+      await win.setWindowLimits(limits);
+    } catch (error) {
+      hilog.warn(DOMAIN, "WindowManager", "setWindowLimits failed: %{public}s", String(error));
+      throw error as Error;
+    }
   }
 
   restoreWindow(windowId: number, options: WindowRestoreOptions = {}): Promise<void> {
@@ -1231,7 +1260,11 @@ export class WindowManager {
   }
 
   async setPointerVisible(visible: boolean): Promise<void> {
-    await pointer.setPointerVisible(visible);
+    try {
+      await pointer.setPointerVisible(visible);
+    } catch (error) {
+      throw error as Error;
+    }
   }
 
   getRealWindowId(windowId: number): number {

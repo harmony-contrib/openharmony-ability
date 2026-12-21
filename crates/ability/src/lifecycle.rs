@@ -57,8 +57,10 @@ pub struct WindowStageEventCallback<'a> {
     pub on_read_continue_snapshot: Function<'a, (), String>,
     pub on_new_want: Function<'a, Object<'a>, ()>,
     pub on_ability_create_with_want: Function<'a, Object<'a>, ()>,
-    /// PC/2in1 pre-close probe (`UIAbility.onPrepareToTerminateAsync`). Returns
-    /// `true` to cancel termination, `false` to allow it.
+    /// 2in1/tablet Ability pre-termination probe (`UIAbility.onPrepareToTerminate`
+    /// / `onPrepareToTerminateAsync`, requiring host
+    /// `ohos.permission.PREPARE_APP_TERMINATE`). Returns `true` to cancel
+    /// termination, `false` to allow it.
     pub on_prepare_to_terminate: Function<'a, (), bool>,
 }
 

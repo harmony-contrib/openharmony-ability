@@ -105,7 +105,7 @@ export struct DefaultXComponent {
       }
       const sessionId = this.resolveBridgeSessionId(moduleName);
       const renderOwner = `${sessionId}:${moduleName}:${nextRenderOwnerId++}`;
-      const componentWindow = window.findWindow(this.getUIContext().getWindowName());
+      const componentWindow = this.requireComponentWindow();
       let nativeWindowId: number | undefined;
       try {
         const id = componentWindow.getWindowProperties().id;
@@ -193,7 +193,7 @@ export struct DefaultXComponent {
     // NativeAbility owns the module/session sinks from ability-create onward. The component only
     // supplies the render surface and UI root; ability-only plugins never depend on appearance.
     const renderOwner = `${sessionId}:${moduleName}:${nextRenderOwnerId++}`;
-    const componentWindow = window.findWindow(this.getUIContext().getWindowName());
+    const componentWindow = this.requireComponentWindow();
     let nativeWindowId: number | undefined;
     try {
       const id = componentWindow.getWindowProperties().id;
@@ -319,6 +319,14 @@ export struct DefaultXComponent {
       BridgeHostRegistry.findActiveSessionIdForModule(moduleName) ||
       this.bridgeSessionId
     );
+  }
+
+  private requireComponentWindow(): window.Window {
+    try {
+      return window.findWindow(this.getUIContext().getWindowName());
+    } catch (error) {
+      throw new Error(`Failed to resolve component window: ${String(error)}`);
+    }
   }
 
   private resolveComponentWindow(): window.Window | undefined {
