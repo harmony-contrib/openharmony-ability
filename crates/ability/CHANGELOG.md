@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.10](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.9...openharmony-ability-v1.0.0-beta.10) - 2026-12-21
+
+### Added
+- *(ability)* expose PointerInputData::is_mouse_pointer and clean up ArkTS checker warnings ([#165](https://github.com/harmony-contrib/openharmony-ability/pull/165)) ([#165](https://github.com/harmony-contrib/openharmony-ability/issues/165) [#165](https://github.com/harmony-contrib/openharmony-ability/issues/165) )
+
+### Fixed
+- OHOS bridge review follow-ups (window-creation terminal failure, terminate probes, client activity) ([#172](https://github.com/harmony-contrib/openharmony-ability/pull/172))
+
 ### Changed
 - [**breaking**] a failed window-creation settlement (`registered = false`) is terminal:
   `OpenHarmonyApp::is_window_ready` returns `false` and `is_window_failed` returns `true` for a

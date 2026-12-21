@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.10](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-statusbar-v1.0.0-beta.9...openharmony-ability-plugin-statusbar-v1.0.0-beta.10) - 2026-12-21
+
+### Fixed
+- OHOS bridge review follow-ups (window-creation terminal failure, terminate probes, client activity) ([#172](https://github.com/harmony-contrib/openharmony-ability/pull/172))
+
 ### Added
 - `StatusBarClient::is_active` reports whether its Ability session is still live, so per-session re-initialization can rebuild the bridge client.
 

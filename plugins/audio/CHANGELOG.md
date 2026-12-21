@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [1.0.0-beta.11] - 2026-12-21
+
+- feat(ability): expose PointerInputData::is_mouse_pointer and clean up ArkTS checker warnings (#165)
+
 ## [1.0.0-beta.10] - 2026-12-17
 
 - Align the package version to `1.0.0-beta.10` and resolve internal HAR dependencies through `workspace:*`.
