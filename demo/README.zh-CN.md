@@ -2,9 +2,6 @@
 
 [English](README.md) | 简体中文
 
-按设备记录的结果见 [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md)：MatePad Pro 12 寸平板与
-HUAWEI nova 13 手机基线均已完成。
-
 `demo` 是 `openharmony-ability` 的统一可运行示例。它不是产品界面：每张卡片只隔离
 `demo_native` 或 `demo_sub_native` 模块中的一条调用路径，写明它验证什么，并报告最近一次
 运行的真实结果。
@@ -51,10 +48,7 @@ hdc install -r demo\entry\build\default\outputs\default\entry-default-signed.hap
 hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
 ```
 
-4. 可选验证：`pnpm run test:demo` 运行宿主机契约测试，
-   `pnpm run demo:smoke -- --skip-install` 驱动默认设备场景；需要先重新构建时用
-   `pnpm run demo:smoke -- --build`。详细环境、签名和故障排查见
-   [在设备上运行](#在设备上运行)。
+详细环境、签名和故障排查见 [在设备上运行](#在设备上运行)。
 
 ## 如何阅读一张检查卡片
 
@@ -146,29 +140,6 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | --- | --- | --- | --- |
 | SUBWINDOW-01 | 子窗口控制 | `demo_sub_window` 拥有自己的 `demo_sub_native` DefaultXComponent | WebView 挂载、键盘避让查询和关闭窗口都在这个窗口内正常响应。 |
 
-## 自动化与人工验证
-
-`demo:smoke` 明确区分“自动点击能证明什么”和“仍需观察设备输出什么”。所有已提交场景位于
-`demo/scenarios/`；人工项仍需要观察系统界面或真实设备输出。
-
-| 领域 | 自动覆盖 | 仍需人工/设备观察 |
-| --- | --- | --- |
-| 默认流程 | `bridge-lab-smoke`：BRIDGE-01、WEBVIEW-01、WEBVIEW-02 的 JavaScript 与隐藏/显示文案、切页保持 | — |
-| Bridge 安全套件 | `bridge-safe-suite`：BRIDGE-01 至 BRIDGE-06、BRIDGE-08 结果重置 | BRIDGE-07 仍需系统返回手势确认拦截器的下一次生效。 |
-| 平台安全读取 | `platform-safe`：PLATFORM-03 播报调用、PLATFORM-07 两种 URI 读取、PLATFORM-08 自启动查询 | PLATFORM-03 只有在屏幕朗读/无障碍服务启用时才会真正朗读。 |
-| 音频 | `platform-audio`：PLATFORM-05 播放、暂停、重播、释放更新被接受 | 是否能听到取决于铃声/通知音量。 |
-| 平台诊断 | `platform-diagnostics`：PLATFORM-10 字体缩放/屏幕朗读/触摸探索，PLATFORM-11 三种避让区域 | 依赖权限的无障碍状态会明确显示出来。 |
-| 系统状态 | `platform-system-state`：PLATFORM-12 温控、显示、可用区域、代码目录、网络、电源读取 | 网络可用性和结果取决于设备与已声明权限。 |
-| 剪贴板 / 通知 | PLATFORM-13/14 的人工按钮，因为它们会改变系统状态或可能弹出授权提示 | 剪贴板读取需要粘贴授权；写入会覆盖剪贴板；通知展示需要权限。 |
-| 窗口几何 | `platform-window`：PLATFORM-15 主窗口/客户区矩形 | 本机 `file_icon` 与沙箱 `trash_item` 返回平台错误；Files 的 open/reveal 和 Window 的 prompt/cursor/fullscreen 仍需人工或条件验证。 |
-| 条件能力探测 | `platform-capabilities`：PLATFORM-16 输出 menu、navigation、statusbar、account、updater 的系统能力/设备前置条件 | `supported=true` 只是前置条件；真正插件接入与服务配置仍需人工。 |
-| 导航标签栏 | `platform-navigation`：显示、选择、关闭双标签底部导航栏 | 在支持的移动端界面上目视确认原生导航栏，并始终以关闭标签栏收尾。 |
-| 窗口提示框 / URL scheme | `platform-interactions`（API 19+）：用 Cancel 关闭系统提示框并检查已声明 URL scheme | 提示框依赖 API 19+（`AlertDialog.onDidDisappear`）与可见系统对话框；URL 检查只验证 manifest 声明，不验证打开链接。 |
-| 颜色模式 | `platform-color-mode`：PLATFORM-09 深色 → 浅色 → 恢复原模式 | 深色模式截图仍建议人工做最终视觉判断。 |
-| 布局偏好 | `layout-options`：隐藏验证内容/验证参考、验证精简 Header 在滚动时保持固定、再恢复说明 | 在目标屏幕上确认偏好的信息密度。 |
-| 搜索与筛选 | `search-filter`：`clipboard` 筛出 PLATFORM-13；清除后用 `thermal` 筛出 PLATFORM-12 | 在目标屏幕上确认筛出卡片的位置、中文输入法和键盘行为。 |
-| 其他系统界面 | — | PLATFORM-01 状态栏、PLATFORM-02 权限弹窗、PLATFORM-04 外部浏览器、PLATFORM-06 文件选择器、WEBVIEW-03 ContentSlot、WEBVIEW-04/SUBWINDOW-01 子窗口、RESOURCE-01 资源注入。 |
-
 ## 插件覆盖矩阵
 
 demo 在 `EntryAbility.ets` 中注册了以下插件：
@@ -185,11 +156,11 @@ demo 在 `EntryAbility.ets` 中注册了以下插件：
 | 条件能力 | 仅能力探测（`canIUse` / `deviceInfo`）；尚未注册插件 | 平台标签，`PLATFORM-16` |
 | 诊断 | `FaultInjectionPlugin` | 桥接标签 |
 | 资源 | `ResourcePlugin` | 资源标签 |
-| 应用生命周期 | `AppControlPlugin` | 已注册；PLATFORM-09 只自动化安全的 `set-color-mode`。terminate/restart/hide 仍有副作用，保持人工验证。 |
+| 应用生命周期 | `AppControlPlugin` | 已注册；PLATFORM-09 仅验证安全的 `set-color-mode`。terminate/restart/hide 有副作用，不在界面中直接触发。 |
 
 尚未在这个统一 demo 中注册的插件包括 account、menu、statusbar 和 updater。
 PLATFORM-16 会先检查它们的设备/服务前置条件；它们仍需要额外的平台、设备或账号配置，应按功能拆成单独的
-PR，而不是不断扩大手机 smoke 套件。
+PR 引入。
 
 ## 在设备上运行
 
@@ -227,82 +198,6 @@ hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
 用 `hdc shell "aa dump -l"` 验证 Ability 在前台，再用
 `snapshot_display -f /data/local/tmp/openharmony-demo.jpeg` 和 `hdc file recv` 抓取设备截图。
 
-## 可配置的设备点击场景
-
-契约测试只依赖宿主机，并在 CI 中运行：
-
-```powershell
-pnpm run test:demo
-```
-
-测试会校验 demo 检查 ID 与本测试地图同步、浅色/深色对比度和颜色键一致、布局解析器，以及
-`demo/scenarios/` 下的 JSON 场景格式。可点击控件都有稳定 ID：标签使用 `tab-bridge`、
-`tab-webview`、`tab-platform`、`tab-resource`；卡片动作使用 `<CHECK-ID>-action-<index>`，
-例如 `BRIDGE-01-action-0` 或 `WEBVIEW-02-action-4`。
-
-已提交场景：
-
-- `bridge-lab-smoke.json`（默认）：启动、登录、WebView 挂载、JavaScript、隐藏/显示动态文案和切页保持。
-- `bridge-safe-suite.json`：Bridge 安全套件与结果重置。
-- `platform-safe.json`：播报调用、两种 Deep Link 读取、Autostart 查询。
-- `platform-audio.json`：音频更新被接受并调度播放。
-- `platform-color-mode.json`：通过 AppControl 切换深色/浅色，并恢复第一次切换前记录的模式。
-- `platform-diagnostics.json`：读取无障碍状态以及 system/keyboard/navigation 避让区域。
-- `platform-system-state.json`：温控、显示、可用区域、代码目录、网络和电源快照。
-- `platform-window.json`：主窗口/client 矩形快照。
-- `platform-capabilities.json`：menu、navigation、statusbar、account、updater 的系统能力/设备类型探测。
-- `platform-navigation.json`：显示、选择、关闭导航插件的底部标签栏。
-- `platform-interactions.json`（API 19+）：关闭 Window 提示框并检查声明的 URL scheme。
-- `layout-options.json`：精简说明开关、精简 Header 滚动固定以及恢复卡片说明。
-- `search-filter.json`：英文技术词过滤、清除后再次查询。
-
-连接一台已解锁的设备后，运行默认或具名场景：
-
-```powershell
-pnpm run demo:smoke
-pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suite.json
-```
-
-没有设备时也可以检查场景格式、列出步骤或查看参数：
-
-```powershell
-pnpm run demo:smoke -- --validate --scenario demo/scenarios/platform-safe.json
-pnpm run demo:smoke -- --list --scenario demo/scenarios/platform-safe.json
-pnpm run demo:smoke -- --help
-```
-
-其他参数：`--build` 先运行 Hvigor，`--skip-install` 使用设备上已安装的应用，`--device <id>`
-在多设备连接时选择目标，`--capture <directory>` 保存 `screenshot` 步骤的 JPEG 截图。未知参数
-会直接报错。场景只是有序 JSON 列表，重新排序或组合步骤不需要修改 runner：
-
-```json
-{
-  "name": "bridge-safe-suite",
-  "steps": [
-    { "action": "launch" },
-    { "action": "click", "id": "BRIDGE-08-action-0" },
-    { "action": "waitForText", "text": "6/6 safe checks passed", "timeoutMs": 30000 },
-    { "action": "click", "id": "BRIDGE-08-action-1" },
-    { "action": "waitForText", "text": "6/6 safe checks passed", "absent": true }
-  ]
-}
-```
-
-| 动作 | 字段 | 行为 |
-| --- | --- | --- |
-| `launch` | 可选 `waitMs` | 强制停止并启动 `com.ohos.ability_demo`。 |
-| `click` | `id` 或 `text`；可选 `scroll: "none"`、`maxScrolls`、`waitMs` | 按稳定 ID 或精确文案查找可见按钮；找不到时先在当前列表向下、再向上滑动，点击按钮中心后等待。 |
-| `waitForText` | `text`（单个字符串或候选列表）；可选 `scroll: "up" \| "down"`、`maxScrolls`、`absent`、`timeoutMs` | 轮询 UI 树直到任一候选文本出现；`absent` 为 `true` 时等待全部消失；指定 `scroll` 时自动滚动当前列表继续查找。 |
-| `waitForButton` | `id` 或 `text`；可选 `text` 别名、`scroll: "up" \| "down"`、`maxScrolls`、`timeoutMs` | 等待可见按钮出现且渲染文案匹配；控件在当前手机视口下方或上方时可用 `scroll` 定位。 |
-| `inputText` | `id`、`text`；可选 `waitMs` | 按稳定 ID 聚焦可见输入框并输入文本。 |
-| `screenshot` | `name` | 指定 `--capture` 时，把设备屏幕保存为 `<name>.jpeg`。 |
-| `wait` | 正数 `ms` | 在步骤之间暂停。 |
-| `scroll` | `direction` 为 `"up"` 或 `"down"`；可选 `waitMs`、`retries` | 在活动列表中滑动一次；可见内容未变化时自动重试；卡片展开后可用来滚到结果区域。 |
-
-每一步都必须成功；失败会停止场景、返回非零退出码，并把失败截图写到 `demo/build/`。设备
-必须已解锁，runner 不会输入密码或绕过锁屏。如果首次运行出现系统权限弹窗，runner 会选择
-**不允许 / Don't allow** 后继续，不会授予任何权限。
-
 ## 故障排查
 
 | 症状 | 原因与处理 |
@@ -328,5 +223,4 @@ pnpm run demo:smoke -- --help
    `Count raw entries`；API 级别或变体放在路径标签或说明中。
 5. 如果控件依赖前置状态，应先禁用并提示需要完成什么，而不是让它直接失败；重置状态只影响
    这张检查卡片。
-6. 修改卡片时，在同一个变更里同步更新本文件和 [README.md](README.md) 中的测试地图与
-   自动化/人工矩阵；如果流程可以安全自动化，再在至少一个场景中配置稳定的 action ID。
+6. 修改卡片时，在同一个变更里同步更新本文件和 [README.md](README.md) 中的测试地图。

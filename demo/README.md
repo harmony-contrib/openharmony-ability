@@ -2,9 +2,6 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Per-device results are tracked in [DEVICE-VERIFICATION.md](DEVICE-VERIFICATION.md): both the MatePad
-Pro 12-inch tablet and HUAWEI nova 13 phone baselines are complete.
-
 `demo` is the unified, runnable showcase for `openharmony-ability`. It is not a product UI:
 each card isolates one path across the `demo_native` or `demo_sub_native` module, states what it
 verifies, and reports the actual result of the latest run.
@@ -51,10 +48,7 @@ hdc install -r demo\entry\build\default\outputs\default\entry-default-signed.hap
 hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
 ```
 
-4. Optional verification: `pnpm run test:demo` runs the host contract tests, and
-   `pnpm run demo:smoke -- --skip-install` drives the default device scenario. Use
-   `pnpm run demo:smoke -- --build` to rebuild first. See [Run on a device](#run-on-a-device) for
-   detailed setup, signing, and troubleshooting.
+See [Run on a device](#run-on-a-device) for detailed setup, signing, and troubleshooting.
 
 ## Reading a card
 
@@ -152,30 +146,6 @@ closing the window.
 | --- | --- | --- | --- |
 | SUBWINDOW-01 | Sub-window controls | `demo_sub_window` owns its own `demo_sub_native` DefaultXComponent | WebView mount, keyboard inset query, and close all respond in this window. |
 
-## Automated vs manual verification
-
-`demo:smoke` is intentionally explicit about what it proves. All checked-in scenarios are in
-`demo/scenarios/`; manual items still require observing a system surface or the actual device
-output.
-
-| Area | Automated coverage | Manual/device observation still needed |
-| --- | --- | --- |
-| Default flow | `bridge-lab-smoke`: BRIDGE-01, WEBVIEW-01, WEBVIEW-02 JavaScript + Hide/Show label, tab persistence | — |
-| Bridge safety | `bridge-safe-suite`: BRIDGE-01 through BRIDGE-06, BRIDGE-08 result reset | BRIDGE-07 needs the system back gesture to prove the interceptor's next use. |
-| Platform safe reads | `platform-safe`: PLATFORM-03 announcement delivery, PLATFORM-07 both URI reads, PLATFORM-08 autostart query | PLATFORM-03 is only spoken while a screen reader/accessibility service is active. |
-| Audio | `platform-audio`: PLATFORM-05 play, pause, replay, release updates accepted | Audibility depends on ringer/notification volume. |
-| Platform diagnostics | `platform-diagnostics`: PLATFORM-10 font scale/screen reader/touch exploration and PLATFORM-11 three avoid-area queries | Permission-dependent accessibility state is surfaced explicitly. |
-| System state | `platform-system-state`: PLATFORM-12 thermal, displays, available area, code directory, network, and power reads | Network availability and values depend on the device and declared permission. |
-| Clipboard / Notification | Manual buttons on PLATFORM-13/14 because they change system state or may show an authorization prompt | Clipboard read needs paste authorization; writes overwrite the clipboard; notification display needs permission. |
-| Window geometry | `platform-window`: PLATFORM-15 main-window/client rectangles | `file_icon` and sandbox `trash_item` returned platform errors on this device; Files open/reveal and Window prompt/cursor/fullscreen remain manual or conditional. |
-| Conditional capability gate | `platform-capabilities`: PLATFORM-16 posts syscap/device gates for menu, navigation, statusbar, account, and updater | A `supported=true` result is a prerequisite only; real plugin integration and service configuration remain manual. |
-| Navigation tabs | `platform-navigation`: show, select, and close the two-tab bottom bar | Verify the native bar visually on a supported mobile surface and always finish with Close tabs. |
-| Window prompt / URL scheme | `platform-interactions` (API 19+): dismiss the system prompt with Cancel and check the declared URL scheme | The prompt requires API 19+ (`AlertDialog.onDidDisappear`) and a visible system dialog; URL check verifies manifest declaration, not link opening. |
-| Color mode | `platform-color-mode`: PLATFORM-09 dark → light → restore captured mode | Review the dark-mode screenshots for final visual judgement. |
-| Layout preferences | `layout-options`: hide verification/reference blocks, verify the slim header stays pinned while content scrolls, and restore details | Visually confirm the preferred density on the target screen. |
-| Search and filter | `search-filter`: `clipboard` narrows to PLATFORM-13; Clear then `thermal` narrows to PLATFORM-12 | Confirm filtered card position, IME/Chinese input, and keyboard behavior on the target screen. |
-| Other system surfaces | — | PLATFORM-01 status bar, PLATFORM-02 interruption permission prompt, PLATFORM-04 external browser, PLATFORM-06 file picker, WEBVIEW-03 ContentSlot, WEBVIEW-04/SUBWINDOW-01 second window, RESOURCE-01 resource injection. |
-
 ## Plugin coverage map
 
 The demo registers these plugins in `EntryAbility.ets`:
@@ -192,13 +162,11 @@ The demo registers these plugins in `EntryAbility.ets`:
 | Conditional surfaces | Capability probe only (`canIUse` / `deviceInfo`); no plugin registered yet | Platform tab, PLATFORM-16 |
 | Diagnostics | `FaultInjectionPlugin` | Bridge tab |
 | Resources | `ResourcePlugin` | Resource tab |
-| App lifecycle | `AppControlPlugin` | Registered; PLATFORM-09 automates only `set-color-mode`. terminate/restart/hide stay manual because they have side effects. |
+| App lifecycle | `AppControlPlugin` | Registered; PLATFORM-09 exercises only `set-color-mode`. terminate/restart/hide are omitted because they have side effects. |
 
 Plugins that are not registered in this unified demo include account, menu, statusbar, and updater.
-PLATFORM-16 gates their device/service prerequisites; they still need extra platform,
-device, or account
-setup and should be added in separate feature-focused PRs rather than expanding every run of the
-phone smoke suite.
+PLATFORM-16 gates their device/service prerequisites; they require extra platform, device, or
+account setup and should be added in separate feature-focused PRs.
 
 ## Run on a device
 
@@ -237,89 +205,6 @@ hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
 Verify the foreground Ability with `hdc shell "aa dump -l"`, then capture the screen with
 `snapshot_display -f /data/local/tmp/openharmony-demo.jpeg` and `hdc file recv`.
 
-## Configurable device scenarios
-
-The contract tests are host-only and run in CI:
-
-```powershell
-pnpm run test:demo
-```
-
-They check the demo check IDs against this test map, validate light/dark contrast and color-key
-parity, exercise the layout parser, and validate the JSON scenarios under `demo/scenarios/`.
-Clickable controls have stable IDs: tabs use `tab-bridge`, `tab-webview`, `tab-platform`, and
-`tab-resource`; card actions use `<CHECK-ID>-action-<index>`, for example
-`BRIDGE-01-action-0` or `WEBVIEW-02-action-4`.
-
-Checked-in scenarios:
-
-- `bridge-lab-smoke.json` (default): launch, login, WebView mount, JavaScript, dynamic Hide/Show
-  label, and tab persistence.
-- `bridge-safe-suite.json`: Bridge safe suite and result reset.
-- `platform-safe.json`: announcement delivery, both Deep Link reads, and Autostart status.
-- `platform-audio.json`: accepted audio update and scheduled playback.
-- `platform-color-mode.json`: dark/light color mode through AppControl and restore of the
-  originally captured mode.
-- `platform-diagnostics.json`: accessibility state reads and system/keyboard/navigation avoid areas.
-- `platform-system-state.json`: thermal, display, available-area, code-directory, network, and
-  power snapshots.
-- `platform-window.json`: main-window/client rectangle snapshot.
-- `platform-capabilities.json`: syscap/device-type gates for menu, navigation, statusbar,
-  account, and updater.
-- `platform-navigation.json`: show, select, and close the navigation plugin's bottom bar.
-- `platform-interactions.json` (API 19+): dismiss the Window prompt and verify the declared URL scheme.
-- `layout-options.json`: compact detail toggle, pinned slim header while scrolling, and restore of card details.
-- `search-filter.json`: English technical-term filtering, clear, and a second query.
-
-With one unlocked device connected, run the default or a named scenario:
-
-```powershell
-pnpm run demo:smoke
-pnpm run demo:smoke -- --skip-install --scenario demo/scenarios/bridge-safe-suite.json
-```
-
-Validate/list a scenario without a device, or inspect the flags:
-
-```powershell
-pnpm run demo:smoke -- --validate --scenario demo/scenarios/platform-safe.json
-pnpm run demo:smoke -- --list --scenario demo/scenarios/platform-safe.json
-pnpm run demo:smoke -- --help
-```
-
-Other flags: `--build` runs Hvigor first, `--skip-install` uses the installed app, `--device <id>`
-selects a device when several are connected, and `--capture <directory>` saves JPEG screenshots
-for `screenshot` steps. Unknown flags are rejected. A scenario is an ordered JSON list; no runner
-code changes are needed to reorder or combine steps:
-
-```json
-{
-  "name": "bridge-safe-suite",
-  "steps": [
-    { "action": "launch" },
-    { "action": "click", "id": "BRIDGE-08-action-0" },
-    { "action": "waitForText", "text": "6/6 safe checks passed", "timeoutMs": 30000 },
-    { "action": "click", "id": "BRIDGE-08-action-1" },
-    { "action": "waitForText", "text": "6/6 safe checks passed", "absent": true }
-  ]
-}
-```
-
-| Action | Fields | Behavior |
-| --- | --- | --- |
-| `launch` | optional `waitMs` | Force-stop and launch `com.ohos.ability_demo`. |
-| `click` | `id` or `text`; optional `scroll: "none"`, `maxScrolls`, `waitMs` | Find a visible button by stable ID or exact text; if missing, scroll the active list down and then up, click its center, and wait. |
-| `waitForText` | `text` (string or list of alternatives); optional `scroll: "up" \| "down"`, `maxScrolls`, `absent`, `timeoutMs` | Poll the UI tree until any candidate text is present, or all are absent when `absent` is `true`; with `scroll`, search the active list automatically. |
-| `waitForButton` | `id` or `text`; optional `text` aliases, `scroll: "up" \| "down"`, `maxScrolls`, `timeoutMs` | Wait until a visible button exists and its rendered label matches; use `scroll` when the control is below or above the current phone viewport. |
-| `inputText` | `id`, `text`; optional `waitMs` | Focus a visible input by stable ID and type the text into it. |
-| `screenshot` | `name` | When `--capture` is set, save the device screen as `<name>.jpeg`. |
-| `wait` | positive `ms` | Pause between steps. |
-| `scroll` | `direction`: `"up"` or `"down"`; optional `waitMs`, `retries` | Swipe the active list once, retrying when the visible content did not move. Use after a card expands so its result can be read. |
-
-Each step must succeed; a failure stops the scenario, exits non-zero, and saves a failure
-screenshot under `demo/build/`. The device must be unlocked: the runner never enters a passcode
-or bypasses a lock screen. If the operating system shows a first-run permission prompt, the runner
-selects **Don't allow / 不允许** and continues; it never grants a permission.
-
 ## Troubleshooting
 
 | Symptom | Cause and action |
@@ -346,6 +231,5 @@ selects **Don't allow / 不允许** and continues; it never grants a permission.
    entries`. Put API-level variants in the eyebrow or description.
 5. If a control depends on a prior state, disable it and say what to do first instead of letting
    it fail. Keep the status reset local to the check.
-6. Add the card to the test map and automated/manual matrix in both this file and
-   [README.zh-CN.md](README.zh-CN.md) in the same change, then update its stable action IDs in at
-   least one scenario when the flow is safe to automate.
+6. Add the card to the test map in both this file and [README.zh-CN.md](README.zh-CN.md) in the
+   same change.

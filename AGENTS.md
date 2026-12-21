@@ -111,6 +111,23 @@ Read `docs/plugin-development-standard.md` (the single authoritative spec, Chine
 
 Follow the local spec `docs/plugin-development-standard.md` (§1 creation order, §3 named N-API contracts, §8 registration/assembly, §9 acceptance checklist) plus the full implementation checklist in the bundled `.agents/skills/named-napi-contracts/` skill.
 
+## Commit & Pull Request Convention (Mandatory)
+
+All commits and pull requests in this repository **must** follow the NSH convention:
+
+```text
+<area>: <What the change does>
+```
+
+- **Area**: lower case, **one** area only (never comma-separated; pick the primary area when a change spans multiple areas), e.g., `ability`, `derive`, `window`, `webview`, `menu`, `statusbar`, `clipboard`, `navigation`, `notification`, `files`, `audio`, `accessibility`, `system-state`, `demo`, `docs`, `ci`, `release`, `scripts`, `plugins`.
+- **Subject**: starts with a capital letter, uses the imperative mood, has **no trailing period**, and fits in ~72 characters including `<area>: `. Describe what the change does rather than which files moved (e.g., `demo: Remove unused verification scripts, report, and rule files`, not `demo: Update files`).
+- **No Conventional Commits prefixes**: never use `feat:`, `fix:`, `chore:`, `refactor:`, or scoped prefixes like `fix(ability):` in commit subjects or PR titles.
+- **Body** (optional for trivial changes): wrapped at 72 columns; explains the problem, approach, and trade-offs.
+- **Pull requests**:
+  - One PR does one thing; keep diffs focused and avoid unrelated refactors or cleanup.
+  - PR title must follow `<area>: <What the change does>` (PRs are squash-merged with the PR number appended).
+  - PR description must be in English with `## Description`, `## How to Test`, and `## Checklist`; include `## Public API` (signatures + one-line purpose) and `## Breaking Changes` (with `diff` migration snippet) whenever public Rust/ArkTS APIs or CLI/config contracts change.
+
 ## Key Dependencies
 
 - **N-API bridge**: `napi-ohos`, `napi-derive-ohos`, `napi-build-ohos`, `napi-sys-ohos` (1.2, napi8)

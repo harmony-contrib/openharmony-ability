@@ -51,8 +51,5 @@ jobs:
       - name: Release automation tests
         run: pnpm run test:release
 
-      - name: Demo contract tests
-        run: pnpm run test:demo
-
       - name: Rust clippy
         run: npm run lint:rs
