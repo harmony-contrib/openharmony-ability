@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [1.0.0-beta.12] - 2026-12-21
+
+### Other
+- updated the following local packages: openharmony-ability
+
 ## [1.0.0-beta.11] - 2026-12-17
 
 ### Other

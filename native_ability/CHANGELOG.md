@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.12] - 2026-12-21
+
 ### Fixed
 - Allow `@ohos-rs/ability` (`native_ability`) and its unit tests to compile against pre-API-26 SDK declarations (such as HarmonyOS 6.1.1 / API 24) by typing the guarded `zLevelAboveParentLoosened` assignment through a local `SubWindowOptions` extension without changing API 26 runtime behavior (#167).
 

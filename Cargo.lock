@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "futures-channel",
  "log",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-accessibility"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-account"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-app-control"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "futures-channel",
  "napi-derive-ohos",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-audio"
-version = "1.0.0-beta.8"
+version = "1.0.0-beta.9"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-autostart"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-clipboard"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-ohos",
  "ohos-image-native-binding",
@@ -855,24 +855,6 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-deep-link"
-version = "1.0.0-beta.9"
-dependencies = [
- "napi-derive-ohos",
- "napi-ohos",
- "openharmony-ability",
-]
-
-[[package]]
-name = "openharmony-ability-plugin-fault-injection"
-version = "1.0.0-beta.9"
-dependencies = [
- "napi-derive-ohos",
- "napi-ohos",
- "openharmony-ability",
-]
-
-[[package]]
-name = "openharmony-ability-plugin-files"
 version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
@@ -881,8 +863,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "openharmony-ability-plugin-fault-injection"
+version = "1.0.0-beta.10"
+dependencies = [
+ "napi-derive-ohos",
+ "napi-ohos",
+ "openharmony-ability",
+]
+
+[[package]]
+name = "openharmony-ability-plugin-files"
+version = "1.0.0-beta.11"
+dependencies = [
+ "napi-derive-ohos",
+ "napi-ohos",
+ "openharmony-ability",
+]
+
+[[package]]
 name = "openharmony-ability-plugin-menu"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "crossbeam-channel",
  "napi-derive-ohos",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-navigation"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "crossbeam-channel",
  "napi-derive-ohos",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-notification"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-permission"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-resource"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -930,7 +930,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-statusbar"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "crossbeam-channel",
  "napi-derive-ohos",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-system-state"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "crossbeam-channel",
  "napi-derive-ohos",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-updater"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-url"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-webview"
-version = "1.0.0-beta.12"
+version = "1.0.0-beta.13"
 dependencies = [
  "http",
  "napi-derive-ohos",
@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-window"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",

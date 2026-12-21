@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.11](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-files-v1.0.0-beta.10...openharmony-ability-plugin-files-v1.0.0-beta.11) - 2026-12-21
+
+### Fixed
+- OHOS bridge review follow-ups (window-creation terminal failure, terminate probes, client activity) ([#172](https://github.com/harmony-contrib/openharmony-ability/pull/172))
+
 ### Changed
 - `reveal-in-dir` uses the implicit vendor-neutral `ohos.want.action.viewData` Want targeting `uri: "filemanager://openDirectory"` (`parameters.fileUri` virtual URI, `external_storage_uuid: "LOCAL"`, no bundle/ability/module pinning) instead of a PC/2in1-gated pinned handler; an unsupported or missing handler maps to an explicit unsupported error.
 
