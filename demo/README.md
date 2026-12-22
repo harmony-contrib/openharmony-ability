@@ -136,9 +136,10 @@ closing the window.
 | PLATFORM-20 | Permission lifecycle | `PermissionClient::check_status`, `request_permission`, `request_permission_in_settings` | Request the microphone first. After denial or revocation, retry through settings (API 12+). Both actions refresh the status and skip prompts when already granted. |
 | PLATFORM-21 | Battery level and charging | `SystemStateClient::battery_status` from `batteryInfo` | Battery is 0–100; charging state and plugged type report the platform enum values and refresh after a charger change. |
 
-The Platform tab's **Sort cards** control orders the cards by PLATFORM ID. Ascending keeps
-`PLATFORM-01` first; Descending puts the newest cards at the top. The chosen direction also
-applies while a search query filters the cards.
+One ascending/descending toggle in the shared **search bar** orders the card lists in every tab.
+Ascending keeps lower card IDs first; Descending puts the newest cards first. On Bridge, the
+full-width BRIDGE-08 safe-smoke suite stays pinned above the sorted grid. The chosen direction
+also applies while a search query filters the cards.
 
 ### Resource
 
