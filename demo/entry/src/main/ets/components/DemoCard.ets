@@ -1,7 +1,7 @@
 /**
  * One self-describing demo check: what path runs, what the result proves, and how to run it.
  *
- * `state` is one of idle, running, success or error. The parent owns the state and closures so
+ * The parent owns the result state and action closures so
  * every action keeps its owning page's `this` binding.
  */
 import { LengthMetrics } from "@ohos.arkui.node";
@@ -62,7 +62,7 @@ export struct DemoCard {
     if (this.state === DemoCheckState.Running) {
       return $r("app.color.status_running");
     }
-    if (this.state === DemoCheckState.Passed) {
+    if (this.state === DemoCheckState.Passed || this.state === DemoCheckState.Granted) {
       return $r("app.color.status_success");
     }
     if (this.state === DemoCheckState.Failed) {
@@ -75,7 +75,7 @@ export struct DemoCard {
     if (this.state === DemoCheckState.Running) {
       return $r("app.color.status_running_bg");
     }
-    if (this.state === DemoCheckState.Passed) {
+    if (this.state === DemoCheckState.Passed || this.state === DemoCheckState.Granted) {
       return $r("app.color.status_success_bg");
     }
     if (this.state === DemoCheckState.Failed) {
@@ -85,6 +85,12 @@ export struct DemoCard {
   }
 
   private statusLabel(): ResourceStr {
+    if (this.state === DemoCheckState.Granted) {
+      return $r("app.string.demo_status_granted");
+    }
+    if (this.state === DemoCheckState.NotGranted) {
+      return $r("app.string.demo_status_not_granted");
+    }
     if (this.state === DemoCheckState.Running) {
       return $r("app.string.demo_status_running");
     }

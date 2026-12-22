@@ -84,20 +84,39 @@ async fn request_camera(app: &OpenHarmonyApp) -> Result<()> {
 }
 ```
 
-同一个 client 也提供只读状态查询和 API 12+ 设置页路径。在异步函数内：
+首次申请麦克风权限时，由用户点击按钮触发 `Request`。用户拒绝或撤销授权后，可在 API 12+
+提供单独的 `RequestInSettings` 按钮。两个入口都会先检查当前状态，已经授权时直接返回。
+`-1` 也可能表示从未申请过，此时直接走设置页会收到 `12100012`。
 
 ```rust
-async fn check_microphone(app: &OpenHarmonyApp) -> Result<()> {
-    let statuses = app
-        .permission()?
-        .check_status("ohos.permission.MICROPHONE")
-        .await?;
-    let settings_results = app
-        .permission()?
-        .request_permission_in_settings("ohos.permission.MICROPHONE")
-        .await?;
-    // statuses 和 settings_results 都保持请求权限的顺序。
-    Ok(())
+use napi_ohos::{Error, Result};
+use openharmony_ability::OpenHarmonyApp;
+use openharmony_ability_plugin_permission::PermissionExt;
+
+enum MicrophoneAction {
+    Request,
+    RequestInSettings,
+}
+
+fn is_granted(code: i32) -> Result<bool> {
+    match code {
+        0 => Ok(true),
+        -1 => Ok(false),
+        _ => Err(Error::from_reason(format!("Unexpected GrantStatus {code}"))),
+    }
+}
+
+async fn on_microphone_action(app: &OpenHarmonyApp, action: MicrophoneAction) -> Result<bool> {
+    const MIC: &str = "ohos.permission.MICROPHONE";
+    let client = app.permission()?;
+    if is_granted(client.check_status(MIC).await?[0].code)? {
+        return Ok(true);
+    }
+    match action {
+        MicrophoneAction::Request => client.request_permission(MIC).await?,
+        MicrophoneAction::RequestInSettings => client.request_permission_in_settings(MIC).await?,
+    };
+    is_granted(client.check_status(MIC).await?[0].code)
 }
 ```
 
@@ -107,12 +126,11 @@ async fn check_microphone(app: &OpenHarmonyApp) -> Result<()> {
 ## 行为与错误语义
 
 - 空权限列表或只含空白名称会在 Rust/ArkTS 边界前被拒绝。
-- Rust facade 为请求设置 60 秒 bridge deadline；超时或 Ability/session 销毁会取消等待。
-- ArkTS 先以 `-1` 填充每个结果。系统调用失败、返回数组短于请求数组时，对应位置保留 `-1`；正常结果的
-  顺序始终与输入一致。
+- 状态查询使用桥接层默认的 15 秒超时。两个交互式请求都等待用户操作，Ability 或会话销毁时停止等待。
+- 系统调用抛出的异常会返回给调用方。系统正常返回的结果数组缺项时，插件在对应位置补 `-1`。
 - 系统授权弹窗完成后，ArkTS 会检查 `context.isActive()`；如果 Ability 已销毁，调用以错误结束，不返回
   已失效的结果。
-- `get-status` 按输入顺序返回原始 `GrantStatus`（`-1` 拒绝，`0`/`1` 已授权）；它不能区分从未申请和
+- `get-status` 按输入顺序返回原始 `GrantStatus`（`-1` 未授权，`0` 已授权）；它不能区分从未申请和
   曾经拒绝，也不会触发弹窗。
 - `request-in-settings` 仅 API 12+ 可用，低版本返回明确错误；`12100011` / `12100012` 等平台拒绝码
   保留给调用方。

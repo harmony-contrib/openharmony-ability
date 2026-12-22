@@ -49,7 +49,7 @@ import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
 import { SectionIntro } from "../components/SectionIntro";
 import { DemoSearchBar } from "../components/DemoSearchBar";
-import { PlatformDemoState } from "../model/DemoState";
+import { DemoCheckState, permissionCheckState, PlatformDemoState } from "../model/DemoState";
 import { demoConditionalCapability } from "../model/DemoCapabilities";
 @Component
 export struct PlatformTab {
@@ -120,28 +120,28 @@ export struct PlatformTab {
       return;
     }
     this.state.busyKey = "permission-lifecycle";
+    this.state.permissionLifecycleState = DemoCheckState.Running;
     this.state.permissionLifecycleResult = "";
     try {
-      const status = await demoPermissionStatus();
-      const label =
-        status === 0 || status === 1
-          ? "granted"
-          : status === -1
-            ? "denied / not granted"
-            : `code ${status}`;
-      if (action === "status") {
-        this.state.permissionLifecycleResult = `✓ status=${status} (${label})`;
-      } else if (status === 0 || status === 1) {
-        this.state.permissionLifecycleResult = `✓ already granted; ${action} skipped`;
-      } else if (action === "request") {
-        const codes = await demoPermissionRequest();
-        this.state.permissionLifecycleResult = `✓ request codes=${codes.join(",")}`;
-      } else {
-        const codes = await demoPermissionRequestInSettings();
-        this.state.permissionLifecycleResult = `✓ settings codes=${codes.join(",")}`;
+      let status = await demoPermissionStatus();
+      let state = permissionCheckState(status);
+      let detail = "";
+      if (action !== "status" && state === DemoCheckState.NotGranted) {
+        const codes =
+          action === "request"
+            ? await demoPermissionRequest()
+            : await demoPermissionRequestInSettings();
+        detail = `${action} codes=${codes.join(",")} · `;
+        status = await demoPermissionStatus();
+        state = permissionCheckState(status);
+      } else if (action !== "status" && state === DemoCheckState.Granted) {
+        detail = `${action} skipped · `;
       }
+      this.state.permissionLifecycleResult = `${detail}status=${status}`;
+      this.state.permissionLifecycleState = state;
     } catch (error) {
-      this.state.permissionLifecycleResult = `✗ ${String(error)}`;
+      this.state.permissionLifecycleResult = error instanceof Error ? error.message : String(error);
+      this.state.permissionLifecycleState = DemoCheckState.Failed;
     } finally {
       this.state.busyKey = "";
     }
@@ -1009,7 +1009,7 @@ export struct PlatformTab {
             description: $r("app.string.demo_p20_description"),
             verify: $r("app.string.demo_p20_verify"),
             statusText: this.state.permissionLifecycleResult,
-            state: this.state.stateOf("permission-lifecycle", this.state.permissionLifecycleResult),
+            state: this.state.permissionLifecycleState,
             buttons: [
               new DemoButton($r("app.string.demo_p20_action_status"), (): void => {
                 this.handlePermissionLifecycle("status");

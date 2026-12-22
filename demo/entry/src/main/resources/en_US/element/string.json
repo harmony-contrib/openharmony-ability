@@ -29,6 +29,14 @@
       "value": "Passed"
     },
     {
+      "name": "demo_status_granted",
+      "value": "Granted"
+    },
+    {
+      "name": "demo_status_not_granted",
+      "value": "Not granted"
+    },
+    {
       "name": "demo_status_failed",
       "value": "Failed"
     },
@@ -854,11 +862,11 @@
     },
     {
       "name": "demo_p20_description",
-      "value": "Reads the current microphone grant state, requests it only when not granted, and uses the API 12+ settings path for a denied permission. Button clicks are explicit; no prompt runs on render."
+      "value": "Use Request microphone first. After denial or revocation, use Request in settings on API 12 or later."
     },
     {
       "name": "demo_p20_verify",
-      "value": "Status reports granted or denied; a granted state skips another request, and settings-path errors are shown verbatim."
+      "value": "Requests refresh the grant status. Granted permissions skip both prompts. Platform errors show the code and message."
     },
     {
       "name": "demo_p20_action_status",

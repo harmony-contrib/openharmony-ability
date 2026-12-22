@@ -49,13 +49,14 @@ Register `PermissionBridgePlugin` in the Rust `#[ability]` initializer. Explicit
 ## Behavior
 
 - `permissions` and returned `codes` preserve the same input order.
-- Failed system calls, missing results and fallback unauthorized entries use `-1`, preserving one result per permission.
+- Platform exceptions propagate to the caller. Missing entries in a successful response use `-1`.
 - After completion, `context.isActive()` rejects calls for a destroyed Ability instead of returning stale results.
 - `get-status` reads the application's own `accessTokenId` and checks each permission without
-  showing UI; it returns raw grant statuses in input order.
+  showing UI. It returns raw grant statuses in input order. Only `0` means granted. A value of `-1`
+  covers both unrequested and denied permissions.
 - `request-in-settings` calls `requestPermissionOnSetting` only when
-  `deviceInfo.sdkApiVersion >= 12`; the platform's original error is preserved for unsupported or
-  policy-rejected calls.
+  `deviceInfo.sdkApiVersion >= 12`. Use `request` first. After denial or revocation, let the user
+  explicitly request access again. Each settings request must stay within one permission group.
 - Declare permissions in the application manifest; runtime requests do not replace this configuration.
 
 ## Maintenance
