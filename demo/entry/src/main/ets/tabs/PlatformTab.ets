@@ -33,6 +33,7 @@ import {
   demoSystemBundleCodeDir,
   demoSystemNetworkStatus,
   demoSystemPowerStatus,
+  demoBatteryStatus,
   demoClipboardWrite,
   demoClipboardRead,
   demoClipboardClear,
@@ -304,6 +305,22 @@ export struct PlatformTab {
       }
     } catch (error) {
       this.state.systemStateResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleBatteryStatus() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "battery-status";
+    this.state.batteryResult = "";
+    try {
+      const result = await demoBatteryStatus();
+      this.state.batteryResult = `✓ ${result}`;
+    } catch (error) {
+      this.state.batteryResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1019,6 +1036,22 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p20_action_settings"), (): void => {
                 this.handlePermissionLifecycle("settings");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-21",
+            reference:
+              "Plugin: SystemStateBridgePlugin · Method: SystemStateClient::battery_status · Source: batteryInfo",
+            eyebrow: "SYSTEM STATE · BATTERY",
+            title: $r("app.string.demo_p21_title"),
+            description: $r("app.string.demo_p21_description"),
+            verify: $r("app.string.demo_p21_verify"),
+            statusText: this.state.batteryResult,
+            state: this.state.stateOf("battery-status", this.state.batteryResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p21_action_refresh"), (): void => {
+                this.handleBatteryStatus();
               }),
             ],
           })

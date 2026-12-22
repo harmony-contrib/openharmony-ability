@@ -148,6 +148,8 @@ export declare function demoSystemNetworkStatus(): Promise<string>;
 
 export declare function demoSystemPowerStatus(): Promise<string>;
 
+export declare function demoBatteryStatus(): Promise<string>;
+
 export declare function demoClipboardWrite(): Promise<void>;
 
 export declare function demoClipboardRead(): Promise<string>;

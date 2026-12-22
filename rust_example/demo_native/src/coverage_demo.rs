@@ -327,3 +327,40 @@ pub async fn demo_url_check_scheme() -> Result<String> {
         .await?;
     Ok(scheme.into())
 }
+
+fn battery_charge_label(value: i32) -> &'static str {
+    match value {
+        0 => "unknown",
+        1 => "charging",
+        2 => "not-charging",
+        3 => "full",
+        _ => "unrecognized",
+    }
+}
+
+fn battery_plugged_label(value: i32) -> &'static str {
+    match value {
+        0 => "none",
+        1 => "ac",
+        2 => "usb",
+        3 => "wireless",
+        _ => "unrecognized",
+    }
+}
+
+/// Reads the current battery percentage, charge state, and charger type.
+#[napi]
+pub async fn demo_battery_status() -> Result<String> {
+    let status = super::current_app()?
+        .system_state()?
+        .battery_status()
+        .await?;
+    Ok(format!(
+        "battery={}%, charging={}({}), plugged={}({})",
+        status.battery_percent,
+        battery_charge_label(status.charging_state),
+        status.charging_state,
+        battery_plugged_label(status.plugged_type),
+        status.plugged_type
+    ))
+}
