@@ -33,6 +33,14 @@ export function demoCheckStateOf(busyKey: string, key: string, result: string): 
   return DemoCheckState.Passed;
 }
 
+export function orderCardIds(ids: string[], descending: boolean): string[] {
+  const ordered: string[] = ids.slice();
+  if (descending) {
+    ordered.reverse();
+  }
+  return ordered;
+}
+
 @Observed
 export class BridgeDemoState {
   busyKey: string = "";

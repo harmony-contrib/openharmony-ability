@@ -895,6 +895,14 @@
     {
       "name": "demo_p21_action_refresh",
       "value": "Refresh battery"
+    },
+    {
+      "name": "demo_sort_ascending",
+      "value": "↑ Ascending"
+    },
+    {
+      "name": "demo_sort_descending",
+      "value": "↓ Descending"
     }
   ]
 }

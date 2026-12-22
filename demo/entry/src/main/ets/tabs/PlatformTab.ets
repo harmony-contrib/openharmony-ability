@@ -50,11 +50,41 @@ import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
 import { SectionIntro } from "../components/SectionIntro";
 import { DemoSearchBar } from "../components/DemoSearchBar";
-import { DemoCheckState, permissionCheckState, PlatformDemoState } from "../model/DemoState";
+import {
+  DemoCheckState,
+  orderCardIds,
+  permissionCheckState,
+  PlatformDemoState,
+} from "../model/DemoState";
 import { demoConditionalCapability } from "../model/DemoCapabilities";
+
+const PLATFORM_CARD_IDS: string[] = [
+  "PLATFORM-01",
+  "PLATFORM-02",
+  "PLATFORM-03",
+  "PLATFORM-04",
+  "PLATFORM-05",
+  "PLATFORM-06",
+  "PLATFORM-07",
+  "PLATFORM-08",
+  "PLATFORM-09",
+  "PLATFORM-10",
+  "PLATFORM-11",
+  "PLATFORM-12",
+  "PLATFORM-13",
+  "PLATFORM-14",
+  "PLATFORM-15",
+  "PLATFORM-16",
+  "PLATFORM-17",
+  "PLATFORM-18",
+  "PLATFORM-19",
+  "PLATFORM-20",
+  "PLATFORM-21",
+];
 @Component
 export struct PlatformTab {
   @ObjectLink state: PlatformDemoState;
+  @StorageLink("demoSortDescending") sortDescending: boolean = false;
 
   async handleStatusBar(enabled: boolean, lightContent: boolean, background?: number) {
     if (this.state.busyKey !== "") {
@@ -615,6 +645,10 @@ export struct PlatformTab {
     }
   }
 
+  private orderedPlatformCardIds(): string[] {
+    return orderCardIds(PLATFORM_CARD_IDS, this.sortDescending);
+  }
+
   build() {
     Scroll() {
       Column({ space: 14 }) {
@@ -625,436 +659,470 @@ export struct PlatformTab {
           description: $r("app.string.demo_platform_desc"),
         })
         GridRow({ columns: { sm: 1, md: 2, lg: 2 }, gutter: { x: 14, y: 14 } }) {
-          DemoCard({
-            checkId: "PLATFORM-01",
-            reference:
-              "Plugin: WindowBridgePlugin · Method: WindowClient::set_status_bar · API: ohos.window",
-            eyebrow: "WINDOW · API 12",
-            title: $r("app.string.demo_p1_title"),
-            description: $r("app.string.demo_p1_desc"),
-            verify: $r("app.string.demo_p1_verify"),
-            statusText: this.state.statusBarResult,
-            state: this.state.stateOf("status-bar", this.state.statusBarResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p1_action_dark"), (): void => {
-                this.handleStatusBar(true, true, 0xff202020);
-              }),
-              new DemoButton($r("app.string.demo_p1_action_light"), (): void => {
-                this.handleStatusBar(true, false, 0xffeeeeee);
-              }),
-              new DemoButton($r("app.string.demo_p1_action_hide"), (): void => {
-                this.handleStatusBar(false, false);
-              }),
-              new DemoButton($r("app.string.demo_p1_action_transparent"), (): void => {
-                this.handleStatusBar(true, true, 0x00000000);
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-02",
-            reference:
-              "Plugin: PermissionBridgePlugin · Method: request_permissions · API: ohos.permission.MICROPHONE",
-            eyebrow: "PERMISSION",
-            title: $r("app.string.demo_p2_title"),
-            description: $r("app.string.demo_p2_desc"),
-            verify: $r("app.string.demo_p2_verify"),
-            statusText: this.state.permissionResult,
-            state: this.state.stateOf("permission", this.state.permissionResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p2_action"), (): void => {
-                this.handlePermissionDemo();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-03",
-            reference:
-              "Plugin: AccessibilityBridgePlugin · Methods: send_event / observe_reduce_motion",
-            eyebrow: "ACCESSIBILITY · API 23",
-            title: $r("app.string.demo_p3_title"),
-            description: $r("app.string.demo_p3_desc"),
-            verify: $r("app.string.demo_p3_verify"),
-            statusText: this.state.accessibilityResult,
-            state: this.state.stateOf("accessibility", this.state.accessibilityResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p3_action_announce"), (): void => {
-                this.handleAccessibility("announce");
-              }),
-              new DemoButton($r("app.string.demo_p3_action_observe"), (): void => {
-                this.handleAccessibility("observe");
-              }),
-              new DemoButton($r("app.string.demo_p3_action_stop"), (): void => {
-                this.handleAccessibility("stop");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-04",
-            reference: "Plugin: UrlBridgePlugin · Method: open-url · API: context.openLink",
-            eyebrow: "URL",
-            title: $r("app.string.demo_p4_title"),
-            description: $r("app.string.demo_p4_desc"),
-            verify: $r("app.string.demo_p4_verify"),
-            statusText: this.state.urlResult,
-            state: this.state.stateOf("url", this.state.urlResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p4_action"), (): void => {
-                this.handleOpenUrl();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-05",
-            reference: "Plugin: AudioBridgePlugin · Method: AudioClient::update · API: AVPlayer",
-            eyebrow: "AUDIO",
-            title: $r("app.string.demo_p5_title"),
-            description: $r("app.string.demo_p5_desc"),
-            verify: $r("app.string.demo_p5_verify"),
-            statusText: this.state.audioResult,
-            state: this.state.stateOf("audio", this.state.audioResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p5_action"), (): void => {
-                this.handlePlayAudio();
-              }),
-              new DemoButton($r("app.string.demo_p5_action_pause"), (): void => {
-                this.handleAudioControl("pause");
-              }),
-              new DemoButton($r("app.string.demo_p5_action_resume"), (): void => {
-                this.handleAudioControl("resume");
-              }),
-              new DemoButton($r("app.string.demo_p5_action_release"), (): void => {
-                this.handleAudioControl("release");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-06",
-            reference: "Plugin: FilesBridgePlugin · Method: show_file_dialog · API: ohos.files",
-            eyebrow: "FILES",
-            title: $r("app.string.demo_p6_title"),
-            description: $r("app.string.demo_p6_desc"),
-            verify: $r("app.string.demo_p6_verify"),
-            statusText: this.state.fileDialogResult,
-            state: this.state.stateOf("files", this.state.fileDialogResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p6_action_open"), (): void => {
-                this.handleFileDialogOpen();
-              }),
-              new DemoButton($r("app.string.demo_p6_action_save"), (): void => {
-                this.handleFileDialogSave();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-07",
-            reference: "Plugin: DeepLinkBridgePlugin · Methods: get_initial_uri / get_latest_uri",
-            eyebrow: "DEEP LINK",
-            title: $r("app.string.demo_p7_title"),
-            description: $r("app.string.demo_p7_desc"),
-            verify: $r("app.string.demo_p7_verify"),
-            statusText: this.state.deepLinkResult,
-            state: this.state.stateOf("deep-link", this.state.deepLinkResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p7_action_initial"), (): void => {
-                this.handleDeepLink("initial");
-              }),
-              new DemoButton($r("app.string.demo_p7_action_latest"), (): void => {
-                this.handleDeepLink("latest");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-08",
-            reference: "Plugin: AutostartBridgePlugin · Method: AutostartClient::is_enabled",
-            eyebrow: "AUTOSTART · API 21+",
-            title: $r("app.string.demo_p8_title"),
-            description: $r("app.string.demo_p8_desc"),
-            verify: $r("app.string.demo_p8_verify"),
-            statusText: this.state.autostartResult,
-            state: this.state.stateOf("autostart", this.state.autostartResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p8_action"), (): void => {
-                this.handleAutostartQuery();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-09",
-            reference:
-              "Plugin: AppControlBridgePlugin · Method: AppControlClient::set_color_mode · API: applicationContext.setColorMode",
-            eyebrow: "APP CONTROL · COLOR MODE",
-            title: $r("app.string.demo_p9_title"),
-            description: $r("app.string.demo_p9_desc"),
-            verify: $r("app.string.demo_p9_verify"),
-            statusText: this.state.colorModeResult,
-            state: this.state.stateOf("color-mode", this.state.colorModeResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p9_action_dark"), (): void => {
-                this.handleColorMode(0);
-              }),
-              new DemoButton($r("app.string.demo_p9_action_light"), (): void => {
-                this.handleColorMode(1);
-              }),
-              new DemoButton($r("app.string.demo_p9_action_system"), (): void => {
-                this.handleColorMode(2);
-              }),
-              new DemoButton($r("app.string.demo_p9_action_restore"), (): void => {
-                this.handleRestoreColorMode();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-10",
-            reference:
-              "Plugin: AccessibilityBridgePlugin · Methods: get_font_scale / is_open_accessibility / is_touch_explore_enabled",
-            eyebrow: "ACCESSIBILITY STATE",
-            title: $r("app.string.demo_p10_title"),
-            description: $r("app.string.demo_p10_desc"),
-            verify: $r("app.string.demo_p10_verify"),
-            statusText: this.state.accessibilityStateResult,
-            state: this.state.stateOf("accessibility-state", this.state.accessibilityStateResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p10_action_font"), (): void => {
-                this.handleAccessibilityState("font");
-              }),
-              new DemoButton($r("app.string.demo_p10_action_screen_reader"), (): void => {
-                this.handleAccessibilityState("screen-reader");
-              }),
-              new DemoButton($r("app.string.demo_p10_action_touch"), (): void => {
-                this.handleAccessibilityState("touch");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-11",
-            reference:
-              "Plugin: WindowBridgePlugin · Method: WindowClient::query_avoid_area · API: ohos.window",
-            eyebrow: "AVOID AREA",
-            title: $r("app.string.demo_p11_title"),
-            description: $r("app.string.demo_p11_desc"),
-            verify: $r("app.string.demo_p11_verify"),
-            statusText: this.state.windowAvoidAreaResult,
-            state: this.state.stateOf("window-avoid-area", this.state.windowAvoidAreaResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p11_action_system"), (): void => {
-                this.handleWindowAvoidArea(0);
-              }),
-              new DemoButton($r("app.string.demo_p11_action_keyboard"), (): void => {
-                this.handleWindowAvoidArea(1);
-              }),
-              new DemoButton($r("app.string.demo_p11_action_navigation"), (): void => {
-                this.handleWindowAvoidArea(2);
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-12",
-            reference:
-              "Plugin: SystemStateBridgePlugin · Methods: thermal_level / displays / available_area / bundle_code_dir / network_status / power_status",
-            eyebrow: "SYSTEM STATE",
-            title: $r("app.string.demo_p12_title"),
-            description: $r("app.string.demo_p12_desc"),
-            verify: $r("app.string.demo_p12_verify"),
-            statusText: this.state.systemStateResult,
-            state: this.state.stateOf("system-state", this.state.systemStateResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p12_action_thermal"), (): void => {
-                this.handleSystemState("thermal");
-              }),
-              new DemoButton($r("app.string.demo_p12_action_displays"), (): void => {
-                this.handleSystemState("displays");
-              }),
-              new DemoButton($r("app.string.demo_p12_action_area"), (): void => {
-                this.handleSystemState("area");
-              }),
-              new DemoButton($r("app.string.demo_p12_action_code_dir"), (): void => {
-                this.handleSystemState("code-dir");
-              }),
-              new DemoButton($r("app.string.demo_p12_action_network"), (): void => {
-                this.handleSystemState("network");
-              }),
-              new DemoButton($r("app.string.demo_p12_action_power"), (): void => {
-                this.handleSystemState("power");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-13",
-            reference:
-              "Plugin: ClipboardBridgePlugin · Methods: ClipboardClient::write_text / read_text / clear · API: OH_Pasteboard",
-            eyebrow: "CLIPBOARD",
-            title: $r("app.string.demo_p13_title"),
-            description: $r("app.string.demo_p13_desc"),
-            verify: $r("app.string.demo_p13_verify"),
-            statusText: this.state.clipboardResult,
-            state: this.state.stateOf("clipboard", this.state.clipboardResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p13_action_write"), (): void => {
-                this.handleClipboard("write");
-              }),
-              new DemoButton($r("app.string.demo_p13_action_read"), (): void => {
-                this.handleClipboard("read");
-              }),
-              new DemoButton($r("app.string.demo_p13_action_clear"), (): void => {
-                this.handleClipboard("clear");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-14",
-            reference:
-              "Plugin: NotificationBridgePlugin · Methods: NotificationClient::show / dismiss · API: ohos.notification",
-            eyebrow: "NOTIFICATION",
-            title: $r("app.string.demo_p14_title"),
-            description: $r("app.string.demo_p14_desc"),
-            verify: $r("app.string.demo_p14_verify"),
-            statusText: this.state.notificationResult,
-            state: this.state.stateOf("notification", this.state.notificationResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p14_action_show"), (): void => {
-                this.handleNotification("show");
-              }),
-              new DemoButton($r("app.string.demo_p14_action_dismiss"), (): void => {
-                this.handleNotification("dismiss");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-15",
-            reference:
-              "Plugin: WindowBridgePlugin · Method: WindowClient::get_window_rects · API: ohos.window",
-            eyebrow: "WINDOW · GEOMETRY",
-            title: $r("app.string.demo_p15_title"),
-            description: $r("app.string.demo_p15_desc"),
-            verify: $r("app.string.demo_p15_verify"),
-            statusText: this.state.windowGeometryResult,
-            state: this.state.stateOf("window-geometry", this.state.windowGeometryResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p15_action"), (): void => {
-                this.handleWindowGeometry();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-16",
-            reference:
-              "Capability probe · canIUse / deviceInfo · gates for Menu / Navigation / Statusbar / Account / Updater",
-            eyebrow: "CONDITIONAL CAPABILITIES",
-            title: $r("app.string.demo_p16_title"),
-            description: $r("app.string.demo_p16_desc"),
-            verify: $r("app.string.demo_p16_verify"),
-            statusText: this.state.capabilityResult,
-            state: this.state.stateOf("capability", this.state.capabilityResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p16_action_menu"), (): void => {
-                this.handleCapability("menu");
-              }),
-              new DemoButton($r("app.string.demo_p16_action_navigation"), (): void => {
-                this.handleCapability("navigation");
-              }),
-              new DemoButton($r("app.string.demo_p16_action_statusbar"), (): void => {
-                this.handleCapability("statusbar");
-              }),
-              new DemoButton($r("app.string.demo_p16_action_account"), (): void => {
-                this.handleCapability("account");
-              }),
-              new DemoButton($r("app.string.demo_p16_action_updater"), (): void => {
-                this.handleCapability("updater");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-17",
-            reference:
-              "Plugin: NavigationBridgePlugin · Methods: set_tabs / select_tab / close_tabs · Window: 0",
-            eyebrow: "NAVIGATION · TABS",
-            title: $r("app.string.demo_p17_title"),
-            description: $r("app.string.demo_p17_description"),
-            verify: $r("app.string.demo_p17_verify"),
-            statusText: this.state.navigationResult,
-            state: this.state.stateOf("navigation", this.state.navigationResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p17_action_show"), (): void => {
-                this.handleNavigation("show");
-              }),
-              new DemoButton($r("app.string.demo_p17_action_select"), (): void => {
-                this.handleNavigation("select");
-              }),
-              new DemoButton($r("app.string.demo_p17_action_close"), (): void => {
-                this.handleNavigation("close");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-18",
-            reference:
-              "Plugin: WindowBridgePlugin · Method: WindowClient::show_prompt · Buttons: OK / Cancel · API 19+",
-            eyebrow: "WINDOW · PROMPT · API 19+",
-            title: $r("app.string.demo_p18_title"),
-            description: $r("app.string.demo_p18_description"),
-            verify: $r("app.string.demo_p18_verify"),
-            statusText: this.state.promptResult,
-            state: this.state.stateOf("window-prompt", this.state.promptResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p18_action_show"), (): void => {
-                this.handleWindowPrompt();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-19",
-            reference:
-              "Plugin: UrlBridgePlugin · Method: UrlClient::check_url_scheme · Scheme: ohos-ability-demo",
-            eyebrow: "URL · CHECK SCHEME",
-            title: $r("app.string.demo_p19_title"),
-            description: $r("app.string.demo_p19_description"),
-            verify: $r("app.string.demo_p19_verify"),
-            statusText: this.state.urlSchemeResult,
-            state: this.state.stateOf("url-scheme", this.state.urlSchemeResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p19_action_check"), (): void => {
-                this.handleUrlScheme();
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-20",
-            reference:
-              "Plugin: PermissionBridgePlugin · Methods: check_status / request_permission / request_permission_in_settings · API: abilityAccessCtrl",
-            eyebrow: "PERMISSION · LIFECYCLE",
-            title: $r("app.string.demo_p20_title"),
-            description: $r("app.string.demo_p20_description"),
-            verify: $r("app.string.demo_p20_verify"),
-            statusText: this.state.permissionLifecycleResult,
-            state: this.state.permissionLifecycleState,
-            buttons: [
-              new DemoButton($r("app.string.demo_p20_action_status"), (): void => {
-                this.handlePermissionLifecycle("status");
-              }),
-              new DemoButton($r("app.string.demo_p20_action_request"), (): void => {
-                this.handlePermissionLifecycle("request");
-              }),
-              new DemoButton($r("app.string.demo_p20_action_settings"), (): void => {
-                this.handlePermissionLifecycle("settings");
-              }),
-            ],
-          })
-          DemoCard({
-            checkId: "PLATFORM-21",
-            reference:
-              "Plugin: SystemStateBridgePlugin · Method: SystemStateClient::battery_status · Source: batteryInfo",
-            eyebrow: "SYSTEM STATE · BATTERY",
-            title: $r("app.string.demo_p21_title"),
-            description: $r("app.string.demo_p21_description"),
-            verify: $r("app.string.demo_p21_verify"),
-            statusText: this.state.batteryResult,
-            state: this.state.stateOf("battery-status", this.state.batteryResult),
-            buttons: [
-              new DemoButton($r("app.string.demo_p21_action_refresh"), (): void => {
-                this.handleBatteryStatus();
-              }),
-            ],
-          })
+          ForEach(
+            this.orderedPlatformCardIds(),
+            (checkId: string): void => {
+              if (checkId === "PLATFORM-01") {
+                DemoCard({
+                  checkId: "PLATFORM-01",
+                  reference:
+                    "Plugin: WindowBridgePlugin · Method: WindowClient::set_status_bar · API: ohos.window",
+                  eyebrow: "WINDOW · API 12",
+                  title: $r("app.string.demo_p1_title"),
+                  description: $r("app.string.demo_p1_desc"),
+                  verify: $r("app.string.demo_p1_verify"),
+                  statusText: this.state.statusBarResult,
+                  state: this.state.stateOf("status-bar", this.state.statusBarResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p1_action_dark"), (): void => {
+                      this.handleStatusBar(true, true, 0xff202020);
+                    }),
+                    new DemoButton($r("app.string.demo_p1_action_light"), (): void => {
+                      this.handleStatusBar(true, false, 0xffeeeeee);
+                    }),
+                    new DemoButton($r("app.string.demo_p1_action_hide"), (): void => {
+                      this.handleStatusBar(false, false);
+                    }),
+                    new DemoButton($r("app.string.demo_p1_action_transparent"), (): void => {
+                      this.handleStatusBar(true, true, 0x00000000);
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-02") {
+                DemoCard({
+                  checkId: "PLATFORM-02",
+                  reference:
+                    "Plugin: PermissionBridgePlugin · Method: request_permissions · API: ohos.permission.MICROPHONE",
+                  eyebrow: "PERMISSION",
+                  title: $r("app.string.demo_p2_title"),
+                  description: $r("app.string.demo_p2_desc"),
+                  verify: $r("app.string.demo_p2_verify"),
+                  statusText: this.state.permissionResult,
+                  state: this.state.stateOf("permission", this.state.permissionResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p2_action"), (): void => {
+                      this.handlePermissionDemo();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-03") {
+                DemoCard({
+                  checkId: "PLATFORM-03",
+                  reference:
+                    "Plugin: AccessibilityBridgePlugin · Methods: send_event / observe_reduce_motion",
+                  eyebrow: "ACCESSIBILITY · API 23",
+                  title: $r("app.string.demo_p3_title"),
+                  description: $r("app.string.demo_p3_desc"),
+                  verify: $r("app.string.demo_p3_verify"),
+                  statusText: this.state.accessibilityResult,
+                  state: this.state.stateOf("accessibility", this.state.accessibilityResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p3_action_announce"), (): void => {
+                      this.handleAccessibility("announce");
+                    }),
+                    new DemoButton($r("app.string.demo_p3_action_observe"), (): void => {
+                      this.handleAccessibility("observe");
+                    }),
+                    new DemoButton($r("app.string.demo_p3_action_stop"), (): void => {
+                      this.handleAccessibility("stop");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-04") {
+                DemoCard({
+                  checkId: "PLATFORM-04",
+                  reference: "Plugin: UrlBridgePlugin · Method: open-url · API: context.openLink",
+                  eyebrow: "URL",
+                  title: $r("app.string.demo_p4_title"),
+                  description: $r("app.string.demo_p4_desc"),
+                  verify: $r("app.string.demo_p4_verify"),
+                  statusText: this.state.urlResult,
+                  state: this.state.stateOf("url", this.state.urlResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p4_action"), (): void => {
+                      this.handleOpenUrl();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-05") {
+                DemoCard({
+                  checkId: "PLATFORM-05",
+                  reference:
+                    "Plugin: AudioBridgePlugin · Method: AudioClient::update · API: AVPlayer",
+                  eyebrow: "AUDIO",
+                  title: $r("app.string.demo_p5_title"),
+                  description: $r("app.string.demo_p5_desc"),
+                  verify: $r("app.string.demo_p5_verify"),
+                  statusText: this.state.audioResult,
+                  state: this.state.stateOf("audio", this.state.audioResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p5_action"), (): void => {
+                      this.handlePlayAudio();
+                    }),
+                    new DemoButton($r("app.string.demo_p5_action_pause"), (): void => {
+                      this.handleAudioControl("pause");
+                    }),
+                    new DemoButton($r("app.string.demo_p5_action_resume"), (): void => {
+                      this.handleAudioControl("resume");
+                    }),
+                    new DemoButton($r("app.string.demo_p5_action_release"), (): void => {
+                      this.handleAudioControl("release");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-06") {
+                DemoCard({
+                  checkId: "PLATFORM-06",
+                  reference:
+                    "Plugin: FilesBridgePlugin · Method: show_file_dialog · API: ohos.files",
+                  eyebrow: "FILES",
+                  title: $r("app.string.demo_p6_title"),
+                  description: $r("app.string.demo_p6_desc"),
+                  verify: $r("app.string.demo_p6_verify"),
+                  statusText: this.state.fileDialogResult,
+                  state: this.state.stateOf("files", this.state.fileDialogResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p6_action_open"), (): void => {
+                      this.handleFileDialogOpen();
+                    }),
+                    new DemoButton($r("app.string.demo_p6_action_save"), (): void => {
+                      this.handleFileDialogSave();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-07") {
+                DemoCard({
+                  checkId: "PLATFORM-07",
+                  reference:
+                    "Plugin: DeepLinkBridgePlugin · Methods: get_initial_uri / get_latest_uri",
+                  eyebrow: "DEEP LINK",
+                  title: $r("app.string.demo_p7_title"),
+                  description: $r("app.string.demo_p7_desc"),
+                  verify: $r("app.string.demo_p7_verify"),
+                  statusText: this.state.deepLinkResult,
+                  state: this.state.stateOf("deep-link", this.state.deepLinkResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p7_action_initial"), (): void => {
+                      this.handleDeepLink("initial");
+                    }),
+                    new DemoButton($r("app.string.demo_p7_action_latest"), (): void => {
+                      this.handleDeepLink("latest");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-08") {
+                DemoCard({
+                  checkId: "PLATFORM-08",
+                  reference: "Plugin: AutostartBridgePlugin · Method: AutostartClient::is_enabled",
+                  eyebrow: "AUTOSTART · API 21+",
+                  title: $r("app.string.demo_p8_title"),
+                  description: $r("app.string.demo_p8_desc"),
+                  verify: $r("app.string.demo_p8_verify"),
+                  statusText: this.state.autostartResult,
+                  state: this.state.stateOf("autostart", this.state.autostartResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p8_action"), (): void => {
+                      this.handleAutostartQuery();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-09") {
+                DemoCard({
+                  checkId: "PLATFORM-09",
+                  reference:
+                    "Plugin: AppControlBridgePlugin · Method: AppControlClient::set_color_mode · API: applicationContext.setColorMode",
+                  eyebrow: "APP CONTROL · COLOR MODE",
+                  title: $r("app.string.demo_p9_title"),
+                  description: $r("app.string.demo_p9_desc"),
+                  verify: $r("app.string.demo_p9_verify"),
+                  statusText: this.state.colorModeResult,
+                  state: this.state.stateOf("color-mode", this.state.colorModeResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p9_action_dark"), (): void => {
+                      this.handleColorMode(0);
+                    }),
+                    new DemoButton($r("app.string.demo_p9_action_light"), (): void => {
+                      this.handleColorMode(1);
+                    }),
+                    new DemoButton($r("app.string.demo_p9_action_system"), (): void => {
+                      this.handleColorMode(2);
+                    }),
+                    new DemoButton($r("app.string.demo_p9_action_restore"), (): void => {
+                      this.handleRestoreColorMode();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-10") {
+                DemoCard({
+                  checkId: "PLATFORM-10",
+                  reference:
+                    "Plugin: AccessibilityBridgePlugin · Methods: get_font_scale / is_open_accessibility / is_touch_explore_enabled",
+                  eyebrow: "ACCESSIBILITY STATE",
+                  title: $r("app.string.demo_p10_title"),
+                  description: $r("app.string.demo_p10_desc"),
+                  verify: $r("app.string.demo_p10_verify"),
+                  statusText: this.state.accessibilityStateResult,
+                  state: this.state.stateOf(
+                    "accessibility-state",
+                    this.state.accessibilityStateResult,
+                  ),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p10_action_font"), (): void => {
+                      this.handleAccessibilityState("font");
+                    }),
+                    new DemoButton($r("app.string.demo_p10_action_screen_reader"), (): void => {
+                      this.handleAccessibilityState("screen-reader");
+                    }),
+                    new DemoButton($r("app.string.demo_p10_action_touch"), (): void => {
+                      this.handleAccessibilityState("touch");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-11") {
+                DemoCard({
+                  checkId: "PLATFORM-11",
+                  reference:
+                    "Plugin: WindowBridgePlugin · Method: WindowClient::query_avoid_area · API: ohos.window",
+                  eyebrow: "AVOID AREA",
+                  title: $r("app.string.demo_p11_title"),
+                  description: $r("app.string.demo_p11_desc"),
+                  verify: $r("app.string.demo_p11_verify"),
+                  statusText: this.state.windowAvoidAreaResult,
+                  state: this.state.stateOf("window-avoid-area", this.state.windowAvoidAreaResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p11_action_system"), (): void => {
+                      this.handleWindowAvoidArea(0);
+                    }),
+                    new DemoButton($r("app.string.demo_p11_action_keyboard"), (): void => {
+                      this.handleWindowAvoidArea(1);
+                    }),
+                    new DemoButton($r("app.string.demo_p11_action_navigation"), (): void => {
+                      this.handleWindowAvoidArea(2);
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-12") {
+                DemoCard({
+                  checkId: "PLATFORM-12",
+                  reference:
+                    "Plugin: SystemStateBridgePlugin · Methods: thermal_level / displays / available_area / bundle_code_dir / network_status / power_status",
+                  eyebrow: "SYSTEM STATE",
+                  title: $r("app.string.demo_p12_title"),
+                  description: $r("app.string.demo_p12_desc"),
+                  verify: $r("app.string.demo_p12_verify"),
+                  statusText: this.state.systemStateResult,
+                  state: this.state.stateOf("system-state", this.state.systemStateResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p12_action_thermal"), (): void => {
+                      this.handleSystemState("thermal");
+                    }),
+                    new DemoButton($r("app.string.demo_p12_action_displays"), (): void => {
+                      this.handleSystemState("displays");
+                    }),
+                    new DemoButton($r("app.string.demo_p12_action_area"), (): void => {
+                      this.handleSystemState("area");
+                    }),
+                    new DemoButton($r("app.string.demo_p12_action_code_dir"), (): void => {
+                      this.handleSystemState("code-dir");
+                    }),
+                    new DemoButton($r("app.string.demo_p12_action_network"), (): void => {
+                      this.handleSystemState("network");
+                    }),
+                    new DemoButton($r("app.string.demo_p12_action_power"), (): void => {
+                      this.handleSystemState("power");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-13") {
+                DemoCard({
+                  checkId: "PLATFORM-13",
+                  reference:
+                    "Plugin: ClipboardBridgePlugin · Methods: ClipboardClient::write_text / read_text / clear · API: OH_Pasteboard",
+                  eyebrow: "CLIPBOARD",
+                  title: $r("app.string.demo_p13_title"),
+                  description: $r("app.string.demo_p13_desc"),
+                  verify: $r("app.string.demo_p13_verify"),
+                  statusText: this.state.clipboardResult,
+                  state: this.state.stateOf("clipboard", this.state.clipboardResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p13_action_write"), (): void => {
+                      this.handleClipboard("write");
+                    }),
+                    new DemoButton($r("app.string.demo_p13_action_read"), (): void => {
+                      this.handleClipboard("read");
+                    }),
+                    new DemoButton($r("app.string.demo_p13_action_clear"), (): void => {
+                      this.handleClipboard("clear");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-14") {
+                DemoCard({
+                  checkId: "PLATFORM-14",
+                  reference:
+                    "Plugin: NotificationBridgePlugin · Methods: NotificationClient::show / dismiss · API: ohos.notification",
+                  eyebrow: "NOTIFICATION",
+                  title: $r("app.string.demo_p14_title"),
+                  description: $r("app.string.demo_p14_desc"),
+                  verify: $r("app.string.demo_p14_verify"),
+                  statusText: this.state.notificationResult,
+                  state: this.state.stateOf("notification", this.state.notificationResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p14_action_show"), (): void => {
+                      this.handleNotification("show");
+                    }),
+                    new DemoButton($r("app.string.demo_p14_action_dismiss"), (): void => {
+                      this.handleNotification("dismiss");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-15") {
+                DemoCard({
+                  checkId: "PLATFORM-15",
+                  reference:
+                    "Plugin: WindowBridgePlugin · Method: WindowClient::get_window_rects · API: ohos.window",
+                  eyebrow: "WINDOW · GEOMETRY",
+                  title: $r("app.string.demo_p15_title"),
+                  description: $r("app.string.demo_p15_desc"),
+                  verify: $r("app.string.demo_p15_verify"),
+                  statusText: this.state.windowGeometryResult,
+                  state: this.state.stateOf("window-geometry", this.state.windowGeometryResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p15_action"), (): void => {
+                      this.handleWindowGeometry();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-16") {
+                DemoCard({
+                  checkId: "PLATFORM-16",
+                  reference:
+                    "Capability probe · canIUse / deviceInfo · gates for Menu / Navigation / Statusbar / Account / Updater",
+                  eyebrow: "CONDITIONAL CAPABILITIES",
+                  title: $r("app.string.demo_p16_title"),
+                  description: $r("app.string.demo_p16_desc"),
+                  verify: $r("app.string.demo_p16_verify"),
+                  statusText: this.state.capabilityResult,
+                  state: this.state.stateOf("capability", this.state.capabilityResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p16_action_menu"), (): void => {
+                      this.handleCapability("menu");
+                    }),
+                    new DemoButton($r("app.string.demo_p16_action_navigation"), (): void => {
+                      this.handleCapability("navigation");
+                    }),
+                    new DemoButton($r("app.string.demo_p16_action_statusbar"), (): void => {
+                      this.handleCapability("statusbar");
+                    }),
+                    new DemoButton($r("app.string.demo_p16_action_account"), (): void => {
+                      this.handleCapability("account");
+                    }),
+                    new DemoButton($r("app.string.demo_p16_action_updater"), (): void => {
+                      this.handleCapability("updater");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-17") {
+                DemoCard({
+                  checkId: "PLATFORM-17",
+                  reference:
+                    "Plugin: NavigationBridgePlugin · Methods: set_tabs / select_tab / close_tabs · Window: 0",
+                  eyebrow: "NAVIGATION · TABS",
+                  title: $r("app.string.demo_p17_title"),
+                  description: $r("app.string.demo_p17_description"),
+                  verify: $r("app.string.demo_p17_verify"),
+                  statusText: this.state.navigationResult,
+                  state: this.state.stateOf("navigation", this.state.navigationResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p17_action_show"), (): void => {
+                      this.handleNavigation("show");
+                    }),
+                    new DemoButton($r("app.string.demo_p17_action_select"), (): void => {
+                      this.handleNavigation("select");
+                    }),
+                    new DemoButton($r("app.string.demo_p17_action_close"), (): void => {
+                      this.handleNavigation("close");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-18") {
+                DemoCard({
+                  checkId: "PLATFORM-18",
+                  reference:
+                    "Plugin: WindowBridgePlugin · Method: WindowClient::show_prompt · Buttons: OK / Cancel · API 19+",
+                  eyebrow: "WINDOW · PROMPT · API 19+",
+                  title: $r("app.string.demo_p18_title"),
+                  description: $r("app.string.demo_p18_description"),
+                  verify: $r("app.string.demo_p18_verify"),
+                  statusText: this.state.promptResult,
+                  state: this.state.stateOf("window-prompt", this.state.promptResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p18_action_show"), (): void => {
+                      this.handleWindowPrompt();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-19") {
+                DemoCard({
+                  checkId: "PLATFORM-19",
+                  reference:
+                    "Plugin: UrlBridgePlugin · Method: UrlClient::check_url_scheme · Scheme: ohos-ability-demo",
+                  eyebrow: "URL · CHECK SCHEME",
+                  title: $r("app.string.demo_p19_title"),
+                  description: $r("app.string.demo_p19_description"),
+                  verify: $r("app.string.demo_p19_verify"),
+                  statusText: this.state.urlSchemeResult,
+                  state: this.state.stateOf("url-scheme", this.state.urlSchemeResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p19_action_check"), (): void => {
+                      this.handleUrlScheme();
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-20") {
+                DemoCard({
+                  checkId: "PLATFORM-20",
+                  reference:
+                    "Plugin: PermissionBridgePlugin · Methods: check_status / request_permission / request_permission_in_settings · API: abilityAccessCtrl",
+                  eyebrow: "PERMISSION · LIFECYCLE",
+                  title: $r("app.string.demo_p20_title"),
+                  description: $r("app.string.demo_p20_description"),
+                  verify: $r("app.string.demo_p20_verify"),
+                  statusText: this.state.permissionLifecycleResult,
+                  state: this.state.permissionLifecycleState,
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p20_action_status"), (): void => {
+                      this.handlePermissionLifecycle("status");
+                    }),
+                    new DemoButton($r("app.string.demo_p20_action_request"), (): void => {
+                      this.handlePermissionLifecycle("request");
+                    }),
+                    new DemoButton($r("app.string.demo_p20_action_settings"), (): void => {
+                      this.handlePermissionLifecycle("settings");
+                    }),
+                  ],
+                });
+              } else if (checkId === "PLATFORM-21") {
+                DemoCard({
+                  checkId: "PLATFORM-21",
+                  reference:
+                    "Plugin: SystemStateBridgePlugin · Method: SystemStateClient::battery_status · Source: batteryInfo",
+                  eyebrow: "SYSTEM STATE · BATTERY",
+                  title: $r("app.string.demo_p21_title"),
+                  description: $r("app.string.demo_p21_description"),
+                  verify: $r("app.string.demo_p21_verify"),
+                  statusText: this.state.batteryResult,
+                  state: this.state.stateOf("battery-status", this.state.batteryResult),
+                  buttons: [
+                    new DemoButton($r("app.string.demo_p21_action_refresh"), (): void => {
+                      this.handleBatteryStatus();
+                    }),
+                  ],
+                });
+              }
+            },
+            (checkId: string): string => checkId,
+          )
         }.width("100%")
       }
       .width("100%")

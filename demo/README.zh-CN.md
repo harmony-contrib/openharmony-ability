@@ -130,6 +130,9 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-20 | 权限生命周期 | `PermissionClient::check_status`、`request_permission`、`request_permission_in_settings` | 先请求麦克风，拒绝或撤销后通过设置重新申请（API 12+）。申请后自动刷新当前授权状态，已授权时两个入口均跳过弹窗。 |
 | PLATFORM-21 | 电池电量与充电状态 | 来自 `batteryInfo` 的 `SystemStateClient::battery_status` | 电量在 0–100 之间；充电状态和插电类型报告平台枚举值，插拔充电器后刷新会更新。 |
 
+Platform 页的 **卡片排序** 控件按 PLATFORM ID 排列卡片。升序将 `PLATFORM-01` 放在最前，
+降序将最新卡片放在最前；选择的方向也适用于搜索筛选后的卡片。
+
 ### 资源（Resource）
 
 | ID | 卡片 | 被测路径 | 通过信号 |

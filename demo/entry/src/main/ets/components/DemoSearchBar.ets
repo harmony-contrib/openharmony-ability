@@ -1,6 +1,7 @@
 @Component
 export struct DemoSearchBar {
   @StorageLink("demoSearchQuery") query: string = "";
+  @StorageLink("demoSortDescending") sortDescending: boolean = false;
 
   build() {
     Row({ space: 8 }) {
@@ -31,6 +32,23 @@ export struct DemoSearchBar {
             this.query = "";
           });
       }
+      Button(
+        this.sortDescending
+          ? $r("app.string.demo_sort_descending")
+          : $r("app.string.demo_sort_ascending"),
+      )
+        .type(ButtonType.Normal)
+        .id("demo-sort-toggle")
+        .height(44)
+        .padding({ left: 12, right: 12 })
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r("app.color.accent"))
+        .backgroundColor($r("app.color.action_bg"))
+        .borderRadius(12)
+        .onClick((): void => {
+          this.sortDescending = !this.sortDescending;
+        })
     }.width("100%");
   }
 }
