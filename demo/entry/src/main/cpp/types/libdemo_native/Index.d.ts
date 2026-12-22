@@ -150,6 +150,16 @@ export declare function demoSystemPowerStatus(): Promise<string>;
 
 export declare function demoBatteryStatus(): Promise<string>;
 
+export declare function demoPreferencesRecordLaunch(): Promise<string>;
+
+export declare function demoPreferencesRememberTab(tab: string): Promise<void>;
+
+export declare function demoPreferencesSnapshot(): Promise<string>;
+
+export declare function demoPreferencesToggleOption(): Promise<string>;
+
+export declare function demoPreferencesReset(): Promise<string>;
+
 export declare function demoClipboardWrite(): Promise<void>;
 
 export declare function demoClipboardRead(): Promise<string>;

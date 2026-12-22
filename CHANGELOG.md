@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the paired `ohos.preferences` plugin with `get` / `put` / `flush` / `delete` for
+  string, bool, and number application preferences, plus demo PLATFORM-22 for persistence
+  across relaunches.
 - Add a shared ascending/descending card sort toggle to the Demo search bar, applying to
   Bridge, Platform, and WebView card lists.
 - Add `get-battery-status` to the system-state plugin, exposing battery percent, raw charging

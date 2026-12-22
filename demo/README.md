@@ -139,6 +139,7 @@ closing the window.
 | PLATFORM-19 | URL scheme declaration | `UrlClient::check_url_scheme("ohos-ability-demo")` | The viewData scheme declared by EntryAbility resolves; undeclared schemes return an error. |
 | PLATFORM-20 | Permission lifecycle | `PermissionClient::check_status`, `request_permission`, `request_permission_in_settings` | Request the microphone first. After denial or revocation, retry through settings (API 12+). Both actions refresh the status and skip prompts when already granted. |
 | PLATFORM-21 | Battery level and charging | `SystemStateClient::battery_status` from `batteryInfo` | Battery is 0–100; charging state and plugged type report the platform enum values and refresh after a charger change. |
+| PLATFORM-22 | Persistent demo settings | `PreferencesClient` from `@ohos.data.preferences` | Launch count and last tab update automatically; the remembered option toggles explicitly. Force-stop/relaunch keeps saved values; Reset removes only demo keys. |
 
 ### Resource
 
@@ -162,6 +163,7 @@ The demo registers these plugins in `EntryAbility.ets`:
 | Web | `WebviewPlugin`, `WebviewSyncPlugin` | WebView tab |
 | Platform | `WindowPlugin`, `PermissionPlugin`, `AccessibilityPlugin`, `UrlPlugin`, `AudioPlugin`, `FilesPlugin`, `DeepLinkPlugin`, `AutostartPlugin` | Platform tab |
 | System state | `SystemStatePlugin` | Platform tab, PLATFORM-12, PLATFORM-21 |
+| Preferences | `PreferencesPlugin` | Platform tab, PLATFORM-22; launch count/last tab recorded automatically, remembered option toggled by button |
 | Clipboard | `ClipboardPlugin` | Platform tab, PLATFORM-13; read is authorization-gated and writes overwrite the system clipboard |
 | Notification | `NotificationPlugin` | Platform tab, PLATFORM-14; show may request notification permission |
 | Navigation | `NavigationPlugin` | Platform tab, PLATFORM-17; mobile navigation surface, use Close tabs to restore |

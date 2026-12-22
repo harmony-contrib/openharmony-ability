@@ -903,6 +903,30 @@
     {
       "name": "demo_sort_descending",
       "value": "↓ 降序"
+    },
+    {
+      "name": "demo_p22_title",
+      "value": "持久化 Demo 设置"
+    },
+    {
+      "name": "demo_p22_description",
+      "value": "在 bridge-lab-demo 中保存启动次数、上次标签页与记住的选项；写入后 flush，强制停止并重启仍会保留。"
+    },
+    {
+      "name": "demo_p22_verify",
+      "value": "启动次数与上次标签页自动更新，记住的选项可显式切换；强制停止并重启后点“刷新已保存”可确认保留，重置只删除 Demo 自己的键。"
+    },
+    {
+      "name": "demo_p22_action_refresh",
+      "value": "刷新已保存"
+    },
+    {
+      "name": "demo_p22_action_toggle",
+      "value": "切换记住选项"
+    },
+    {
+      "name": "demo_p22_action_reset",
+      "value": "重置 Demo 偏好"
     }
   ]
 }

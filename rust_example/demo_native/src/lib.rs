@@ -37,6 +37,7 @@ use openharmony_ability_plugin_files::{
 use openharmony_ability_plugin_navigation::NavigationBridgePlugin;
 use openharmony_ability_plugin_notification::NotificationBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
+use openharmony_ability_plugin_preferences::PreferencesBridgePlugin;
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
 use openharmony_ability_plugin_system_state::SystemStateBridgePlugin;
 use openharmony_ability_plugin_url::UrlExt;
@@ -496,6 +497,8 @@ fn openharmony_app(app: OpenHarmonyApp) {
     .expect("demo Accessibility facade must be registered");
     app.register_plugin(PermissionBridgePlugin)
         .expect("demo permission facade must be registered");
+    app.register_plugin(PreferencesBridgePlugin)
+        .expect("demo preferences facade must be registered");
     app.register_plugin(AppControlBridgePlugin::new())
         .expect("demo app-control facade must be registered");
     app.register_plugin(WebviewBridgePlugin::new())

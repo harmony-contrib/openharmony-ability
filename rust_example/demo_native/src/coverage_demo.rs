@@ -11,6 +11,7 @@ use openharmony_ability_plugin_navigation::{
 };
 use openharmony_ability_plugin_notification::{NotificationClient, ShowNotificationRequest};
 use openharmony_ability_plugin_permission::PermissionExt;
+use openharmony_ability_plugin_preferences::{PreferencesClient, PreferencesExt};
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
@@ -363,4 +364,95 @@ pub async fn demo_battery_status() -> Result<String> {
         battery_plugged_label(status.plugged_type),
         status.plugged_type
     ))
+}
+
+const PREFERENCES_DEMO_FILE: &str = "bridge-lab-demo";
+const PREFERENCES_LAUNCH_KEY: &str = "launch_count";
+const PREFERENCES_LAST_TAB_KEY: &str = "last_tab";
+const PREFERENCES_REMEMBER_KEY: &str = "remember_option";
+
+async fn preferences_snapshot(client: &PreferencesClient) -> Result<String> {
+    let launches = client
+        .get_number(PREFERENCES_DEMO_FILE, PREFERENCES_LAUNCH_KEY, 0.0)
+        .await?;
+    let last_tab = client
+        .get_string(PREFERENCES_DEMO_FILE, PREFERENCES_LAST_TAB_KEY, "bridge")
+        .await?;
+    let remembered = client
+        .get_bool(PREFERENCES_DEMO_FILE, PREFERENCES_REMEMBER_KEY, false)
+        .await?;
+    Ok(format!(
+        "launch={}; lastTab={}; remembered={}",
+        launches as i64, last_tab, remembered
+    ))
+}
+
+/// Records one demo launch and returns the persisted values.
+#[napi]
+pub async fn demo_preferences_record_launch() -> Result<String> {
+    let client = super::current_app()?.preferences()?;
+    let launches = client
+        .get_number(PREFERENCES_DEMO_FILE, PREFERENCES_LAUNCH_KEY, 0.0)
+        .await?;
+    client
+        .put_number(
+            PREFERENCES_DEMO_FILE,
+            PREFERENCES_LAUNCH_KEY,
+            launches + 1.0,
+        )
+        .await?;
+    client.flush(PREFERENCES_DEMO_FILE).await?;
+    preferences_snapshot(&client).await
+}
+
+/// Persists the active demo tab name.
+#[napi]
+pub async fn demo_preferences_remember_tab(tab: String) -> Result<()> {
+    let tab = match tab.as_str() {
+        "bridge" => "bridge",
+        "webview" => "webview",
+        "platform" => "platform",
+        "resource" => "resource",
+        _ => return Err(Error::from_reason("Unknown demo tab name")),
+    };
+    let client = super::current_app()?.preferences()?;
+    client
+        .put_string(PREFERENCES_DEMO_FILE, PREFERENCES_LAST_TAB_KEY, tab)
+        .await?;
+    client.flush(PREFERENCES_DEMO_FILE).await
+}
+
+/// Reads the current demo preferences without changing them.
+#[napi]
+pub async fn demo_preferences_snapshot() -> Result<String> {
+    preferences_snapshot(&super::current_app()?.preferences()?).await
+}
+
+/// Toggles the remembered option, flushes it, and returns the persisted values.
+#[napi]
+pub async fn demo_preferences_toggle_option() -> Result<String> {
+    let client = super::current_app()?.preferences()?;
+    let remembered = client
+        .get_bool(PREFERENCES_DEMO_FILE, PREFERENCES_REMEMBER_KEY, false)
+        .await?;
+    client
+        .put_bool(PREFERENCES_DEMO_FILE, PREFERENCES_REMEMBER_KEY, !remembered)
+        .await?;
+    client.flush(PREFERENCES_DEMO_FILE).await?;
+    preferences_snapshot(&client).await
+}
+
+/// Clears only the keys owned by the demo preferences file.
+#[napi]
+pub async fn demo_preferences_reset() -> Result<String> {
+    let client = super::current_app()?.preferences()?;
+    for key in [
+        PREFERENCES_LAUNCH_KEY,
+        PREFERENCES_LAST_TAB_KEY,
+        PREFERENCES_REMEMBER_KEY,
+    ] {
+        client.delete(PREFERENCES_DEMO_FILE, key).await?;
+    }
+    client.flush(PREFERENCES_DEMO_FILE).await?;
+    preferences_snapshot(&client).await
 }
