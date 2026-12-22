@@ -53,7 +53,7 @@ OpenHarmony applications are callback-driven around the central `app.run_loop(|e
 | `crates/plugin-menu` | `plugins/menu` | `ohos.menu` | Desktop menu bar, context/popup menus & PNG icons |
 | `crates/plugin-navigation` | `plugins/navigation` | `ohos.navigation` | Mobile top navigation stack & bottom tab bar |
 | `crates/plugin-notification` | `plugins/notification` | `ohos.notification` | System notifications, `Uint8Array` images, badges & responses |
-| `crates/plugin-permission` | `plugins/permission` | `ohos.permission` | Async runtime permission requests |
+| `crates/plugin-permission` | `plugins/permission` | `ohos.permission` | Runtime permission requests, grant status and settings re-request |
 | `crates/plugin-resource` | `plugins/resource` | `ohos.resource` | `NativeResourceManager` seeded from `initContext` |
 | `crates/plugin-statusbar` | `plugins/statusbar` | `ohos.statusbar` | Desktop status-bar tray icons & menus (uses `plugin-menu`) |
 | `crates/plugin-system-state` | `plugins/system-state` | `ohos.system-state` | Thermal, sleep, network, power, display, locale & media state |

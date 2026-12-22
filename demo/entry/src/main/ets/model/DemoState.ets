@@ -1,3 +1,4 @@
+import { abilityAccessCtrl } from "@kit.AbilityKit";
 import { NodeContent } from "@kit.ArkUI";
 
 export enum DemoCheckState {
@@ -5,6 +6,18 @@ export enum DemoCheckState {
   Running = "running",
   Passed = "passed",
   Failed = "failed",
+  Granted = "granted",
+  NotGranted = "not-granted",
+}
+
+export function permissionCheckState(status: number): DemoCheckState {
+  if (status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+    return DemoCheckState.Granted;
+  }
+  if (status === abilityAccessCtrl.GrantStatus.PERMISSION_DENIED) {
+    return DemoCheckState.NotGranted;
+  }
+  return DemoCheckState.Failed;
 }
 
 export function demoCheckStateOf(busyKey: string, key: string, result: string): DemoCheckState {
@@ -74,6 +87,8 @@ export class PlatformDemoState {
   busyKey: string = "";
   statusBarResult: string = "";
   permissionResult: string = "";
+  permissionLifecycleState: DemoCheckState = DemoCheckState.Idle;
+  permissionLifecycleResult: string = "";
   accessibilityResult: string = "";
   accessibilityStateResult: string = "";
   urlResult: string = "";

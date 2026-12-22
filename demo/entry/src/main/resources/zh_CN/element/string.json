@@ -29,6 +29,14 @@
       "value": "通过"
     },
     {
+      "name": "demo_status_granted",
+      "value": "已授权"
+    },
+    {
+      "name": "demo_status_not_granted",
+      "value": "未授权"
+    },
+    {
       "name": "demo_status_failed",
       "value": "失败"
     },
@@ -847,6 +855,30 @@
     {
       "name": "demo_p19_action_check",
       "value": "检查 scheme"
+    },
+    {
+      "name": "demo_p20_title",
+      "value": "权限生命周期"
+    },
+    {
+      "name": "demo_p20_description",
+      "value": "首次使用时点击“请求麦克风”。拒绝或撤销授权后，可在 API 12 及以上版本点击“在设置中申请”。"
+    },
+    {
+      "name": "demo_p20_verify",
+      "value": "申请后自动刷新授权状态。已授权时跳过重复申请。系统调用失败时显示错误码和原因。"
+    },
+    {
+      "name": "demo_p20_action_status",
+      "value": "刷新状态"
+    },
+    {
+      "name": "demo_p20_action_request",
+      "value": "请求麦克风"
+    },
+    {
+      "name": "demo_p20_action_settings",
+      "value": "在设置中申请"
     }
   ]
 }

@@ -10,6 +10,9 @@ import {
   demoSetStatusBar,
   playAudioDemo,
   demoRequestPermissionFromMainThread,
+  demoPermissionStatus,
+  demoPermissionRequest,
+  demoPermissionRequestInSettings,
   demoOpenUrl,
   demoFileDialogOpen,
   demoFileDialogSave,
@@ -46,7 +49,7 @@ import { DemoButton } from "../components/DemoCard";
 import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
 import { SectionIntro } from "../components/SectionIntro";
 import { DemoSearchBar } from "../components/DemoSearchBar";
-import { PlatformDemoState } from "../model/DemoState";
+import { DemoCheckState, permissionCheckState, PlatformDemoState } from "../model/DemoState";
 import { demoConditionalCapability } from "../model/DemoCapabilities";
 @Component
 export struct PlatformTab {
@@ -107,6 +110,38 @@ export struct PlatformTab {
         result.length === 0 ? "✓ already requested" : `✓ result codes=${result.join(",")}`;
     } catch (error) {
       this.state.permissionResult = `✗ ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handlePermissionLifecycle(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "permission-lifecycle";
+    this.state.permissionLifecycleState = DemoCheckState.Running;
+    this.state.permissionLifecycleResult = "";
+    try {
+      let status = await demoPermissionStatus();
+      let state = permissionCheckState(status);
+      let detail = "";
+      if (action !== "status" && state === DemoCheckState.NotGranted) {
+        const codes =
+          action === "request"
+            ? await demoPermissionRequest()
+            : await demoPermissionRequestInSettings();
+        detail = `${action} codes=${codes.join(",")} · `;
+        status = await demoPermissionStatus();
+        state = permissionCheckState(status);
+      } else if (action !== "status" && state === DemoCheckState.Granted) {
+        detail = `${action} skipped · `;
+      }
+      this.state.permissionLifecycleResult = `${detail}status=${status}`;
+      this.state.permissionLifecycleState = state;
+    } catch (error) {
+      this.state.permissionLifecycleResult = error instanceof Error ? error.message : String(error);
+      this.state.permissionLifecycleState = DemoCheckState.Failed;
     } finally {
       this.state.busyKey = "";
     }
@@ -962,6 +997,28 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p19_action_check"), (): void => {
                 this.handleUrlScheme();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-20",
+            reference:
+              "Plugin: PermissionBridgePlugin · Methods: check_status / request_permission / request_permission_in_settings · API: abilityAccessCtrl",
+            eyebrow: "PERMISSION · LIFECYCLE",
+            title: $r("app.string.demo_p20_title"),
+            description: $r("app.string.demo_p20_description"),
+            verify: $r("app.string.demo_p20_verify"),
+            statusText: this.state.permissionLifecycleResult,
+            state: this.state.permissionLifecycleState,
+            buttons: [
+              new DemoButton($r("app.string.demo_p20_action_status"), (): void => {
+                this.handlePermissionLifecycle("status");
+              }),
+              new DemoButton($r("app.string.demo_p20_action_request"), (): void => {
+                this.handlePermissionLifecycle("request");
+              }),
+              new DemoButton($r("app.string.demo_p20_action_settings"), (): void => {
+                this.handlePermissionLifecycle("settings");
               }),
             ],
           })

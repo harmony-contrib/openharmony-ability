@@ -10,6 +10,7 @@ use openharmony_ability_plugin_navigation::{
     NavigationExt, NavigationSetTabsRequest, NavigationTabItem,
 };
 use openharmony_ability_plugin_notification::{NotificationClient, ShowNotificationRequest};
+use openharmony_ability_plugin_permission::PermissionExt;
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
@@ -223,6 +224,39 @@ pub async fn demo_window_rects() -> Result<String> {
         drawable_rect.left,
         drawable_rect.top
     ))
+}
+
+/// Reads the current grant status for the microphone permission.
+#[napi]
+pub async fn demo_permission_status() -> Result<i32> {
+    let status = super::current_app()?
+        .permission()?
+        .check_status("ohos.permission.MICROPHONE")
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::from_reason("permission status result was empty"))?;
+    Ok(status.code)
+}
+
+/// Requests the microphone permission without the legacy once-only demo guard.
+#[napi]
+pub async fn demo_permission_request() -> Result<Vec<i32>> {
+    let results = super::current_app()?
+        .permission()?
+        .request_permission("ohos.permission.MICROPHONE")
+        .await?;
+    Ok(results.into_iter().map(|item| item.code).collect())
+}
+
+/// Uses the API 12+ permission settings request path for the microphone.
+#[napi]
+pub async fn demo_permission_request_in_settings() -> Result<Vec<i32>> {
+    let results = super::current_app()?
+        .permission()?
+        .request_permission_in_settings("ohos.permission.MICROPHONE")
+        .await?;
+    Ok(results.into_iter().map(|item| item.code).collect())
 }
 
 /// Shows a small two-tab bottom bar owned by the navigation plugin.

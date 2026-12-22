@@ -41,16 +41,22 @@ Register `PermissionBridgePlugin` in the Rust `#[ability]` initializer. Explicit
 | `id` | `ohos.permission` |
 | `execution` | `async` |
 | `requires` | `["ability"]` |
-| Actions | `request` |
-| request → response | `ohos.permission.PermissionRequest` → `ohos.permission.PermissionResponse` |
+| Actions | `request`, `get-status`, `request-in-settings` |
+| request → response | `ohos.permission.PermissionRequest` → `ohos.permission.PermissionResponse { codes }` (`request` / `request-in-settings`); `ohos.permission.PermissionRequest` → `ohos.permission.PermissionStatusResponse { statuses }` (`get-status`) |
 
 `PermissionPlugin` activates only once its Ability context is available. It validates `payload.typeName`, a non-empty permission array and individual names before invoking the platform; undeclared actions and JSON payloads are rejected.
 
 ## Behavior
 
 - `permissions` and returned `codes` preserve the same input order.
-- Failed system calls, missing results and fallback unauthorized entries use `-1`, preserving one result per permission.
+- Platform exceptions propagate to the caller. Missing entries in a successful response use `-1`.
 - After completion, `context.isActive()` rejects calls for a destroyed Ability instead of returning stale results.
+- `get-status` reads the application's own `accessTokenId` and checks each permission without
+  showing UI. It returns raw grant statuses in input order. Only `0` means granted. A value of `-1`
+  covers both unrequested and denied permissions.
+- `request-in-settings` calls `requestPermissionOnSetting` only when
+  `deviceInfo.sdkApiVersion >= 12`. Use `request` first. After denial or revocation, let the user
+  explicitly request access again. Each settings request must stay within one permission group.
 - Declare permissions in the application manifest; runtime requests do not replace this configuration.
 
 ## Maintenance

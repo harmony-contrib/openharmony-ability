@@ -29,6 +29,14 @@
       "value": "Passed"
     },
     {
+      "name": "demo_status_granted",
+      "value": "Granted"
+    },
+    {
+      "name": "demo_status_not_granted",
+      "value": "Not granted"
+    },
+    {
       "name": "demo_status_failed",
       "value": "Failed"
     },
@@ -847,6 +855,30 @@
     {
       "name": "demo_p19_action_check",
       "value": "Check scheme"
+    },
+    {
+      "name": "demo_p20_title",
+      "value": "Permission lifecycle"
+    },
+    {
+      "name": "demo_p20_description",
+      "value": "Use Request microphone first. After denial or revocation, use Request in settings on API 12 or later."
+    },
+    {
+      "name": "demo_p20_verify",
+      "value": "Requests refresh the grant status. Granted permissions skip both prompts. Platform errors show the code and message."
+    },
+    {
+      "name": "demo_p20_action_status",
+      "value": "Refresh status"
+    },
+    {
+      "name": "demo_p20_action_request",
+      "value": "Request microphone"
+    },
+    {
+      "name": "demo_p20_action_settings",
+      "value": "Request in settings"
     }
   ]
 }

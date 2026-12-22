@@ -62,9 +62,9 @@ Every `DemoCard` uses the same structure:
   traced back to the library surface.
 - **Actions** — one or more buttons that trigger the check. Controls that need a mounted WebView
   stay disabled until a mount succeeds, with a short explanation.
-- **Status and result** — the badge is `Not run`, `Running`, `Passed`, or `Failed`; a non-idle
-state also shows the raw result or error text returned to the page. Results are in memory for
-  the current page instance and are not persisted across app restarts.
+- **Status and result** — most badges show `Not run`, `Running`, `Passed`, or `Failed`.
+  PLATFORM-20 reports `Granted` or `Not granted` and uses `Failed` for errors and unknown statuses.
+  Results are kept in memory for the current page instance.
 
 The compact title header and the tab bar stay pinned above the scrolling content. Use the
 header's **Hide details / Show details** button to hide the What this verifies and Reference blocks
@@ -133,6 +133,7 @@ closing the window.
 | PLATFORM-17 | Navigation tabs | `NavigationClient::set_tabs`, `select_tab`, `close_tabs` | The two-tab bottom bar appears, selects the second tab, and is removed again; use Close tabs to restore the page. |
 | PLATFORM-18 | Window prompt | `WindowClient::show_prompt` with OK/Cancel (API 19+) | On API 19+, the result is button index 0 or 1 and tapping Cancel or outside dismisses the prompt; older SDKs report the API 19+ guard. |
 | PLATFORM-19 | URL scheme declaration | `UrlClient::check_url_scheme("ohos-ability-demo")` | The viewData scheme declared by EntryAbility resolves; undeclared schemes return an error. |
+| PLATFORM-20 | Permission lifecycle | `PermissionClient::check_status`, `request_permission`, `request_permission_in_settings` | Request the microphone first. After denial or revocation, retry through settings (API 12+). Both actions refresh the status and skip prompts when already granted. |
 
 ### Resource
 

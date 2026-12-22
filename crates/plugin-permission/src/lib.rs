@@ -66,6 +66,12 @@ pub struct PermissionRequestCode {
     pub code: i32,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PermissionStatus {
+    pub permission: String,
+    pub code: i32,
+}
+
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct PermissionRequestPayload {
@@ -86,6 +92,17 @@ pub struct PermissionResponsePayload {
 impl_bridge_napi_type!(
     PermissionResponsePayload,
     "ohos.permission.PermissionResponse"
+);
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct PermissionStatusResponsePayload {
+    pub statuses: Vec<i32>,
+}
+
+impl_bridge_napi_type!(
+    PermissionStatusResponsePayload,
+    "ohos.permission.PermissionStatusResponse"
 );
 
 fn validate_request(permissions: &[String]) -> Result<()> {
@@ -134,20 +151,76 @@ impl PermissionClient {
                 BridgeCallOptions::for_user_interaction(),
             )
             .await?;
-        let codes = response.codes;
-        if codes.len() != permissions.len() {
+        map_results(permissions, response.codes)
+    }
+
+    pub async fn check_status<P>(&self, permission: P) -> Result<Vec<PermissionStatus>>
+    where
+        P: Into<PermissionRequest>,
+    {
+        let permissions = permission.into().permissions();
+        validate_request(&permissions)?;
+        let response = self
+            .bridge
+            .call_async::<PermissionBridgePlugin, PermissionRequestPayload, PermissionStatusResponsePayload>(
+                "get-status",
+                PermissionRequestPayload {
+                    permissions: permissions.clone(),
+                },
+                BridgeCallOptions::default(),
+            )
+            .await?;
+        if response.statuses.len() != permissions.len() {
             return Err(Error::from_reason(format!(
-                "Permission plugin returned {} results for {} requested permissions",
-                codes.len(),
+                "Permission plugin returned {} statuses for {} permissions",
+                response.statuses.len(),
                 permissions.len()
             )));
         }
         Ok(permissions
             .into_iter()
-            .zip(codes)
-            .map(|(permission, code)| PermissionRequestCode { permission, code })
+            .zip(response.statuses)
+            .map(|(permission, code)| PermissionStatus { permission, code })
             .collect())
     }
+
+    /// Requests permissions through the API 12+ settings re-authorization path.
+    pub async fn request_permission_in_settings<P>(
+        &self,
+        permission: P,
+    ) -> Result<Vec<PermissionRequestCode>>
+    where
+        P: Into<PermissionRequest>,
+    {
+        let permissions = permission.into().permissions();
+        validate_request(&permissions)?;
+        let response = self
+            .bridge
+            .call_async::<PermissionBridgePlugin, PermissionRequestPayload, PermissionResponsePayload>(
+                "request-in-settings",
+                PermissionRequestPayload {
+                    permissions: permissions.clone(),
+                },
+                BridgeCallOptions::for_user_interaction(),
+            )
+            .await?;
+        map_results(permissions, response.codes)
+    }
+}
+
+fn map_results(permissions: Vec<String>, codes: Vec<i32>) -> Result<Vec<PermissionRequestCode>> {
+    if codes.len() != permissions.len() {
+        return Err(Error::from_reason(format!(
+            "Permission plugin returned {} results for {} requested permissions",
+            codes.len(),
+            permissions.len()
+        )));
+    }
+    Ok(permissions
+        .into_iter()
+        .zip(codes)
+        .map(|(permission, code)| PermissionRequestCode { permission, code })
+        .collect())
 }
 
 /// Extension trait supplied by the capability package, never by `openharmony-ability` core.
@@ -184,8 +257,8 @@ impl PermissionExt for OpenHarmonyApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_request, PermissionBridgePlugin, PermissionClient, PermissionRequest,
-        PermissionRequestPayload, PermissionResponsePayload,
+        map_results, validate_request, PermissionBridgePlugin, PermissionClient, PermissionRequest,
+        PermissionRequestPayload, PermissionResponsePayload, PermissionStatusResponsePayload,
     };
     use openharmony_ability::{BridgeContextRequirement, BridgeNapiType, BridgePlugin};
 
@@ -228,5 +301,26 @@ mod tests {
             <PermissionResponsePayload as BridgeNapiType>::TYPE_NAME,
             "ohos.permission.PermissionResponse"
         );
+        assert_eq!(
+            <PermissionStatusResponsePayload as BridgeNapiType>::TYPE_NAME,
+            "ohos.permission.PermissionStatusResponse"
+        );
+    }
+
+    #[test]
+    fn permission_results_preserve_order_and_reject_length_mismatch() {
+        let results = map_results(
+            vec![
+                "ohos.permission.CAMERA".to_owned(),
+                "ohos.permission.MICROPHONE".to_owned(),
+            ],
+            vec![0, -1],
+        )
+        .expect("matching result count");
+        assert_eq!(results[0].permission, "ohos.permission.CAMERA");
+        assert_eq!(results[0].code, 0);
+        assert_eq!(results[1].permission, "ohos.permission.MICROPHONE");
+        assert_eq!(results[1].code, -1);
+        assert!(map_results(vec!["ohos.permission.CAMERA".to_owned()], vec![]).is_err());
     }
 }

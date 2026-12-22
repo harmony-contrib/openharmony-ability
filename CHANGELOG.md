@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Extend the permission plugin with a side-effect-free `get-status` lookup and the API 12+
+  `request-in-settings` action, and add demo PLATFORM-20 for permission lifecycle status,
+  explicit re-request, and settings-path results.
 - Allow `native_ability` (and its local unit tests) to compile against pre-API-26 SDK declarations
   (such as HarmonyOS 6.1.1 / API 24) by typing the guarded `zLevelAboveParentLoosened` assignment
   through a local `SubWindowOptions` extension. Runtime behavior is unchanged: the field is still
