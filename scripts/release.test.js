@@ -7,13 +7,14 @@ const { test } = require("node:test");
 
 // Exercise the real release scripts and Git branches against a local bare remote.
 // Only OHPM, formatting and GitHub calls are replaced, so no packages or PRs are published.
+const mockCommands = ["ohpm-rs", "pnpm", "gh"];
 const mockCli = `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
 const stateFile = process.env.HAR_RELEASE_TEST_STATE;
 const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-const command = path.basename(process.argv[1]);
+const command = path.basename(process.argv[1], ".js");
 state.calls.push({ command, args });
 function value(flag) { return args[args.indexOf(flag) + 1]; }
 function output(value) { console.log(JSON.stringify(value)); }
@@ -62,6 +63,63 @@ if (command === "ohpm-rs") {
 fs.writeFileSync(stateFile, JSON.stringify(state));
 `;
 
+// execFileSync cannot resolve .cmd shims without a shell on Windows. The
+// fixture's Node children therefore load this hook and redirect only the three
+// mock commands to the JavaScript mock; git and other commands stay real.
+const windowsHook = `'use strict';
+const childProcess = require("node:child_process");
+const path = require("node:path");
+const mocked = new Set(${JSON.stringify(mockCommands)});
+function wrap(original) {
+  return function (command, args, options) {
+    const name = path.basename(command.toLowerCase(), ".exe");
+    if (!mocked.has(name)) return original.apply(this, arguments);
+    const script = path.join(__dirname, name + ".js");
+    if (Array.isArray(args)) return original.call(this, process.execPath, [script, ...args], options);
+    return original.call(this, process.execPath, [script], args ?? options);
+  };
+}
+childProcess.execFileSync = wrap(childProcess.execFileSync);
+childProcess.spawnSync = wrap(childProcess.spawnSync);
+`;
+
+function windowsNodeOptions(bin) {
+  const hookFile = path.join(bin, "release-test-hook.cjs");
+  fs.writeFileSync(hookFile, windowsHook);
+  const preload = `--require "${hookFile.replaceAll("\\", "/")}"`;
+  return [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" ");
+}
+
+// Exercise the Windows preload in an isolated Node process on every platform.
+test("Windows release mocks preserve child process options", (t) => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "har release mocks "));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(bin, "ohpm-rs.js"),
+    "process.stdout.write(process.env.HAR_RELEASE_TEST_STATE ?? process.argv[2]);",
+  );
+  const probe = `
+    const assert = require("node:assert/strict");
+    const { execFileSync, spawnSync } = require("node:child_process");
+    const options = { encoding: "utf8", input: 'process.stdout.write("ok")' };
+    assert.equal(execFileSync(process.execPath, undefined, options), "ok");
+    assert.equal(spawnSync(process.execPath, undefined, options).stdout, "ok");
+
+    const env = { ...process.env };
+    delete env.HAR_RELEASE_TEST_STATE;
+    const result = spawnSync("./ohpm-rs.exe", ["isolated"], { encoding: "utf8", env });
+    assert.equal(result.stdout, "isolated");
+  `;
+  execFileSync(process.execPath, ["-e", probe], {
+    cwd: bin,
+    env: {
+      ...process.env,
+      HAR_RELEASE_TEST_STATE: "inherited",
+      NODE_OPTIONS: windowsNodeOptions(bin),
+    },
+  });
+});
+
 function fixture(t, harChanged = true) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "har-release-test-"));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -71,8 +129,13 @@ function fixture(t, harChanged = true) {
   fs.mkdirSync(bin);
   const stateFile = path.join(tmpDir, "github.json");
   fs.writeFileSync(stateFile, JSON.stringify({ prs: [], calls: [] }));
-  for (const command of ["ohpm-rs", "pnpm", "gh"]) {
-    fs.writeFileSync(path.join(bin, command), mockCli, { mode: 0o755 });
+  const isWindows = process.platform === "win32";
+  for (const command of mockCommands) {
+    if (isWindows) {
+      fs.writeFileSync(path.join(bin, `${command}.js`), mockCli);
+    } else {
+      fs.writeFileSync(path.join(bin, command), mockCli, { mode: 0o755 });
+    }
   }
   const env = {
     ...process.env,
@@ -81,6 +144,7 @@ function fixture(t, harChanged = true) {
     PR_JSON: "{}",
     HAR_RELEASE_TEST_STATE: stateFile,
   };
+  if (isWindows) env.NODE_OPTIONS = windowsNodeOptions(bin);
   function run(command, args, overrides = {}) {
     return execFileSync(command, args, {
       cwd: repo,
@@ -103,6 +167,7 @@ function fixture(t, harChanged = true) {
   git("config", "user.name", "Release test");
   git("config", "user.email", "release-test@example.com");
   git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgSign", "false");
   git("config", "core.hooksPath", path.join(tmpDir, "hooks"));
   for (const name of ["sync-release.js", "create-har-release-pr.js", "install-ohpm.js"]) {
     write(`scripts/${name}`, fs.readFileSync(path.join(__dirname, name), "utf8"));
