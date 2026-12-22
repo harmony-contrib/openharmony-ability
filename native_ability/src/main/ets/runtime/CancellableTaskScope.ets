@@ -3,7 +3,11 @@ export interface TaskCancellationSignal {
   onCancel: (listener: () => void) => () => void;
 }
 
-/** One-shot bounded task scope used to keep teardown independent from a stuck plugin Promise. */
+/**
+ * One-shot cancellable task scope used for both plugin hooks and async bridge invocations.
+ * When `timeoutMs` is `0`, no timer is armed (used for interactive calls whose lifetime is
+ * bounded only by session/context cancellation).
+ */
 export class CancellableTaskScope {
   private cancelled: boolean = false;
   private completed: boolean = false;
@@ -17,15 +21,15 @@ export class CancellableTaskScope {
 
   constructor(label: string, timeoutMs: number) {
     this.label = label;
-    this.timeoutMs = Math.max(1, Math.floor(timeoutMs));
+    this.timeoutMs = timeoutMs === 0 ? 0 : Math.max(1, Math.floor(timeoutMs));
   }
 
-  async run(operation: (signal: TaskCancellationSignal) => Promise<void>): Promise<void> {
+  async run<T>(operation: (signal: TaskCancellationSignal) => Promise<T>): Promise<T> {
     if (this.running) {
       throw new Error(`Cancellable task '${this.label}' can only run once`);
     }
     this.running = true;
-    const cancellation = new Promise<void>((_resolve, reject) => {
+    const cancellation = new Promise<T>((_resolve, reject) => {
       this.rejectCancellation = reject;
       if (this.cancelled) {
         reject(
@@ -33,22 +37,28 @@ export class CancellableTaskScope {
         );
       }
     });
-    const timer = setTimeout(() => {
-      this.timedOut = true;
-      this.cancel(
-        new Error(`Cancellable task '${this.label}' timed out after ${this.timeoutMs}ms`),
-      );
-    }, this.timeoutMs);
+    const timer =
+      this.timeoutMs > 0
+        ? setTimeout(() => {
+            this.timedOut = true;
+            this.cancel(
+              new Error(`Cancellable task '${this.label}' timed out after ${this.timeoutMs}ms`),
+            );
+          }, this.timeoutMs)
+        : 0;
     try {
-      const task = Promise.resolve().then(async (): Promise<void> => {
-        await operation({
-          isCancelled: (): boolean => this.cancelled,
-          onCancel: (listener: () => void): (() => void) => this.subscribe(listener),
-        });
-      });
-      await Promise.race([task, cancellation]);
+      const task = Promise.resolve().then(
+        async (): Promise<T> =>
+          await operation({
+            isCancelled: (): boolean => this.cancelled,
+            onCancel: (listener: () => void): (() => void) => this.subscribe(listener),
+          }),
+      );
+      return await Promise.race([task, cancellation]);
     } finally {
-      clearTimeout(timer);
+      if (timer !== 0) {
+        clearTimeout(timer);
+      }
       this.rejectCancellation = undefined;
       this.completed = true;
     }
@@ -71,6 +81,10 @@ export class CancellableTaskScope {
         // Cancellation is best-effort; every listener still gets a chance to release its wait.
       }
     }
+  }
+
+  isCancelled(): boolean {
+    return this.cancelled;
   }
 
   didTimeOut(): boolean {

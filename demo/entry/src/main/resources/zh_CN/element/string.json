@@ -10,7 +10,843 @@
     },
     {
       "name": "EntryAbility_label",
-      "value": "demo"
+      "value": "Native Ability Demo"
+    },
+    {
+      "name": "demo_what_verifies",
+      "value": "验证内容"
+    },
+    {
+      "name": "demo_status_idle",
+      "value": "未运行"
+    },
+    {
+      "name": "demo_status_running",
+      "value": "运行中"
+    },
+    {
+      "name": "demo_status_passed",
+      "value": "通过"
+    },
+    {
+      "name": "demo_status_failed",
+      "value": "失败"
+    },
+    {
+      "name": "demo_header_subtitle",
+      "value": "一张可运行的 Rust × ArkTS 协作路线图。"
+    },
+    {
+      "name": "demo_tab_bridge",
+      "value": "桥接"
+    },
+    {
+      "name": "demo_tab_webview",
+      "value": "WebView"
+    },
+    {
+      "name": "demo_tab_platform",
+      "value": "平台"
+    },
+    {
+      "name": "demo_tab_resource",
+      "value": "资源"
+    },
+    {
+      "name": "demo_bridge_title",
+      "value": "端到端桥接契约"
+    },
+    {
+      "name": "demo_bridge_desc",
+      "value": "每张卡片只验证一条调用路径：异步 TSFN、主线程同步、具名载荷或分发钩子。"
+    },
+    {
+      "name": "demo_webview_title",
+      "value": "内嵌 Web 内容"
+    },
+    {
+      "name": "demo_webview_desc",
+      "value": "把 WebView 节点挂载到原生树，操作运行时控制，或打开第二个原生会话。"
+    },
+    {
+      "name": "demo_platform_title",
+      "value": "一次验证一项系统能力"
+    },
+    {
+      "name": "demo_platform_desc",
+      "value": "这些检查跨越桥接边界，通过成对插件调用 HarmonyOS 服务。"
+    },
+    {
+      "name": "demo_resource_title",
+      "value": "Ability 级资源访问"
+    },
+    {
+      "name": "demo_resource_desc",
+      "value": "检查 resourceManager 是否在 Ability 创建期间注入 Rust 会话。"
+    },
+    {
+      "name": "demo_b1_title",
+      "value": "Worker 登录往返"
+    },
+    {
+      "name": "demo_b1_desc",
+      "value": "从 Rust worker 发起登录，经 TSFN 进入 ArkTS provider，再回填 Rust future。"
+    },
+    {
+      "name": "demo_b1_verify",
+      "value": "具名 demo.login 请求与响应经过异步桥接，ArkTS provider 的结果返回 Rust。"
+    },
+    {
+      "name": "demo_b1_action",
+      "value": "运行登录"
+    },
+    {
+      "name": "demo_b2_title",
+      "value": "主线程同步检查"
+    },
+    {
+      "name": "demo_b2_desc",
+      "value": "在 Env 作用域的 N-API 回调中同步调用 demo.main-thread 插件，不等待 Promise。"
+    },
+    {
+      "name": "demo_b2_verify",
+      "value": "当前会话返回 uiContextReady 和 execution=sync-main-thread。"
+    },
+    {
+      "name": "demo_b2_action",
+      "value": "在主线程检查"
+    },
+    {
+      "name": "demo_b3_title",
+      "value": "Worker 发起的同步调用"
+    },
+    {
+      "name": "demo_b3_desc",
+      "value": "从 Rust worker 出发，经 TSFN 回到 ArkTS 主线程执行同一个同步插件。"
+    },
+    {
+      "name": "demo_b3_verify",
+      "value": "结果返回 worker，实际执行仍发生在主线程。"
+    },
+    {
+      "name": "demo_b3_action",
+      "value": "从 Worker 检查"
+    },
+    {
+      "name": "demo_b4_title",
+      "value": "字符串与字节数组往返"
+    },
+    {
+      "name": "demo_b4_desc",
+      "value": "向 DemoTypedPlugin 发送 std.string 与 std.bytes，ArkTS 回显字符串并反转字节。"
+    },
+    {
+      "name": "demo_b4_verify",
+      "value": "全程不使用 JSON 包装，反转后的字节数组与预期顺序一致。"
+    },
+    {
+      "name": "demo_b4_action",
+      "value": "运行具名载荷往返"
+    },
+    {
+      "name": "demo_b5_title",
+      "value": "自定义 demo.Profile 往返"
+    },
+    {
+      "name": "demo_b5_desc",
+      "value": "ArkTS 递增 demo.Profile 的 visitCount，并返回同一个具名类型。"
+    },
+    {
+      "name": "demo_b5_verify",
+      "value": "应用自定义的 #[napi(object)] 类型双向传递后字段保持完整。"
+    },
+    {
+      "name": "demo_b5_action",
+      "value": "递增访问计数"
+    },
+    {
+      "name": "demo_b6_title",
+      "value": "分发钩子自检"
+    },
+    {
+      "name": "demo_b6_desc",
+      "value": "先后注入异步与同步错误，确认故障命中，清除规则后再验证正常重试。"
+    },
+    {
+      "name": "demo_b6_verify",
+      "value": "两条分发路径均命中注入错误，清理后不残留旧规则。"
+    },
+    {
+      "name": "demo_b6_action",
+      "value": "运行自检"
+    },
+    {
+      "name": "demo_b7_title",
+      "value": "原生命中返回拦截状态"
+    },
+    {
+      "name": "demo_b7_desc",
+      "value": "切换 demo_native 的原生返回拦截。改变状态后，可在设备上执行系统返回手势。"
+    },
+    {
+      "name": "demo_b7_verify",
+      "value": "Rust 侧拦截标志被翻转，ArkUI 的 onBackPress() 返回同一原生决策。"
+    },
+    {
+      "name": "demo_b7_action_on",
+      "value": "拦截：开"
+    },
+    {
+      "name": "demo_b7_action_off",
+      "value": "拦截：关"
+    },
+    {
+      "name": "demo_suite_title",
+      "value": "按顺序运行 Bridge 检查"
+    },
+    {
+      "name": "demo_suite_desc",
+      "value": "依次运行登录、两条同步路径、具名载荷、profile 与故障注入，不打开系统弹窗，也不离开当前应用。"
+    },
+    {
+      "name": "demo_suite_verify",
+      "value": "六个独立 handler 依次显示通过。Clear results 只清空这些界面结果。"
+    },
+    {
+      "name": "demo_suite_action_run",
+      "value": "运行安全 Bridge 套件"
+    },
+    {
+      "name": "demo_suite_action_clear",
+      "value": "清空结果"
+    },
+    {
+      "name": "demo_w1_title",
+      "value": "挂载原生 WebView"
+    },
+    {
+      "name": "demo_w1_desc",
+      "value": "创建 demo_webview，并通过 demoweb://index 自定义协议把它的 FrameNode 挂到 demo_native 的组件树。"
+    },
+    {
+      "name": "demo_w1_verify",
+      "value": "下方预览从等待挂载变为已挂载，并显示原生 HTML 页面。"
+    },
+    {
+      "name": "demo_w1_action_standard",
+      "value": "标准挂载"
+    },
+    {
+      "name": "demo_w1_action_composed",
+      "value": "组合节点树"
+    },
+    {
+      "name": "demo_w1_action_bottom",
+      "value": "底部固定"
+    },
+    {
+      "name": "demo_w2_title",
+      "value": "样式、脚本与同步查询"
+    },
+    {
+      "name": "demo_w2_desc",
+      "value": "修改背景、执行 document.title、读取缓存 Cookie 与当前 URL，并切换可见性。"
+    },
+    {
+      "name": "demo_w2_verify",
+      "value": "已挂载的 WebView 响应每个操作，同步读取经主线程桥接返回。"
+    },
+    {
+      "name": "demo_w2_disabled",
+      "value": "请先从上方卡片挂载 WebView，再使用这些控件。"
+    },
+    {
+      "name": "demo_w2_action_background",
+      "value": "设为红色背景"
+    },
+    {
+      "name": "demo_w2_action_js",
+      "value": "执行 JavaScript"
+    },
+    {
+      "name": "demo_w2_action_cookies",
+      "value": "读取缓存 Cookie"
+    },
+    {
+      "name": "demo_w2_action_url",
+      "value": "读取当前 URL"
+    },
+    {
+      "name": "demo_w2_action_hide",
+      "value": "隐藏 WebView"
+    },
+    {
+      "name": "demo_w2_action_show",
+      "value": "显示 WebView"
+    },
+    {
+      "name": "demo_w3_title",
+      "value": "承载原生 NodeContent"
+    },
+    {
+      "name": "demo_w3_desc",
+      "value": "调用 demoNativeWebview() 创建由 WebView 支撑的 NodeContent，再通过 ArkUI 的 ContentSlot 呈现。"
+    },
+    {
+      "name": "demo_w3_verify",
+      "value": "挂载后下方出现 ContentSlot surface；移除后清空槽位并释放原生内容。"
+    },
+    {
+      "name": "demo_w3_action_mount",
+      "value": "挂载 ContentSlot"
+    },
+    {
+      "name": "demo_w3_action_remove",
+      "value": "移除并释放"
+    },
+    {
+      "name": "demo_w4_title",
+      "value": "打开第二个原生会话"
+    },
+    {
+      "name": "demo_w4_desc",
+      "value": "创建 demo_sub_window，它拥有独立页面和 DefaultXComponent，由单独的 demo_sub_native 模块支撑。"
+    },
+    {
+      "name": "demo_w4_verify",
+      "value": "第二个窗口出现，并拥有独立于 demo_native 的 FrameNode 树与 Rust 运行时。"
+    },
+    {
+      "name": "demo_w4_action_open",
+      "value": "打开子窗口"
+    },
+    {
+      "name": "demo_surface_title",
+      "value": "实时 WebView 画面"
+    },
+    {
+      "name": "demo_surface_mounted",
+      "value": "WebView 已挂载"
+    },
+    {
+      "name": "demo_surface_awaiting",
+      "value": "等待挂载"
+    },
+    {
+      "name": "demo_surface_underlay_title",
+      "value": "ARKUI 下层"
+    },
+    {
+      "name": "demo_surface_underlay_hint",
+      "value": "挂载 WebView 后，原生页面会渲染在此区域。"
+    },
+    {
+      "name": "demo_surface_overlay",
+      "value": "ARKUI 上层 · WebView 只持有自己的 FrameNode"
+    },
+    {
+      "name": "demo_p1_title",
+      "value": "状态栏外观"
+    },
+    {
+      "name": "demo_p1_desc",
+      "value": "通过 ohos.window 设置状态栏图标对比度与背景，同时保持导航栏属性不变。"
+    },
+    {
+      "name": "demo_p1_verify",
+      "value": "调用后状态栏颜色与请求一致，导航栏状态保持不变。"
+    },
+    {
+      "name": "demo_p1_action_dark",
+      "value": "深色栏 · 浅色图标"
+    },
+    {
+      "name": "demo_p1_action_light",
+      "value": "浅色栏 · 深色图标"
+    },
+    {
+      "name": "demo_p1_action_hide",
+      "value": "隐藏状态栏"
+    },
+    {
+      "name": "demo_p1_action_transparent",
+      "value": "透明状态栏"
+    },
+    {
+      "name": "demo_p2_title",
+      "value": "麦克风权限请求"
+    },
+    {
+      "name": "demo_p2_desc",
+      "value": "从 Rust 主线程入口经异步桥接申请 ohos.permission.MICROPHONE。"
+    },
+    {
+      "name": "demo_p2_verify",
+      "value": "本次运行只触发一次系统弹窗，返回的结果码会显示在卡片中。"
+    },
+    {
+      "name": "demo_p2_action",
+      "value": "申请麦克风权限"
+    },
+    {
+      "name": "demo_p3_title",
+      "value": "无障碍播报与减弱动态效果"
+    },
+    {
+      "name": "demo_p3_desc",
+      "value": "发送一条无障碍播报，并开始或停止订阅系统减弱动态效果状态。"
+    },
+    {
+      "name": "demo_p3_verify",
+      "value": "播报调用完成（需要启用屏幕朗读/无障碍服务才会朗读），监听成功订阅，停止后释放该观察。"
+    },
+    {
+      "name": "demo_p3_action_announce",
+      "value": "播报"
+    },
+    {
+      "name": "demo_p3_action_observe",
+      "value": "开始监听动态效果"
+    },
+    {
+      "name": "demo_p3_action_stop",
+      "value": "停止监听"
+    },
+    {
+      "name": "demo_p4_title",
+      "value": "打开外部链接"
+    },
+    {
+      "name": "demo_p4_desc",
+      "value": "通过 ohos.url / context.openLink 把 URL 交给系统浏览器。"
+    },
+    {
+      "name": "demo_p4_verify",
+      "value": "openLink 调用成功返回，URL 插件没有报错。"
+    },
+    {
+      "name": "demo_p4_action",
+      "value": "打开外部 URL"
+    },
+    {
+      "name": "demo_p5_title",
+      "value": "播放内置演示音频"
+    },
+    {
+      "name": "demo_p5_desc",
+      "value": "通过 plugin-audio 示例写入更长的内置 WAV，再以 90% 音量开始或替换演示播放器。暂停、重播（无需新音源、将已暂停或播放完毕的会话从 0ms 重新播放）和释放会更新同一个具名会话。"
+    },
+    {
+      "name": "demo_p5_verify",
+      "value": "更新被接受并调度播放；暂停、重播和释放会对演示会话返回接受。插件使用 STREAM_USAGE_NOTIFICATION，因此静音模式或通知音量被静音时可能听不到声音。"
+    },
+    {
+      "name": "demo_p5_action",
+      "value": "播放演示音频"
+    },
+    {
+      "name": "demo_p6_title",
+      "value": "结构化打开与保存对话框"
+    },
+    {
+      "name": "demo_p6_desc",
+      "value": "通过 ohos.files 打开可多选的文本/图片选择器，或 PDF 保存对话框。"
+    },
+    {
+      "name": "demo_p6_verify",
+      "value": "调用返回选中的路径、保存路径，或明确的取消状态。"
+    },
+    {
+      "name": "demo_p6_action_open",
+      "value": "打开文件"
+    },
+    {
+      "name": "demo_p6_action_save",
+      "value": "保存 PDF"
+    },
+    {
+      "name": "demo_p7_title",
+      "value": "读取会话 Want URI"
+    },
+    {
+      "name": "demo_p7_desc",
+      "value": "读取本次会话收到的初始 URI 与最新 URI，不消费这两个值。"
+    },
+    {
+      "name": "demo_p7_verify",
+      "value": "两个具名 Deep Link 查询都成功返回；没有收到 URI 时，空结果也是有效结果。"
+    },
+    {
+      "name": "demo_p7_action_initial",
+      "value": "读取初始 URI"
+    },
+    {
+      "name": "demo_p7_action_latest",
+      "value": "读取最新 URI"
+    },
+    {
+      "name": "demo_p8_title",
+      "value": "查询自启动状态"
+    },
+    {
+      "name": "demo_p8_desc",
+      "value": "通过 ohos.autostart 查询应用是否允许自动启动；手机和较旧 API 通常返回 false。"
+    },
+    {
+      "name": "demo_p8_verify",
+      "value": "查询成功且插件无报错；false 表示不支持或未开启，也按成功处理。"
+    },
+    {
+      "name": "demo_p8_action",
+      "value": "查询自启动"
+    },
+    {
+      "name": "demo_r1_title",
+      "value": "原生资源管理器注入"
+    },
+    {
+      "name": "demo_r1_desc",
+      "value": "ohos.resource 在 Ability 生命周期中安装，并在渲染前把 resourceManager 注入 Rust 会话。"
+    },
+    {
+      "name": "demo_r1_verify",
+      "value": "注入检查返回已安装，raw 目录统计返回非负条目数而不是 -1。"
+    },
+    {
+      "name": "demo_r1_action_check",
+      "value": "检查注入"
+    },
+    {
+      "name": "demo_r1_action_count",
+      "value": "统计 raw 条目"
+    },
+    {
+      "name": "demo_sub_title",
+      "value": "独立子窗口"
+    },
+    {
+      "name": "demo_sub_desc",
+      "value": "此页面拥有独立的 DefaultXComponent，由 demo_sub_native 支撑，不共用主窗口的 demo_native 会话。"
+    },
+    {
+      "name": "demo_sub_card_title",
+      "value": "子窗口控制"
+    },
+    {
+      "name": "demo_sub_card_desc",
+      "value": "挂载 WebView、查询键盘避让值，或关闭这个窗口。"
+    },
+    {
+      "name": "demo_sub_action_mount",
+      "value": "挂载 WebView"
+    },
+    {
+      "name": "demo_sub_action_inset",
+      "value": "查询键盘避让"
+    },
+    {
+      "name": "demo_sub_action_close",
+      "value": "关闭窗口"
+    },
+    {
+      "name": "demo_sub_surface",
+      "value": "原生画面"
+    },
+    {
+      "name": "demo_suite_busy_hint",
+      "value": "请等待当前检查完成，再运行或清空套件。"
+    },
+    {
+      "name": "demo_p9_title",
+      "value": "颜色模式"
+    },
+    {
+      "name": "demo_p9_desc",
+      "value": "通过 AppControl 请求应用切换浅色、深色或跟随系统，并在第一次切换前记录原模式，之后可显式恢复。不使用 terminate、restart 或 hide。"
+    },
+    {
+      "name": "demo_p9_verify",
+      "value": "set-color-mode 请求成功返回且界面资源切换主题；恢复原模式回到第一次切换前的值。仅验证 AppControl 的安全子集。"
+    },
+    {
+      "name": "demo_p9_action_dark",
+      "value": "深色"
+    },
+    {
+      "name": "demo_p9_action_light",
+      "value": "浅色"
+    },
+    {
+      "name": "demo_p9_action_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "demo_p9_action_restore",
+      "value": "恢复原模式"
+    },
+    {
+      "name": "demo_reference_label",
+      "value": "验证参考"
+    },
+    {
+      "name": "demo_details_hide",
+      "value": "收起说明"
+    },
+    {
+      "name": "demo_details_show",
+      "value": "显示说明"
+    },
+    {
+      "name": "demo_p5_action_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "demo_p5_action_resume",
+      "value": "重播"
+    },
+    {
+      "name": "demo_p5_action_release",
+      "value": "释放"
+    },
+    {
+      "name": "demo_p10_title",
+      "value": "无障碍状态"
+    },
+    {
+      "name": "demo_p10_desc",
+      "value": "通过 AccessibilityClient 读取字体缩放、屏幕朗读和触摸探索状态，不修改任何设置。"
+    },
+    {
+      "name": "demo_p10_verify",
+      "value": "每次查询返回当前值（旧版系统上屏幕朗读查询会返回 API 18+ 提示）；平台拒绝会显示为错误。屏幕朗读与触摸探索查询可能需要系统权限。"
+    },
+    {
+      "name": "demo_p10_action_font",
+      "value": "读取字体缩放"
+    },
+    {
+      "name": "demo_p10_action_screen_reader",
+      "value": "读取屏幕朗读"
+    },
+    {
+      "name": "demo_p10_action_touch",
+      "value": "读取触摸探索"
+    },
+    {
+      "name": "demo_p11_title",
+      "value": "避让区域查询"
+    },
+    {
+      "name": "demo_p11_desc",
+      "value": "通过 WindowClient 查询组件窗口的 system、keyboard 与 navigation indicator 避让区域。"
+    },
+    {
+      "name": "demo_p11_verify",
+      "value": "每次查询返回可见性和各边尺寸；值为平台像素，区域隐藏时可能为零。"
+    },
+    {
+      "name": "demo_p11_action_system",
+      "value": "系统区域"
+    },
+    {
+      "name": "demo_p11_action_keyboard",
+      "value": "键盘区域"
+    },
+    {
+      "name": "demo_p11_action_navigation",
+      "value": "导航区域"
+    },
+    {
+      "name": "demo_p12_title",
+      "value": "系统状态快照"
+    },
+    {
+      "name": "demo_p12_desc",
+      "value": "通过 SystemStateClient 读取温控等级、显示快照、可用区域、模块代码目录、网络状态和电源状态。"
+    },
+    {
+      "name": "demo_p12_verify",
+      "value": "每次只读查询返回当前快照；network_status 需要已声明的 GET_NETWORK_INFO 权限。"
+    },
+    {
+      "name": "demo_p12_action_thermal",
+      "value": "温控等级"
+    },
+    {
+      "name": "demo_p12_action_displays",
+      "value": "显示信息"
+    },
+    {
+      "name": "demo_p12_action_area",
+      "value": "可用区域"
+    },
+    {
+      "name": "demo_p12_action_code_dir",
+      "value": "代码目录"
+    },
+    {
+      "name": "demo_p12_action_network",
+      "value": "网络"
+    },
+    {
+      "name": "demo_p12_action_power",
+      "value": "电源"
+    },
+    {
+      "name": "demo_p13_title",
+      "value": "剪贴板往返"
+    },
+    {
+      "name": "demo_p13_desc",
+      "value": "向系统剪贴板写入固定演示文本，在获得授权时读取当前文本，并可清空剪贴板。写入和清空会覆盖系统剪贴板。"
+    },
+    {
+      "name": "demo_p13_verify",
+      "value": "写入和清空更新原生剪贴板；读取返回当前文本，或显示平台的授权错误。"
+    },
+    {
+      "name": "demo_p13_action_write",
+      "value": "写入演示文本"
+    },
+    {
+      "name": "demo_p13_action_read",
+      "value": "读取剪贴板"
+    },
+    {
+      "name": "demo_p13_action_clear",
+      "value": "清空剪贴板"
+    },
+    {
+      "name": "demo_p14_title",
+      "value": "通知展示与清除"
+    },
+    {
+      "name": "demo_p14_desc",
+      "value": "通过 NotificationBridgePlugin 发布带标签的通知，并按同一标签清除。系统可能请求通知权限。"
+    },
+    {
+      "name": "demo_p14_verify",
+      "value": "平台返回 accepted 布尔值；实际展示和点击路由取决于通知权限与运行状态。"
+    },
+    {
+      "name": "demo_p14_action_show",
+      "value": "显示通知"
+    },
+    {
+      "name": "demo_p14_action_dismiss",
+      "value": "清除通知"
+    },
+    {
+      "name": "demo_search_placeholder",
+      "value": "搜索检查：ID、标题、参考"
+    },
+    {
+      "name": "demo_search_clear",
+      "value": "清除"
+    },
+    {
+      "name": "demo_p15_title",
+      "value": "窗口几何信息"
+    },
+    {
+      "name": "demo_p15_desc",
+      "value": "读取主窗口矩形与 drawable 矩形，不修改窗口状态。"
+    },
+    {
+      "name": "demo_p15_verify",
+      "value": "两个矩形都成功返回，并报告平台像素的宽、高、left、top。"
+    },
+    {
+      "name": "demo_p15_action",
+      "value": "读取窗口矩形"
+    },
+    {
+      "name": "demo_p16_title",
+      "value": "条件能力探测"
+    },
+    {
+      "name": "demo_p16_desc",
+      "value": "探测 menu、navigation、statusbar、account、updater 的设备前置条件，不会调用未注册插件，也不会打开登录或更新界面。"
+    },
+    {
+      "name": "demo_p16_verify",
+      "value": "每个探测返回 supported=true/false，并附带 syscap、API 或设备类型依据；false 时后续条件动作保持禁用。"
+    },
+    {
+      "name": "demo_p16_action_menu",
+      "value": "探测菜单"
+    },
+    {
+      "name": "demo_p16_action_navigation",
+      "value": "探测导航"
+    },
+    {
+      "name": "demo_p16_action_statusbar",
+      "value": "探测状态栏"
+    },
+    {
+      "name": "demo_p16_action_account",
+      "value": "探测账号"
+    },
+    {
+      "name": "demo_p16_action_updater",
+      "value": "探测更新"
+    },
+    {
+      "name": "demo_p17_title",
+      "value": "导航标签栏"
+    },
+    {
+      "name": "demo_p17_description",
+      "value": "通过 NavigationBridgePlugin 显示双标签底部导航栏，切换到第二个标签，然后清除导航栏。可用“关闭标签栏”恢复正常页面。"
+    },
+    {
+      "name": "demo_p17_verify",
+      "value": "set_tabs、select_tab、close_tabs 均成功；原生底部导航栏出现并被移除。"
+    },
+    {
+      "name": "demo_p17_action_show",
+      "value": "显示标签栏"
+    },
+    {
+      "name": "demo_p17_action_select",
+      "value": "选择第二个"
+    },
+    {
+      "name": "demo_p17_action_close",
+      "value": "关闭标签栏"
+    },
+    {
+      "name": "demo_p18_title",
+      "value": "窗口提示框"
+    },
+    {
+      "name": "demo_p18_description",
+      "value": "显示带 OK 与 Cancel 按钮的系统提示框。结果是所选按钮索引；点 Cancel 或外部区域可关闭。"
+    },
+    {
+      "name": "demo_p18_verify",
+      "value": "API 19+ 上 show_prompt 返回 0（OK）或 1（Cancel/外部）且关闭后不残留提示框；旧版系统返回 API 19+ AlertDialog 完成回调提示。"
+    },
+    {
+      "name": "demo_p18_action_show",
+      "value": "显示提示框"
+    },
+    {
+      "name": "demo_p19_title",
+      "value": "URL scheme 声明"
+    },
+    {
+      "name": "demo_p19_description",
+      "value": "对 EntryAbility 在 module.json5 中声明的 viewData scheme 调用 check_url_scheme。"
+    },
+    {
+      "name": "demo_p19_verify",
+      "value": "已声明的 ohos-ability-demo 被接受；未声明的 scheme 会返回错误。"
+    },
+    {
+      "name": "demo_p19_action_check",
+      "value": "检查 scheme"
     }
   ]
 }

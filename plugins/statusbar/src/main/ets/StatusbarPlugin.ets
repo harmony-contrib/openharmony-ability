@@ -1,35 +1,48 @@
 import { statusBarManager } from "@kit.DeskTopExtensionKit";
+import { common } from "@kit.AbilityKit";
+import { image } from "@kit.ImageKit";
+import { window } from "@kit.ArkUI";
 import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
   type AboutMetadataData,
+  getPredefinedActionExecutor,
+  PredefinedActionExecutor,
+  type PredefinedType,
+} from "@ohos-rs/ability-plugin-menu";
+import {
   AsyncPluginBase,
   BridgeAcknowledgement,
   BridgeCallContext,
   BridgeTypedValue,
   BridgeContextRequirement,
-  createPixelMapFromRgba,
+  BridgePluginContext,
+  BridgePluginHookContext,
   DOMAIN,
   expectBridgeRequestType,
-  fillMenuItemAbilityName,
-  getPredefinedActionExecutor,
-  processMenuItemIcons,
-  reRegisterStatusBarClickHandlers,
-  setAbilityContext,
-  setCurrentAbilityName,
-  type PredefinedType,
-  type StatusBarIconRgba,
+  MAIN_WINDOW_ID,
+  WindowManager,
 } from "@ohos-rs/ability";
+import {
+  claimStatusBarOwner,
+  createPixelMapFromRgba,
+  hasActiveStatusBarOwner,
+  isStatusBarOwner,
+  prepareStatusBarMenuGroups,
+  releaseStatusBarOwner,
+  resolveStatusBarIcons,
+  runStatusBarMutation,
+} from "./StatusBarUtils";
 
-const ADD_REQUEST_TYPE = "ohos.statusbar.AddRequest";
+const ADD_ITEMS_REQUEST_TYPE = "ohos.statusbar.AddMenuItemsRequest";
 const REMOVE_REQUEST_TYPE = "ohos.statusbar.RemoveRequest";
-const UPDATE_ICON_REQUEST_TYPE = "ohos.statusbar.UpdateIconRequest";
-const UPDATE_MENU_REQUEST_TYPE = "ohos.statusbar.UpdateMenuRequest";
+const UPDATE_ICON_REQUEST_TYPE = "ohos.statusbar.UpdateIconBytesRequest";
+const UPDATE_MENU_ITEMS_REQUEST_TYPE = "ohos.statusbar.UpdateMenuGroupsRequest";
 const UPDATE_TIPS_REQUEST_TYPE = "ohos.statusbar.UpdateTipsRequest";
 const PREDEFINED_REQUEST_TYPE = "ohos.statusbar.PredefinedRequest";
 const ACKNOWLEDGEMENT_TYPE = "ohos.statusbar.Acknowledgement";
 
-interface AddRequest {
+interface AddItemsRequest {
   /** RGBA pixel data for the white variant of the icon. */
   whiteIcon?: Uint8Array;
   /** RGBA pixel data for the black variant of the icon. */
@@ -42,8 +55,8 @@ interface AddRequest {
   height: number;
   moduleName?: string;
   loadingStatus?: boolean;
-  /** Serialized `Vec<Vec<StatusBarMenuItem>>` JSON string for the right-click context menu. */
-  menuJson?: string;
+  /** Structured menu groups; PixelMaps are created by this plugin. */
+  menuGroups?: statusBarManager.StatusBarGroupMenu[];
   /** Hover tooltip text (max 128 chars). */
   hoverTips?: string;
 }
@@ -54,9 +67,8 @@ interface UpdateIconRequest {
   iconSize: number;
 }
 
-interface UpdateMenuRequest {
-  /** Serialized `Vec<Vec<StatusBarMenuItem>>` JSON string. */
-  menuJson: string;
+interface UpdateMenuItemsRequest {
+  menuGroups: statusBarManager.StatusBarGroupMenu[];
 }
 
 interface UpdateTipsRequest {
@@ -69,6 +81,47 @@ interface PredefinedRequest {
   aboutMetadata?: AboutMetadataData;
 }
 
+function assertOptionalUint8Array(value: ESObject, field: string): void {
+  if (value !== undefined && value !== null && !(value instanceof Uint8Array)) {
+    throw new Error(`${field} must be a Uint8Array`);
+  }
+}
+
+function validateMenuGroups(groups: statusBarManager.StatusBarGroupMenu[]): void {
+  if (!Array.isArray(groups)) {
+    throw new Error("menuGroups must be an array");
+  }
+  for (const group of groups) {
+    if (!Array.isArray(group)) {
+      throw new Error("Each menu group must be an array");
+    }
+    for (const item of group) {
+      if (!item || typeof item.title !== "string") {
+        throw new Error("Menu item title must be a string");
+      }
+      if (item.options !== undefined && item.options !== null) {
+        assertOptionalUint8Array((item.options as ESObject).iconRgba, "menu item options.iconRgba");
+      }
+      if (item.subMenu !== undefined && item.subMenu !== null) {
+        if (!Array.isArray(item.subMenu)) {
+          throw new Error("Menu item subMenu must be an array");
+        }
+        for (const sub of item.subMenu) {
+          if (!sub || typeof sub.subTitle !== "string" || !sub.menuAction) {
+            throw new Error("Submenu item requires subTitle and menuAction");
+          }
+          if (sub.options !== undefined && sub.options !== null) {
+            assertOptionalUint8Array(
+              (sub.options as ESObject).iconRgba,
+              "submenu item options.iconRgba",
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 /**
  * Status bar (system tray) bridge plugin for ArkTS.
  *
@@ -79,70 +132,245 @@ interface PredefinedRequest {
  * Plugin ID: `ohos.statusbar`
  * Required contexts: ability (needs UIAbilityContext for statusBarManager calls)
  */
+function releasePixelMaps(pixelMaps: image.PixelMap[]): void {
+  for (const pm of pixelMaps) {
+    try {
+      pm.release();
+    } catch {}
+  }
+}
+
+function showStatusBarAboutDialog(win: window.Window, metadata: AboutMetadataData): void {
+  const lines: string[] = [];
+  if (metadata.version) lines.push(`Version: ${metadata.version}`);
+  if (metadata.copyright) lines.push(metadata.copyright);
+  if (metadata.authors && metadata.authors.length > 0) {
+    lines.push(`Authors: ${metadata.authors.join(", ")}`);
+  }
+  if (metadata.comments) lines.push(metadata.comments);
+  if (metadata.website) lines.push(metadata.website);
+  const title = metadata.name || "About";
+  const message = lines.length > 0 ? lines.join("\n") : title;
+  try {
+    win.getUIContext().showAlertDialog({
+      title,
+      message,
+      autoCancel: true,
+      confirm: {
+        value: "OK",
+        action: (): void => {},
+      },
+    });
+  } catch (error) {
+    hilog.error(DOMAIN, "StatusbarPlugin", "Show about dialog failed: %{public}s", String(error));
+  }
+}
+
 export class StatusbarPlugin extends AsyncPluginBase {
   readonly id = "ohos.statusbar";
   readonly requires: BridgeContextRequirement[] = ["ability"];
+
+  private iconPixelMaps: image.PixelMap[] = [];
+  private menuPixelMaps: image.PixelMap[] = [];
+  private fallbackExecutor: PredefinedActionExecutor | null = null;
+  private disposed: boolean = false;
+
+  override onInstall(_context: BridgePluginHookContext): void {
+    // Ownership of the process-wide tray click handlers is claimed only when add-items succeeds.
+  }
+
+  private async removePlatformStatusBarSafe(ctx: common.UIAbilityContext): Promise<void> {
+    if (deviceInfo.sdkApiVersion < 14) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      try {
+        statusBarManager.removeFromStatusBar(ctx, (_err: BusinessError) => {
+          resolve();
+        });
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  override async onDispose(): Promise<void> {
+    this.disposed = true;
+    await runStatusBarMutation(async (): Promise<void> => {
+      const ownedContext = releaseStatusBarOwner(this);
+      releasePixelMaps(this.iconPixelMaps);
+      this.iconPixelMaps = [];
+      releasePixelMaps(this.menuPixelMaps);
+      this.menuPixelMaps = [];
+      this.fallbackExecutor = null;
+      if (ownedContext !== null) {
+        await this.removePlatformStatusBarSafe(ownedContext);
+      }
+    });
+  }
+
+  private resolvePredefinedExecutor(context: BridgePluginContext): PredefinedActionExecutor {
+    const wm = WindowManager.getInstance();
+    let targetWindow: window.Window | undefined =
+      wm.getLastInteractedWindow() ?? wm.getFocusedWindow() ?? undefined;
+    if (targetWindow === undefined) {
+      try {
+        targetWindow = context.getWindowStage().getMainWindowSync();
+      } catch {}
+      if (targetWindow === undefined) {
+        targetWindow = wm.getWindow(MAIN_WINDOW_ID);
+      }
+    }
+    if (targetWindow !== undefined) {
+      const existing = getPredefinedActionExecutor(targetWindow);
+      if (existing !== null) {
+        return existing;
+      }
+    }
+    let resolvedHostCtx: common.UIAbilityContext | undefined = undefined;
+    if (targetWindow !== undefined) {
+      try {
+        const hostContext = targetWindow.getUIContext().getHostContext() as
+          | common.UIAbilityContext
+          | undefined;
+        if (hostContext !== undefined && hostContext !== null) {
+          resolvedHostCtx = hostContext;
+        }
+      } catch {}
+      if (resolvedHostCtx === undefined) {
+        resolvedHostCtx = wm.getAbilityContextForWindow(targetWindow);
+      }
+      if (resolvedHostCtx === undefined) {
+        const managedId = wm.findManagedWindowId(targetWindow);
+        if (managedId !== undefined) {
+          resolvedHostCtx = wm.getAbilityContext(managedId);
+        } else if (targetWindow === wm.getWindow(MAIN_WINDOW_ID)) {
+          resolvedHostCtx = wm.getAbilityContext(MAIN_WINDOW_ID);
+        }
+      }
+    }
+    let targetContext: common.UIAbilityContext | undefined = resolvedHostCtx;
+    if (targetContext === undefined) {
+      let ownMainWindow: window.Window | undefined = undefined;
+      if (targetWindow !== undefined) {
+        try {
+          ownMainWindow = context.getWindowStage().getMainWindowSync();
+        } catch {}
+      }
+      if (targetWindow === undefined || targetWindow === ownMainWindow) {
+        targetContext = context.abilityContext;
+      }
+    }
+    const resolvedContext = targetContext;
+    const executor = new PredefinedActionExecutor(async (_code: number): Promise<void> => {
+      if (resolvedContext === undefined) {
+        throw new Error("quit: unable to resolve Ability context for target window");
+      }
+      await resolvedContext.terminateSelf();
+    });
+    if (resolvedContext !== undefined) {
+      executor.setContext(resolvedContext);
+    }
+    if (targetWindow !== undefined) {
+      const boundWindow = targetWindow;
+      executor.setWindow(boundWindow);
+      executor.setShowAboutFn((metadata: AboutMetadataData): void => {
+        showStatusBarAboutDialog(boundWindow, metadata);
+      });
+    }
+    this.fallbackExecutor = executor;
+    return this.fallbackExecutor;
+  }
+
+  /**
+   * The awaited `AsyncCallback` overload of addToStatusBar/removeFromStatusBar
+   * is API 14+. Below that the callback never fires and the awaited Promise
+   * never settles, hanging the bridge call forever — fail fast instead.
+   */
+  private ensureApi14(action: string): void {
+    if (deviceInfo.sdkApiVersion < 14) {
+      throw new Error(
+        `${action} requires API level 14+ on OpenHarmony (current: ${deviceInfo.sdkApiVersion})`,
+      );
+    }
+  }
 
   async invokeAsync(
     action: string,
     payload: BridgeTypedValue,
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
-    if (!context.isActive()) {
+    if (this.disposed || !context.isActive()) {
       throw new Error("Statusbar bridge session is no longer active");
     }
 
-    if (action === "add") {
-      // addToStatusBar's AsyncCallback overload (awaited further below) is
-      // API 14+; on lower API levels the callback never fires and the awaited
-      // Promise never settles — the bridge call hangs forever. Fail fast with
-      // the unified version error instead of risking the hang.
-      if (deviceInfo.sdkApiVersion < 14) {
-        throw new Error(
-          `add requires API level 14+ on OpenHarmony (current: ${deviceInfo.sdkApiVersion})`,
-        );
-      }
+    if (action === "add-items") {
+      this.ensureApi14(action);
       const request = expectBridgeRequestType(
         payload,
         "ohos.statusbar",
         action,
-        ADD_REQUEST_TYPE,
-      ) as AddRequest;
+        ADD_ITEMS_REQUEST_TYPE,
+      ) as AddItemsRequest;
       if (!Number.isInteger(request.iconSize) || request.iconSize <= 0) {
-        throw new Error("add.iconSize must be a positive integer");
+        throw new Error("add-items.iconSize must be a positive integer");
       }
+      assertOptionalUint8Array(request.whiteIcon as ESObject, "add-items.whiteIcon");
+      assertOptionalUint8Array(request.blackIcon as ESObject, "add-items.blackIcon");
       const abilityContext = context.abilityContext;
 
-      // Inject the live UIAbilityContext into StatusBarUtils' module-level
-      // globals. iconClickHandler (registered via reRegisterStatusBarClickHandlers
-      // below) has no BridgeCallContext, so it reads these globals at event-firing
-      // time to startAbility() and restore the app from background on tray click.
-      // currentAbilityName is also set at NativeAbility.onCreate, but re-setting
-      // here keeps the injection self-contained against ability re-creation
-      // (set_title/set_visible/etc. all re-run `add`). See spec §7.2.
-      setAbilityContext(abilityContext);
-      setCurrentAbilityName(abilityContext.abilityInfo.name);
+      // API 26 can accept addToStatusBar without displaying anything on an
+      // unsupported device. Check before allocating icons or changing handlers.
+      // Older systems do not expose this query and retain their existing path.
+      if (typeof statusBarManager.isStatusBarCapabilitySupported === "function") {
+        let supported: boolean;
+        try {
+          supported = await statusBarManager.isStatusBarCapabilitySupported(abilityContext);
+        } catch (error) {
+          hilog.warn(
+            DOMAIN,
+            "StatusbarPlugin",
+            "isStatusBarCapabilitySupported failed: %{public}s",
+            String(error),
+          );
+          throw error as Error;
+        }
+        if (this.disposed || !context.isActive()) {
+          throw new Error("Statusbar bridge session ended during capability query");
+        }
+        if (!supported) {
+          throw new Error("Status bar capability is not supported in the current device state");
+        }
+      }
 
       // Build icons object from RGBA data
-      const icons: ESObject = {};
+      const newIconPixelMaps: image.PixelMap[] = [];
+      const newMenuPixelMaps: image.PixelMap[] = [];
+      let whitePm: image.PixelMap | undefined = undefined;
+      let blackPm: image.PixelMap | undefined = undefined;
       if (request.whiteIcon && request.whiteIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.whiteIcon, request.iconSize);
-        if (pm) icons.white = pm;
+        if (pm) {
+          whitePm = pm;
+          newIconPixelMaps.push(pm);
+        }
         hilog.info(DOMAIN, "StatusbarPlugin", "add: white PixelMap %{public}s", pm ? "OK" : "NULL");
       }
       if (request.blackIcon && request.blackIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.blackIcon, request.iconSize);
-        if (pm) icons.black = pm;
+        if (pm) {
+          blackPm = pm;
+          newIconPixelMaps.push(pm);
+        }
         hilog.info(DOMAIN, "StatusbarPlugin", "add: black PixelMap %{public}s", pm ? "OK" : "NULL");
       }
-      if (Object.keys(icons).length === 0) {
+      const icons = resolveStatusBarIcons(whitePm, blackPm);
+      if (!icons) {
         throw new Error("add: no valid icon data provided");
       }
 
-      // Rust flattens StatusBarQuickOperation into top-level AddRequest fields
-      // (abilityName/title/height/moduleName/loadingStatus) and serializes the
-      // right-click context menu to menuJson (a JSON string). Rebuild the nested
-      // shapes the OHOS statusBarManager.addToStatusBar API expects.
+      // Both add contracts flatten the quick operation into top-level fields.
+      // Rebuild the nested shape expected by statusBarManager.addToStatusBar.
       //
       // IMPORTANT: use `??` (not `||`). An empty-string abilityName is the legacy
       // contract (ArkHelper.ets addToStatusBarWithRgba) meaning "no QuickOperation
@@ -153,149 +381,169 @@ export class StatusbarPlugin extends AsyncPluginBase {
       // error". `request.abilityName` arrives as a JS string from a Rust String
       // field (never null/undefined), so `??` only fills when it is genuinely
       // absent. See spec §7.5.
-      const quickOperation: ESObject = {
-        abilityName: request.abilityName ?? abilityContext.abilityInfo.name,
+      const abilityName = request.abilityName ?? abilityContext.abilityInfo.name;
+      const moduleName = request.moduleName ?? abilityContext.abilityInfo.moduleName;
+      const quickOperation: statusBarManager.QuickOperation = {
+        abilityName,
         title: request.title,
         height: request.height,
-        moduleName: request.moduleName,
+        moduleName,
         loadingStatus: request.loadingStatus,
       };
-      let statusBarGroupMenu: ESObject[][] = [];
-      if (request.menuJson) {
-        try {
-          statusBarGroupMenu = JSON.parse(request.menuJson) as ESObject[][];
-        } catch (e) {
-          // Same menuJson field as update-menu (which throws loudly): here the
-          // tray item payload is primary and the menu is auxiliary, so the add
-          // proceeds with an empty menu — but parse failure is a real defect in
-          // the caller's input, so it surfaces at error level (R1 #22) instead
-          // of warn, and the ack stays accepted=true by design.
-          hilog.error(
-            DOMAIN,
-            "StatusbarPlugin",
-            "add: failed to parse menuJson: %{public}s",
-            String(e),
-          );
-        }
+      const rawMenuGroups = request.menuGroups ?? [];
+      let statusBarGroupMenu: statusBarManager.StatusBarGroupMenu[] = [];
+      try {
+        validateMenuGroups(rawMenuGroups);
+        statusBarGroupMenu =
+          rawMenuGroups.length > 0
+            ? prepareStatusBarMenuGroups(
+                rawMenuGroups,
+                abilityContext.abilityInfo.name,
+                abilityContext.abilityInfo.moduleName,
+                newMenuPixelMaps,
+              )
+            : [];
+      } catch (validationError) {
+        releasePixelMaps(newIconPixelMaps);
+        releasePixelMaps(newMenuPixelMaps);
+        throw validationError instanceof Error
+          ? validationError
+          : new Error(String(validationError));
       }
 
-      const opts: ESObject = {
-        icons: icons,
-        quickOperation: quickOperation,
-        statusBarGroupMenu: statusBarGroupMenu,
-      };
+      const hoverTips =
+        request.hoverTips && request.hoverTips.length > 0 && request.hoverTips.length <= 128
+          ? request.hoverTips
+          : undefined;
+      const opts: statusBarManager.StatusBarItem =
+        hoverTips !== undefined
+          ? {
+              icons,
+              quickOperation,
+              statusBarGroupMenu,
+              hoverTips,
+            }
+          : {
+              icons,
+              quickOperation,
+              statusBarGroupMenu,
+            };
 
-      if (statusBarGroupMenu.length > 0) {
-        fillMenuItemAbilityName(statusBarGroupMenu, abilityContext.abilityInfo.name);
-        processMenuItemIcons(statusBarGroupMenu);
-      }
-
-      if (request.hoverTips && request.hoverTips.length > 0 && request.hoverTips.length <= 128) {
-        opts.hoverTips = request.hoverTips;
-      }
-
-      // Diagnostic: log the exact quickOperation scalars sent to statusBarManager.
-      // 401 "parameter check failed" (SDK @hms.pcService.statusBarManager.d.ts:248)
-      // fires on type/value validation of required QuickOperation fields
-      // (title:string, height:number, abilityName:string, moduleName?:string).
       hilog.info(
         DOMAIN,
         "StatusbarPlugin",
-        `add: quickOperation abilityName="${quickOperation.abilityName}" title="${quickOperation.title}" height=${quickOperation.height} moduleName=${quickOperation.moduleName} loadingStatus=${quickOperation.loadingStatus} menuLen=${statusBarGroupMenu.length}`,
+        `add: quickOperation abilityName="${abilityName}" title="${request.title}" height=${request.height} moduleName=${moduleName} loadingStatus=${request.loadingStatus} menuLen=${statusBarGroupMenu.length}`,
       );
 
-      try {
-        // Use the AsyncCallback overload (API 14+) AND await it before
-        // acknowledging the bridge call. The tray backend (tray-icon
-        // platform_impl/ohos) issues remove+add back-to-back on its worker and
-        // treats this handler's return as "the call finished". Returning on the
-        // sync path (before SCB processes the request) let the add's SCB
-        // processing overlap the previous remove's async teardown and corrupt
-        // status bar rendering.
-        //
-        // JsStatusbarManager also builds its ScbServerMessageReceiver
-        // ASYNCHRONOUSLY ~14ms after the sync addToStatusBar() call returns;
-        // registering click handlers on the sync return binds them to the
-        // previous receiver, which the new receiver then replaces —
-        // rightMenuClick/statusBarIconClick listeners are silently dropped.
-        // Registering in the completion callback runs strictly after the new
-        // receiver exists.
-        await new Promise<void>((resolve, reject) => {
-          statusBarManager.addToStatusBar(abilityContext, opts, (err: BusinessError) => {
-            if (err) {
-              hilog.error(
-                DOMAIN,
-                "StatusbarPlugin",
-                "addToStatusBar callback err: %{public}d %{public}s",
-                err.code,
-                err.message,
-              );
-              reject(err);
-              return;
-            }
-            reRegisterStatusBarClickHandlers();
-            resolve();
+      return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
+        try {
+          if (this.disposed || !context.isActive()) {
+            throw new Error("Statusbar bridge session ended during add-items");
+          }
+          const hadPriorOwner = hasActiveStatusBarOwner();
+          await new Promise<void>((resolve, reject) => {
+            statusBarManager.addToStatusBar(abilityContext, opts, (err: BusinessError) => {
+              if (err) {
+                hilog.error(
+                  DOMAIN,
+                  "StatusbarPlugin",
+                  "addToStatusBar callback err: %{public}d %{public}s",
+                  err.code,
+                  err.message,
+                );
+                reject(err);
+                return;
+              }
+              resolve();
+            });
           });
-        });
-        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      } catch (e) {
-        const err = e as BusinessError;
-        hilog.error(
-          DOMAIN,
-          "StatusbarPlugin",
-          "add failed: %{public}d %{public}s",
-          err.code,
-          err.message,
-        );
-        throw new Error(`addToStatusBar failed: code=${err.code} msg=${err.message}`);
-      }
+          if (this.disposed || !context.isActive()) {
+            if (!hadPriorOwner) {
+              await this.removePlatformStatusBarSafe(abilityContext);
+            }
+            throw new Error("Statusbar bridge session ended during add-items");
+          }
+          claimStatusBarOwner(this, this.getContext(), abilityContext);
+          releasePixelMaps(this.iconPixelMaps);
+          releasePixelMaps(this.menuPixelMaps);
+          this.iconPixelMaps = newIconPixelMaps;
+          this.menuPixelMaps = newMenuPixelMaps;
+          return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+        } catch (e) {
+          releasePixelMaps(newIconPixelMaps);
+          releasePixelMaps(newMenuPixelMaps);
+          const err = e as BusinessError;
+          if (err && typeof err.code === "number") {
+            hilog.error(
+              DOMAIN,
+              "StatusbarPlugin",
+              "add failed: %{public}d %{public}s",
+              err.code,
+              err.message,
+            );
+            throw new Error(`addToStatusBar failed: code=${err.code} msg=${err.message}`);
+          }
+          throw e instanceof Error ? e : new Error(String(e));
+        }
+      });
     }
 
     if (action === "remove") {
-      // Same API 14+ guard as "add": the awaited AsyncCallback overload never
-      // settles below API 14, hanging the bridge call forever.
-      if (deviceInfo.sdkApiVersion < 14) {
-        throw new Error(
-          `remove requires API level 14+ on OpenHarmony (current: ${deviceInfo.sdkApiVersion})`,
-        );
-      }
+      this.ensureApi14(action);
+      expectBridgeRequestType(payload, this.id, action, REMOVE_REQUEST_TYPE);
       const abilityContext = context.abilityContext;
-      try {
-        // Await the AsyncCallback overload (API 14+): the tray backend issues
-        // remove+add back-to-back and treats this handler's return as
-        // "removal finished". The sync overload returns before SCB processes
-        // the removal, so a following add lands while the old registration is
-        // still live — and addToStatusBar documents duplicate registration as
-        // a silent no-op ("同一个应用仅支持添加一个图标，重复添加无效"),
-        // leaving the old icon rendered.
-        await new Promise<void>((resolve, reject) => {
-          statusBarManager.removeFromStatusBar(abilityContext, (err: BusinessError) => {
-            if (err) {
-              hilog.error(
-                DOMAIN,
-                "StatusbarPlugin",
-                "remove callback err: %{public}d %{public}s",
-                err.code,
-                err.message,
-              );
-              reject(err);
-              return;
-            }
-            resolve();
+      return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
+        if (this.disposed || !context.isActive()) {
+          throw new Error("Statusbar bridge session ended during remove");
+        }
+        if (hasActiveStatusBarOwner() && !isStatusBarOwner(this)) {
+          throw new Error("Cannot remove statusbar registration owned by another plugin instance");
+        }
+        try {
+          // Await the AsyncCallback overload (API 14+): the tray backend issues
+          // remove+add back-to-back and treats this handler's return as
+          // "removal finished". The sync overload returns before SCB processes
+          // the removal, so a following add lands while the old registration is
+          // still live — and addToStatusBar documents duplicate registration as
+          // a silent no-op ("同一个应用仅支持添加一个图标，重复添加无效"),
+          // leaving the old icon rendered.
+          await new Promise<void>((resolve, reject) => {
+            statusBarManager.removeFromStatusBar(abilityContext, (err: BusinessError) => {
+              if (err) {
+                hilog.error(
+                  DOMAIN,
+                  "StatusbarPlugin",
+                  "remove callback err: %{public}d %{public}s",
+                  err.code,
+                  err.message,
+                );
+                reject(err);
+                return;
+              }
+              resolve();
+            });
           });
-        });
+        } catch (e) {
+          const err = e as BusinessError;
+          hilog.error(
+            DOMAIN,
+            "StatusbarPlugin",
+            "remove failed: %{public}d %{public}s",
+            err.code,
+            err.message,
+          );
+          throw new Error(`removeFromStatusBar failed: code=${err.code} msg=${err.message}`);
+        }
+        releaseStatusBarOwner(this);
+        releasePixelMaps(this.iconPixelMaps);
+        this.iconPixelMaps = [];
+        releasePixelMaps(this.menuPixelMaps);
+        this.menuPixelMaps = [];
+        if (this.disposed || !context.isActive()) {
+          throw new Error("Statusbar bridge session ended during remove");
+        }
         return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      } catch (e) {
-        const err = e as BusinessError;
-        hilog.error(
-          DOMAIN,
-          "StatusbarPlugin",
-          "remove failed: %{public}d %{public}s",
-          err.code,
-          err.message,
-        );
-        throw new Error(`removeFromStatusBar failed: code=${err.code} msg=${err.message}`);
-      }
+      });
     }
 
     if (action === "update-icon") {
@@ -308,68 +556,104 @@ export class StatusbarPlugin extends AsyncPluginBase {
       if (!Number.isInteger(request.iconSize) || request.iconSize <= 0) {
         throw new Error("update-icon.iconSize must be a positive integer");
       }
+      assertOptionalUint8Array(request.whiteIcon as ESObject, "update-icon.whiteIcon");
+      assertOptionalUint8Array(request.blackIcon as ESObject, "update-icon.blackIcon");
       const abilityContext = context.abilityContext;
-      const icons: ESObject = {};
+      const newIconPixelMaps: image.PixelMap[] = [];
+      let whitePm: image.PixelMap | undefined = undefined;
+      let blackPm: image.PixelMap | undefined = undefined;
       if (request.whiteIcon && request.whiteIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.whiteIcon, request.iconSize);
-        if (pm) icons.white = pm;
+        if (pm) {
+          whitePm = pm;
+          newIconPixelMaps.push(pm);
+        }
       }
       if (request.blackIcon && request.blackIcon.length > 0) {
         const pm = createPixelMapFromRgba(request.blackIcon, request.iconSize);
-        if (pm) icons.black = pm;
+        if (pm) {
+          blackPm = pm;
+          newIconPixelMaps.push(pm);
+        }
       }
-      if (Object.keys(icons).length === 0) {
+      const icons = resolveStatusBarIcons(whitePm, blackPm);
+      if (!icons) {
         throw new Error("update-icon: no valid icon data provided");
       }
-      try {
-        statusBarManager.updateStatusBarIcon(abilityContext, icons);
-        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      } catch (e) {
-        const err = e as BusinessError;
-        hilog.error(
-          DOMAIN,
-          "StatusbarPlugin",
-          "update-icon failed: %{public}d %{public}s",
-          err.code,
-          err.message,
-        );
-        throw new Error(`updateStatusBarIcon failed: code=${err.code} msg=${err.message}`);
-      }
+      return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
+        try {
+          if (this.disposed || !context.isActive()) {
+            throw new Error("Statusbar bridge session ended during update-icon");
+          }
+          if (!isStatusBarOwner(this)) {
+            throw new Error(`Statusbar action '${action}' requires active statusbar ownership`);
+          }
+          statusBarManager.updateStatusBarIcon(abilityContext, icons);
+          releasePixelMaps(this.iconPixelMaps);
+          this.iconPixelMaps = newIconPixelMaps;
+          return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+        } catch (e) {
+          releasePixelMaps(newIconPixelMaps);
+          const err = e as BusinessError;
+          if (err && typeof err.code === "number") {
+            hilog.error(
+              DOMAIN,
+              "StatusbarPlugin",
+              "update-icon failed: %{public}d %{public}s",
+              err.code,
+              err.message,
+            );
+            throw new Error(`updateStatusBarIcon failed: code=${err.code} msg=${err.message}`);
+          }
+          throw e instanceof Error ? e : new Error(String(e));
+        }
+      });
     }
 
-    if (action === "update-menu") {
+    if (action === "update-menu-items") {
       const request = expectBridgeRequestType(
         payload,
         "ohos.statusbar",
         action,
-        UPDATE_MENU_REQUEST_TYPE,
-      ) as UpdateMenuRequest;
-      if (typeof request.menuJson !== "string" || request.menuJson.length === 0) {
-        throw new Error("update-menu.menuJson must be a non-empty string");
-      }
+        UPDATE_MENU_ITEMS_REQUEST_TYPE,
+      ) as UpdateMenuItemsRequest;
       const abilityContext = context.abilityContext;
-      let statusBarGroupMenu: ESObject[][] = [];
-      try {
-        statusBarGroupMenu = JSON.parse(request.menuJson) as ESObject[][];
-      } catch (e) {
-        throw new Error(`update-menu: failed to parse menuJson: ${String(e)}`);
-      }
-      try {
-        fillMenuItemAbilityName(statusBarGroupMenu, abilityContext.abilityInfo.name);
-        processMenuItemIcons(statusBarGroupMenu);
-        statusBarManager.updateStatusBarMenu(abilityContext, statusBarGroupMenu);
-        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      } catch (e) {
-        const err = e as BusinessError;
-        hilog.error(
-          DOMAIN,
-          "StatusbarPlugin",
-          "update-menu failed: %{public}d %{public}s",
-          err.code,
-          err.message,
-        );
-        throw new Error(`updateStatusBarMenu failed: code=${err.code} msg=${err.message}`);
-      }
+      validateMenuGroups(request.menuGroups);
+      const newMenuPixelMaps: image.PixelMap[] = [];
+      const statusBarGroupMenu = prepareStatusBarMenuGroups(
+        request.menuGroups,
+        abilityContext.abilityInfo.name,
+        abilityContext.abilityInfo.moduleName,
+        newMenuPixelMaps,
+      );
+      return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
+        try {
+          if (this.disposed || !context.isActive()) {
+            throw new Error("Statusbar bridge session ended during update-menu-items");
+          }
+          if (!isStatusBarOwner(this)) {
+            throw new Error(`Statusbar action '${action}' requires active statusbar ownership`);
+          }
+          statusBarManager.updateStatusBarMenu(abilityContext, statusBarGroupMenu);
+          releasePixelMaps(this.menuPixelMaps);
+          this.menuPixelMaps = newMenuPixelMaps;
+          return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+        } catch (e) {
+          releasePixelMaps(newMenuPixelMaps);
+          const err = e as BusinessError;
+          if (err && typeof err.code === "number") {
+            hilog.error(
+              DOMAIN,
+              "StatusbarPlugin",
+              "update-menu-items failed: %{public}d %{public}s",
+              err.code,
+              err.message,
+            );
+            throw new Error(`updateStatusBarMenu failed: code=${err.code} msg=${err.message}`);
+          }
+          throw e instanceof Error ? e : new Error(String(e));
+        }
+      });
     }
 
     if (action === "update-tips") {
@@ -383,20 +667,34 @@ export class StatusbarPlugin extends AsyncPluginBase {
         throw new Error("update-tips.tips must be a string");
       }
       const abilityContext = context.abilityContext;
-      try {
-        statusBarManager.updateStatusBarHoverTips(abilityContext, request.tips);
-        return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
-      } catch (e) {
-        const err = e as BusinessError;
-        hilog.error(
-          DOMAIN,
-          "StatusbarPlugin",
-          "update-tips failed: %{public}d %{public}s",
-          err.code,
-          err.message,
-        );
-        throw new Error(`updateStatusBarHoverTips failed: code=${err.code} msg=${err.message}`);
-      }
+      return await runStatusBarMutation(async (): Promise<BridgeTypedValue> => {
+        if (this.disposed || !context.isActive()) {
+          throw new Error("Statusbar bridge session ended during update-tips");
+        }
+        if (!isStatusBarOwner(this)) {
+          throw new Error(`Statusbar action '${action}' requires active statusbar ownership`);
+        }
+        try {
+          await statusBarManager.updateStatusBarHoverTips(abilityContext, request.tips);
+          if (this.disposed || !context.isActive()) {
+            throw new Error("Statusbar bridge session ended during update-tips");
+          }
+          return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
+        } catch (e) {
+          const err = e as BusinessError;
+          if (err && typeof err.code === "number") {
+            hilog.error(
+              DOMAIN,
+              "StatusbarPlugin",
+              "update-tips failed: %{public}d %{public}s",
+              err.code,
+              err.message,
+            );
+            throw new Error(`updateStatusBarHoverTips failed: code=${err.code} msg=${err.message}`);
+          }
+          throw e instanceof Error ? e : new Error(String(e));
+        }
+      });
     }
 
     // The tray backend's execute_predefined_action (tray-icon/src/platform_impl/ohos/event.rs)
@@ -414,26 +712,13 @@ export class StatusbarPlugin extends AsyncPluginBase {
       if (typeof request.action !== "string" || !request.action) {
         throw new Error("execute-predefined.action must be a non-empty string");
       }
-      const executor = getPredefinedActionExecutor();
-      if (!executor) {
-        hilog.warn(
-          DOMAIN,
-          "StatusbarPlugin",
-          "execute-predefined: PredefinedActionExecutor not initialized, action: %{public}s",
-          request.action,
-        );
-        throw new Error("PredefinedActionExecutor not initialized");
-      }
+      const executor = this.resolvePredefinedExecutor(context);
       const actionType = request.action as PredefinedType;
-      // Tray menu items fire notify_only:true → rightMenuClick, not startAbility, so
-      // WINDOW_ACTIVE may never arrive here. Executing the predefined action directly
-      // (fire-and-forget on the bridge worker thread) avoids the 2s setPendingAction
-      // timeout that previously dropped minimize/hide/close; minimize is safe because
-      // WindowManager.minimizeWindow internally applies minimizeWithRestoreGuard
-      // (WINDOW_ACTIVE settle + 50ms fallback) for the tray-menu-close focus-restore
-      // race. The MenuPlugin.ets menubar path still uses setPendingAction (see T4).
       hilog.info(DOMAIN, "StatusbarPlugin", "execute-predefined '%{public}s'", request.action);
-      executor.execute(actionType, request.aboutMetadata);
+      await executor.execute(actionType, request.aboutMetadata);
+      if (this.disposed || !context.isActive()) {
+        throw new Error("Statusbar bridge session ended during execute-predefined");
+      }
       return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
     }
 

@@ -1,0 +1,110 @@
+import { NodeContent } from "@kit.ArkUI";
+
+export enum DemoCheckState {
+  Idle = "idle",
+  Running = "running",
+  Passed = "passed",
+  Failed = "failed",
+}
+
+export function demoCheckStateOf(busyKey: string, key: string, result: string): DemoCheckState {
+  if (busyKey === key) {
+    return DemoCheckState.Running;
+  }
+  if (result === "") {
+    return DemoCheckState.Idle;
+  }
+  if (result.startsWith("✗")) {
+    return DemoCheckState.Failed;
+  }
+  return DemoCheckState.Passed;
+}
+
+@Observed
+export class BridgeDemoState {
+  busyKey: string = "";
+  loginResult: string = "";
+  mainThreadResult: string = "";
+  syncFromWorkerResult: string = "";
+  faultInjectionResult: string = "";
+  rawPayloadResult: string = "";
+  profileResult: string = "";
+  interceptEnabled: boolean = true;
+  interceptResult: string = "";
+  suiteRunning: boolean = false;
+  suiteResult: string = "";
+
+  stateOf(key: string, result: string): DemoCheckState {
+    return demoCheckStateOf(this.busyKey, key, result);
+  }
+
+  clearResults(): void {
+    this.busyKey = "";
+    this.loginResult = "";
+    this.mainThreadResult = "";
+    this.syncFromWorkerResult = "";
+    this.faultInjectionResult = "";
+    this.rawPayloadResult = "";
+    this.profileResult = "";
+    this.interceptResult = "";
+    this.suiteRunning = false;
+    this.suiteResult = "";
+  }
+}
+
+@Observed
+export class WebViewDemoState {
+  busyKey: string = "";
+  activeTag: string = "demo_webview";
+  visible: boolean = true;
+  mounted: boolean = false;
+  lifecycleResult: string = "";
+  runtimeResult: string = "";
+  nativeResult: string = "";
+  subWindowResult: string = "";
+  nativeWebviewContent: NodeContent | undefined = undefined;
+
+  stateOf(key: string, result: string): DemoCheckState {
+    return demoCheckStateOf(this.busyKey, key, result);
+  }
+}
+
+@Observed
+export class PlatformDemoState {
+  busyKey: string = "";
+  statusBarResult: string = "";
+  permissionResult: string = "";
+  accessibilityResult: string = "";
+  accessibilityStateResult: string = "";
+  urlResult: string = "";
+  audioResult: string = "";
+  fileDialogResult: string = "";
+  deepLinkResult: string = "";
+  autostartResult: string = "";
+  windowAvoidAreaResult: string = "";
+  systemStateResult: string = "";
+  clipboardResult: string = "";
+  notificationResult: string = "";
+  windowGeometryResult: string = "";
+  capabilityResult: string = "";
+  navigationResult: string = "";
+  promptResult: string = "";
+  urlSchemeResult: string = "";
+  colorModeResult: string = "";
+  previousColorMode: number = -1;
+  previousColorModeCaptured: boolean = false;
+
+  stateOf(key: string, result: string): DemoCheckState {
+    return demoCheckStateOf(this.busyKey, key, result);
+  }
+}
+
+@Observed
+export class ResourceDemoState {
+  busyKey: string = "";
+  resourceResult: string = "";
+
+  stateOf(key: string, result: string): DemoCheckState {
+    return demoCheckStateOf(this.busyKey, key, result);
+  }
+}

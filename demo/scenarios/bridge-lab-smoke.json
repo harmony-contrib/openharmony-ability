@@ -1,0 +1,37 @@
+{
+  "name": "bridge-lab-smoke",
+  "description": "Default MatePad/phone smoke: launch, async login, WebView mount and JavaScript, dynamic Hide/Show, and tab persistence.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "waitForText", "text": "BRIDGE-01" },
+    { "action": "click", "id": "BRIDGE-01-action-0" },
+    { "action": "waitForText", "text": "demo-access-token" },
+    { "action": "screenshot", "name": "bridge-login" },
+    { "action": "click", "id": "tab-webview" },
+    { "action": "waitForText", "text": "WEBVIEW-01" },
+    { "action": "click", "id": "WEBVIEW-01-action-0" },
+    { "action": "waitForText", "text": "run JavaScript Ext demo" },
+    { "action": "screenshot", "name": "webview-mounted" },
+    { "action": "click", "id": "WEBVIEW-02-action-1" },
+    { "action": "waitForText", "text": "document.title = \"run javascript demo\"", "scroll": "down" },
+    { "action": "click", "id": "WEBVIEW-02-action-4" },
+    { "action": "waitForText", "text": "WebView visibility=false", "scroll": "down" },
+    {
+      "action": "waitForButton",
+      "id": "WEBVIEW-02-action-4",
+      "text": ["Show WebView", "显示 WebView"],
+      "scroll": "up"
+    },
+    { "action": "click", "id": "WEBVIEW-02-action-4" },
+    { "action": "waitForText", "text": "WebView visibility=true", "scroll": "down" },
+    { "action": "waitForText", "text": "run JavaScript Ext demo", "scroll": "down" },
+    { "action": "click", "id": "tab-bridge" },
+    { "action": "waitForText", "text": "BRIDGE-01" },
+    { "action": "click", "id": "tab-webview" },
+    { "action": "waitForText", "text": "run JavaScript Ext demo" },
+    { "action": "screenshot", "name": "webview-returned" },
+    { "action": "click", "id": "tab-bridge" },
+    { "action": "waitForText", "text": "BRIDGE-01" }
+  ]
+}

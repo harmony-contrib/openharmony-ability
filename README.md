@@ -1,70 +1,128 @@
 # OpenHarmony Ability
 
-> This project is in progress, and the API is not stable.
+English | [简体中文](README.zh-CN.md)
 
-`openharmony-ability` provides native integration helpers for OpenHarmony applications: Rust-side lifecycle management plus ArkTS-side entry helpers that can be shared by Rust and C/SDL native modules.
+> This project is under active development, and APIs may evolve between beta releases.
+
+`openharmony-ability` is a Rust + ArkTS integration framework for OpenHarmony (HarmonyOS) applications. ArkTS (`@ohos-rs/ability` + `plugins/*`) owns all platform objects and system calls; Rust (`crates/ability` + `crates/plugin-*`) owns lifecycle state, rendering/input abstractions, and worker-safe plugin facades. Both sides communicate over a named N-API binary bridge (`napi-ohos`) — **never JSON or Base64**.
+
+See the [changelog](CHANGELOG.md) for release notes and [docs/plugin-development-standard.md](docs/plugin-development-standard.md) for the plugin contract specification.
 
 ## Architecture
 
-OpenHarmony applications are driven by callbacks, so there are two important constraints:
+![Architecture](fixtures/openharmony-ability.png)
 
-1. Do not block the main thread.
-2. `run_loop` does not retain user resources for you, so resources that must outlive setup need stable ownership.
+- **ArkTS Host (`native_ability` / `@ohos-rs/ability`)** — Owns `UIAbilityContext`, `WindowStage`, `UIContext`, `FrameNode`, and multi-window state (`WindowManager`). `BridgeHost` serializes lifecycle events and routes plugin calls without importing any plugin HAR.
+- **Named N-API Bridge (`napi-ohos`)** — Requests, responses, and platform callbacks use `#[napi(object)]` types (`impl_bridge_napi_type!`) and raw `Uint8Array` bytes, validated by `typeName` on both sides.
+- **Rust Core (`crates/ability` + `crates/derive`)** — `#[ability]` exports per-module session bindings; `OpenHarmonyApp` guards UI-thread affinity, normalizes native XComponent/ArkUI input, and drives `run_loop` from a single FIFO event queue.
+- **1:1 Paired Plugins (`crates/plugin-*` ↔ `plugins/*`)** — 20 worker-safe Rust facades paired 1:1 with ArkTS HARs sharing identical `{ id, Mode, requires }` declarations and session-scoped state.
 
-![Architecture](/fixtures/openharmony-ability.png)
+## Event-Loop Execution Model
+
+![Event-Loop Execution Model](fixtures/openharmony-ability-execution.png)
+
+OpenHarmony applications are callback-driven around the central `app.run_loop(|event| ...)` queue:
+
+1. **Platform callbacks feed one FIFO queue** — Ability lifecycle (`onCreate` .. `onDestroy`), surface/multi-window updates (`SurfaceCreate`, `WindowRedraw`, resize), and physical input (`Touch`, filtered `Mouse`, `Key` / `IME`) enqueue events and wake the loop.
+2. **Do not block the UI thread** — Render frames and `call_sync` plugin calls run directly inside the `run_loop` tick without `await`; heavy I/O and async plugin calls (`BridgeRuntime::call_async`) run on Rust worker threads via TSFN ↔ ArkTS `Promise`, waking the loop when results or platform callbacks arrive.
+3. **Own long-lived state explicitly** — `run_loop` dispatches events without retaining temporary setup values; state that must outlive `Event::Create` should be owned by your loop closure or session state.
 
 ## Repository Layout
 
-- `crates/ability` — Rust lifecycle/runtime support
-- `crates/derive` — `#[ability]` macro
-- `native_ability` — ArkTS package source shared by Rust and C/SDL native modules
-- `package` — packaged ohpm artifact source
-- `demo` — unified Harmony demo project
-- `rust_example/demo_native` — unified native demo implementation
+- `crates/ability` — Rust lifecycle, input, multi-window, and named N-API bridge runtime
+- `crates/derive` — `#[ability]` entry macro
+- `crates/plugin-*` — 20 typed Rust plugin facade crates
+- `native_ability` — Core `@ohos-rs/ability` ArkTS host package
+- `plugins/*` — 20 `@ohos-rs/ability-plugin-*` ArkTS HAR packages paired 1:1 with `crates/plugin-*`
+- [`demo`](demo/README.md) — Unified HarmonyOS demo project and its on-device test map
+- `rust_example/demo_native` & `rust_example/demo_sub_native` — Main and sub-window native demo modules
+
+### Built-in Paired Plugins
+
+| Rust Crate | ArkTS HAR | Plugin ID | Capability |
+| :--- | :--- | :--- | :--- |
+| `crates/plugin-accessibility` | `plugins/accessibility` | `ohos.accessibility` | Announcements, live regions, font scale & screen-reader state |
+| `crates/plugin-account` | `plugins/account` | `ohos.account` | Huawei Account login, silent login & logout |
+| `crates/plugin-app-control` | `plugins/app-control` | `ohos.app-control` | Sync `terminate`, `restart`, `set-color-mode`, `hide/show-ability` |
+| `crates/plugin-audio` | `plugins/audio` | `ohos.audio` | Reusable `AVPlayer` playback with borrowed FD duplication |
+| `crates/plugin-autostart` | `plugins/autostart` | `ohos.autostart` | PC/2in1 auto-startup query & settings entry (API 21+) |
+| `crates/plugin-clipboard` | `plugins/clipboard` | `ohos.clipboard` | Native `OH_Pasteboard` + UDMF read/write |
+| `crates/plugin-deep-link` | `plugins/deep-link` | `ohos.deep-link` | Session-scoped initial & latest `want.uri` queries |
+| `crates/plugin-fault-injection` | `plugins/fault-injection` | `ohos.fault-injection` | Per-session fault injection via `registerDispatchHook` |
+| `crates/plugin-files` | `plugins/files` | `ohos.files` | File dialogs, trash, raw PNG `Uint8Array` icons, open & reveal |
+| `crates/plugin-menu` | `plugins/menu` | `ohos.menu` | Desktop menu bar, context/popup menus & PNG icons |
+| `crates/plugin-navigation` | `plugins/navigation` | `ohos.navigation` | Mobile top navigation stack & bottom tab bar |
+| `crates/plugin-notification` | `plugins/notification` | `ohos.notification` | System notifications, `Uint8Array` images, badges & responses |
+| `crates/plugin-permission` | `plugins/permission` | `ohos.permission` | Async runtime permission requests |
+| `crates/plugin-resource` | `plugins/resource` | `ohos.resource` | `NativeResourceManager` seeded from `initContext` |
+| `crates/plugin-statusbar` | `plugins/statusbar` | `ohos.statusbar` | Desktop status-bar tray icons & menus (uses `plugin-menu`) |
+| `crates/plugin-system-state` | `plugins/system-state` | `ohos.system-state` | Thermal, sleep, network, power, display, locale & media state |
+| `crates/plugin-updater` | `plugins/updater` | `ohos.updater` | AppGallery update check & install |
+| `crates/plugin-url` | `plugins/url` | `ohos.url` | External `open-url` & `check-scheme` |
+| `crates/plugin-webview` | `plugins/webview` | `ohos.webview` / `ohos.webview-sync` | Managed ArkWeb, custom protocol, JS proxy, cookies & sync URL |
+| `crates/plugin-window` | `plugins/window` | `ohos.window` | Unified `windowId` multi-window control, client rects, dialogs & cursor |
+
+## Development Setup
+
+```bash
+pnpm install
+```
+
+Installs `ohpm-rs` (`ohpm-cli` 0.5.0) and links all `workspace:*` HAR packages listed in `ohpm-workspace.yaml`. Run `pnpm run install:ohpm` after updating an `oh-package.json5` manifest.
+
+```bash
+cargo check --workspace     # Check all Rust crates
+pnpm run lint               # ArkTS oxlint + OHOS multi-arch Rust clippy
+npm run format              # Format Rust and ArkTS/JSON5 sources
+pnpm run prek --all-files   # Run all pre-commit checks (matches CI)
+npm run pack                # Build HAR packages into dist/
+```
 
 ## Usage
 
 1. Add Rust dependencies:
 
 ```bash
-cargo add openharmony-ability
-cargo add openharmony-ability-derive
-cargo add napi-ohos
-cargo add napi-derive-ohos
-cargo add napi-build-ohos
+cargo add openharmony-ability openharmony-ability-derive
+cargo add napi-ohos napi-derive-ohos napi-build-ohos
 ```
 
-2. Implement your native entry (Rust example):
+2. Register plugins and start `run_loop` in Rust:
 
 ```rust
 use ohos_hilog_binding::hilog_info;
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_derive::ability;
+use openharmony_ability_plugin_clipboard::ClipboardBridgePlugin;
+use openharmony_ability_plugin_window::WindowBridgePlugin;
 
 #[ability]
 fn openharmony_app(app: OpenHarmonyApp) {
+    let _ = app.register_plugin(ClipboardBridgePlugin);
+    let _ = app.register_plugin(WindowBridgePlugin);
+
     app.run_loop(|event| {
-        hilog_info!(format!("event: {:?}", event.as_str()).as_str());
+        hilog_info!(format!("event: {}", event.as_str()).as_str());
     });
 }
 ```
 
-3. Use `NativeAbility` in ArkTS:
+3. Subclass `NativeAbility` and declare matching `LazyPlugin` factories in ArkTS:
 
 ```ts
-import { NativeAbility } from "@ohos-rs/ability";
-import Want from "@ohos.app.ability.Want";
-import { AbilityConstant } from "@kit.AbilityKit";
+import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
+import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
+import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
+import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
 
 export default class EntryAbility extends NativeAbility {
-  public moduleName: string = "demo_native";
+  public moduleName: string | string[] = "demo_native";
 
-  async onCreate(
-    want: Want,
-    launchParam: AbilityConstant.LaunchParam
-  ): Promise<void> {
-    super.onCreate(want, launchParam);
-  }
+  public bridgePlugins = [
+    new LazyPlugin(() => new ClipboardPlugin()),
+    new LazyPlugin(() => new WindowPlugin()),
+    new LazyPlugin(() => new NotificationPlugin({ scheme: "my-app-notification" })),
+  ];
 }
 ```
 
@@ -75,12 +133,6 @@ cd rust_example/demo_native
 ohrs build --arch arm64
 ```
 
-## Demo
-
-- Harmony demo project: `demo`
-- Native demo module (Rust example): `rust_example/demo_native/src/lib.rs`
-- ArkTS package source: `native_ability`
-
 ## License
 
-[MIT](./LICENSE)
+Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

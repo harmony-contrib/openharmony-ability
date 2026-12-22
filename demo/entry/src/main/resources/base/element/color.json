@@ -2,11 +2,11 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#FFFFFF"
+      "value": "#F2F5FA"
     },
     {
       "name": "page_bg",
-      "value": "#F2F4F8"
+      "value": "#F2F5FA"
     },
     {
       "name": "card_bg",
@@ -14,47 +14,99 @@
     },
     {
       "name": "card_border",
-      "value": "#E5E8EF"
+      "value": "#DDE4EF"
+    },
+    {
+      "name": "hero_bg",
+      "value": "#17243D"
+    },
+    {
+      "name": "hero_chip",
+      "value": "#2B3B59"
+    },
+    {
+      "name": "hero_text",
+      "value": "#F7FAFF"
+    },
+    {
+      "name": "hero_muted",
+      "value": "#C4D0E4"
     },
     {
       "name": "text_primary",
-      "value": "#1B1F27"
+      "value": "#152033"
     },
     {
       "name": "text_secondary",
-      "value": "#5A6270"
+      "value": "#4B5B72"
     },
     {
       "name": "text_hint",
-      "value": "#8A93A6"
+      "value": "#5F6C82"
     },
     {
       "name": "accent",
-      "value": "#3D6BFF"
+      "value": "#2453D4"
     },
     {
       "name": "action_bg",
-      "value": "#EDF2FF"
+      "value": "#EEF3FF"
+    },
+    {
+      "name": "verify_bg",
+      "value": "#F3F6FC"
     },
     {
       "name": "tab_bg",
-      "value": "#E8EBF2"
+      "value": "#E5EBF5"
+    },
+    {
+      "name": "tab_selected_bg",
+      "value": "#2453D4"
+    },
+    {
+      "name": "tab_selected_text",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "surface_bg",
+      "value": "#E9EFF8"
+    },
+    {
+      "name": "surface_border",
+      "value": "#D4DDEB"
     },
     {
       "name": "status_idle",
-      "value": "#9AA2B2"
+      "value": "#5F6E85"
     },
     {
       "name": "status_running",
-      "value": "#E6A23C"
+      "value": "#A35B08"
     },
     {
       "name": "status_success",
-      "value": "#1E9E63"
+      "value": "#18794E"
     },
     {
       "name": "status_error",
-      "value": "#D64545"
+      "value": "#B73535"
+    },
+    {
+      "name": "status_idle_bg",
+      "value": "#F1F4F8"
+    },
+    {
+      "name": "status_running_bg",
+      "value": "#FFF4DF"
+    },
+    {
+      "name": "status_success_bg",
+      "value": "#E8F6EF"
+    },
+    {
+      "name": "status_error_bg",
+      "value": "#FDEDED"
     }
   ]
 }

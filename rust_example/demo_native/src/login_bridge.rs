@@ -20,8 +20,6 @@ impl BridgePlugin for DemoLoginPlugin {
     type Mode = AsyncBridge;
 
     const ID: &'static str = "demo.login";
-    // Mirrors the ArkTS DemoLoginPlugin's `requires: ["ui-context"]` — BridgeHost's
-    // assertPluginDeclaration fails the whole module setup when the two sides disagree.
     const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] =
         &[BridgeContextRequirement::UiContext];
 
@@ -94,9 +92,4 @@ pub async fn login_from_worker(bridge: BridgeRuntime) -> Result<String> {
         .await?;
 
     Ok(access_token)
-}
-
-#[allow(dead_code)]
-pub fn main_thread_login_commit_count() -> u64 {
-    MAIN_THREAD_LOGIN_COMMITS.load(Ordering::SeqCst)
 }

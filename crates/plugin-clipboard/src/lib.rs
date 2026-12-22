@@ -1,362 +1,360 @@
-//! Asynchronous clipboard bridge plugin facade.
-//!
-//! Provides `read-text`, `write-text`, `write-image`, `read-image`, and
-//! `write-html` actions through the bridge plugin model. The ArkTS side uses
-//! `pasteboard.getSystemPasteboard()` to interact with the system clipboard.
+//! Native-only clipboard facade. The paired HAR supplies registration identity,
+//! not a second data transport. Async methods execute synchronous native calls
+//! when polled; callers choose their worker/executor. No thread is spawned here.
 
-use napi_derive_ohos::napi;
-use napi_ohos::{Error, Result};
-use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
-    BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
-};
+mod mime;
 
-/// Bridge plugin exposing the `ohos.clipboard` actions.
+pub use mime::{ClipboardError, Result};
+
+impl From<ClipboardError> for napi_ohos::Error {
+    fn from(error: ClipboardError) -> Self {
+        Self::from_reason(error.to_string())
+    }
+}
+
+use mime::{is_raster_image_format, Entry, NativeEntry};
+use ohos_image_native_binding::{DecodingOptions, ImageSource, PixelMap};
+use ohos_pasteboard_binding::Pasteboard;
+use ohos_udmf_binding::{UdmfData, UdmfRecord, UdsHtml, UdsPixelMap, UdsPlainText};
+use openharmony_ability::{AsyncBridge, BridgeContextRequirement, BridgePlugin, OpenHarmonyApp};
+
+#[derive(Default)]
 pub struct ClipboardBridgePlugin;
 
 impl BridgePlugin for ClipboardBridgePlugin {
     type Mode = AsyncBridge;
-
     const ID: &'static str = "ohos.clipboard";
     const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] =
         &[BridgeContextRequirement::Ability];
 }
 
-// ── read-text ───────────────────────────────────────────────────────────────────
-
-/// `read-text` request payload (empty).
-#[napi(object)]
-#[derive(Clone, Debug, Default)]
-pub struct ClipboardReadTextRequest {}
-
-impl_bridge_napi_type!(ClipboardReadTextRequest, "ohos.clipboard.ReadTextRequest");
-
-/// `read-text` response payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardReadTextResponse {
-    /// Clipboard text content, or `None` when the clipboard holds no text.
+/// A convenience projection of one record. Use `read_mime` for all representations.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardRecord {
     pub text: Option<String>,
+    pub metadata: Option<String>,
+    pub encoded_image: Option<Vec<u8>>,
+    pub uri: Option<String>,
 }
 
-impl_bridge_napi_type!(ClipboardReadTextResponse, "ohos.clipboard.ReadTextResponse");
-
-// ── write-text ──────────────────────────────────────────────────────────────────
-
-/// `write-text` request payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardWriteTextRequest {
-    /// Text to place on the clipboard (replaces all existing content).
-    pub text: String,
+/// One exact representation. Text/HTML must be UTF-8 without embedded NUL;
+/// other formats are opaque bytes and cannot be empty on the native API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardMimeContent {
+    pub mime: String,
+    pub data: Vec<u8>,
 }
 
-impl_bridge_napi_type!(ClipboardWriteTextRequest, "ohos.clipboard.WriteTextRequest");
-
-/// `write-text` response payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardWriteTextResponse {
-    /// `true` when the ArkTS side accepted the write.
-    pub accepted: bool,
+/// Native clipboard MIME read result (requested representations + optionally available MIME list).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardMimeSnapshot {
+    pub contents: Vec<ClipboardMimeContent>,
+    pub available: Vec<String>,
 }
 
-impl_bridge_napi_type!(
-    ClipboardWriteTextResponse,
-    "ohos.clipboard.WriteTextResponse"
-);
-
-// ── write-image ─────────────────────────────────────────────────────────────────
-
-/// `write-image` request payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardWriteImageRequest {
-    /// RGBA8 pixel data, row-major top-to-bottom (`width * height * 4` bytes).
-    pub rgba: Vec<u8>,
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
+/// Convenience snapshot of plain text, PNG image bytes, and file URIs on the clipboard.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardContent {
+    pub text: Option<String>,
+    pub png: Option<Vec<u8>>,
+    pub uris: Vec<String>,
 }
 
-impl_bridge_napi_type!(
-    ClipboardWriteImageRequest,
-    "ohos.clipboard.WriteImageRequest"
-);
-
-/// `write-image` response payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardWriteImageResponse {
-    /// `true` when the ArkTS side accepted the write.
-    pub accepted: bool,
-}
-
-impl_bridge_napi_type!(
-    ClipboardWriteImageResponse,
-    "ohos.clipboard.WriteImageResponse"
-);
-
-// ── read-image ───────────────────────────────────────────────────────────────────
-
-/// `read-image` request payload (empty).
-#[napi(object)]
-#[derive(Clone, Debug, Default)]
-pub struct ClipboardReadImageRequest {}
-
-impl_bridge_napi_type!(ClipboardReadImageRequest, "ohos.clipboard.ReadImageRequest");
-
-/// The ArkTS side packs the clipboard PixelMap as a base64 PNG - a `Vec<u8>`
-/// napi object would cross the bridge as `Array<number>`, inflating a
-/// multi-hundred-KB PNG ~8x in memory (same contract as plugin-webview's
-/// capture response).
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardReadImageResponse {
-    /// Base64-encoded PNG of the clipboard image.
-    pub png_base64: String,
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-}
-
-impl_bridge_napi_type!(
-    ClipboardReadImageResponse,
-    "ohos.clipboard.ReadImageResponse"
-);
-
-/// A clipboard image decoded to RGBA8 (row-major, top to bottom).
-#[derive(Clone, Debug)]
-pub struct ClipboardImage {
-    /// RGBA8 pixel buffer (`width * height * 4` bytes).
-    pub rgba: Vec<u8>,
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-}
-
-// ── write-html ───────────────────────────────────────────────────────────────────
-
-/// `write-html` request payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardWriteHtmlRequest {
-    /// HTML markup to place on the clipboard.
-    pub html: String,
-    /// Optional plain-text alternate representation. `None` serializes as an
-    /// absent `altText` property on the wire (never a JS `null` - the
-    /// Option-wire-omit convention; see WebviewPlugin's
-    /// WebviewDownloadStartResponse.tempPath). The ArkTS side writes it as a
-    /// coexisting `text/plain` pasteboard record. (plugins-workspace#214)
-    pub alt_text: Option<String>,
-}
-
-impl_bridge_napi_type!(ClipboardWriteHtmlRequest, "ohos.clipboard.WriteHtmlRequest");
-
-/// `write-html` response payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardWriteHtmlResponse {
-    /// `true` when the ArkTS side accepted the write.
-    pub accepted: bool,
-}
-
-impl_bridge_napi_type!(
-    ClipboardWriteHtmlResponse,
-    "ohos.clipboard.WriteHtmlResponse"
-);
-
-// ── clear ────────────────────────────────────────────────────────────────────────
-
-/// `clear` request payload (empty).
-#[napi(object)]
-#[derive(Clone, Debug, Default)]
-pub struct ClipboardClearRequest {}
-
-impl_bridge_napi_type!(ClipboardClearRequest, "ohos.clipboard.ClearRequest");
-
-/// `clear` response payload.
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct ClipboardClearResponse {
-    /// `true` when the ArkTS side accepted the clear.
-    pub accepted: bool,
-}
-
-impl_bridge_napi_type!(ClipboardClearResponse, "ohos.clipboard.ClearResponse");
-
-/// Read actions gate on `ohos.permission.READ_PASTEBOARD`, which is `user_grant`:
-/// the first read on a phone pops the system permission dialog inside the bridge
-/// window, and the user may legitimately take longer than the 15s bridge default
-/// to answer it (the ArkTS side then completes anyway and its result would be
-/// dropped). Give reads a wider budget - aligned with the plugin-webview snapshot
-/// / plugin-files / plugin-permission precedent of 60s for heavy or
-/// user-interaction-gated actions.
-fn read_call_options() -> BridgeCallOptions {
-    BridgeCallOptions::default().with_timeout_ms(60_000)
-}
-
-/// Worker-safe facade for the system clipboard.
-#[derive(Clone)]
+/// Worker-safe configuration only. Native owners are scoped to each operation;
+/// no `Env`, platform object, bridge runtime, or native handle is retained.
+#[derive(Clone, Default)]
 pub struct ClipboardClient {
-    bridge: BridgeRuntime,
+    metadata_mime_type: Option<String>,
 }
 
 impl ClipboardClient {
-    /// Creates a client bound to the app's bridge runtime.
-    ///
-    /// # Errors
-    /// Returns an error when the app has no bridge runtime installed yet.
-    pub fn new(app: &OpenHarmonyApp) -> Result<Self> {
-        Ok(Self {
-            bridge: app.bridge()?,
+    pub fn new(_app: &OpenHarmonyApp) -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    /// Pulls the native pasteboard change counter (not a subscription).
+    /// Requires the `api-18` feature and runtime API 18+. Zero is an explicit
+    /// error; service restarts reset the counter, so do not treat it as a
+    /// globally monotonic sequence.
+    pub fn revision(&self) -> Result<u32> {
+        #[cfg(feature = "api-18")]
+        {
+            require_api(18)?;
+            mime::revision(Pasteboard::new().change_count())
+        }
+        #[cfg(not(feature = "api-18"))]
+        Err(ClipboardError::ApiUnavailable { required: 18 })
+    }
+
+    /// Configures application-owned text metadata. No legacy/default MIME is
+    /// inferred. Writers and readers must configure the same custom MIME.
+    pub fn with_metadata_mime_type(mut self, mime: impl Into<String>) -> Result<Self> {
+        let mime = mime.into().to_ascii_lowercase();
+        mime::validate_mimes(std::iter::once(mime.as_str()))?;
+        let token = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))
+        };
+        if !mime
+            .split_once('/')
+            .is_some_and(|(kind, subtype)| token(kind) && token(subtype))
+            || mime::native_type(&mime) != mime
+            || mime.starts_with("general.")
+            || mime.starts_with("openharmony.")
+        {
+            return Err(invalid("metadata MIME must be a custom type/subtype"));
+        }
+        self.metadata_mime_type = Some(mime);
+        Ok(self)
+    }
+
+    pub async fn read_mime(&self, mimes: Vec<String>, list: bool) -> Result<ClipboardMimeSnapshot> {
+        mime::validate_mimes(mimes.iter().map(String::as_str))?;
+        let board = native_board()?;
+        if !board.has_data() {
+            return Ok(ClipboardMimeSnapshot::default());
+        }
+        // Metadata-only requests need not read clipboard contents on API 14+.
+        #[cfg(feature = "api-14")]
+        if mimes.is_empty() && list {
+            require_api(14)?;
+            return Ok(ClipboardMimeSnapshot {
+                contents: Vec::new(),
+                available: mime::available(
+                    board
+                        .mime_types()
+                        .map_err(native_error)?
+                        .iter()
+                        .map(String::as_str),
+                ),
+            });
+        }
+        if mimes.is_empty() && !list {
+            return Ok(ClipboardMimeSnapshot::default());
+        }
+        let snapshot = read_native(&board, Some(&mimes), list)?;
+        Ok(ClipboardMimeSnapshot {
+            contents: mime::select(&snapshot.records, &mimes)
+                .into_iter()
+                .map(|entry| ClipboardMimeContent {
+                    mime: entry.format,
+                    data: entry.bytes,
+                })
+                .collect(),
+            available: snapshot.available,
         })
     }
 
-    async fn call<Request, Response>(&self, action: &str, request: Request) -> Result<Response>
-    where
-        Request: BridgeNapiType,
-        Response: BridgeNapiType,
-    {
-        self.call_with_options(action, request, BridgeCallOptions::default())
-            .await
+    /// Writes multiple representations of a single record. An empty vector
+    /// clears the board; an empty opaque representation is a typed error.
+    pub async fn write_mime(&self, contents: Vec<ClipboardMimeContent>) -> Result<()> {
+        let entries = contents
+            .into_iter()
+            .map(|content| Entry {
+                format: content.mime,
+                bytes: content.data,
+            })
+            .collect();
+        let encoded = mime::encode(entries)?;
+        if encoded.is_empty() {
+            return self.clear().await;
+        }
+        write_native(vec![encoded])
     }
 
-    /// Like [`call`] with an explicit per-call policy - permission-gated reads
-    /// override the 15s default timeout via [`read_call_options`].
-    async fn call_with_options<Request, Response>(
-        &self,
-        action: &str,
-        request: Request,
-        options: BridgeCallOptions,
-    ) -> Result<Response>
-    where
-        Request: BridgeNapiType,
-        Response: BridgeNapiType,
-    {
-        self.bridge
-            .call_async::<ClipboardBridgePlugin, Request, Response>(action, request, options)
-            .await
+    pub async fn read_records(&self) -> Result<Vec<ClipboardRecord>> {
+        let board = native_board()?;
+        if !board.has_data() {
+            return Ok(Vec::new());
+        }
+        read_native(&board, None, false)?
+            .records
+            .into_iter()
+            .filter_map(|entries| self.project_record(entries).transpose())
+            .collect()
     }
 
-    /// Reads the current text content from the system clipboard.
-    /// Returns `None` if the clipboard contains no text.
+    pub async fn write_records(&self, records: Vec<ClipboardRecord>) -> Result<()> {
+        if records.is_empty() || records.len() > mime::MAX_REPRESENTATIONS {
+            return Err(invalid("clipboard requires 1..512 records"));
+        }
+        let mut native = Vec::with_capacity(records.len());
+        for record in records {
+            let count = usize::from(record.text.is_some())
+                + usize::from(record.encoded_image.is_some())
+                + usize::from(record.uri.is_some());
+            if count != 1 || record.metadata.is_some() && record.text.is_none() {
+                return Err(invalid(
+                    "each clipboard record requires one value; metadata requires text",
+                ));
+            }
+            let mut entries = Vec::new();
+            if let Some(text) = record.text {
+                entries.push(Entry {
+                    format: "text/plain".into(),
+                    bytes: text.into_bytes(),
+                });
+                if let Some(metadata) = record.metadata {
+                    let mime = self.metadata_mime_type.as_ref().ok_or_else(|| {
+                        invalid("configure with_metadata_mime_type before writing metadata")
+                    })?;
+                    entries.push(Entry {
+                        format: mime.clone(),
+                        bytes: metadata.into_bytes(),
+                    });
+                }
+            } else if let Some(image) = record.encoded_image {
+                entries.push(Entry {
+                    format: mime::image_mime(&image)?.into(),
+                    bytes: image,
+                });
+            } else if let Some(uri) = record.uri {
+                validate_uri(&uri)?;
+                entries.push(Entry {
+                    format: "text/uri-list".into(),
+                    bytes: uri.into_bytes(),
+                });
+            }
+            native.push(mime::encode(entries)?);
+        }
+        write_native(native)
+    }
+
     pub async fn read_text(&self) -> Result<Option<String>> {
-        let response = self
-            .call_with_options::<ClipboardReadTextRequest, ClipboardReadTextResponse>(
-                "read-text",
-                ClipboardReadTextRequest {},
-                read_call_options(),
-            )
-            .await?;
-        Ok(response.text)
+        let response = self.read_mime(vec!["text/plain".into()], false).await?;
+        response
+            .contents
+            .into_iter()
+            .next()
+            .map(|content| utf8(content.data, "text/plain"))
+            .transpose()
     }
 
-    /// Writes text to the system clipboard.
+    pub async fn read_content(&self) -> Result<ClipboardContent> {
+        let mut content = ClipboardContent::default();
+        let board = native_board()?;
+        if !board.has_data() {
+            return Ok(content);
+        }
+        for entry in read_native(&board, None, false)?
+            .records
+            .into_iter()
+            .flatten()
+        {
+            match entry.format.as_str() {
+                "text/plain" if content.text.is_none() => {
+                    content.text = Some(utf8(entry.bytes, "text/plain")?);
+                }
+                "image/png" if content.png.is_none() => {
+                    content.png = Some(entry.bytes);
+                }
+                "text/uri-list" => {
+                    let uri = utf8(entry.bytes, "text/uri-list")?;
+                    validate_uri(&uri)?;
+                    content.uris.push(uri);
+                }
+                _ => {}
+            }
+        }
+        Ok(content)
+    }
+
     pub async fn write_text(&self, text: impl Into<String>) -> Result<()> {
-        let response = self
-            .call::<ClipboardWriteTextRequest, ClipboardWriteTextResponse>(
-                "write-text",
-                ClipboardWriteTextRequest { text: text.into() },
-            )
-            .await?;
-        if response.accepted {
-            Ok(())
-        } else {
-            Err(Error::from_reason("Clipboard plugin rejected write-text"))
-        }
+        self.write_mime(vec![ClipboardMimeContent {
+            mime: "text/plain".into(),
+            data: text.into().into_bytes(),
+        }])
+        .await
     }
 
-    /// Writes RGBA image data to the system clipboard.
-    /// The `rgba` buffer must have exactly `width * height * 4` bytes.
+    pub async fn write_html(&self, html: impl Into<String>) -> Result<()> {
+        self.write_mime(vec![ClipboardMimeContent {
+            mime: "text/html".into(),
+            data: html.into().into_bytes(),
+        }])
+        .await
+    }
+
+    /// Identifies common encoded formats without decoding/reencoding their bytes.
+    pub async fn write_encoded_image(&self, bytes: &[u8]) -> Result<()> {
+        self.write_mime(vec![ClipboardMimeContent {
+            mime: mime::image_mime(bytes)?.into(),
+            data: bytes.to_vec(),
+        }])
+        .await
+    }
+
+    /// Explicit RGBA convenience: losslessly encodes PNG once, entirely in Rust.
+    /// MIME/record image entries never pass through this encoder.
     pub async fn write_image(&self, rgba: &[u8], width: u32, height: u32) -> Result<()> {
-        validate_image_dimensions(rgba, width, height)?;
-        let response = self
-            .call::<ClipboardWriteImageRequest, ClipboardWriteImageResponse>(
-                "write-image",
-                ClipboardWriteImageRequest {
-                    rgba: rgba.to_vec(),
-                    width,
-                    height,
-                },
-            )
-            .await?;
-        if response.accepted {
-            Ok(())
-        } else {
-            Err(Error::from_reason("Clipboard plugin rejected write-image"))
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|size| size.checked_mul(4))
+            .ok_or_else(|| invalid("clipboard image dimensions overflow"))?;
+        if width == 0 || height == 0 || rgba.len() != expected {
+            return Err(invalid(
+                "clipboard RGBA length must equal nonzero width * height * 4",
+            ));
         }
-    }
-
-    /// Reads the current image from the system clipboard, decoded to RGBA.
-    ///
-    /// Errors when the clipboard holds no image or the PNG round-trip fails.
-    /// A permission-gated read (READ_PASTEBOARD denied) observes an empty
-    /// pasteboard and surfaces as the no-image error - same degradation as
-    /// `read_text` returning `None`.
-    pub async fn read_image(&self) -> Result<ClipboardImage> {
-        let response = self
-            .call_with_options::<ClipboardReadImageRequest, ClipboardReadImageResponse>(
-                "read-image",
-                ClipboardReadImageRequest {},
-                read_call_options(),
-            )
-            .await?;
-        decode_png_base64(&response.png_base64, response.width, response.height)
-    }
-
-    /// Writes HTML content to the system clipboard.
-    ///
-    /// `alt_text`, when `Some`, is written as a coexisting plain-text
-    /// (`text/plain`) pasteboard record so plain-text paste targets (and
-    /// `read_text`) observe it - mirroring arboard's `set_html(html, alt)`
-    /// on desktop. An empty string is treated as absent.
-    pub async fn write_html(
-        &self,
-        html: impl Into<String>,
-        alt_text: Option<String>,
-    ) -> Result<()> {
-        let response = self
-            .call::<ClipboardWriteHtmlRequest, ClipboardWriteHtmlResponse>(
-                "write-html",
-                ClipboardWriteHtmlRequest {
-                    html: html.into(),
-                    alt_text,
-                },
-            )
-            .await?;
-        if response.accepted {
-            Ok(())
-        } else {
-            Err(Error::from_reason("Clipboard plugin rejected write-html"))
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().map_err(native_error)?;
+            writer.write_image_data(rgba).map_err(native_error)?;
+            writer.finish().map_err(native_error)?;
         }
+        self.write_encoded_image(&bytes).await
     }
 
-    /// Clears all content from the system clipboard.
+    pub async fn write_uris(&self, uris: Vec<String>) -> Result<()> {
+        self.write_records(
+            uris.into_iter()
+                .map(|uri| ClipboardRecord {
+                    uri: Some(uri),
+                    ..Default::default()
+                })
+                .collect(),
+        )
+        .await
+    }
+
     pub async fn clear(&self) -> Result<()> {
-        let response = self
-            .call::<ClipboardClearRequest, ClipboardClearResponse>(
-                "clear",
-                ClipboardClearRequest {},
-            )
-            .await?;
-        if response.accepted {
-            Ok(())
+        native_board()?.clear().map_err(native_error)
+    }
+
+    fn project_record(&self, entries: Vec<Entry>) -> Result<Option<ClipboardRecord>> {
+        let value = |mime: &str| entries.iter().find(|entry| entry.format == mime);
+        let mut record = ClipboardRecord::default();
+        if let Some(text) = value("text/plain") {
+            record.text = Some(utf8(text.bytes.clone(), "text/plain")?);
+            if let Some(metadata) = self
+                .metadata_mime_type
+                .as_ref()
+                .and_then(|mime| value(mime))
+            {
+                record.metadata = Some(utf8(metadata.bytes.clone(), &metadata.format)?);
+            }
+        } else if let Some(image) = entries
+            .iter()
+            .find(|entry| entry.format.starts_with("image/"))
+        {
+            record.encoded_image = Some(image.bytes.clone());
+        } else if let Some(uri) = value("text/uri-list") {
+            let uri = utf8(uri.bytes.clone(), "text/uri-list")?;
+            validate_uri(&uri)?;
+            record.uri = Some(uri);
         } else {
-            Err(Error::from_reason("Clipboard plugin rejected clear"))
+            return Ok(None);
         }
+        Ok(Some(record))
     }
 }
 
-/// Extension trait providing the `clipboard()` client on `OpenHarmonyApp`.
 pub trait ClipboardExt {
-    /// Returns a worker-safe [`ClipboardClient`] for this app.
-    ///
-    /// # Errors
-    /// Returns an error when the app has no bridge runtime installed yet.
     fn clipboard(&self) -> Result<ClipboardClient>;
 }
 
@@ -366,114 +364,240 @@ impl ClipboardExt for OpenHarmonyApp {
     }
 }
 
-/// Validates that `rgba.len() == width * height * 4` without overflow.
-fn validate_image_dimensions(rgba: &[u8], width: u32, height: u32) -> Result<()> {
-    let expected = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|v| v.checked_mul(4))
-        .ok_or_else(|| Error::from_reason("clipboard image dimensions overflow"))?;
-    if rgba.len() != expected {
-        return Err(Error::from_reason(format!(
-            "clipboard rgba len {} != expected {} ({}x{}x4)",
-            rgba.len(),
-            expected,
-            width,
-            height
-        )));
+fn require_api(required: i32) -> Result<()> {
+    if openharmony_ability::version::sdk_api_version() < required {
+        return Err(ClipboardError::ApiUnavailable { required });
     }
     Ok(())
 }
 
-/// Upper bound on the total pixel count `decode_png_base64` will decode.
-///
-/// The output buffer is sized straight from the PNG header
-/// (`reader.output_buffer_size()`), so a lying IHDR can request an arbitrary
-/// allocation before any pixel data is validated - a ~45-byte CRC-valid
-/// file claiming 65535x65535 RGBA asks for a ~16 GiB zeroed buffer. Capping
-/// at 1<<26 px bounds that allocation to 256 MiB (RGBA8) while leaving
-/// headroom for every realistic clipboard image: the pasteboard itself is
-/// capped at 128 MB by default (≈33 Mpx RGBA), a 4K screenshot is 8.3 Mpx,
-/// and an extreme 1080x50000 long screenshot is 54 Mpx.
-/// Mirrored by MAX_DECODE_PIXELS in ClipboardPlugin.ets.
-/// (Eulogizethesun/tauri#142)
-const MAX_DECODE_PIXELS: u64 = 1 << 26;
+fn native_board() -> Result<Pasteboard> {
+    require_api(13)?;
+    Ok(Pasteboard::new())
+}
 
-/// Decodes the bridge's base64 PNG response into RGBA8.
-///
-/// `width`/`height` come from the ArkTS PixelMap info and are cross-checked
-/// against the decoded PNG (the PNG is the source of truth for the payload;
-/// a mismatch means the packer produced different dimensions than it
-/// reported - treated as corruption).
-fn decode_png_base64(png_base64: &str, width: u32, height: u32) -> Result<ClipboardImage> {
-    use base64::Engine as _;
+const MAX_PIXEL_MAP_DIMENSION: u32 = 8192;
+const MAX_PIXEL_MAP_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TOTAL_PIXELMAP_BYTES: usize = 128 * 1024 * 1024;
 
-    let reason = |msg: String| Error::from_reason(format!("clipboard read-image: {msg}"));
-
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(png_base64)
-        .map_err(|e| reason(format!("base64 decode failed: {e}")))?;
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
-    // Palette → RGB, <8-bit grayscale → 8-bit, tRNS → alpha, 16-bit → 8-bit,
-    // so only the four 8-bit types remain below.
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| reason(format!("PNG decode failed: {e}")))?;
-    // The IHDR is untrusted until the pixel data decodes - enforce the size
-    // cap before it drives the output-buffer allocation.
-    let (header_w, header_h) = (reader.info().width, reader.info().height);
-    let pixels = header_w as u64 * header_h as u64;
-    if pixels > MAX_DECODE_PIXELS {
-        return Err(reason(format!(
-            "image too large: {header_w}x{header_h} ({pixels} px) exceeds the {MAX_DECODE_PIXELS} px limit"
-        )));
+fn check_pixel_map_decode_budget(width: u32, height: u32, remaining_budget: &mut usize) -> bool {
+    if width == 0
+        || height == 0
+        || width > MAX_PIXEL_MAP_DIMENSION
+        || height > MAX_PIXEL_MAP_DIMENSION
+    {
+        return false;
     }
-    let mut buf = vec![0u8; reader.output_buffer_size()];
-    let info = reader
-        .next_frame(&mut buf)
-        .map_err(|e| reason(format!("PNG decode failed: {e}")))?;
-    let (w, h) = (info.width, info.height);
-    if (w, h) != (width, height) {
-        return Err(reason(format!(
-            "dimension mismatch: bridge reported {width}x{height}, PNG is {w}x{h}"
-        )));
+    let Some(decoded_bytes) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
+        return false;
+    };
+    if decoded_bytes > MAX_PIXEL_MAP_BYTES || decoded_bytes > *remaining_budget {
+        return false;
     }
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity(buf.len() / 3 * 4);
-            for px in buf.chunks_exact(3) {
-                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
-            }
-            out
-        }
-        png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity(buf.len() / 2 * 4);
-            for px in buf.chunks_exact(2) {
-                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
-            }
-            out
-        }
-        png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity(buf.len() * 4);
-            for px in buf.chunks_exact(1) {
-                out.extend_from_slice(&[px[0], px[0], px[0], 255]);
-            }
-            out
-        }
-        // Unreachable with normalize_to_color8 (EXPAND maps Indexed → Rgb in
-        // the output color type) - kept as a defensive arm.
-        png::ColorType::Indexed => {
-            return Err(reason(
-                "unexpected indexed output after normalize_to_color8".into(),
-            ))
+    *remaining_budget -= decoded_bytes;
+    true
+}
+
+fn decode_image_to_pixel_map(bytes: &[u8], remaining_budget: &mut usize) -> Option<PixelMap> {
+    let source = ImageSource::create_from_data(bytes).ok()?;
+    let info = source.image_info(0).ok()?;
+    let width = info.width().ok()?;
+    let height = info.height().ok()?;
+    let before = *remaining_budget;
+    if !check_pixel_map_decode_budget(width, height, remaining_budget) {
+        return None;
+    }
+    let mut options = match DecodingOptions::new() {
+        Ok(options) => options,
+        Err(_) => {
+            *remaining_budget = before;
+            return None;
         }
     };
-    Ok(ClipboardImage {
-        rgba,
-        width: w,
-        height: h,
+    match source.create_pixelmap(&mut options) {
+        Ok(pixel_map) => Some(pixel_map),
+        Err(_) => {
+            *remaining_budget = before;
+            None
+        }
+    }
+}
+
+fn should_skip_auto_pixel_map(entries: &[NativeEntry]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(
+            entry,
+            NativeEntry::Bytes(bytes)
+                if bytes.format == mime::PIXEL_MAP_UTD
+                    || bytes.format == mime::PASTEBOARD_PIXEL_MAP_MIME
+        )
     })
+}
+
+fn write_native(records: Vec<Vec<NativeEntry>>) -> Result<()> {
+    let board = native_board()?;
+    let mut data = UdmfData::try_new().map_err(native_error)?;
+    // Keep source records and PixelMaps alive until SetData returns, independent of whether
+    // AddRecord / SetPixelMap copies or borrows its input on a particular SDK release.
+    let mut owners = Vec::with_capacity(records.len());
+    let mut pixel_map_owners: Vec<PixelMap> = Vec::new();
+    let mut remaining_pixel_map_budget = MAX_TOTAL_PIXELMAP_BYTES;
+    for entries in records {
+        let record = UdmfRecord::try_new().map_err(native_error)?;
+        let mut attached_pixel_map = should_skip_auto_pixel_map(&entries);
+        for entry in entries {
+            match entry {
+                NativeEntry::PlainText(text) => {
+                    let uds = UdsPlainText::new();
+                    uds.set_content(&text)
+                        .map_err(|error| text_error(error, &text, "text/plain"))?;
+                    record
+                        .add(uds.into())
+                        .map_err(|error| text_error(error, &text, "text/plain"))?;
+                }
+                NativeEntry::Html(html) => {
+                    let uds = UdsHtml::new();
+                    uds.set_html(&html)
+                        .map_err(|error| text_error(error, &html, "text/html"))?;
+                    record
+                        .add(uds.into())
+                        .map_err(|error| text_error(error, &html, "text/html"))?;
+                }
+                NativeEntry::Bytes(entry) => {
+                    record
+                        .add_general_entry(&entry.format, &entry.bytes)
+                        .map_err(native_error)?;
+                    if !attached_pixel_map && is_raster_image_format(&entry.format) {
+                        let budget_before = remaining_pixel_map_budget;
+                        if let Some(pixel_map) =
+                            decode_image_to_pixel_map(&entry.bytes, &mut remaining_pixel_map_budget)
+                        {
+                            let attached = UdsPixelMap::try_new().ok().is_some_and(|uds| {
+                                uds.set_pixel_map(&pixel_map.handle()).is_ok()
+                                    && record.add(uds.into()).is_ok()
+                            });
+                            if attached {
+                                pixel_map_owners.push(pixel_map);
+                                attached_pixel_map = true;
+                            } else {
+                                remaining_pixel_map_budget = budget_before;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        data.add_record(&record).map_err(native_error)?;
+        owners.push(record);
+    }
+    let result = board.set_data(&data).map_err(native_error);
+    drop(pixel_map_owners);
+    drop(owners);
+    result
+}
+
+struct NativeSnapshot {
+    records: Vec<Vec<Entry>>,
+    available: Vec<String>,
+}
+
+fn read_native(
+    board: &Pasteboard,
+    requested: Option<&[String]>,
+    list: bool,
+) -> Result<NativeSnapshot> {
+    let mut data = board.data().map_err(|error| {
+        ClipboardError::Native(format!(
+            "native clipboard read failed: {error}; check READ_PASTEBOARD and signing profile ACL"
+        ))
+    })?;
+    let raw_types = if list {
+        Some(data.types().map_err(native_error)?)
+    } else {
+        None
+    };
+    let records = data.records().map_err(native_error)?;
+    if records.is_empty() && board.has_data() {
+        return Err(ClipboardError::AuthorizationRequired);
+    }
+    let available = match raw_types {
+        Some(types) => {
+            mime::available_with_verified_opaque(types.iter().map(String::as_str), |format| {
+                records.iter().any(|record| {
+                    record
+                        .general_entry(format)
+                        .is_ok_and(|bytes| !bytes.is_empty())
+                })
+            })
+        }
+        None => Vec::new(),
+    };
+    let mut result = Vec::with_capacity(records.len());
+    for record in records {
+        let mut entries = Vec::new();
+        for format in record.types().map_err(native_error)? {
+            if requested
+                .is_some_and(|mimes| !mimes.iter().any(|mime| mime::native_type(mime) == format))
+            {
+                continue;
+            }
+            if let Some(entry) = mime::read_entry(
+                &format,
+                || {
+                    record
+                        .plain_text()
+                        .map_err(native_error)?
+                        .get_content()
+                        .map_err(native_error)
+                },
+                || {
+                    record
+                        .html()
+                        .map_err(native_error)?
+                        .get_html()
+                        .map_err(native_error)
+                },
+                |format| record.general_entry(format).map_err(native_error),
+            ) {
+                entries.push(entry);
+            }
+        }
+        result.push(entries);
+    }
+    Ok(NativeSnapshot {
+        records: result,
+        available,
+    })
+}
+
+fn invalid(message: &str) -> ClipboardError {
+    ClipboardError::InvalidContent(message.into())
+}
+
+fn native_error(error: impl std::fmt::Display) -> ClipboardError {
+    ClipboardError::Native(error.to_string())
+}
+
+fn text_error(error: impl std::fmt::Display, text: &str, mime: &str) -> ClipboardError {
+    if text.is_empty() {
+        ClipboardError::EmptyBinaryUnsupported { mime: mime.into() }
+    } else {
+        native_error(error)
+    }
+}
+
+fn utf8(bytes: Vec<u8>, mime: &str) -> Result<String> {
+    String::from_utf8(bytes).map_err(|_| ClipboardError::InvalidText { mime: mime.into() })
+}
+
+fn validate_uri(uri: &str) -> Result<()> {
+    if !uri.starts_with("file://") || uri.contains('\0') {
+        return Err(invalid("clipboard URI must be a file:// URI without NUL"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -481,173 +605,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clipboard_plugin_targets_ability_context() {
+    fn plugin_identity_and_client_revision_contract() {
         assert_eq!(ClipboardBridgePlugin::ID, "ohos.clipboard");
         assert_eq!(
             ClipboardBridgePlugin::REQUIRED_CONTEXTS,
             &[BridgeContextRequirement::Ability]
         );
-    }
-
-    #[test]
-    fn clipboard_types_have_stable_named_napi_contracts() {
+        #[cfg(not(feature = "api-18"))]
         assert_eq!(
-            <ClipboardReadTextRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.ReadTextRequest"
-        );
-        assert_eq!(
-            <ClipboardReadTextResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.ReadTextResponse"
-        );
-        assert_eq!(
-            <ClipboardWriteTextRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.WriteTextRequest"
-        );
-        assert_eq!(
-            <ClipboardWriteTextResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.WriteTextResponse"
-        );
-        assert_eq!(
-            <ClipboardWriteImageRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.WriteImageRequest"
-        );
-        assert_eq!(
-            <ClipboardWriteImageResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.WriteImageResponse"
-        );
-        assert_eq!(
-            <ClipboardReadImageRequest as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.ReadImageRequest"
-        );
-        assert_eq!(
-            <ClipboardReadImageResponse as BridgeNapiType>::TYPE_NAME,
-            "ohos.clipboard.ReadImageResponse"
+            ClipboardClient::default().revision(),
+            Err(ClipboardError::ApiUnavailable { required: 18 })
         );
     }
 
     #[test]
-    fn image_dimension_validation_rejects_mismatched_lengths() {
-        assert!(validate_image_dimensions(&[0; 16], 2, 2).is_ok());
-        assert!(validate_image_dimensions(&[0; 15], 2, 2).is_err());
-        assert!(validate_image_dimensions(&[], 0, 0).is_ok());
-        assert!(validate_image_dimensions(&[0; 4], 1, 1).is_ok());
-    }
-
-    #[test]
-    fn image_dimension_validation_rejects_overflow() {
-        assert!(validate_image_dimensions(&[], u32::MAX, u32::MAX).is_err());
-    }
-
-    /// Encodes a w×h RGBA image to a base64 PNG (the same wire shape the
-    /// ArkTS ImagePacker produces) for the decode tests.
-    fn encode_png_base64(width: u32, height: u32, rgba: &[u8]) -> String {
-        use base64::Engine as _;
-
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut bytes, width, height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().expect("png header");
-            writer.write_image_data(rgba).expect("png image data");
+    fn metadata_configuration_is_explicit_and_custom() {
+        assert!(ClipboardClient::default()
+            .with_metadata_mime_type("application/x-editor")
+            .is_ok());
+        for mime in [
+            "",
+            "text/plain",
+            "bad",
+            "application/x;parameter",
+            "image/png",
+        ] {
+            assert!(ClipboardClient::default()
+                .with_metadata_mime_type(mime)
+                .is_err());
         }
-        base64::engine::general_purpose::STANDARD.encode(&bytes)
     }
 
     #[test]
-    fn read_image_decodes_base64_png_to_rgba() {
-        // 2×1 RGBA: red, transparent
-        let rgba = [255, 0, 0, 255, 255, 0, 0, 0];
-        let png_base64 = encode_png_base64(2, 1, &rgba);
-        let image = decode_png_base64(&png_base64, 2, 1).expect("decode ok");
-        assert_eq!(image.width, 2);
-        assert_eq!(image.height, 1);
-        assert_eq!(image.rgba, rgba);
-    }
+    fn pixel_map_decode_budget_enforces_dimensions_per_image_and_total_caps() {
+        let mut budget = MAX_TOTAL_PIXELMAP_BYTES;
 
-    #[test]
-    fn read_image_rejects_dimension_mismatch() {
-        let png_base64 = encode_png_base64(2, 1, &[255, 0, 0, 255, 255, 0, 0, 0]);
-        let err = decode_png_base64(&png_base64, 3, 1).expect_err("mismatch rejected");
-        assert!(err.reason.contains("dimension mismatch"));
-    }
+        // Zero or oversized dimensions are rejected without consuming budget.
+        assert!(!check_pixel_map_decode_budget(0, 100, &mut budget));
+        assert!(!check_pixel_map_decode_budget(100, 0, &mut budget));
+        assert!(!check_pixel_map_decode_budget(8193, 1, &mut budget));
+        assert!(!check_pixel_map_decode_budget(1, 8193, &mut budget));
+        // 8192 * 8192 * 4 = 256 MiB > 64 MiB per-image cap.
+        assert!(!check_pixel_map_decode_budget(8192, 8192, &mut budget));
+        assert_eq!(budget, MAX_TOTAL_PIXELMAP_BYTES);
 
-    #[test]
-    fn read_image_rejects_invalid_base64() {
-        let err = decode_png_base64("!!not base64!!", 1, 1).expect_err("bad base64 rejected");
-        assert!(err.reason.contains("base64 decode failed"));
-    }
+        // Two 4096x4096 images (64 MiB each) exhaust the 128 MiB aggregate cap cleanly.
+        assert!(check_pixel_map_decode_budget(4096, 4096, &mut budget));
+        assert_eq!(budget, 64 * 1024 * 1024);
+        assert!(check_pixel_map_decode_budget(4096, 4096, &mut budget));
+        assert_eq!(budget, 0);
+        // Any additional image is skipped once the aggregate budget is exhausted.
+        assert!(!check_pixel_map_decode_budget(1, 1, &mut budget));
+        assert_eq!(budget, 0);
 
-    /// Minimal CRC-32 (IEEE 802.3, as the PNG spec requires) for the
-    /// hand-built PNG headers below - the png crate checks chunk CRCs during
-    /// `read_info`, so the forged IHDR/IDAT must be self-consistent.
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut crc = !0u32;
-        for &byte in bytes {
-            crc ^= byte as u32;
-            for _ in 0_i32..8_i32 {
-                crc = if crc & 1 != 0 {
-                    (crc >> 1_i32) ^ 0xEDB8_8320
-                } else {
-                    crc >> 1_i32
-                };
-            }
-        }
-        !crc
-    }
+        assert!(is_raster_image_format("general.png"));
+        assert!(is_raster_image_format("com.microsoft.bmp"));
+        assert!(!is_raster_image_format("general.svg"));
 
-    fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-        let mut crc_input = Vec::new();
-        crc_input.extend_from_slice(chunk_type);
-        crc_input.extend_from_slice(data);
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend_from_slice(chunk_type);
-        out.extend_from_slice(data);
-        out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
-    }
-
-    /// Builds a base64 PNG whose IHDR claims `width`x`height` 8-bit RGBA but
-    /// carries no pixel data (empty IDAT). `read_info` succeeds on this - it
-    /// only needs to reach the first IDAT chunk - so the decode path runs
-    /// the pre-allocation pixel check against a lying header.
-    fn lying_header_png_base64(width: u32, height: u32) -> String {
-        use base64::Engine as _;
-
-        let mut png = Vec::new();
-        png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-        let mut ihdr = Vec::new();
-        ihdr.extend_from_slice(&width.to_be_bytes());
-        ihdr.extend_from_slice(&height.to_be_bytes());
-        // 8-bit RGBA, deflate, adaptive filtering, no interlace.
-        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-        push_png_chunk(&mut png, b"IHDR", &ihdr);
-        push_png_chunk(&mut png, b"IDAT", &[]);
-        base64::engine::general_purpose::STANDARD.encode(&png)
-    }
-
-    #[test]
-    fn read_image_rejects_oversized_png_header_before_allocating() {
-        // 65535x65535 RGBA would demand a ~16 GiB output buffer from a
-        // ~45-byte file; the cap must fire before that allocation.
-        let png_base64 = lying_header_png_base64(65535, 65535);
-        let err =
-            decode_png_base64(&png_base64, 65535, 65535).expect_err("oversized IHDR rejected");
-        assert!(err.reason.contains("image too large"));
-    }
-
-    #[test]
-    fn read_image_pixel_cap_boundary() {
-        // One row over the cap (8192x8193) is rejected...
-        let over = lying_header_png_base64(8192, 8193);
-        assert!(decode_png_base64(&over, 8192, 8193)
-            .expect_err("one row over the cap is rejected")
-            .reason
-            .contains("image too large"));
-        // ...while a small lying header passes the cap and only fails later
-        // at decode (empty IDAT) - proving the check gates the allocation,
-        // not decoding itself.
-        let small = lying_header_png_base64(2, 1);
-        let err = decode_png_base64(&small, 2, 1).expect_err("empty IDAT fails decode");
-        assert!(err.reason.contains("PNG decode failed"));
+        // Explicit caller-supplied openharmony.pixel-map / pixelMap entries suppress automatic
+        // companion UdsPixelMap attachment so the opaque entry is never overwritten.
+        assert!(!should_skip_auto_pixel_map(&[NativeEntry::Bytes(Entry {
+            format: "general.png".into(),
+            bytes: vec![1],
+        })]));
+        assert!(should_skip_auto_pixel_map(&[
+            NativeEntry::Bytes(Entry {
+                format: "general.png".into(),
+                bytes: vec![1],
+            }),
+            NativeEntry::Bytes(Entry {
+                format: mime::PIXEL_MAP_UTD.into(),
+                bytes: vec![2],
+            }),
+        ]));
+        assert!(should_skip_auto_pixel_map(&[NativeEntry::Bytes(Entry {
+            format: mime::PASTEBOARD_PIXEL_MAP_MIME.into(),
+            bytes: vec![3],
+        })]));
     }
 }

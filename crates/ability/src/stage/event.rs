@@ -26,7 +26,7 @@ impl TryFrom<i32> for StageEventType {
             4 => Ok(StageEventType::Hidden),
             5 => Ok(StageEventType::Resumed),
             6 => Ok(StageEventType::Paused),
-            v => Err(v),
+            other => Err(other),
         }
     }
 }
@@ -34,13 +34,10 @@ impl TryFrom<i32> for StageEventType {
 #[cfg(test)]
 mod tests {
     use super::StageEventType;
-    use std::convert::TryFrom;
 
-    /// UT for #221: each known stage event code 1..=6 maps to its variant.
-    /// # Brief: call `StageEventType::try_from` for every code in 1..=6 and
-    /// assert the expected variant is produced.
+    /// Known stage event codes 1..=6 map to their variants.
     #[test]
-    fn ut_stage_event_try_from_known_values() {
+    fn test_stage_event_try_from_known_values() {
         let expected = [
             (1_i32, StageEventType::Shown),
             (2_i32, StageEventType::Active),
@@ -55,11 +52,10 @@ mod tests {
         }
     }
 
-    /// UT for #221: unknown stage event codes return `Err` carrying the same
-    /// value instead of panicking.
-    /// # Brief: call `try_from` for 0/7/-1/2147483647 and assert `Err(v)`.
+    /// Unknown stage event codes return `Err` carrying the value instead of
+    /// panicking the bridge thread.
     #[test]
-    fn ut_stage_event_try_from_unknown_values() {
+    fn test_stage_event_try_from_unknown_values() {
         for code in [0_i32, 7_i32, -1_i32, 2147483647_i32] {
             assert_eq!(StageEventType::try_from(code), Err(code));
         }

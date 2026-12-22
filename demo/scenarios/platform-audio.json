@@ -1,0 +1,22 @@
+{
+  "name": "platform-audio",
+  "description": "Example configurable flow: request the bundled audio update and observe the card result. Audibility depends on the device ringer/notification volume.",
+  "steps": [
+    { "action": "launch" },
+    { "action": "waitForText", "text": "Native Bridge Lab" },
+    { "action": "click", "id": "tab-platform" },
+    { "action": "waitForText", "text": "PLATFORM-05", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-05-action-0" },
+    { "action": "wait", "ms": 600 },
+    { "action": "scroll", "direction": "down" },
+    { "action": "waitForText", "text": "audio update accepted" },
+    { "action": "wait", "ms": 1500 },
+    { "action": "screenshot", "name": "platform-audio" },
+    { "action": "click", "id": "PLATFORM-05-action-1" },
+    { "action": "waitForText", "text": "audio pause update accepted", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-05-action-2" },
+    { "action": "waitForText", "text": "audio replay update accepted", "scroll": "down" },
+    { "action": "click", "id": "PLATFORM-05-action-3" },
+    { "action": "waitForText", "text": "audio release update accepted", "scroll": "down" }
+  ]
+}

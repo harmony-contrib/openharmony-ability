@@ -1,8 +1,8 @@
 # @ohos-rs/ability-plugin-app-control
 
-这是应用进程控制的 ArkTS HAR，对应 Rust crate
-`openharmony-ability-plugin-app-control`。它实现主线程同步的 `terminate` action，并通过
-`@ohos.process` 的 `ProcessManager.exit(code)` 结束应用进程。
+English | [简体中文](README.zh-CN.md)
+
+This ArkTS HAR implements the synchronous main-thread actions for `openharmony-ability-plugin-app-control`: `terminate` (graceful exit through `AbilityContext.terminateSelf()` on the next event-loop tick; the supplied exit code is advisory and logged only, since OHOS ability termination has no process exit-code channel), `restart` (`ApplicationContext.restartApp(want)` into the calling Ability), `set-color-mode`, `hide-ability` and `show-ability`.
 
 ## Install
 
@@ -10,13 +10,15 @@
 ohpm install @ohos-rs/ability-plugin-app-control
 ```
 
-## 装配
+## Assembly
+
+Add the HAR to the application's `oh-package.json5`:
 
 ```json5
 {
   "dependencies": {
-    "@ohos-rs/ability": "1.0.0-beta.0",
-    "@ohos-rs/ability-plugin-app-control": "1.0.0-beta.0"
+    "@ohos-rs/ability": "1.0.0-beta.3",
+    "@ohos-rs/ability-plugin-app-control": "1.0.0-beta.3"
   }
 }
 ```
@@ -30,29 +32,39 @@ export default class EntryAbility extends NativeAbility {
 }
 ```
 
-Rust 必须同时注册 `AppControlBridgePlugin`，并只在当前 N-API callback 的 `Env` 中调用
-`AppControlExt::terminate`。完整 Rust 用法见
-[Rust facade README](../../crates/plugin-app-control/README.md)。
+Register `AppControlBridgePlugin` in Rust and call `AppControlExt::terminate` only with the current N-API callback's `Env`. See the [Rust facade README](../../crates/plugin-app-control/README.md).
 
-## Plugin 契约
+## Plugin contract
 
-| 字段 | 值 |
+| Field | Value |
 | --- | --- |
 | `id` | `ohos.app-control` |
 | `execution` | `sync-main-thread` |
 | `requires` | `["ability"]` |
-| 支持 action | `terminate` |
-| request → response | `ohos.app_control.TerminateRequest { code }` → `ohos.app_control.TerminateResponse { accepted }` |
+| Actions | `restart`, `terminate`, `set-color-mode`, `hide-ability`, `show-ability` |
+| request → response | `ohos.app_control.TerminateRequest { code }` → `TerminateResponse { accepted }`; `RestartRequest {}` → `RestartResponse { accepted }`; `SetColorModeRequest { colorMode, requestId? }` → `SetColorModeResponse { accepted }`; `HideAbilityRequest {}`; `ShowAbilityRequest {}` |
 
-该 plugin 的 `invokeSync` 不能返回 Promise、不能 `await`，也不能等待 context。Host 在 Ability 未就绪、
-plugin 未安装或调用方走错异步入口时立即报错。
+`restart` calls `ApplicationContext.restartApp(want)` for the calling Ability and returns
+`accepted` immediately. The call is synchronous: platform errors such as an Ability that is not
+on top of the UI (16000053) or a restart within 3 seconds (16000064) fail the request instead of
+returning `accepted`. No `recoverable: true` config or `appRecovery.enableAppRecovery` call is
+involved.
 
-## 行为与安全边界
+`invokeSync` cannot return a Promise, await or wait for context. The host fails immediately if the Ability is not ready, the plugin is not installed or the caller uses the async entry point.
 
-- `code` 必须是整数；类型或 action 不匹配直接抛错。
-- 成功调用 `ProcessManager.exit(code)` 后，调用方不得假设后续 UI 或 Rust 逻辑仍会运行。
-- 该 HAR 不提供业务层的“确认退出” UI；确认、保存状态和风险提示必须由业务在调用 Rust facade 前完成。
-- request/response 是具名 N-API object，禁止 JSON transport。
+## Behavior and safety boundaries
 
-更多主线程同步约束与验收标准见
-[插件开发规范](../../docs/plugin-development-standard.md)。
+- `code` must be an integer. Unsupported actions or mismatched types throw.
+- `terminate` is a request, not a guarantee: the call returns once termination is scheduled, and the process keeps running while other UIAbility instances are alive. Do not assume UI/Rust code continues.
+- Synchronous `process.ProcessManager.exit(code)` is deliberately not used: appspawn converts it into SIGABRT, leaving a cppcrash record on every call.
+- `restart` is fire-and-forget: it reports acceptance, not completion, and triggers no
+  `onDestroy`. Platform errors reported by the synchronous `restartApp` call fail the request.
+- The HAR does not show a quit-confirmation UI. Handle confirmation and save state before calling the Rust facade.
+- Requests/responses are named N-API objects, without JSON transport.
+
+See the [plugin development standard](../../docs/plugin-development-standard.md) for threading,
+lifecycle and contract acceptance rules.
+
+## License
+
+Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

@@ -1,18 +1,18 @@
 import { autoStartupManager, Want } from "@kit.AbilityKit";
 import { BusinessError } from "@kit.BasicServicesKit";
+import { hilog } from "@kit.PerformanceAnalysisKit";
 import deviceInfo from "@ohos.deviceInfo";
 import {
   AsyncPluginBase,
-  BridgeCallContext,
-  BridgeTypedValue,
-  BridgeContextRequirement,
   BridgeAcknowledgement,
+  BridgeCallContext,
+  BridgeContextRequirement,
+  BridgeTypedValue,
+  DOMAIN,
   expectBridgeRequestType,
 } from "@ohos-rs/ability";
 
-// ── Bridge type name contracts ────────────────────────────────────────────────
-// These must match the Rust-side `impl_bridge_napi_type!` TYPE_NAME values.
-
+const PLUGIN_ID = "ohos.autostart";
 const ENABLE_REQUEST_TYPE = "ohos.autostart.EnableRequest";
 const DISABLE_REQUEST_TYPE = "ohos.autostart.DisableRequest";
 const IS_ENABLED_REQUEST_TYPE = "ohos.autostart.IsEnabledRequest";
@@ -34,8 +34,19 @@ function ack(accepted: boolean): BridgeTypedValue {
   };
 }
 
+function wrapBusinessError(err: ESObject): Error {
+  const error = err as BusinessError;
+  if (error && typeof error.code === "number") {
+    return new Error(`${error.code}:${error.message ?? ""}`);
+  }
+  if (err instanceof Error) {
+    return err as Error;
+  }
+  return new Error(String(err));
+}
+
 export class AutostartPlugin extends AsyncPluginBase {
-  readonly id = "ohos.autostart";
+  readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
 
   async invokeAsync(
@@ -44,97 +55,84 @@ export class AutostartPlugin extends AsyncPluginBase {
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
     if (!context.isActive()) {
-      throw new Error("Bridge session is no longer active");
+      throw new Error("Autostart bridge session is no longer active");
     }
 
     if (action === "enable") {
-      expectBridgeRequestType(payload, "ohos.autostart", action, ENABLE_REQUEST_TYPE);
-      return ack(await this.openAutostartSettings());
+      expectBridgeRequestType(payload, PLUGIN_ID, action, ENABLE_REQUEST_TYPE);
+      return ack(await this.openAutostartSettings(context));
     }
 
     if (action === "disable") {
-      expectBridgeRequestType(payload, "ohos.autostart", action, DISABLE_REQUEST_TYPE);
-      return ack(await this.openAutostartSettings());
+      expectBridgeRequestType(payload, PLUGIN_ID, action, DISABLE_REQUEST_TYPE);
+      return ack(await this.openAutostartSettings(context));
     }
 
     if (action === "is-enabled") {
-      expectBridgeRequestType(payload, "ohos.autostart", action, IS_ENABLED_REQUEST_TYPE);
-      const enabled = await this.queryAutostartStatus();
+      expectBridgeRequestType(payload, PLUGIN_ID, action, IS_ENABLED_REQUEST_TYPE);
+      const enabled = await this.queryAutostartStatus(context);
       return {
         typeName: IS_ENABLED_RESPONSE_TYPE,
         value: new AutostartIsEnabledResponse(enabled),
       };
     }
 
-    throw new Error(`Unsupported ohos.autostart action '${action}'`);
+    throw new Error(`Unsupported ${PLUGIN_ID} action '${action}'`);
   }
 
-  /**
-   * Opens the system "App Startup Management" settings page.
-   *
-   * OHOS does not allow ordinary apps to programmatically enable/disable autostart.
-   * This navigates to the settings page so the user can manually toggle the switch.
-   *
-   * NOTE: `pc_app_setup_settings` is the PC/2in1 device URI verified in the legacy
-   * implementation. OHOS documentation also suggests `application_startup_settings`
-   * with `want.parameters.pushParams` set to the current bundle name. If device
-   * testing reveals `pc_app_setup_settings` does not land on the correct page,
-   * switch to `application_startup_settings` + `pushParams`.
-   */
-  private async openAutostartSettings(): Promise<boolean> {
-    // Phone guard (2026-10-08 Mate 70 forensics): startAbility() LAUNCHES the
-    // Settings app even on phones — the pc_app_setup_settings URI is 2in1-only,
-    // so nothing useful opens — and the launch itself minimizes this UIAbility
-    // (AMS MinimizeUIAbilityBySCB), backgrounding the whole app. The phone
-    // resource scheduler then Doze-freezes the process ~30s later
-    // (LifecycleDetectTimeoutProc → FreezeFreezeUnit), which killed the mobile
-    // test suite mid-run. Refuse before launching: the caller receives the
-    // clean "rejected the requested operation" instead of a backgrounded app.
-    // PC/2in1 keep the settings-page navigation (verified behavior, no freeze).
-    if (deviceInfo.deviceType === "phone") {
-      // console.warn (not info): console.info does not reach hilog on this
-      // build — the gate must stay observable for device forensics.
-      console.warn("[Autostart] settings page is PC/2in1-only; refusing startAbility on phone to avoid backgrounding the app");
+  private async openAutostartSettings(context: BridgeCallContext): Promise<boolean> {
+    if (deviceInfo.deviceType !== "2in1" && deviceInfo.deviceType !== "pc") {
+      hilog.warn(
+        DOMAIN,
+        "Autostart",
+        "settings page is PC/2in1-only; refusing startAbility on %{public}s",
+        deviceInfo.deviceType,
+      );
       return false;
     }
     const want: Want = {
       bundleName: "com.huawei.hmos.settings",
       abilityName: "com.huawei.hmos.settings.MainAbility",
-      uri: "pc_app_setup_settings", // TODO: device-verify; fallback: "application_startup_settings" + pushParams
+      uri: "pc_app_setup_settings",
     };
 
     try {
-      const abilityContext = this.getContext().abilityContext;
-      await abilityContext.startAbility(want);
-      return true;
+      await context.abilityContext.startAbility(want);
     } catch (err) {
-      const error = err as BusinessError;
-      console.error(`[Autostart] startAbility failed: code=${error.code}, message=${error.message}`);
-      return false;
+      const wrapped = wrapBusinessError(err);
+      hilog.error(DOMAIN, "Autostart", "startAbility failed: %{public}s", wrapped.message);
+      throw wrapped;
     }
+    if (!context.isActive()) {
+      throw new Error("Autostart bridge session ended during settings launch");
+    }
+    return true;
   }
 
-  /**
-   * Queries whether autostart is enabled for this application.
-   *
-   * Uses `autoStartupManager.getAutoStartupStatusForSelf()` (API 21+).
-   * On error 801 (capability not supported, e.g. unsupported device type),
-   * silently returns `false`.
-   *
-   * Note: The API version guard (sdk_api_version >= 21) is enforced on the Rust side.
-   * This ArkTS method is only called when the version check passes.
-   */
-  private async queryAutostartStatus(): Promise<boolean> {
-    try {
-      return await autoStartupManager.getAutoStartupStatusForSelf();
-    } catch (err) {
-      const error = err as BusinessError;
-      if (error.code === 801) {
-        // Capability not supported on this device — return false silently.
-        return false;
-      }
-      console.error(`[Autostart] getAutoStartupStatusForSelf failed: code=${error.code}, message=${error.message}`);
+  private async queryAutostartStatus(context: BridgeCallContext): Promise<boolean> {
+    if (deviceInfo.sdkApiVersion < 21) {
       return false;
     }
+    let enabled: boolean;
+    try {
+      enabled = await autoStartupManager.getAutoStartupStatusForSelf();
+    } catch (err) {
+      const error = err as BusinessError;
+      if (error && error.code === 801) {
+        return false;
+      }
+      const wrapped = wrapBusinessError(err);
+      hilog.error(
+        DOMAIN,
+        "Autostart",
+        "getAutoStartupStatusForSelf failed: %{public}s",
+        wrapped.message,
+      );
+      throw wrapped;
+    }
+    if (!context.isActive()) {
+      throw new Error("Autostart bridge session ended during status query");
+    }
+    return enabled;
   }
 }

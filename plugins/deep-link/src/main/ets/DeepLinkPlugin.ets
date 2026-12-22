@@ -1,47 +1,28 @@
 import {
   AsyncPluginBase,
   BridgeCallContext,
-  BridgeTypedValue,
   BridgeContextRequirement,
+  BridgeTypedValue,
   expectBridgeRequestType,
 } from "@ohos-rs/ability";
 
-// ── Bridge type name contracts ────────────────────────────────────────────────
-// These must match the Rust-side `impl_bridge_napi_type!` TYPE_NAME values.
-
+const PLUGIN_ID = "ohos.deep-link";
 const GET_URI_REQUEST_TYPE = "ohos.deep-link.GetUriRequest";
 const GET_URI_RESPONSE_TYPE = "ohos.deep-link.GetUriResponse";
 
-// ── AppStorage keys ───────────────────────────────────────────────────────────
-// Populated by NativeAbility.ets:
-//   - "initialWantUri": set once in onCreate(want) — the cold-start want.uri.
-//   - "wantUri": set in onCreate(want) and updated in onNewWant(want) — the latest want.uri.
+class DeepLinkUriResponse {
+  // Omit when empty (never null) so derived napi-ohos decoding maps it to None.
+  readonly uri?: string;
 
-const INITIAL_WANT_URI_KEY = "initialWantUri";
-const LATEST_WANT_URI_KEY = "wantUri";
-
-class DeepLinkGetUriResponse {
-  readonly uri: string | null;
-
-  constructor(uri: string | null) {
-    this.uri = uri;
+  constructor(uri: string) {
+    if (uri.length > 0) {
+      this.uri = uri;
+    }
   }
-}
-
-/**
- * Reads a URI string from `AppStorage`. Returns `null` for empty or missing values
- * so the Rust facade receives `Ok(None)` for normal (non-deep-link) launches.
- */
-function readUri(storageKey: string): string | null {
-  const uri = AppStorage.get<string>(storageKey);
-  if (uri === undefined || uri === null || uri.length === 0) {
-    return null;
-  }
-  return uri;
 }
 
 export class DeepLinkPlugin extends AsyncPluginBase {
-  readonly id = "ohos.deep-link";
+  readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
 
   async invokeAsync(
@@ -50,25 +31,25 @@ export class DeepLinkPlugin extends AsyncPluginBase {
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
     if (!context.isActive()) {
-      throw new Error("Bridge session is no longer active");
+      throw new Error("Deep-link bridge session is no longer active");
     }
 
     if (action === "get-initial-uri") {
-      expectBridgeRequestType(payload, "ohos.deep-link", action, GET_URI_REQUEST_TYPE);
+      expectBridgeRequestType(payload, PLUGIN_ID, action, GET_URI_REQUEST_TYPE);
       return {
         typeName: GET_URI_RESPONSE_TYPE,
-        value: new DeepLinkGetUriResponse(readUri(INITIAL_WANT_URI_KEY)),
+        value: new DeepLinkUriResponse(context.getInitialWantUri()),
       };
     }
 
     if (action === "get-latest-uri") {
-      expectBridgeRequestType(payload, "ohos.deep-link", action, GET_URI_REQUEST_TYPE);
+      expectBridgeRequestType(payload, PLUGIN_ID, action, GET_URI_REQUEST_TYPE);
       return {
         typeName: GET_URI_RESPONSE_TYPE,
-        value: new DeepLinkGetUriResponse(readUri(LATEST_WANT_URI_KEY)),
+        value: new DeepLinkUriResponse(context.getLatestWantUri()),
       };
     }
 
-    throw new Error(`Unsupported ohos.deep-link action '${action}'`);
+    throw new Error(`Unsupported ${PLUGIN_ID} action '${action}'`);
   }
 }

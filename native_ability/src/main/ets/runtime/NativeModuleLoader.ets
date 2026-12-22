@@ -39,6 +39,10 @@ export class NativeModuleLoader {
     return resolved;
   }
 
+  static getLoaded(moduleName: string): Module | undefined {
+    return NativeModuleLoader.modules[moduleName.trim()];
+  }
+
   static async load(moduleName: string, mode: "async" | "sync" = "async"): Promise<Module> {
     const resolvedModuleName = NativeModuleLoader.resolveModuleNames(moduleName)[0] ?? "";
     const cached = NativeModuleLoader.modules[resolvedModuleName];
@@ -89,12 +93,18 @@ export class NativeModuleLoader {
       if (typeof module.onBackPressIntercept === "function") {
         return module.onBackPressIntercept();
       }
-      if (typeof module.on_back_press_intercept === "function") {
-        return module.on_back_press_intercept();
-      }
     } catch (error) {
       console.error(`Native back-press interceptor failed: ${String(error)}`);
     }
     return false;
   }
+}
+
+/**
+ * Dispatches an `@Entry` page's synchronous `onBackPress` callback to its already-loaded native
+ * module. Return this value directly from the page callback: `true` consumes back, `false` lets
+ * ArkUI perform its default navigation.
+ */
+export function invokeNativeBackPressInterceptor(moduleName: string): boolean {
+  return NativeModuleLoader.invokeBackPressInterceptor(moduleName);
 }

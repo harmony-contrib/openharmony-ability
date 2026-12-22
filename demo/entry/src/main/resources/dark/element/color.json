@@ -1,0 +1,112 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#0E141F"
+    },
+    {
+      "name": "page_bg",
+      "value": "#0E141F"
+    },
+    {
+      "name": "card_bg",
+      "value": "#182231"
+    },
+    {
+      "name": "card_border",
+      "value": "#2B394D"
+    },
+    {
+      "name": "hero_bg",
+      "value": "#111C2F"
+    },
+    {
+      "name": "hero_chip",
+      "value": "#263650"
+    },
+    {
+      "name": "hero_text",
+      "value": "#F7FAFF"
+    },
+    {
+      "name": "hero_muted",
+      "value": "#C4D0E4"
+    },
+    {
+      "name": "text_primary",
+      "value": "#F3F6FC"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#C5D0E0"
+    },
+    {
+      "name": "text_hint",
+      "value": "#A2B1C6"
+    },
+    {
+      "name": "accent",
+      "value": "#A9C2FF"
+    },
+    {
+      "name": "action_bg",
+      "value": "#22345B"
+    },
+    {
+      "name": "verify_bg",
+      "value": "#202D42"
+    },
+    {
+      "name": "tab_bg",
+      "value": "#202C3D"
+    },
+    {
+      "name": "tab_selected_bg",
+      "value": "#2B55C9"
+    },
+    {
+      "name": "tab_selected_text",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "surface_bg",
+      "value": "#202C3D"
+    },
+    {
+      "name": "surface_border",
+      "value": "#34445C"
+    },
+    {
+      "name": "status_idle",
+      "value": "#A2B0C6"
+    },
+    {
+      "name": "status_running",
+      "value": "#F0B55C"
+    },
+    {
+      "name": "status_success",
+      "value": "#70D0A0"
+    },
+    {
+      "name": "status_error",
+      "value": "#FF9C9C"
+    },
+    {
+      "name": "status_idle_bg",
+      "value": "#243044"
+    },
+    {
+      "name": "status_running_bg",
+      "value": "#3C2D14"
+    },
+    {
+      "name": "status_success_bg",
+      "value": "#163527"
+    },
+    {
+      "name": "status_error_bg",
+      "value": "#3B2326"
+    }
+  ]
+}

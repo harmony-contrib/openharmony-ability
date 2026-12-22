@@ -1,4 +1,5 @@
 export { NativeAbility } from "./src/main/ets/ability/NativeAbility";
+export { NativeWindowAbility } from "./src/main/ets/ability/NativeWindowAbility";
 export {
   AsyncPluginBase,
   LazyPlugin,
@@ -13,10 +14,13 @@ export type {
   AsyncBridgePlugin,
   BridgeBindings,
   BridgeCallContext,
+  BridgeComponentTouchEvent,
   BridgeContextRequirement,
+  BridgeDispatchHook,
   BridgeLifecycleEvent,
   BridgeLifecycleKind,
   BridgeLifecyclePayload,
+  BridgeSurfaceRegion,
   BridgeTypedValue,
   BridgePlugin,
   BridgePluginContext,
@@ -28,79 +32,50 @@ export type {
   Module,
 } from "./src/main/ets/ability/type";
 export { DefaultXComponent } from "./src/main/ets/components/DefaultXComponent";
-export { notifyPrimaryWebviewController } from "./src/main/ets/components/DefaultXComponent";
-export { invokeNativeBackPressInterceptor } from "./src/main/ets/runtime/BackPress";
+export { invokeNativeBackPressInterceptor } from "./src/main/ets/runtime/NativeModuleLoader";
 export { WindowManager } from "./src/main/ets/window/WindowManager";
 
-// ─── Menu helpers (exported for MenuPlugin.ets bridge plugin) ───────────────
+// ─── Per-window pre-IME key interceptor & UI-agnostic edit target registries ─
 export {
-  setMenuClickHandler,
-  getMenuClickHandler,
-  unregisterMenuClickHandler,
-  setMenuBarRecoverFn,
-  getMenuBarRecoverFn,
-  unregisterMenuBarRecoverFn,
-  getMenuDataCallback,
-  registerMenuDataCallback,
-  unregisterMenuDataCallback,
-  windowKeyForId,
-  isMenubarVisible,
-} from "./src/main/ets/components/MenuBarComponent";
-export type { MenuDataCallback } from "./src/main/ets/components/MenuBarComponent";
+  registerWindowKeyPreImeInterceptor,
+  dispatchWindowKeyPreIme,
+} from "./src/main/ets/window/WindowKeyInterceptorRegistry";
+export type { WindowKeyPreImeHandler } from "./src/main/ets/window/WindowKeyInterceptorRegistry";
 export {
-  setPredefinedActionExecutor,
-  getPredefinedActionExecutor,
-  PredefinedActionExecutor,
-  MenuManager,
-} from "./src/main/ets/helper/menu";
+  registerWindowEditTarget,
+  getWindowEditTarget,
+} from "./src/main/ets/window/WindowEditTargetRegistry";
+export type { WindowEditTarget } from "./src/main/ets/window/WindowEditTargetRegistry";
+
+// ─── Menubar extension seam (consumed by the menu plugin package) ────────────
+export {
+  menuKeyForWindow,
+  registerWindowMenuBar,
+  getMenuBarPort,
+} from "./src/main/ets/components/MenuBarRegistry";
 export type {
-  MenuItemData,
-  AboutMetadataData,
-  PredefinedType,
-} from "./src/main/ets/helper/menu_types";
+  MenuBarSlotProps,
+  MenuBarSlotBuilder,
+  MenuBarPort,
+} from "./src/main/ets/components/MenuBarRegistry";
 
-// ─── StatusBar helpers (exported for StatusbarPlugin.ets bridge plugin) ─────
+// ─── Mobile navigation extension seam (consumed by the navigation plugin) ────
 export {
-  getAbilityContext,
-  createPixelMapFromRgba,
-  createPixelMapFromRgbaWH,
-  fillMenuItemAbilityName,
-  processMenuItemIcons,
-  reRegisterStatusBarClickHandlers,
-  setCurrentAbilityName,
-  setAbilityContext,
-} from "./src/main/ets/helper/StatusBarUtils";
-export type { StatusBarIconRgba } from "./src/main/ets/ability/type";
+  navKeyForWindow,
+  registerWindowNavigation,
+  subscribeWindowNavigation,
+  getNavigationTopBuilder,
+  getNavigationBottomBuilder,
+  getNavigationPort,
+} from "./src/main/ets/components/NavigationSlot";
+export type {
+  NavigationSlotProps,
+  NavigationSlotBuilder,
+  NavigationPort,
+} from "./src/main/ets/components/NavigationSlot";
 
-// ─── Key synthesis helpers (exported for WebviewPlugin.ets bridge plugin) ────
-// ohos-webview-key-synthesis: synthetic DOM KeyboardEvents for the webview
-// (ArkWeb's native key events are degenerate — see helper for details).
-export {
-  notifyKeySynthesisController,
-  synthesizeDomKeyEvent,
-  KEY_SYNTHESIS_SHIM,
-  setWebFocused,
-  isWebFocused,
-} from "./src/main/ets/helper/key_synthesis";
-
-// ─── Zoom-flag reader (consumed via the helper module directly) ──────────────
-// WebviewPlugin.create stores the create payload's zoomHotkeys policy through
-// WindowManager.setWebviewFlags -> accelerator_matcher's per-window map; ONLY
-// the keyboard accelerator matcher (MainPage/SubWindowPage) reads it, to decide
-// whether to consume Ctrl+=/-/0 before the page. It no longer gates ArkWeb
-// `zoomAccess`: 8e32424d pinned zoomAccess(true) at webview build because it
-// is the master switch over gesture AND programmatic zoom (1125 regression
-// M36-36/42/45 — a false value rejects WebviewController.zoom() with
-// "Function not enabled"). Consumers import `isZoomHotkeysEnabled` from
-// ../helper/accelerator_matcher directly; no package-level re-export remains.
-
-// ─── Shared bridge-plugin utilities (issue #87 minor-6) ──────────────────────
-// DOMAIN used to be re-declared in every plugin that logs via hilog; the
-// request-type validator and the { accepted: boolean } acknowledgement shape
-// were duplicated per plugin with drifting signatures. Plugins import these
-// from "@ohos-rs/ability" instead (pack-plugins.ps1 rewrites that specifier
-// to the internal path when assembling the published HAR).
-export { DOMAIN, NATIVE_MODULE_STORAGE_KEY } from "./src/main/ets/helper/constants";
+// ─── Shared bridge-plugin utilities ──────────────────────────────────────────
+export { DOMAIN, MAIN_WINDOW_ID } from "./src/main/ets/helper/constants";
 export {
   expectBridgeRequestType,
   BridgeAcknowledgement,

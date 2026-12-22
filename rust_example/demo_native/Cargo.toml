@@ -1,17 +1,20 @@
 [package]
 name = "demo_native"
-version = "0.1.0"
-edition = "2021"
+version = "1.0.0-beta.3"
+edition.workspace = true
+license.workspace = true
 publish = false
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-napi-ohos = { workspace = true, features = ["tokio_rt"] }
+openharmony-ability-plugin-accessibility.workspace = true
+napi-ohos = { workspace = true, features = ["tokio_rt", "tokio_sync"] }
 napi-derive-ohos = { workspace = true }
 
 openharmony-ability = { workspace = true }
+openharmony-ability-plugin-audio = { workspace = true }
 openharmony-ability-derive = { workspace = true }
 openharmony-ability-plugin-app-control = { workspace = true }
 openharmony-ability-plugin-files = { workspace = true }
@@ -20,15 +23,17 @@ openharmony-ability-plugin-resource = { workspace = true }
 openharmony-ability-plugin-url = { workspace = true }
 openharmony-ability-plugin-webview = { workspace = true }
 openharmony-ability-plugin-window = { workspace = true }
-openharmony-ability-plugin-global-shortcut = { workspace = true }
 openharmony-ability-plugin-deep-link = { workspace = true }
+openharmony-ability-plugin-fault-injection = { workspace = true }
 openharmony-ability-plugin-autostart = { workspace = true }
+openharmony-ability-plugin-system-state = { path = "../../crates/plugin-system-state" }
+openharmony-ability-plugin-clipboard = { path = "../../crates/plugin-clipboard" }
+openharmony-ability-plugin-notification = { path = "../../crates/plugin-notification" }
+openharmony-ability-plugin-navigation = { path = "../../crates/plugin-navigation" }
 ohos-hilog-binding = { workspace = true }
 futures-channel = { workspace = true }
-futures-executor = "0.3"
+futures-executor = { workspace = true }
 http = { workspace = true }
-# Required because the #[ability(...)] macro expands to code that calls log::info!
-log = "0.4"
 
 [build-dependencies]
 napi-build-ohos = { workspace = true }
