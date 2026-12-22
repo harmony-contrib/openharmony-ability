@@ -53,6 +53,8 @@ const GET_NETWORK_STATUS_REQUEST_TYPE = "ohos.system-state.GetNetworkStatusReque
 const GET_NETWORK_STATUS_RESPONSE_TYPE = "ohos.system-state.GetNetworkStatusResponse";
 const GET_POWER_STATUS_REQUEST_TYPE = "ohos.system-state.GetPowerStatusRequest";
 const GET_POWER_STATUS_RESPONSE_TYPE = "ohos.system-state.GetPowerStatusResponse";
+const GET_BATTERY_STATUS_REQUEST_TYPE = "ohos.system-state.GetBatteryStatusRequest";
+const GET_BATTERY_STATUS_RESPONSE_TYPE = "ohos.system-state.GetBatteryStatusResponse";
 const SET_NOW_PLAYING_REQUEST_TYPE = "ohos.system-state.NowPlayingRequest";
 const SET_NOW_PLAYING_RESPONSE_TYPE = "ohos.system-state.SetNowPlayingResponse";
 const CHANGED_EVENT_TYPE = "ohos.system-state.ChangedEvent";
@@ -283,6 +285,18 @@ class GetPowerStatusResponse {
   constructor(onBattery: boolean, hasBattery: boolean) {
     this.onBattery = onBattery;
     this.hasBattery = hasBattery;
+  }
+}
+
+class GetBatteryStatusResponse {
+  readonly batteryPercent: number;
+  readonly chargingState: number;
+  readonly pluggedType: number;
+
+  constructor(batteryPercent: number, chargingState: number, pluggedType: number) {
+    this.batteryPercent = batteryPercent;
+    this.chargingState = chargingState;
+    this.pluggedType = pluggedType;
   }
 }
 
@@ -877,6 +891,25 @@ export class SystemStatePlugin extends AsyncPluginBase {
       return {
         typeName: GET_POWER_STATUS_RESPONSE_TYPE,
         value: new GetPowerStatusResponse(onBattery, hasBattery),
+      };
+    }
+
+    if (action === "get-battery-status") {
+      expectBridgeRequestType(payload, this.id, action, GET_BATTERY_STATUS_REQUEST_TYPE);
+      if (batteryInfo.isBatteryPresent === false) {
+        throw new Error("Battery is not present on this device");
+      }
+      const batteryPercent = batteryInfo.batterySOC;
+      if (!Number.isInteger(batteryPercent) || batteryPercent < 0 || batteryPercent > 100) {
+        throw new Error(`Invalid battery state of charge: ${batteryPercent}`);
+      }
+      return {
+        typeName: GET_BATTERY_STATUS_RESPONSE_TYPE,
+        value: new GetBatteryStatusResponse(
+          batteryPercent,
+          batteryInfo.chargingStatus,
+          batteryInfo.pluggedType,
+        ),
       };
     }
 

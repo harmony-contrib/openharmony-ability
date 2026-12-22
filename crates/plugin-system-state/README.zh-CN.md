@@ -69,11 +69,15 @@ async fn displays(app: &OpenHarmonyApp) -> Result<Vec<DisplaySnapshot>> {
 | `available_area` | `get-available-area` | 查询默认显示器可用区域。 |
 | `network_status` | `get-network-status` | 查询网络状态。请在应用模块 `module.json5` 的 `requestPermissions` 中声明 `ohos.permission.GET_NETWORK_INFO`。 |
 | `displays` | `get-displays` | 查询显示器尺寸、密度、可用区域等快照。 |
+| `battery_status` | `get-battery-status` | 从 `batteryInfo` 查询电池电量、充电状态和充电器类型；无需额外权限。 |
 
 ## 行为与生命周期
 
 - 通过 `app.system_state()?`（`SystemStateExt`）或 `SystemStateClient::new(app)?` 创建 client。
 - 热状态等级对应平台 `ThermalLevel`（0–7）。显示器尺寸和区域保留平台数值，密度由 `density_pixels` 单独提供。`SetNowPlayingRequest.artwork` 直接传输原始图片字节（`Option<Uint8Array>`）。
+- `battery_status` 返回 0–100 的 `battery_percent`、原始 `charging_state`
+  （0 未知、1 充电中、2 未充电、3 已充满）以及原始 `plugged_type`
+  （0 无、1 AC、2 USB、3 无线）。设备无电池时返回错误。
 - 通过 `SystemStateClient::set_event_sender` / `set_media_command_sender` 注册实例级回调 sender（归属 `SystemStateBridgePlugin` 实例并在 `AbilityDestroyed` 时清空）。事件 `kind` 为 `thermal`、`sleep`、`wake`、`lock-screen`、`unlock-screen`、`locale`、`power-source`、`network`、`available-area`、`displays` 或 `suspend-delay-expired`。
 - ArkTS 在插件安装时订阅热状态、显示器和屏幕/睡眠事件，销毁时释放监听。部分订阅失败会记录日志，不能假定每类事件都可用。
 

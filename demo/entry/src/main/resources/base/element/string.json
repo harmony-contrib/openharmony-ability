@@ -879,6 +879,22 @@
     {
       "name": "demo_p20_action_settings",
       "value": "Request in settings"
+    },
+    {
+      "name": "demo_p21_title",
+      "value": "Battery level and charging"
+    },
+    {
+      "name": "demo_p21_description",
+      "value": "Reads battery state of charge, charging state, and charger type from the system batteryInfo values without changing device state."
+    },
+    {
+      "name": "demo_p21_verify",
+      "value": "Battery level is 0–100; charging and plugged enum values match the platform values, and refreshing after plugging or unplugging the charger shows the changed state."
+    },
+    {
+      "name": "demo_p21_action_refresh",
+      "value": "Refresh battery"
     }
   ]
 }

@@ -879,6 +879,22 @@
     {
       "name": "demo_p20_action_settings",
       "value": "在设置中申请"
+    },
+    {
+      "name": "demo_p21_title",
+      "value": "电池电量与充电状态"
+    },
+    {
+      "name": "demo_p21_description",
+      "value": "读取系统 batteryInfo 的电池电量、充电状态与充电器类型，不修改设备状态。"
+    },
+    {
+      "name": "demo_p21_verify",
+      "value": "电量在 0–100 之间；充电和插电枚举值与平台一致，插拔充电器后刷新会显示变化后的状态。"
+    },
+    {
+      "name": "demo_p21_action_refresh",
+      "value": "刷新电池"
     }
   ]
 }

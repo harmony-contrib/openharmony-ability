@@ -549,6 +549,29 @@ impl_bridge_napi_type!(
     "ohos.system-state.GetPowerStatusResponse"
 );
 
+#[napi(object)]
+#[derive(Clone, Debug, Default)]
+pub struct GetBatteryStatusRequest {}
+impl_bridge_napi_type!(
+    GetBatteryStatusRequest,
+    "ohos.system-state.GetBatteryStatusRequest"
+);
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct GetBatteryStatusResponse {
+    /// Battery state of charge in percent, 0–100.
+    pub battery_percent: i32,
+    /// Raw BatteryChargeState: 0 unknown, 1 charging, 2 not charging, 3 full.
+    pub charging_state: i32,
+    /// Raw BatteryPluggedType: 0 none, 1 AC, 2 USB, 3 wireless.
+    pub plugged_type: i32,
+}
+impl_bridge_napi_type!(
+    GetBatteryStatusResponse,
+    "ohos.system-state.GetBatteryStatusResponse"
+);
+
 /// Bitmask flags for [`SetNowPlayingRequest::commands`].
 pub mod media_command {
     pub const PLAY: u32 = 1 << 0;
@@ -862,6 +885,16 @@ impl SystemStateClient {
             .await
     }
 
+    pub async fn battery_status(&self) -> Result<GetBatteryStatusResponse> {
+        self.bridge
+            .call_async::<SystemStateBridgePlugin, GetBatteryStatusRequest, GetBatteryStatusResponse>(
+                "get-battery-status",
+                GetBatteryStatusRequest {},
+                BridgeCallOptions::default(),
+            )
+            .await
+    }
+
     pub async fn request_suspend_delay(&self, reason: String) -> Result<String> {
         if reason.trim().is_empty()
             || reason.chars().count() > 256
@@ -1061,6 +1094,14 @@ mod tests {
         assert_eq!(
             GetPowerStatusResponse::TYPE_NAME,
             "ohos.system-state.GetPowerStatusResponse"
+        );
+        assert_eq!(
+            GetBatteryStatusRequest::TYPE_NAME,
+            "ohos.system-state.GetBatteryStatusRequest"
+        );
+        assert_eq!(
+            GetBatteryStatusResponse::TYPE_NAME,
+            "ohos.system-state.GetBatteryStatusResponse"
         );
         assert_eq!(
             SetNowPlayingRequest::TYPE_NAME,

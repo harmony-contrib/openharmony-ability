@@ -51,6 +51,7 @@ Merge the factory into the existing Ability and retain native-module/page config
 | `available_area` | `get-available-area` | Query the default display's available area. |
 | `network_status` | `get-network-status` | Query network status. Declare `ohos.permission.GET_NETWORK_INFO` in the application module’s `module.json5` under `requestPermissions`. |
 | `displays` | `get-displays` | Query display size, density and available-area snapshots. |
+| `battery_status` | `get-battery-status` | Query battery percent, charging state and charger type from `batteryInfo`; no extra permission is required. |
 
 Call through the Rust facade. The host dispatches named N-API requests/responses; platform objects remain in ArkTS.
 
@@ -58,6 +59,9 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 
 - Construct the client with `app.system_state()?` (`SystemStateExt`) or `SystemStateClient::new(app)?`.
 - Thermal values follow platform `ThermalLevel` (0–7). Display sizes/areas retain platform numeric values; density is provided separately as `density_pixels`. `SetNowPlayingRequest.artwork` carries raw image bytes (`Option<Uint8Array>`).
+- `battery_status` returns `battery_percent` in 0–100, raw `charging_state`
+  (0 unknown, 1 charging, 2 not charging, 3 full), and raw `plugged_type`
+  (0 none, 1 AC, 2 USB, 3 wireless). Devices without a battery return an error.
 - Subscribe to system state and media command events via `SystemStateClient::set_event_sender` / `set_media_command_sender` (instance-scoped to `SystemStateBridgePlugin`, cleared on `AbilityDestroyed`). Event `kind` is one of `thermal`, `sleep`, `wake`, `lock-screen`, `unlock-screen`, `locale`, `power-source`, `network`, `available-area`, `displays`, or `suspend-delay-expired`.
 - `request-suspend-delay` / `cancel-suspend-delay` use dedicated `SuspendDelayRequest`/`Response` and `CancelSuspendDelayRequest`/`Response` types; the timeout callback automatically calls `backgroundTaskManager.cancelSuspendDelay` and emits `"suspend-delay-expired"`.
 - `set-now-playing` uses `media_command` bitmask flags (`PLAY`, `PAUSE`, `STOP`, `NEXT`, `PREVIOUS`, `SEEK`, `ALL`) to toggle AVSession transport control listeners dynamically.

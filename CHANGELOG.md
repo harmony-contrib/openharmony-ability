@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add `get-battery-status` to the system-state plugin, exposing battery percent, raw charging
+  state and charger type from `batteryInfo`; add demo PLATFORM-21 for battery and charging
+  status.
 - Extend the permission plugin with a side-effect-free `get-status` lookup and the API 12+
   `request-in-settings` action, and add demo PLATFORM-20 for permission lifecycle status,
   explicit re-request, and settings-path results.
