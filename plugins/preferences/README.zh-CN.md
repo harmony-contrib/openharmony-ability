@@ -59,7 +59,11 @@ export default class EntryAbility extends NativeAbility {
 ## 运行限制
 
 - 仅支持 `string`、`bool` 和 `number`。值由 `kind` 和匹配的可选字段表示；非法组合会被拒绝。
-- 文件名和键必须非空、不超过 256 字符且不含控制字符。平台 `get`、`put`、`delete` 操作作用于内存中的 Preferences 对象；调用 `flush` 后才保存到偏好设置文件。
+- 文件名必须为 1–255 UTF-8 字节且不能包含 `/`；键必须为 1–1024 UTF-8 字节；字符串值上限
+  16 MB。平台 `get`、`put`、`delete` 操作作用于内存中的 Preferences 对象；调用 `flush` 后才
+  保存到偏好设置文件。
+- 基线是 API 12+ 的 ArkTS Preferences 默认 XML 存储模式，不选择 GSKV（API 18+），不使用
+  native C API，也不支持多进程并发写入。
 - 不需要额外权限。插件每次调用使用 `preferences.getPreferences(context.abilityContext, name)`，
   调用结束后不保留 Preferences、上下文或 Env 对象。
 - 平台错误保留数字错误码和消息。键不存在或存储值类型不匹配时，`get` 返回传入的默认值。

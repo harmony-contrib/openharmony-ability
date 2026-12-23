@@ -11,8 +11,9 @@ use openharmony_ability::{
     BridgeNapiType, BridgePlugin, BridgeRuntime, OpenHarmonyApp,
 };
 
-const MAX_NAME_CHARS: usize = 256;
-const MAX_KEY_CHARS: usize = 256;
+const MAX_NAME_BYTES: usize = 255;
+const MAX_KEY_BYTES: usize = 1024;
+const MAX_STRING_VALUE_BYTES: usize = 16 * 1024 * 1024;
 
 // ── Bridge plugin declaration ────────────────────────────────────────────────
 
@@ -115,26 +116,37 @@ pub enum PreferenceValue {
     Number(f64),
 }
 
-fn validate_text(field: &str, value: &str, max_chars: usize) -> Result<()> {
-    if value.trim().is_empty() {
-        return Err(Error::from_reason(format!(
-            "Invalid preferences {field}: value must not be empty"
-        )));
+fn validate_name(value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > MAX_NAME_BYTES {
+        return Err(Error::from_reason(
+            "Invalid preferences name: length must be 1-255 UTF-8 bytes",
+        ));
     }
-    if value.chars().count() > max_chars {
-        return Err(Error::from_reason(format!(
-            "Invalid preferences {field}: value is too long"
-        )));
+    if value.contains('/') {
+        return Err(Error::from_reason(
+            "Invalid preferences name: '/' is not allowed",
+        ));
     }
-    if value.chars().any(char::is_control) {
-        return Err(Error::from_reason(format!(
-            "Invalid preferences {field}: control characters are not allowed"
-        )));
+    Ok(())
+}
+
+fn validate_key(value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > MAX_KEY_BYTES {
+        return Err(Error::from_reason(
+            "Invalid preferences key: length must be 1-1024 UTF-8 bytes",
+        ));
     }
     Ok(())
 }
 
 fn validate_value(value: &PreferenceValue) -> Result<()> {
+    if let PreferenceValue::String(string) = value {
+        if string.len() > MAX_STRING_VALUE_BYTES {
+            return Err(Error::from_reason(
+                "Invalid preferences string: value exceeds 16 MB",
+            ));
+        }
+    }
     if let PreferenceValue::Number(number) = value {
         if !number.is_finite() {
             return Err(Error::from_reason(
@@ -276,8 +288,8 @@ impl PreferencesClient {
         key: &str,
         default: PreferenceValue,
     ) -> Result<PreferenceValue> {
-        validate_text("name", name, MAX_NAME_CHARS)?;
-        validate_text("key", key, MAX_KEY_CHARS)?;
+        validate_name(name)?;
+        validate_key(key)?;
         validate_value(&default)?;
         let response = self
             .call::<PreferencesGetRequest, PreferencesGetResponse>(
@@ -306,8 +318,8 @@ impl PreferencesClient {
 
     /// Stages a value. Call [`Self::flush`] to persist the change.
     pub async fn put(&self, name: &str, key: &str, value: PreferenceValue) -> Result<()> {
-        validate_text("name", name, MAX_NAME_CHARS)?;
-        validate_text("key", key, MAX_KEY_CHARS)?;
+        validate_name(name)?;
+        validate_key(key)?;
         validate_value(&value)?;
         let response = self
             .call::<PreferencesPutRequest, PreferencesAcknowledgement>(
@@ -320,7 +332,7 @@ impl PreferencesClient {
 
     /// Persists all staged changes for the named preferences file.
     pub async fn flush(&self, name: &str) -> Result<()> {
-        validate_text("name", name, MAX_NAME_CHARS)?;
+        validate_name(name)?;
         let response = self
             .call::<PreferencesFlushRequest, PreferencesAcknowledgement>(
                 "flush",
@@ -332,8 +344,8 @@ impl PreferencesClient {
 
     /// Marks a key for deletion. Call [`Self::flush`] to persist the deletion.
     pub async fn delete(&self, name: &str, key: &str) -> Result<()> {
-        validate_text("name", name, MAX_NAME_CHARS)?;
-        validate_text("key", key, MAX_KEY_CHARS)?;
+        validate_name(name)?;
+        validate_key(key)?;
         let response = self
             .call::<PreferencesDeleteRequest, PreferencesAcknowledgement>(
                 "delete",
@@ -459,14 +471,34 @@ mod tests {
     }
 
     #[test]
-    fn validation_rejects_empty_names_keys_and_non_finite_numbers() {
-        assert!(validate_text("name", "", MAX_NAME_CHARS).is_err());
-        assert!(validate_text("name", " ", MAX_NAME_CHARS).is_err());
-        assert!(validate_text("key", "bad\nkey", MAX_KEY_CHARS).is_err());
+    fn validation_uses_official_byte_limits_and_name_rules() {
+        assert!(validate_name("").is_err());
+        assert!(validate_name("a/b").is_err());
+        assert!(validate_name(&"a".repeat(MAX_NAME_BYTES)).is_ok());
+        assert!(validate_name(&"a".repeat(MAX_NAME_BYTES + 1)).is_err());
+        // 85 three-byte characters are 255 UTF-8 bytes, so the limit is byte-based.
+        assert!(validate_name(&"汉".repeat(85)).is_ok());
+        assert!(validate_name(&"汉".repeat(86)).is_err());
+        assert!(validate_name("bridge-lab-demo").is_ok());
+        assert!(validate_key("").is_err());
+        assert!(validate_key(&"k".repeat(MAX_KEY_BYTES)).is_ok());
+        assert!(validate_key(&"k".repeat(MAX_KEY_BYTES + 1)).is_err());
+        assert!(validate_key(&"键".repeat(341)).is_ok());
+        assert!(validate_key(&"键".repeat(342)).is_err());
+    }
+
+    #[test]
+    fn validation_rejects_oversized_strings_and_non_finite_numbers() {
+        assert!(
+            validate_value(&PreferenceValue::String("x".repeat(MAX_STRING_VALUE_BYTES))).is_ok()
+        );
+        assert!(validate_value(&PreferenceValue::String(
+            "x".repeat(MAX_STRING_VALUE_BYTES + 1)
+        ))
+        .is_err());
         assert!(validate_value(&PreferenceValue::Number(f64::NAN)).is_err());
         assert!(validate_value(&PreferenceValue::Number(f64::INFINITY)).is_err());
         assert!(validate_value(&PreferenceValue::Number(0.0)).is_ok());
-        assert!(validate_text("name", "bridge-lab-demo", MAX_NAME_CHARS).is_ok());
     }
 
     #[test]

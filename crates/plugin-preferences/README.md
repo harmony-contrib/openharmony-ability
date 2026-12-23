@@ -83,9 +83,12 @@ async fn remember_tab(app: &OpenHarmonyApp) -> Result<()> {
 
 ## Behavior and lifecycle
 
-- Values are limited to `string`, `bool`, and `number` (`PreferenceValue`). The preferences file
-  name and keys must be non-empty, at most 256 characters, and free of control characters;
-  numbers must be finite.
+- Values are limited to `string`, `bool`, and `number` (`PreferenceValue`). File names must be
+  1–255 UTF-8 bytes and must not contain `/`; keys must be 1–1024 UTF-8 bytes; string values are
+  limited to 16 MB and numbers must be finite.
+- This plugin uses the ArkTS Preferences API on API 12+ with its default XML storage mode. It does
+  not select GSKV (API 18+) or use the native C API. XML changes stay in memory until `flush`; do
+  not use concurrent writers.
 - `get` follows HarmonyOS Preferences semantics: a missing key or a value of another type returns
   the supplied default. The typed helpers additionally reject a response of the wrong type.
 - `put` and `delete` modify the in-memory Preferences object only until `flush(name)` succeeds.

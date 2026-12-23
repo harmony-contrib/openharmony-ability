@@ -84,8 +84,11 @@ function wrapBusinessError(err: ESObject): Error {
 }
 
 function requireText(field: string, value: ESObject): string {
-  if (typeof value !== "string" || value.trim().length === 0) {
+  if (typeof value !== "string" || value.length === 0) {
     throw new Error(`Preferences ${field} must be a non-empty string`);
+  }
+  if (field === "name" && value.includes("/")) {
+    throw new Error("Preferences name must not contain '/'");
   }
   return value as string;
 }

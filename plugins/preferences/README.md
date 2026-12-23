@@ -64,9 +64,12 @@ objects remain in ArkTS.
 
 - Only `string`, `bool`, and `number` values are supported. A value is represented by a `kind` plus
   matching optional field; invalid combinations are rejected.
-- File names and keys must be non-empty, at most 256 characters, and free of control characters.
-  The platform `get`, `put`, and `delete` operations work on an in-memory Preferences object;
-  call `flush` to save it to the preferences file.
+- File names must be 1–255 UTF-8 bytes and must not contain `/`; keys must be 1–1024 UTF-8
+  bytes; string values are limited to 16 MB. The platform `get`, `put`, and `delete` operations
+  work on an in-memory Preferences object; call `flush` to save it to the preferences file.
+- The baseline is the ArkTS Preferences API on API 12+ with its default XML storage mode. It
+  does not select GSKV (API 18+) or use the native C API, and it does not support concurrent
+  writers.
 - No extra permission is required. The plugin uses
   `preferences.getPreferences(context.abilityContext, name)` for each call and retains no
   Preferences, context, or Env object after the call.

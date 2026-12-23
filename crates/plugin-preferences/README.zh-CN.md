@@ -80,7 +80,10 @@ async fn remember_tab(app: &OpenHarmonyApp) -> Result<()> {
 
 ## 行为与生命周期
 
-- 值仅支持 `string`、`bool` 和 `number`（`PreferenceValue`）。偏好设置文件名与键必须非空、不超过 256 字符且不含控制字符；数字必须是有限值。
+- 值仅支持 `string`、`bool` 和 `number`（`PreferenceValue`）。文件名必须为 1–255 UTF-8 字节且
+  不能包含 `/`；键必须为 1–1024 UTF-8 字节；字符串值上限 16 MB；数字必须有限。
+- 本插件在 API 12+ 使用 ArkTS Preferences 默认的 XML 存储模式，不选择 GSKV（API 18+），也
+  不使用 native C API。XML 修改在 `flush` 前只存在内存中，不支持多进程并发写入。
 - `get` 遵循 HarmonyOS Preferences 语义：缺失的键或其他类型的值返回传入的默认值。类型化 helper 还会拒绝返回类型不符的响应。
 - `put` 和 `delete` 在 `flush(name)` 成功前只修改内存中的 Preferences 对象。平台调用失败会保留数字错误码和消息。
 - 不需要额外权限。每次调用通过 Ability 上下文获取平台 Preferences 对象，不缓存 ArkTS 对象或上下文；插件不保存 per-session 状态。
