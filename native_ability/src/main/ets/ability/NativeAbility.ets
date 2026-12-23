@@ -33,8 +33,11 @@ import { WindowManager } from "../window/WindowManager";
 import { WindowEventObserver, WindowObserverHost } from "../window/WindowEventObserver";
 import {
   clearSessionNativeMouseTracked,
+  clearWindowNativeMouseTracked,
   MainWindowStageTarget,
   notifyMainWindowStageCreated,
+  notifyPrimaryStagePromoted,
+  PrimaryStagePromotedTarget,
 } from "../helper/cursor_feed";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { ProcessInitializer } from "./ProcessInitializer";
@@ -76,6 +79,7 @@ export class NativeAbility extends UIAbility {
   private abilityGeneration: number = 0;
   private windowStageGeneration: number = 0;
   private windowStageActive: boolean = false;
+  private handoffPending: boolean = false;
   private registeredWindowStage?: window.WindowStage;
   private readonly displayMonitor = new DisplayLayoutMonitor();
   private readonly windowObserver = new WindowEventObserver(this.createWindowObserverHost());
@@ -414,7 +418,6 @@ export class NativeAbility extends UIAbility {
   }
 
   private createBridgeBindings(sessionId: string, moduleName: string): BridgeBindings {
-    const generation = this.abilityGeneration;
     return {
       bridgeInvoke: async (
         pluginId: string,
@@ -451,36 +454,8 @@ export class NativeAbility extends UIAbility {
           value,
         ),
       bridgeDispatch: (): void => {},
-      createSubWindow: (config: SubWindowOptions): Promise<number> => {
-        if (
-          !this.acceptingLifecycle ||
-          this.bridgeSessionId !== sessionId ||
-          this.abilityGeneration !== generation
-        ) {
-          hilog.warn(
-            DOMAIN,
-            "NativeAbility",
-            "Ignoring stale createSubWindow for %{public}s (session %{public}s)",
-            moduleName,
-            sessionId,
-          );
-          try {
-            WindowManager.getInstance().notifyWindowIntake(config.windowId);
-          } catch {
-            BridgeHostRegistry.markWindowIntakeComplete(config.windowId);
-          }
-          ProcessInitializer.settleRejectedWindowCreation(moduleName, sessionId, config.windowId);
-          return Promise.resolve(0);
-        }
-        config.bridgeSessionId = sessionId;
-        return ProcessInitializer.createSubWindowForModule(moduleName, config).catch(
-          (e: Error): number => {
-            const detail = `${moduleName}: ${String(e)}`;
-            hilog.error(DOMAIN, "NativeAbility", "createSubWindow failed: %{public}s", detail);
-            return 0;
-          },
-        );
-      },
+      createSubWindow: (config: SubWindowOptions): Promise<number> =>
+        BridgeHostRegistry.createSubWindowForSession(sessionId, moduleName, config),
       windowIdBase: BridgeHostRegistry.getWindowIdBase(sessionId, moduleName),
     };
   }
@@ -652,6 +627,20 @@ export class NativeAbility extends UIAbility {
         }
       }
     }
+    const wm = WindowManager.tryGetInstance();
+    const hasSurvivors =
+      sessionId !== "" && wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
+    if (hasSurvivors) {
+      this.handoffPending = true;
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "Main window stage destroyed with surviving UIAbility windows; deferring teardown to handoff (session %{public}s)",
+        sessionId,
+      );
+      return;
+    }
+    this.handoffPending = false;
     void this.enqueueLifecycleOperation("window-stage-destroy", async (): Promise<void> => {
       await this.destroyWindowStageIfActive();
     });
@@ -678,6 +667,200 @@ export class NativeAbility extends UIAbility {
     this.forEachLifecycle((lifecycle) =>
       lifecycle.windowStageEventCallback.onWindowStageDestroy(MAIN_WINDOW_ID),
     );
+  }
+
+  /**
+   * Handoff-only main stage cleanup: clears the main WindowStage from the bridge hosts and
+   * notifies Rust of `onWindowStageDestroy(0)` without disposing process-wide renders.
+   */
+  private async destroyMainWindowStageForHandoff(): Promise<void> {
+    if (!this.windowStageActive) {
+      this.handoffPending = false;
+      return;
+    }
+    this.windowStageActive = false;
+    this.handoffPending = false;
+    this.windowObserver.detach();
+    this.displayMonitor.unregister();
+    this.unregisterOwnedWindowStage();
+    const sessionId = this.bridgeSessionId;
+    if (sessionId) {
+      await Promise.all(
+        this.moduleRuntimes.map((r) =>
+          BridgeHostRegistry.clearWindowStage(sessionId, r.moduleName).catch((e: Error): void => {
+            hilog.warn(
+              DOMAIN,
+              "NativeAbility",
+              "clearWindowStage failed for %{public}s: %{public}s",
+              r.moduleName,
+              String(e),
+            );
+          }),
+        ),
+      );
+    }
+    for (const runtime of this.moduleRuntimes) {
+      try {
+        runtime.module.disposeWindowRender?.(MAIN_WINDOW_ID);
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "NativeAbility",
+          "disposeWindowRender(0) fallback failed for %{public}s: %{public}s",
+          runtime.moduleName,
+          String(e),
+        );
+      }
+    }
+    this.forEachLifecycle((lifecycle) =>
+      lifecycle.windowStageEventCallback.onWindowStageDestroy(MAIN_WINDOW_ID),
+    );
+  }
+
+  /**
+   * Hands the active bridge session to a surviving independent UIAbility window when the main
+   * Ability is destroyed. Must not release shared session state (AppStorage, lifecycle map,
+   * bridges, or hosts); only the main stage and this Ability instance's own fields are cleared.
+   */
+  private async handoffSession(sessionId: string): Promise<void> {
+    const wm = WindowManager.tryGetInstance();
+    if (this.bridgeSessionId !== sessionId) {
+      return;
+    }
+    if (wm === null || !BridgeHostRegistry.isSessionActive(sessionId)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession aborted: session %{public}s is no longer active",
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    if (!wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession fallback: no surviving UIAbility windows for session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+    const survivorId = wm.selectSurvivorWindowId(MAIN_WINDOW_ID);
+    if (survivorId === undefined || !wm.promotePrimaryStage(survivorId)) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession fallback: no promotable survivor stage for session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+    const survivorContext = wm.getPrimaryContext();
+    const survivorStage = wm.getPrimaryStage();
+    if (survivorContext === undefined || survivorStage === undefined) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession fallback: survivor stage %{public}d has no context/stage",
+        survivorId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+
+    await this.destroyMainWindowStageForHandoff();
+    if (this.bridgeSessionId !== sessionId || !BridgeHostRegistry.isSessionActive(sessionId)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession aborted after main stage cleanup (session %{public}s)",
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+
+    await BridgeHostRegistry.rebindPrimary(sessionId, survivorId, survivorContext, survivorStage);
+    if (this.bridgeSessionId !== sessionId || !BridgeHostRegistry.isSessionActive(sessionId)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession aborted after primary rebind (session %{public}s)",
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    for (const runtime of this.moduleRuntimes) {
+      ProcessInitializer.rebindPrimaryContext(runtime.moduleName, survivorContext, survivorStage);
+    }
+    let survivorNativeWindowId = 0;
+    try {
+      const nativeId = wm.getPrimaryWindow()?.getWindowProperties().id;
+      if (typeof nativeId === "number" && Number.isFinite(nativeId) && nativeId > 0) {
+        survivorNativeWindowId = Math.floor(nativeId);
+      }
+    } catch {}
+    notifyPrimaryStagePromoted(
+      sessionId,
+      survivorId,
+      survivorNativeWindowId,
+      this.moduleRuntimes.map(
+        (runtime: NativeModuleRuntime): PrimaryStagePromotedTarget => ({
+          moduleName: runtime.moduleName,
+          onPrimaryStagePromoted: (windowId: number, nativeWindowId: number): boolean | void =>
+            runtime.lifecycle.windowStageEventCallback.onPrimaryStagePromoted?.(
+              windowId,
+              nativeWindowId,
+            ),
+        }),
+      ),
+      (error: Error): void => this.logLifecycleCallbackError(error),
+    );
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "Session %{public}s handed off to primary stage windowId=%{public}d",
+      sessionId,
+      survivorId,
+    );
+    this.clearInstanceAfterHandoff(sessionId);
+  }
+
+  private clearInstanceAfterHandoff(sessionId: string): void {
+    this.bridgeSessionId = "";
+    this.moduleRuntimes = [];
+    this.windowStageActive = false;
+    this.handoffPending = false;
+    this.registeredWindowStage = undefined;
+    if (sessionId) {
+      clearWindowNativeMouseTracked(sessionId, MAIN_WINDOW_ID);
+    }
+    // LocalStorage only: AppStorage.bridgeSessionId is shared with the surviving windows.
+    this.publishStorage("bridgeSessionId", "", false);
+  }
+
+  private async finalizeSessionNow(sessionId: string): Promise<void> {
+    if (this.bridgeSessionId !== sessionId) {
+      return;
+    }
+    BridgeHostRegistry.beginClosing(sessionId);
+    this.notifyRuntimesDestroy(this.moduleRuntimes);
+    try {
+      await this.destroyWindowStageIfActive();
+      await this.notifyBridgeLifecycle({
+        kind: "ability-destroy",
+        payload: new BridgeEmptyLifecyclePayload(),
+      });
+    } finally {
+      const runtimes = this.moduleRuntimes;
+      this.releaseModuleBridges(runtimes);
+      this.resetSessionState();
+      await BridgeHostRegistry.dispose(sessionId);
+    }
   }
 
   protected async loadWindowStageContent(windowStage: window.WindowStage): Promise<void> {
@@ -752,28 +935,36 @@ export class NativeAbility extends UIAbility {
     this.windowObserver.detach();
     this.displayMonitor.unregister();
     this.unregisterOwnedWindowStage();
-    if (this.bridgeSessionId) {
-      BridgeHostRegistry.beginClosing(this.bridgeSessionId);
+    const sessionId = this.bridgeSessionId;
+    if (!sessionId) {
+      return Promise.resolve();
     }
+    const wm = WindowManager.tryGetInstance();
+    const hasSurvivors = wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
+    if (hasSurvivors) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy with surviving UIAbility windows; handing off session %{public}s",
+        sessionId,
+      );
+      return this.enqueueLifecycleOperation("ability-destroy-handoff", async (): Promise<void> => {
+        await this.handoffSession(sessionId);
+      });
+    }
+    if (this.handoffPending) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "Handoff was pending but no survivors remain; finalizing session %{public}s",
+        sessionId,
+      );
+    }
+    this.handoffPending = false;
+    BridgeHostRegistry.beginClosing(sessionId);
     this.notifyRuntimesDestroy(this.moduleRuntimes);
     return this.enqueueLifecycleOperation("ability-destroy", async (): Promise<void> => {
-      const sessionId = this.bridgeSessionId;
-      if (!sessionId) {
-        return;
-      }
-      BridgeHostRegistry.beginClosing(sessionId);
-      try {
-        await this.destroyWindowStageIfActive();
-        await this.notifyBridgeLifecycle({
-          kind: "ability-destroy",
-          payload: new BridgeEmptyLifecyclePayload(),
-        });
-      } finally {
-        const runtimes = this.moduleRuntimes;
-        this.releaseModuleBridges(runtimes);
-        this.resetSessionState();
-        await BridgeHostRegistry.dispose(sessionId);
-      }
+      await this.finalizeSessionNow(sessionId);
     });
   }
 

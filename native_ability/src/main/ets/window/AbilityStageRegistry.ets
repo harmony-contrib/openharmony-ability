@@ -21,6 +21,7 @@ export interface StageWindowHandlers {
 
 export interface UnregisterStageResult {
   removed: boolean;
+  promotedWindowId?: number;
   promotedContext?: common.UIAbilityContext;
   removedWindow?: window.Window;
 }
@@ -41,6 +42,8 @@ export class AbilityStageRegistry {
     window.Window,
     (event: window.WindowEventType) => void
   > = new Map();
+  private primaryWindowId: number = 0;
+  private focusedStageWindowId: number = -1;
 
   registerStage(
     windowId: number,
@@ -53,6 +56,11 @@ export class AbilityStageRegistry {
     this.stageContexts.set(windowStage, context);
     this.uiAbilityStages.set(wid, windowStage);
     this.uiAbilityContexts.set(wid, context);
+    if (wid === 0) {
+      this.primaryWindowId = 0;
+    } else if (this.primaryWindowId < 0 || !this.isLiveStageId(this.primaryWindowId)) {
+      this.primaryWindowId = wid;
+    }
     if (!handlers) {
       try {
         this.stageMainWindows.set(windowStage, windowStage.getMainWindowSync());
@@ -157,23 +165,27 @@ export class AbilityStageRegistry {
       this.detachStageWindowListeners(targetStage, onDetachWindow);
       this.stageMainWindows.delete(targetStage);
     }
-    if (wid === 0) {
-      const boundStages = Array.from(this.uiAbilityStages.values());
-      for (const candidate of this.activeAbilityStages) {
-        if (!boundStages.includes(candidate)) {
-          this.uiAbilityStages.set(0, candidate);
-          const ctx = this.stageContexts.get(candidate);
-          if (ctx !== undefined) {
-            this.uiAbilityContexts.set(0, ctx);
-          }
-          return { removed: false, promotedContext: ctx };
-        }
-      }
-      onCancelUnownedDeferred();
-    }
     this.uiAbilityStages.delete(wid);
     this.uiAbilityContexts.delete(wid);
-    return { removed: true, removedWindow };
+    if (this.focusedStageWindowId === wid) {
+      this.focusedStageWindowId = -1;
+    }
+    let promotedWindowId: number | undefined;
+    let promotedContext: common.UIAbilityContext | undefined;
+    if (wid === 0 || wid === this.primaryWindowId) {
+      const survivor = this.selectSurvivorWindowId();
+      if (survivor !== undefined) {
+        this.primaryWindowId = survivor;
+        promotedWindowId = survivor;
+        promotedContext = this.uiAbilityContexts.get(survivor);
+      } else {
+        this.primaryWindowId = -1;
+        if (wid === 0) {
+          onCancelUnownedDeferred();
+        }
+      }
+    }
+    return { removed: true, promotedWindowId, promotedContext, removedWindow };
   }
 
   isStageCurrent(windowId: number, expectedStage?: window.WindowStage): boolean {
@@ -183,6 +195,72 @@ export class AbilityStageRegistry {
       return false;
     }
     return expectedStage === undefined || stage === expectedStage;
+  }
+
+  private isLiveStageId(windowId: number): boolean {
+    const stage = this.uiAbilityStages.get(windowId);
+    return stage !== undefined && this.activeAbilityStages.has(stage);
+  }
+
+  noteStageFocus(windowId: number): void {
+    this.focusedStageWindowId = Number(windowId);
+  }
+
+  setPrimaryWindowId(windowId: number): void {
+    this.primaryWindowId = Number(windowId);
+  }
+
+  getPrimaryWindowId(): number {
+    return this.primaryWindowId;
+  }
+
+  getPrimaryStage(): window.WindowStage | undefined {
+    if (this.primaryWindowId < 0) {
+      return undefined;
+    }
+    return this.getStage(this.primaryWindowId);
+  }
+
+  getPrimaryContext(): common.UIAbilityContext | undefined {
+    if (this.primaryWindowId < 0) {
+      return undefined;
+    }
+    return this.getContext(this.primaryWindowId);
+  }
+
+  getPrimaryWindow(): window.Window | undefined {
+    if (this.primaryWindowId < 0) {
+      return undefined;
+    }
+    return this.getMainWindow(this.primaryWindowId);
+  }
+
+  getLiveStageIds(): number[] {
+    const ids: number[] = [];
+    for (const wid of this.uiAbilityStages.keys()) {
+      if (this.isLiveStageId(wid)) {
+        ids.push(wid);
+      }
+    }
+    ids.sort((a, b) => a - b);
+    return ids;
+  }
+
+  hasLiveStages(): boolean {
+    return this.getLiveStageIds().length > 0;
+  }
+
+  selectSurvivorWindowId(excludeWindowId?: number): number | undefined {
+    const exclude = excludeWindowId !== undefined ? Number(excludeWindowId) : undefined;
+    if (
+      this.focusedStageWindowId >= 0 &&
+      this.focusedStageWindowId !== exclude &&
+      this.isLiveStageId(this.focusedStageWindowId)
+    ) {
+      return this.focusedStageWindowId;
+    }
+    const live = this.getLiveStageIds().filter((wid: number): boolean => wid !== exclude);
+    return live.length > 0 ? live[0] : undefined;
   }
 
   isUIAbilityMainWindow(windowId: number, windowKinds: Map<number, WindowKind>): boolean {

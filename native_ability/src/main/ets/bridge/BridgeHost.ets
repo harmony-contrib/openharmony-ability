@@ -10,6 +10,7 @@ import {
   BridgePluginFactory,
   BridgeSurfaceRegion,
   KeyEventPayload,
+  SubWindowOptions,
 } from "../ability/type";
 import { WindowRectSnapshot } from "../window/WindowEventTypes";
 import { isBridgeIdentifier } from "./BridgeValidator";
@@ -21,6 +22,8 @@ import {
   MAX_WINDOW_ID,
   WINDOW_ID_BASE_STRIDE,
 } from "./BridgeSessionHost";
+import { ProcessInitializer } from "../ability/ProcessInitializer";
+import { WindowManager } from "../window/WindowManager";
 
 export type { ComponentWindowBindingInfo, ComponentWindowChannel };
 const MAX_WINDOW_ID_MODULE_INDEX = Math.floor(
@@ -34,6 +37,7 @@ const MAX_WINDOW_ID_MODULE_INDEX = Math.floor(
 export class BridgeHostRegistry {
   private static readonly sessions: Map<string, Map<string, BridgeSessionHost>> = new Map();
   private static readonly moduleOwners: Map<string, string> = new Map();
+  private static readonly sessionPrimaryWindowIds: Map<string, number> = new Map();
   private static readonly sessionWindowRangeClosingListeners: Set<
     (minWindowId: number, maxWindowId: number) => void
   > = new Set();
@@ -104,6 +108,7 @@ export class BridgeHostRegistry {
       );
     }
     BridgeHostRegistry.sessions.set(sessionId, hosts);
+    BridgeHostRegistry.sessionPrimaryWindowIds.set(sessionId, 0);
     for (const moduleName of moduleNames) {
       BridgeHostRegistry.moduleOwners.set(moduleName, sessionId);
     }
@@ -357,6 +362,101 @@ export class BridgeHostRegistry {
     BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.invalidateWindowStage();
   }
 
+  static async rebindPrimary(
+    sessionId: string,
+    windowId: number,
+    abilityContext: common.UIAbilityContext,
+    windowStage: window.WindowStage,
+  ): Promise<void> {
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (!hosts) return;
+    BridgeHostRegistry.sessionPrimaryWindowIds.set(sessionId, Number(windowId));
+    for (const host of hosts.values()) {
+      await host.rebindPrimary(Number(windowId), abilityContext, windowStage);
+    }
+  }
+
+  static getPrimaryWindowId(sessionId: string): number {
+    if (!BridgeHostRegistry.sessions.has(sessionId)) {
+      return -1;
+    }
+    return BridgeHostRegistry.sessionPrimaryWindowIds.get(sessionId) ?? 0;
+  }
+
+  static isSessionActive(sessionId: string): boolean {
+    if (!sessionId) {
+      return false;
+    }
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (!hosts || hosts.size === 0) {
+      return false;
+    }
+    for (const host of hosts.values()) {
+      if (host.isLive()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static findActiveSessionId(): string {
+    for (const sessionId of BridgeHostRegistry.sessions.keys()) {
+      if (BridgeHostRegistry.isSessionActive(sessionId)) {
+        return sessionId;
+      }
+    }
+    return "";
+  }
+
+  static getSessionModuleNames(sessionId: string): string[] {
+    const names: string[] = [];
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (hosts !== undefined) {
+      for (const moduleName of hosts.keys()) {
+        names.push(moduleName);
+      }
+    }
+    for (const pair of BridgeHostRegistry.moduleOwners.entries()) {
+      if (pair[1] === sessionId && names.indexOf(pair[0]) < 0) {
+        names.push(pair[0]);
+      }
+    }
+    return names;
+  }
+
+  /**
+   * Session-level `createSubWindow` dispatch (D7): the binding no longer depends on the
+   * NativeAbility instance that initialized the session, so surviving independent windows can
+   * still create Float/independent windows after the main Ability is destroyed.
+   */
+  static createSubWindowForSession(
+    sessionId: string,
+    moduleName: string,
+    config: SubWindowOptions,
+  ): Promise<number> {
+    if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+      console.warn(
+        `[BridgeHost:${moduleName}] Ignoring createSubWindow for inactive session ${sessionId}`,
+      );
+      try {
+        WindowManager.getInstance().notifyWindowIntake(config.windowId);
+      } catch {
+        BridgeHostRegistry.markWindowIntakeComplete(config.windowId);
+      }
+      ProcessInitializer.settleRejectedWindowCreation(moduleName, sessionId, config.windowId);
+      return Promise.resolve(0);
+    }
+    config.bridgeSessionId = sessionId;
+    return ProcessInitializer.createSubWindowForModule(moduleName, config).catch(
+      (e: Error): number => {
+        console.error(
+          `[BridgeHost:${moduleName}] createSubWindow failed (session ${sessionId}): ${String(e)}`,
+        );
+        return 0;
+      },
+    );
+  }
+
   static async attachComponent(
     sessionId: string,
     moduleName: string,
@@ -465,6 +565,7 @@ export class BridgeHostRegistry {
     const hosts = BridgeHostRegistry.sessions.get(sessionId);
     if (!hosts) return;
     BridgeHostRegistry.sessions.delete(sessionId);
+    BridgeHostRegistry.sessionPrimaryWindowIds.delete(sessionId);
     try {
       const values = Array.from(hosts.values());
       for (const host of values) {

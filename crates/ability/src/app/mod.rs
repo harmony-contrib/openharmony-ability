@@ -27,6 +27,7 @@ use crate::{
 };
 
 pub(crate) use session::ActiveBridgeSession;
+pub use surfaces::take_window_render_entry;
 pub(crate) use surfaces::{RenderSurface, UiRenderSurface};
 
 static ID: AtomicI64 = AtomicI64::new(0);

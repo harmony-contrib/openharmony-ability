@@ -198,13 +198,23 @@ impl<'env> BridgeMainThreadEvent<'env> {
 /// originates in `DefaultXComponent`, because only ArkTS owns that object and its lifetime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PluginLifecycleEvent {
-    AbilityCreated { restored_state: String },
+    AbilityCreated {
+        restored_state: String,
+    },
     AbilityDestroyed,
     WindowStageCreated,
     WindowStageDestroyed,
+    /// A surviving independent UIAbility window became the session's primary stage after the
+    /// main Ability was destroyed (handoff). Equivalent readiness to `WindowStageCreated` +
+    /// `UiContextReady`; does not reset `session_active`/`session_claimed`/plugin activation.
+    PrimaryStagePromoted,
     ConfigurationUpdated,
-    MemoryLevel { level: i32 },
-    WindowStageEvent { event_type: i32 },
+    MemoryLevel {
+        level: i32,
+    },
+    WindowStageEvent {
+        event_type: i32,
+    },
     UiContextReady,
     UiContextDestroyed,
 }

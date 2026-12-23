@@ -1,5 +1,7 @@
 //! Render surface ownership, input delivery policies, ArkUI XComponent handles, and IME controls.
 
+use std::collections::HashMap;
+
 use napi_ohos::{Error, Result};
 use ohos_arkui_binding::component::attribute::ArkUIGesture;
 use ohos_arkui_binding::gesture::inner_gesture::Gesture;
@@ -10,6 +12,16 @@ use ohos_xcomponent_binding::{KeyEventData, RawWindow};
 use crate::{Event, KeyboardInputDelivery, Rect, TouchInputDelivery};
 
 use super::{OpenHarmonyApp, OpenHarmonyAppInner};
+
+/// Removes one window's render entry from the `#[ability]`-generated `ROOT_NODES` map.
+///
+/// Kept as a free function so `dispose_window_render` can be unit-tested without an ArkUI
+/// render root. Only the entry keyed by `window_id` is removed; render roots belonging to
+/// other windows stay registered.
+#[doc(hidden)]
+pub fn take_window_render_entry<V>(nodes: &mut HashMap<u32, V>, window_id: u32) -> Option<V> {
+    nodes.remove(&window_id)
+}
 
 pub(crate) struct RenderSurface {
     pub(crate) owner: String,
@@ -756,5 +768,35 @@ mod tests {
         assert_eq!(inner.release_render_by_owner("owner"), Some((0, false)));
         assert!(!inner.window_rects.contains_key(&0));
         assert!(inner.avoid_areas.is_empty());
+    }
+
+    #[test]
+    fn take_window_render_entry_removes_only_the_target_window() {
+        use std::collections::HashMap;
+
+        let mut nodes: HashMap<u32, &str> = HashMap::new();
+        nodes.insert(0, "main-owner");
+        nodes.insert(3, "window-3-owner");
+        nodes.insert(7, "window-7-owner");
+
+        assert_eq!(
+            super::take_window_render_entry(&mut nodes, 0),
+            Some("main-owner")
+        );
+        assert_eq!(nodes.len(), 2);
+        assert!(!nodes.contains_key(&0));
+        assert_eq!(nodes.get(&3), Some(&"window-3-owner"));
+        assert_eq!(nodes.get(&7), Some(&"window-7-owner"));
+
+        // Idempotent: a second removal for the same window is a no-op.
+        assert_eq!(super::take_window_render_entry(&mut nodes, 0), None);
+        assert_eq!(super::take_window_render_entry(&mut nodes, 99), None);
+        assert_eq!(nodes.len(), 2);
+
+        assert_eq!(
+            super::take_window_render_entry(&mut nodes, 3),
+            Some("window-3-owner")
+        );
+        assert_eq!(nodes.get(&7), Some(&"window-7-owner"));
     }
 }

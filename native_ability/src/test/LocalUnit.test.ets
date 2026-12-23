@@ -29,7 +29,10 @@ import {
 } from "../main/ets/ability/type";
 import { BridgeHostRegistry } from "../main/ets/bridge/BridgeHost";
 import { BridgeComponentHost, ComponentHostOwner } from "../main/ets/bridge/BridgeComponentHost";
-import { WINDOW_ID_BASE_STRIDE } from "../main/ets/bridge/BridgeSessionHost";
+import { BridgeSessionHost, WINDOW_ID_BASE_STRIDE } from "../main/ets/bridge/BridgeSessionHost";
+import { SessionTeardown } from "../main/ets/ability/SessionTeardown";
+import { ProcessInitializer } from "../main/ets/ability/ProcessInitializer";
+import { AbilityStageRegistry } from "../main/ets/window/AbilityStageRegistry";
 import { MAIN_WINDOW_ID } from "../main/ets/helper/constants";
 import { windowTitleBarNodeId } from "../main/ets/components/WindowTitleBar";
 import {
@@ -605,6 +608,48 @@ class StubMainWindowOnlyStage {
   }
 }
 
+class StubTerminateAbilityContext {
+  private readonly label: string;
+  private readonly order: string[];
+  private readonly neverResolve: boolean;
+  calls: number = 0;
+
+  constructor(label: string, order: string[], neverResolve: boolean = false) {
+    this.label = label;
+    this.order = order;
+    this.neverResolve = neverResolve;
+  }
+
+  terminateSelf(): Promise<void> {
+    this.calls += 1;
+    this.order.push(this.label);
+    if (this.neverResolve) {
+      return new Promise<void>((): void => {});
+    }
+    return Promise.resolve();
+  }
+}
+
+class PrimaryContextProbePlugin extends AsyncPluginBase {
+  readonly id = "test.primary-context-probe";
+  readonly requires: BridgeContextRequirement[] = ["ui-context"];
+  readonly readyContexts: BridgePluginHookContext[] = [];
+
+  override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
+    if (event.kind === "ui-context-ready") {
+      this.readyContexts.push(context);
+    }
+  }
+
+  async invokeAsync(
+    _action: string,
+    request: BridgeTypedValue,
+    _context: BridgeCallContext,
+  ): Promise<BridgeTypedValue> {
+    return request;
+  }
+}
+
 class StubEventSubWindow extends StubFloatWindow {
   private readonly windowEventListeners: Set<(eventType: window.WindowEventType) => void> =
     new Set();
@@ -789,6 +834,15 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise<void>((resolve: () => void): void => {
+      setTimeout((): void => resolve(), 5);
+    });
+  }
 }
 
 function createCursorProbeLifecycle(
@@ -1156,6 +1210,15 @@ export default function localUnitTest() {
         [],
       );
       BridgeHostRegistry.configurePlugins(firstSession, "module_owner_test", []);
+      await BridgeHostRegistry.activateAbility(firstSession, "module_owner_test", {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      await BridgeHostRegistry.setWindowStage(
+        firstSession,
+        "module_owner_test",
+        {} as window.WindowStage,
+      );
       let duplicateError = "";
       try {
         BridgeHostRegistry.prepare(["module_owner_test"], {} as common.UIAbilityContext, []);
@@ -1163,6 +1226,17 @@ export default function localUnitTest() {
         duplicateError = String(error);
       }
       expect(duplicateError.indexOf("already belongs to active Ability") >= 0).assertTrue();
+
+      // Handoff keeps the session (and its module ownership) alive until final teardown.
+      await BridgeHostRegistry.clearWindowStage(firstSession, "module_owner_test");
+      expect(BridgeHostRegistry.isSessionActive(firstSession)).assertTrue();
+      let handoffDuplicateError = "";
+      try {
+        BridgeHostRegistry.prepare(["module_owner_test"], {} as common.UIAbilityContext, []);
+      } catch (error) {
+        handoffDuplicateError = String(error);
+      }
+      expect(handoffDuplicateError.indexOf("already belongs to active Ability") >= 0).assertTrue();
 
       BridgeHostRegistry.beginClosing(firstSession);
       await BridgeHostRegistry.dispose(firstSession);
@@ -3997,5 +4071,578 @@ export default function localUnitTest() {
         wm.unregisterUIAbilityStage(0, mainStage);
       }
     });
+
+    it("abilityStageRegistryPromotesSurvivorAndReselectsOnPrimaryDestroy", 0, async () => {
+      const registry = new AbilityStageRegistry();
+      const ctx0 = {} as common.UIAbilityContext;
+      const ctx1 = {} as common.UIAbilityContext;
+      const ctx2 = {} as common.UIAbilityContext;
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage2 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const cancelStage = (_stage: window.WindowStage): void => {};
+      const cancelUnowned = (): void => {};
+      registry.registerStage(0, stage0, ctx0);
+      registry.registerStage(1, stage1, ctx1);
+      registry.registerStage(2, stage2, ctx2);
+      expect(registry.getPrimaryWindowId()).assertEqual(0);
+      expect(registry.getPrimaryStage() === stage0).assertTrue();
+      expect(registry.getPrimaryContext() === ctx0).assertTrue();
+      expect(registry.getLiveStageIds().join(",")).assertEqual("0,1,2");
+
+      // Unregistering a non-primary stage keeps the primary pointer unchanged.
+      const removedTwo = registry.unregisterStage(2, stage2, cancelStage, cancelUnowned);
+      expect(removedTwo.removed).assertTrue();
+      expect(removedTwo.promotedWindowId === undefined).assertTrue();
+      expect(registry.getPrimaryWindowId()).assertEqual(0);
+
+      // Re-register 2, focus it, then destroy the main (0) stage: focused survivor wins.
+      registry.registerStage(2, stage2, ctx2);
+      registry.noteStageFocus(2);
+      expect(registry.selectSurvivorWindowId()).assertEqual(2);
+      expect(registry.selectSurvivorWindowId(2)).assertEqual(0);
+      const removedZero = registry.unregisterStage(0, stage0, cancelStage, cancelUnowned);
+      expect(removedZero.removed).assertTrue();
+      expect(removedZero.promotedWindowId).assertEqual(2);
+      expect(removedZero.promotedContext === ctx2).assertTrue();
+      expect(registry.getPrimaryWindowId()).assertEqual(2);
+      expect(registry.getPrimaryStage() === stage2).assertTrue();
+      expect(registry.getPrimaryContext() === ctx2).assertTrue();
+      expect(registry.hasStage(0)).assertFalse();
+
+      // Destroying the promoted primary reselects the smallest live survivor.
+      const removedPromoted = registry.unregisterStage(2, stage2, cancelStage, cancelUnowned);
+      expect(removedPromoted.promotedWindowId).assertEqual(1);
+      expect(removedPromoted.promotedContext === ctx1).assertTrue();
+      expect(registry.getPrimaryWindowId()).assertEqual(1);
+
+      // Last stage gone: primary becomes invalid and accessors return undefined.
+      const removedLast = registry.unregisterStage(1, stage1, cancelStage, cancelUnowned);
+      expect(removedLast.removed).assertTrue();
+      expect(removedLast.promotedWindowId === undefined).assertTrue();
+      expect(registry.getPrimaryWindowId()).assertEqual(-1);
+      expect(registry.getPrimaryStage() === undefined).assertTrue();
+      expect(registry.getPrimaryContext() === undefined).assertTrue();
+      expect(registry.getPrimaryWindow() === undefined).assertTrue();
+      expect(registry.hasLiveStages()).assertFalse();
+    });
+
+    it("windowManagerPrimaryAccessorsAndContextFollowPrimary", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const win0 = new StubEventSubWindow() as object as window.Window;
+      const win1 = new StubEventSubWindow() as object as window.Window;
+      const stage0 = new StubMainWindowOnlyStage(win0) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(win1) as object as window.WindowStage;
+      const ctx0 = {} as common.UIAbilityContext;
+      const ctx1 = {} as common.UIAbilityContext;
+      wm.registerUIAbilityStage(0, stage0, ctx0, false, false);
+      wm.registerUIAbilityStage(1, stage1, ctx1, false, false);
+      try {
+        expect(wm.getPrimaryWindowId()).assertEqual(0);
+        expect(wm.getPrimaryStage() === stage0).assertTrue();
+        expect(wm.getPrimaryContext() === ctx0).assertTrue();
+        expect(wm.getContext() === ctx0).assertTrue();
+        expect(wm.getPrimaryWindow() === win0).assertTrue();
+        expect(wm.getAbilityContext(0) === ctx0).assertTrue();
+        expect(wm.hasLiveUIAbilityWindows()).assertTrue();
+        expect(wm.hasLiveUIAbilityWindowsExcluding(0)).assertTrue();
+        expect(wm.hasLiveUIAbilityWindowsExcluding(1)).assertTrue();
+        expect(wm.hasAnyUIAbilityStage()).assertTrue();
+
+        expect(wm.promotePrimaryStage(99)).assertFalse();
+        expect(wm.promotePrimaryStage(-1)).assertFalse();
+        expect(wm.promotePrimaryStage(1)).assertTrue();
+        expect(wm.getPrimaryWindowId()).assertEqual(1);
+        expect(wm.getPrimaryStage() === stage1).assertTrue();
+        expect(wm.getPrimaryContext() === ctx1).assertTrue();
+        expect(wm.getContext() === ctx1).assertTrue();
+        expect(wm.getPrimaryWindow() === win1).assertTrue();
+
+        // Unregistering the main stage promotes the surviving stage and rebinds the context.
+        wm.unregisterUIAbilityStage(0, stage0);
+        expect(wm.getPrimaryWindowId()).assertEqual(1);
+        expect(wm.getPrimaryContext() === ctx1).assertTrue();
+        expect(wm.getContext() === ctx1).assertTrue();
+        expect(wm.getPrimaryWindow() === win1).assertTrue();
+        expect(wm.hasAnyUIAbilityStage()).assertTrue();
+        expect(wm.hasLiveUIAbilityWindowsExcluding(1)).assertFalse();
+        // Stage 0 no longer exists: getAbilityContext(0) falls back to the primary context.
+        expect(wm.getAbilityContext(0) === ctx1).assertTrue();
+
+        // Re-registering the main stage restores it as primary.
+        const ctx0b = {} as common.UIAbilityContext;
+        wm.registerUIAbilityStage(0, stage0, ctx0b, false, false);
+        expect(wm.getPrimaryWindowId()).assertEqual(0);
+        expect(wm.getPrimaryContext() === ctx0b).assertTrue();
+        expect(wm.getContext() === ctx0b).assertTrue();
+      } finally {
+        wm.unregisterUIAbilityStage(0, stage0);
+        wm.unregisterUIAbilityStage(1, stage1);
+      }
+    });
+
+    it("handoffPreservesBridgeSessionAndRebindsPrimary", 0, async () => {
+      lifecycleOrderProbe = [];
+      const moduleName = "handoff_session_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, [
+        new LazyPlugin(() => new LifecycleOrderProbePlugin()),
+      ]);
+      try {
+        BridgeHostRegistry.configurePlugins(sessionId, moduleName, [
+          asyncPluginDeclaration("test.lifecycle-order-probe", ["ui-context"]),
+        ]);
+        await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+          kind: "ability-create",
+          payload: new BridgeAbilityCreateLifecyclePayload(""),
+        });
+        await BridgeHostRegistry.setWindowStage(sessionId, moduleName, {} as window.WindowStage);
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          moduleName,
+          "owner-a",
+          new StubNamedUIContext("handoff") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        lifecycleOrderProbe = [];
+
+        // Main stage teardown during handoff clears stage/context but keeps the session alive.
+        await BridgeHostRegistry.clearWindowStage(sessionId, moduleName);
+        expect(lifecycleOrderProbe.join(",")).assertEqual(
+          "ui-context-destroy,window-stage-destroy",
+        );
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertTrue();
+        expect(BridgeHostRegistry.getPrimaryWindowId(sessionId)).assertEqual(0);
+        expect(BridgeHostRegistry.findActiveSessionId()).assertEqual(sessionId);
+        expect(BridgeHostRegistry.getSessionModuleNames(sessionId).join(",")).assertEqual(
+          moduleName,
+        );
+
+        const survivorContext = {} as common.UIAbilityContext;
+        const survivorStage = {} as window.WindowStage;
+        await BridgeHostRegistry.rebindPrimary(sessionId, 7, survivorContext, survivorStage);
+        expect(BridgeHostRegistry.getPrimaryWindowId(sessionId)).assertEqual(7);
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertTrue();
+        expect(BridgeHostRegistry.findActiveSessionId()).assertEqual(sessionId);
+        expect(lifecycleOrderProbe.join(",")).assertEqual(
+          "ui-context-destroy,window-stage-destroy,window-stage-create,ui-context-ready",
+        );
+      } finally {
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+      expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
+      expect(BridgeHostRegistry.getPrimaryWindowId(sessionId)).assertEqual(-1);
+      expect(BridgeHostRegistry.findActiveSessionId() !== sessionId).assertTrue();
+    });
+
+    it("rebindPrimaryRestoresReadinessAndLateDetachIsNoOp", 0, async () => {
+      const probe = new PrimaryContextProbePlugin();
+      const ctx0 = {} as common.UIAbilityContext;
+      const ctx1 = {} as common.UIAbilityContext;
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const rustLifecycle: string[] = [];
+      const host = new BridgeSessionHost(
+        "direct-rebind-session",
+        "direct_rebind_module",
+        ctx0,
+        [new LazyPlugin(() => probe)],
+        (
+          _pluginId: string,
+          _event: string,
+          _requestTypeName: string,
+          _responseTypeName: string,
+          _value: ESObject,
+        ): ESObject[] => [],
+        "",
+        0,
+      );
+      host.configurePlugins([asyncPluginDeclaration("test.primary-context-probe", ["ui-context"])]);
+      host.attachEventSink(undefined, (kind: string): void => {
+        rustLifecycle.push(kind);
+      });
+      await host.activateAbility({
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      await host.setWindowStage(stage0);
+      await host.attachComponent(
+        "owner-a",
+        new StubNamedUIContext("direct") as object as UIContext,
+        new StubRootFrameNode() as object as FrameNode,
+      );
+      expect(host.isAbilityLifecycleReady()).assertTrue();
+      expect(host.isWindowStageLifecycleReady()).assertTrue();
+      expect(host.isUiContextLifecycleReady()).assertTrue();
+      expect(host.abilityContext === ctx0).assertTrue();
+      expect(probe.readyContexts.length).assertEqual(1);
+      expect(probe.readyContexts[0].abilityContext === ctx0).assertTrue();
+      expect(probe.readyContexts[0].getWindowStage() === stage0).assertTrue();
+      expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
+
+      // Stage loss invalidates readiness; the Ability readiness stays intact.
+      host.invalidateWindowStage();
+      expect(host.isAbilityLifecycleReady()).assertTrue();
+      expect(host.isWindowStageReady()).assertFalse();
+      expect(host.isWindowStageLifecycleReady()).assertFalse();
+      expect(host.isUiContextReady()).assertFalse();
+      expect(host.isUiContextLifecycleReady()).assertFalse();
+
+      // Rebinding the primary restores readiness and rebinds the dynamic context/stage.
+      await host.rebindPrimary(5, ctx1, stage1);
+      expect(host.isWindowStageReady()).assertTrue();
+      expect(host.isWindowStageLifecycleReady()).assertTrue();
+      expect(host.isUiContextReady()).assertTrue();
+      expect(host.isUiContextLifecycleReady()).assertTrue();
+      expect(host.abilityContext === ctx1).assertTrue();
+      expect(host.getPrimaryAbilityContext() === ctx1).assertTrue();
+      expect(host.getWindowStageForPlugin("test.primary-context-probe") === stage1).assertTrue();
+      expect(probe.readyContexts.length).assertEqual(2);
+      expect(probe.readyContexts[1].abilityContext === ctx1).assertTrue();
+      expect(probe.readyContexts[1].getWindowStage() === stage1).assertTrue();
+      // Rebind does not re-notify Rust lifecycle; readiness is promoted via
+      // on_primary_stage_promoted from NativeAbility.handoffSession.
+      expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
+
+      // A late detach of the invalidated main component is a no-op after rebind.
+      await host.detachComponent("owner-a");
+      expect(host.isUiContextReady()).assertTrue();
+      expect(host.isUiContextLifecycleReady()).assertTrue();
+      expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
+
+      host.beginClosing();
+      await host.dispose();
+      expect(host.isDisposed()).assertTrue();
+      expect(host.isLive()).assertFalse();
+    });
+
+    it("detachComponentSkipsRustUiContextDestroyWhileIndependentWindowSurvives", 0, async () => {
+      lifecycleOrderProbe = [];
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const ctx0 = {} as common.UIAbilityContext;
+      const ctx1 = {} as common.UIAbilityContext;
+      wm.registerUIAbilityStage(0, stage0, ctx0, false, false);
+      wm.registerUIAbilityStage(1, stage1, ctx1, false, false);
+      const rustLifecycle: string[] = [];
+      const host = new BridgeSessionHost(
+        "detach-handoff-session",
+        "detach_handoff_module",
+        ctx0,
+        [new LazyPlugin(() => new LifecycleOrderProbePlugin())],
+        (
+          _pluginId: string,
+          _event: string,
+          _requestTypeName: string,
+          _responseTypeName: string,
+          _value: ESObject,
+        ): ESObject[] => [],
+        "",
+        0,
+      );
+      host.configurePlugins([asyncPluginDeclaration("test.lifecycle-order-probe", ["ui-context"])]);
+      host.attachEventSink(undefined, (kind: string): void => {
+        rustLifecycle.push(kind);
+      });
+      try {
+        await host.activateAbility({
+          kind: "ability-create",
+          payload: new BridgeAbilityCreateLifecyclePayload(""),
+        });
+        await host.setWindowStage(stage0);
+        await host.attachComponent(
+          "owner-a",
+          new StubNamedUIContext("detach-handoff") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        lifecycleOrderProbe = [];
+        // ArkUI recycles the main page before onWindowStageDestroy while an independent
+        // UIAbility window is still alive: ArkTS plugins still see ui-context-destroy, but
+        // Rust must keep its attached controller state for the surviving windows.
+        await host.detachComponent("owner-a");
+        expect(lifecycleOrderProbe.join(",")).assertEqual("ui-context-destroy");
+        expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
+
+        // Without any surviving independent window the Rust teardown notification still fires.
+        wm.unregisterUIAbilityStage(1, stage1);
+        await host.setWindowStage(stage0);
+        await host.attachComponent(
+          "owner-b",
+          new StubNamedUIContext("detach-final") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        await host.detachComponent("owner-b");
+        expect(rustLifecycle.join(",")).assertEqual(
+          "ui-context-ready,ui-context-ready,ui-context-destroy",
+        );
+      } finally {
+        wm.unregisterUIAbilityStage(0, stage0);
+        wm.unregisterUIAbilityStage(1, stage1);
+        host.beginClosing();
+        await host.dispose();
+      }
+    });
+
+    it("sessionTeardownFinalizesOnceAndIsIdempotent", 0, async () => {
+      lifecycleOrderProbe = [];
+      const moduleName = "teardown_finalize_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, [
+        new LazyPlugin(() => new LifecycleOrderProbePlugin()),
+      ]);
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, [
+        asyncPluginDeclaration("test.lifecycle-order-probe", ["ui-context"]),
+      ]);
+      await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      await BridgeHostRegistry.setWindowStage(sessionId, moduleName, {} as window.WindowStage);
+      await BridgeHostRegistry.attachComponent(
+        sessionId,
+        moduleName,
+        "owner-a",
+        new StubNamedUIContext("teardown") as object as UIContext,
+        new StubRootFrameNode() as object as FrameNode,
+      );
+      let destroyCalls = 0;
+      const lifecycle = createCursorProbeLifecycle((): void => {});
+      lifecycle.windowStageEventCallback.onAbilityDestroy = (): void => {
+        destroyCalls += 1;
+      };
+      ProcessInitializer.rememberLifecycle(moduleName, lifecycle, {} as common.UIAbilityContext);
+      try {
+        await Promise.all([
+          SessionTeardown.finalize(sessionId),
+          SessionTeardown.finalize(sessionId),
+        ]);
+        await SessionTeardown.finalize(sessionId);
+        expect(destroyCalls).assertEqual(1);
+        expect(
+          lifecycleOrderProbe.filter((kind: string): boolean => kind === "ability-destroy").length,
+        ).assertEqual(1);
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
+        expect(ProcessInitializer.getLifecycles().has(moduleName)).assertFalse();
+      } finally {
+        ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+
+    it("sessionTeardownMaybeFinalizeRunsOnlyWhenNoStageRemains", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const moduleName = "teardown_maybe_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, []);
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+      await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      let destroyCalls = 0;
+      const lifecycle = createCursorProbeLifecycle((): void => {});
+      lifecycle.windowStageEventCallback.onAbilityDestroy = (): void => {
+        destroyCalls += 1;
+      };
+      ProcessInitializer.rememberLifecycle(moduleName, lifecycle, {} as common.UIAbilityContext);
+
+      const liveStage = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      wm.registerUIAbilityStage(9, liveStage, {} as common.UIAbilityContext, false, false);
+      try {
+        // A live UIAbility stage keeps the session alive; maybeFinalize must be a no-op.
+        SessionTeardown.maybeFinalize();
+        await flushMicrotasks();
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertTrue();
+        expect(destroyCalls).assertEqual(0);
+      } finally {
+        wm.unregisterUIAbilityStage(9, liveStage);
+      }
+
+      try {
+        SessionTeardown.maybeFinalize();
+        await waitUntil(
+          (): boolean =>
+            !BridgeHostRegistry.isSessionActive(sessionId) &&
+            BridgeHostRegistry.getPrimaryWindowId(sessionId) === -1,
+          2000,
+        );
+        expect(destroyCalls).assertEqual(1);
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
+        expect(ProcessInitializer.getLifecycles().has(moduleName)).assertFalse();
+      } finally {
+        ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+
+    it("terminateAllAbilityWindowsOrdersNonPrimaryFirst", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const order: string[] = [];
+      const ctx0 = new StubTerminateAbilityContext("0", order);
+      const ctx1 = new StubTerminateAbilityContext("1", order);
+      const ctx2 = new StubTerminateAbilityContext("2", order);
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage2 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      wm.registerUIAbilityStage(0, stage0, ctx0 as object as common.UIAbilityContext, false, false);
+      wm.registerUIAbilityStage(1, stage1, ctx1 as object as common.UIAbilityContext, false, false);
+      wm.registerUIAbilityStage(2, stage2, ctx2 as object as common.UIAbilityContext, false, false);
+      try {
+        expect(wm.getPrimaryWindowId()).assertEqual(0);
+        await wm.terminateAllAbilityWindows();
+        expect(order.join(",")).assertEqual("1,2,0");
+        expect(ctx0.calls).assertEqual(1);
+        expect(ctx1.calls).assertEqual(1);
+        expect(ctx2.calls).assertEqual(1);
+        expect(wm.hasAnyUIAbilityStage()).assertFalse();
+      } finally {
+        wm.unregisterUIAbilityStage(0, stage0);
+        wm.unregisterUIAbilityStage(1, stage1);
+        wm.unregisterUIAbilityStage(2, stage2);
+      }
+    });
+
+    it("closeAbilitySharesTerminationGuardWithTerminateAll", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const order: string[] = [];
+      const ctx0 = new StubTerminateAbilityContext("0", order);
+      const ctx1 = new StubTerminateAbilityContext("1", order);
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      wm.registerUIAbilityStage(0, stage0, ctx0 as object as common.UIAbilityContext, false, false);
+      wm.registerUIAbilityStage(1, stage1, ctx1 as object as common.UIAbilityContext, false, false);
+      try {
+        expect(wm.closeAbility(1)).assertTrue();
+        // A duplicate close request for an already-terminating stage is accepted without re-sending.
+        expect(wm.closeAbility(1)).assertTrue();
+        await wm.terminateAllAbilityWindows();
+        await waitUntil((): boolean => ctx1.calls === 1, 1000);
+        expect(ctx1.calls).assertEqual(1);
+        expect(ctx0.calls).assertEqual(1);
+        expect(order.filter((id: string): boolean => id === "1").length).assertEqual(1);
+        expect(order.filter((id: string): boolean => id === "0").length).assertEqual(1);
+        // Stage 1 was already claimed by closeAbility, so terminateAll skipped it.
+        expect(wm.hasAnyUIAbilityStage()).assertTrue();
+      } finally {
+        wm.unregisterUIAbilityStage(0, stage0);
+        wm.unregisterUIAbilityStage(1, stage1);
+      }
+    });
+
+    it("terminateAllAbilityWindowsResolvesAfterTimeoutWhenTerminateHangs", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const order: string[] = [];
+      const ctx = new StubTerminateAbilityContext("0", order, true);
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      wm.registerUIAbilityStage(0, stage0, ctx as object as common.UIAbilityContext, false, false);
+      try {
+        const started = Date.now();
+        await wm.terminateAllAbilityWindows();
+        const elapsed = Date.now() - started;
+        expect(ctx.calls).assertEqual(1);
+        expect(elapsed >= 1000).assertTrue();
+      } finally {
+        wm.unregisterUIAbilityStage(0, stage0);
+      }
+    });
+
+    it(
+      "createSubWindowForSessionRejectsInactiveSessionAndDispatchesForActiveSession",
+      0,
+      async () => {
+        WindowManager.init({} as common.UIAbilityContext);
+        const moduleName = "subwindow_probe_module";
+        const inactiveConfig: SubWindowOptions = { name: "inactive-probe", windowId: 424242 };
+        const inactiveResult = await BridgeHostRegistry.createSubWindowForSession(
+          "missing-session",
+          moduleName,
+          inactiveConfig,
+        );
+        expect(inactiveResult).assertEqual(0);
+        expect(inactiveConfig.bridgeSessionId === undefined).assertTrue();
+
+        const sessionId = BridgeHostRegistry.prepare(
+          [moduleName],
+          {} as common.UIAbilityContext,
+          [],
+        );
+        const registered: number[][] = [];
+        const lifecycle = createCursorProbeLifecycle((): void => {});
+        lifecycle.windowStageEventCallback.onFloatWindowRegistered = (
+          windowId: number,
+          isRegistered: boolean,
+          nativeWindowId?: number,
+        ): boolean => {
+          registered.push([windowId, isRegistered ? 1 : 0, nativeWindowId ?? 0]);
+          return false;
+        };
+        try {
+          BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+          await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+            kind: "ability-create",
+            payload: new BridgeAbilityCreateLifecyclePayload(""),
+          });
+          ProcessInitializer.rememberLifecycle(
+            moduleName,
+            lifecycle,
+            {} as common.UIAbilityContext,
+          );
+          const windowIdBase = BridgeHostRegistry.getWindowIdBase(sessionId, moduleName);
+          const activeConfig: SubWindowOptions = {
+            name: "active-probe",
+            windowId: windowIdBase + 5,
+          };
+          const activeResult = await BridgeHostRegistry.createSubWindowForSession(
+            sessionId,
+            moduleName,
+            activeConfig,
+          );
+          expect(activeResult).assertEqual(0);
+          expect(activeConfig.bridgeSessionId).assertEqual(sessionId);
+          expect(registered.length).assertEqual(1);
+          expect(registered[0][0]).assertEqual(windowIdBase + 5);
+          expect(registered[0][1]).assertEqual(0);
+        } finally {
+          ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
+          BridgeHostRegistry.beginClosing(sessionId);
+          await BridgeHostRegistry.dispose(sessionId);
+        }
+      },
+    );
   });
 }

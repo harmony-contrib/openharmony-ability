@@ -86,6 +86,7 @@ export class WindowManager {
   private lastFocusedWindowId: number = -1;
   private lastUserInteractedWindowId: number = -1;
   private lastUserInteractedWindowObj: window.Window | null = null;
+  private terminatingAbilityWindows: Set<number> = new Set();
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -96,6 +97,8 @@ export class WindowManager {
         this.stages.getStage(windowId),
       getStageContext: (windowId: number): common.UIAbilityContext | undefined =>
         this.stages.getContext(windowId),
+      getPrimaryStage: (): window.WindowStage | undefined => this.stages.getPrimaryStage(),
+      getPrimaryContext: (): common.UIAbilityContext | undefined => this.stages.getPrimaryContext(),
       findStageContext: (stage: window.WindowStage): common.UIAbilityContext | undefined =>
         this.stages.getContextForStage(stage),
       hasStage: (windowId: number): boolean => this.stages.hasStage(windowId),
@@ -162,7 +165,7 @@ export class WindowManager {
     if (!WindowManager.instance) {
       hilog.info(DOMAIN, "WindowManager", "WindowManager initialized");
       WindowManager.instance = new WindowManager(context);
-    } else if (!WindowManager.instance.stages.hasStage(0)) {
+    } else if (!WindowManager.instance.stages.hasLiveStages()) {
       WindowManager.instance.context = context;
     }
   }
@@ -183,13 +186,73 @@ export class WindowManager {
     return this.context;
   }
 
+  getPrimaryWindowId(): number {
+    return this.stages.getPrimaryWindowId();
+  }
+
+  getPrimaryWindow(): window.Window | undefined {
+    return this.stages.getPrimaryWindow();
+  }
+
+  getPrimaryStage(): window.WindowStage | undefined {
+    return this.stages.getPrimaryStage();
+  }
+
+  getPrimaryContext(): common.UIAbilityContext | undefined {
+    return this.stages.getPrimaryContext() ?? this.context;
+  }
+
+  hasLiveUIAbilityWindows(): boolean {
+    return this.stages
+      .getLiveStageIds()
+      .some((wid: number): boolean => !this.terminatingAbilityWindows.has(wid));
+  }
+
+  hasLiveUIAbilityWindowsExcluding(excludeWindowId: number): boolean {
+    const exclude = Number(excludeWindowId);
+    return this.stages
+      .getLiveStageIds()
+      .some((wid: number): boolean => wid !== exclude && !this.terminatingAbilityWindows.has(wid));
+  }
+
+  hasAnyUIAbilityStage(): boolean {
+    return this.stages.getStageIds().length > 0;
+  }
+
+  promotePrimaryStage(windowId: number): boolean {
+    const wid = Number(windowId);
+    if (wid < 0) {
+      return false;
+    }
+    const stage = this.stages.getStage(wid);
+    const context = this.stages.getContext(wid);
+    if (stage === undefined || context === undefined) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "promotePrimaryStage: no live stage/context for id=%{public}d",
+        wid,
+      );
+      return false;
+    }
+    this.stages.setPrimaryWindowId(wid);
+    this.context = context;
+    hilog.info(DOMAIN, "WindowManager", "Primary stage promoted: id=%{public}d", wid);
+    return true;
+  }
+
+  selectSurvivorWindowId(excludeWindowId?: number): number | undefined {
+    return this.stages.selectSurvivorWindowId(excludeWindowId);
+  }
+
   getAbilityContext(windowId: number): common.UIAbilityContext | undefined {
     const wid = Number(windowId);
-    return wid === 0
-      ? (this.stages.getContext(0) ?? this.context)
-      : this.isUIAbilityMainWindow(wid)
-        ? this.stages.getContext(wid)
-        : this.windows.get(wid)?.ownerContext;
+    if (wid === 0) {
+      return this.stages.getContext(0) ?? this.getPrimaryContext();
+    }
+    return this.isUIAbilityMainWindow(wid)
+      ? this.stages.getContext(wid)
+      : this.windows.get(wid)?.ownerContext;
   }
 
   getAbilityContextForWindow(win: window.Window): common.UIAbilityContext | undefined {
@@ -304,6 +367,7 @@ export class WindowManager {
     }
     this.windowKinds.set(wid, WindowKind.UIAbility);
     this.transparentFlags.set(wid, transparent);
+    this.terminatingAbilityWindows.delete(wid);
     hilog.info(
       DOMAIN,
       "WindowManager",
@@ -340,6 +404,10 @@ export class WindowManager {
       };
     }
     this.stages.registerStage(wid, windowStage, context, handlers);
+    const primaryCtx = this.stages.getPrimaryContext();
+    if (primaryCtx !== undefined) {
+      this.context = primaryCtx;
+    }
   }
 
   isStageCurrent(windowId: number, expectedStage?: window.WindowStage): boolean {
@@ -348,6 +416,7 @@ export class WindowManager {
 
   unregisterUIAbilityStage(windowId: number, expectedStage?: window.WindowStage): void {
     const wid = Number(windowId);
+    this.terminatingAbilityWindows.delete(wid);
     const result = this.stages.unregisterStage(
       wid,
       expectedStage,
@@ -356,14 +425,23 @@ export class WindowManager {
       (win: window.Window): void => this.clearTrackedWindowIfMatches(win),
     );
     if (!result.removed) {
-      if (result.promotedContext !== undefined) {
-        this.context = result.promotedContext;
-      }
       return;
     }
     this.removeCloseListener(wid);
     this.clearWindowState(wid, result.removedWindow);
     this.creator.cancelPendingWindow(wid);
+    const primaryCtx = this.stages.getPrimaryContext();
+    if (primaryCtx !== undefined) {
+      this.context = primaryCtx;
+    }
+    if (result.promotedWindowId !== undefined) {
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "Primary stage promoted on unregister: id=%{public}d",
+        result.promotedWindowId,
+      );
+    }
     hilog.info(DOMAIN, "WindowManager", "UIAbility stage unregistered: id=%{public}d", wid);
   }
 
@@ -787,6 +865,7 @@ export class WindowManager {
     if (eventType === window.WindowEventType.WINDOW_ACTIVE) {
       this.lastFocusedWindow = win;
       this.lastFocusedWindowId = windowId;
+      this.stages.noteStageFocus(windowId);
       // Web content clicks are consumed by ArkWeb before page onTouch; sync interaction
       // tracking on WINDOW_ACTIVE as well so tray/menu actions follow focused web windows.
       this.lastUserInteractedWindowId = windowId;
@@ -1301,6 +1380,133 @@ export class WindowManager {
       return;
     }
     await this.destroyFloatingWindow(windowId);
+  }
+
+  private tryClaimAbilityTermination(windowId: number): boolean {
+    const wid = Number(windowId);
+    if (this.terminatingAbilityWindows.has(wid)) {
+      return false;
+    }
+    this.terminatingAbilityWindows.add(wid);
+    return true;
+  }
+
+  private releaseAbilityTermination(windowId: number): void {
+    this.terminatingAbilityWindows.delete(Number(windowId));
+  }
+
+  /**
+   * Terminates one UIAbility stage (default: main if alive, otherwise current primary).
+   * Fire-and-forget: does not wait for `terminateSelf()`, and never sweeps other stages.
+   */
+  closeAbility(targetWindowId?: number): boolean {
+    let targetId = targetWindowId !== undefined ? Number(targetWindowId) : -1;
+    if (targetId <= 0) {
+      targetId = this.stages.hasStage(0) ? 0 : this.stages.getPrimaryWindowId();
+    }
+    if (targetId < 0) {
+      hilog.warn(DOMAIN, "WindowManager", "closeAbility: no target stage available");
+      return false;
+    }
+    const ctx = this.stages.getContext(targetId);
+    if (ctx === undefined) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "closeAbility: no Ability context for id=%{public}d",
+        targetId,
+      );
+      return false;
+    }
+    if (!this.tryClaimAbilityTermination(targetId)) {
+      hilog.info(
+        DOMAIN,
+        "WindowManager",
+        "closeAbility: stage id=%{public}d is already terminating",
+        targetId,
+      );
+      return true;
+    }
+    hilog.info(DOMAIN, "WindowManager", "closeAbility requested: id=%{public}d", targetId);
+    setTimeout((): void => {
+      try {
+        ctx.terminateSelf().catch((e: BusinessError): void => {
+          this.releaseAbilityTermination(targetId);
+          hilog.error(
+            DOMAIN,
+            "WindowManager",
+            "closeAbility terminateSelf failed id=%{public}d: %{public}d %{public}s",
+            targetId,
+            e.code,
+            e.message,
+          );
+        });
+      } catch (err) {
+        this.releaseAbilityTermination(targetId);
+        hilog.error(
+          DOMAIN,
+          "WindowManager",
+          "closeAbility terminateSelf threw id=%{public}d: %{public}s",
+          targetId,
+          String(err),
+        );
+      }
+    }, 0);
+    return true;
+  }
+
+  /**
+   * Terminates every live UIAbility stage (non-primary first, primary last). Used by explicit
+   * exit paths; fire-and-forget with a bounded 1500ms guard.
+   */
+  terminateAllAbilityWindows(): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      setTimeout((): void => {
+        const run = async (): Promise<void> => {
+          const primaryId = this.stages.getPrimaryWindowId();
+          const liveIds = this.stages.getLiveStageIds();
+          const ordered: number[] = liveIds
+            .filter((wid: number): boolean => wid !== primaryId)
+            .concat(liveIds.filter((wid: number): boolean => wid === primaryId));
+          for (const wid of ordered) {
+            if (!this.tryClaimAbilityTermination(wid)) {
+              hilog.info(
+                DOMAIN,
+                "WindowManager",
+                "terminateAll: skipping id=%{public}d (already terminating)",
+                wid,
+              );
+              continue;
+            }
+            try {
+              await this.terminateAbilityWindow(wid, true);
+            } catch (err) {
+              this.releaseAbilityTermination(wid);
+              hilog.error(
+                DOMAIN,
+                "WindowManager",
+                "terminateAll: terminate id=%{public}d failed: %{public}s",
+                wid,
+                String(err),
+              );
+            }
+          }
+        };
+        const timeout = new Promise<void>((res: () => void): void => {
+          setTimeout((): void => {
+            hilog.warn(
+              DOMAIN,
+              "WindowManager",
+              "terminateAllAbilityWindows timed out after 1500ms",
+            );
+            res();
+          }, 1500);
+        });
+        Promise.race([run(), timeout])
+          .then((): void => resolve())
+          .catch((): void => resolve());
+      }, 0);
+    });
   }
 
   private async terminateAbilityWindow(windowId: number, cleanupAfter: boolean): Promise<void> {

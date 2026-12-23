@@ -71,9 +71,15 @@ export class WebviewPlugin extends AsyncPluginBase {
     context: BridgePluginHookContext,
   ): Promise<void> {
     if (event.kind === "ui-context-destroy") {
+      // Primary component loss (main Ability handoff or final teardown): release only the
+      // entries hosted by the primary component root. Independent UIAbility window entries
+      // mount into their own component roots and stay alive while the bridge session survives
+      // (design D11 ohos.webview). Keep the surface so post-handoff calls and new sub-window
+      // webviews reuse it; final teardown disposes the rest via onDispose.
       const surface = this.surface;
-      this.surface = undefined;
-      await surface?.dispose(false, context);
+      if (surface !== undefined) {
+        await surface.disposePrimaryEntries(context);
+      }
       return;
     }
     if (event.kind === "ui-context-ready" && this.surface === undefined) {
