@@ -897,6 +897,26 @@
       "value": "Refresh battery"
     },
     {
+      "name": "demo_p23_title",
+      "value": "Toast feedback"
+    },
+    {
+      "name": "demo_p23_description",
+      "value": "Shows a transient plain-string message in the calling component's window. Duration is optional (platform default 1500 ms; explicit 1500–10000 ms); Resource messages and custom position or style are not supported."
+    },
+    {
+      "name": "demo_p23_verify",
+      "value": "Tap either button. The card reports only that the platform showToast call returned; it has no visibility result. Confirm the toast visually. Explicit durations below 1500 ms are rejected by the facade."
+    },
+    {
+      "name": "demo_p23_action_show",
+      "value": "Show toast"
+    },
+    {
+      "name": "demo_p23_action_show_duration",
+      "value": "Show 2s toast"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ Ascending"
     },

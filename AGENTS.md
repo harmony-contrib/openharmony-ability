@@ -70,6 +70,7 @@ Rust plugin facades (BridgePlugin) + application business code (run_loop)
 | `crates/plugin-resource` | `ohos.resource` — inbound-only: synchronized `Arc<Mutex<NativeResourceManager>>` seeded from `initContext` and refreshed on `onInstall` |
 | `crates/plugin-statusbar` | `ohos.statusbar` — desktop status-bar tray icon & menu groups (shares `AboutMetadataData` with `plugin-menu`) |
 | `crates/plugin-system-state` | `ohos.system-state` — thermal/sleep/network/power/display/locale/proxy/now-playing state and per-session event streams |
+| `crates/plugin-toast` | `ohos.toast` — async plain-string toast in the calling component's window (API 12+; no Resource or API18 openToast/custom styling) |
 | `crates/plugin-updater` | `ohos.updater` — AppGallery update `check` and `download-and-install` |
 | `crates/plugin-url` | `ohos.url` — `context.openLink` (`open-url`) and `check-scheme` |
 | `crates/plugin-webview` | `ohos.webview` — WebView create, controller, custom protocol, JS proxy, callbacks; also hosts the main-thread-sync `ohos.webview-sync` (live URL) facade |

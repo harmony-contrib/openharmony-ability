@@ -39,6 +39,7 @@ use openharmony_ability_plugin_notification::NotificationBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
 use openharmony_ability_plugin_resource::{ResourceBridgePlugin, ResourceExt};
 use openharmony_ability_plugin_system_state::SystemStateBridgePlugin;
+use openharmony_ability_plugin_toast::ToastBridgePlugin;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_webview::{
     fetch_cookies_sync, WebviewBridgePlugin, WebviewCallbacksBuilder, WebviewClient,
@@ -534,6 +535,8 @@ fn openharmony_app(app: OpenHarmonyApp) {
         .expect("demo notification facade must be registered");
     app.register_plugin(NavigationBridgePlugin::new())
         .expect("demo navigation facade must be registered");
+    app.register_plugin(ToastBridgePlugin)
+        .expect("demo toast facade must be registered");
     hilog_info!(format!(
         "init context => module={:?}, base={:?}, cache={:?}, temp={:?}, pref={:?}, locales={:?}",
         app.module_name(),

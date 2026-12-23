@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the paired `ohos.toast` plugin with a plain-string `show` action through the calling
+  `UIContext` (API 12+), and demo PLATFORM-23 for transient toast feedback. Resource messages,
+  API18 `openToast`/`closeToast`, and custom position or style are intentionally out of scope
+  for the first version.
 - Add a shared ascending/descending card sort toggle to the Demo search bar, applying to
   Bridge, Platform, and WebView card lists.
 - Add `get-battery-status` to the system-state plugin, exposing battery percent, raw charging

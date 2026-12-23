@@ -12,8 +12,19 @@ use openharmony_ability_plugin_navigation::{
 use openharmony_ability_plugin_notification::{NotificationClient, ShowNotificationRequest};
 use openharmony_ability_plugin_permission::PermissionExt;
 use openharmony_ability_plugin_system_state::SystemStateExt;
+use openharmony_ability_plugin_toast::ToastExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
+
+/// Shows a plain-string toast in the calling component's window; returns when the call is accepted.
+#[napi]
+pub async fn demo_show_toast(message: String, duration_ms: Option<u32>) -> Result<()> {
+    let client = super::current_app()?.toast()?;
+    match duration_ms {
+        Some(duration_ms) => client.show_with_duration(&message, duration_ms).await,
+        None => client.show(&message).await,
+    }
+}
 
 /// Reads the delivery-time `want.uri` without consuming it. An empty string means no URI was delivered.
 #[napi]

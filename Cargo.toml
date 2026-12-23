@@ -23,6 +23,7 @@ openharmony-ability-plugin-menu = { version = "1.0.0-beta.10", path = "crates/pl
 openharmony-ability-plugin-deep-link = { version = "1.0.0-beta.10", path = "crates/plugin-deep-link" }
 openharmony-ability-plugin-autostart = { version = "1.0.0-beta.10", path = "crates/plugin-autostart" }
 openharmony-ability-plugin-fault-injection = { version = "1.0.0-beta.10", path = "crates/plugin-fault-injection" }
+openharmony-ability-plugin-toast = { version = "1.0.0-beta.12", path = "crates/plugin-toast" }
 
 napi-ohos = { version = "1.2" }
 napi-derive-ohos = { version = "1.2" }
