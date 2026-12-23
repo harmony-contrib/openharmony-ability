@@ -34,6 +34,7 @@ import {
   demoSystemNetworkStatus,
   demoSystemPowerStatus,
   demoBatteryStatus,
+  demoShowToast,
   demoClipboardWrite,
   demoClipboardRead,
   demoClipboardClear,
@@ -346,6 +347,26 @@ export struct PlatformTab {
       }
     } catch (error) {
       this.state.clipboardResult = `✗ clipboard ${action}: ${String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleToast(withDuration: boolean) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "toast";
+    this.state.toastResult = "";
+    try {
+      if (withDuration) {
+        await demoShowToast("Settings saved for 2 seconds", 2000);
+      } else {
+        await demoShowToast("Settings saved");
+      }
+      this.state.toastResult = "✓ call returned; check the screen";
+    } catch (error) {
+      this.state.toastResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1052,6 +1073,25 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p21_action_refresh"), (): void => {
                 this.handleBatteryStatus();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-23",
+            reference:
+              "Plugin: ToastBridgePlugin · Methods: ToastClient::show / show_with_duration · Window: calling UIContext",
+            eyebrow: "TOAST · FEEDBACK",
+            title: $r("app.string.demo_p23_title"),
+            description: $r("app.string.demo_p23_description"),
+            verify: $r("app.string.demo_p23_verify"),
+            statusText: this.state.toastResult,
+            state: this.state.stateOf("toast", this.state.toastResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p23_action_show"), (): void => {
+                this.handleToast(false);
+              }),
+              new DemoButton($r("app.string.demo_p23_action_show_duration"), (): void => {
+                this.handleToast(true);
               }),
             ],
           })

@@ -132,6 +132,10 @@ name = "openharmony-ability-plugin-system-state"
 changelog_path = "crates/plugin-system-state/CHANGELOG.md"
 
 [[package]]
+name = "openharmony-ability-plugin-toast"
+changelog_path = "crates/plugin-toast/CHANGELOG.md"
+
+[[package]]
 name = "openharmony-ability-plugin-updater"
 changelog_path = "crates/plugin-updater/CHANGELOG.md"
 

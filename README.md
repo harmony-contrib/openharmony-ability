@@ -57,6 +57,7 @@ OpenHarmony applications are callback-driven around the central `app.run_loop(|e
 | `crates/plugin-resource` | `plugins/resource` | `ohos.resource` | `NativeResourceManager` seeded from `initContext` |
 | `crates/plugin-statusbar` | `plugins/statusbar` | `ohos.statusbar` | Desktop status-bar tray icons & menus (uses `plugin-menu`) |
 | `crates/plugin-system-state` | `plugins/system-state` | `ohos.system-state` | Thermal, sleep, network, power/battery, display, locale & media state |
+| `crates/plugin-toast` | `plugins/toast` | `ohos.toast` | Transient plain-string toast via the calling UIContext; no Resource or custom styling |
 | `crates/plugin-updater` | `plugins/updater` | `ohos.updater` | AppGallery update check & install |
 | `crates/plugin-url` | `plugins/url` | `ohos.url` | External `open-url` & `check-scheme` |
 | `crates/plugin-webview` | `plugins/webview` | `ohos.webview` / `ohos.webview-sync` | Managed ArkWeb, custom protocol, JS proxy, cookies & sync URL |

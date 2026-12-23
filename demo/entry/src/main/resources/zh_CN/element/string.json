@@ -897,6 +897,26 @@
       "value": "刷新电池"
     },
     {
+      "name": "demo_p23_title",
+      "value": "Toast 反馈"
+    },
+    {
+      "name": "demo_p23_description",
+      "value": "在当前组件的窗口显示一条 transient plain-string 消息。时长可选（平台默认 1500 ms，显式范围 1500–10000 ms）；本版本不支持 Resource 消息、自定义位置或样式。"
+    },
+    {
+      "name": "demo_p23_verify",
+      "value": "点击任一按钮。卡片只报告平台 showToast 调用已返回；该 API 不提供可见性结果。请人工观察 toast。facade 不接受小于 1500 ms 的显式时长。"
+    },
+    {
+      "name": "demo_p23_action_show",
+      "value": "显示 toast"
+    },
+    {
+      "name": "demo_p23_action_show_duration",
+      "value": "显示 2 秒 toast"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ 升序"
     },

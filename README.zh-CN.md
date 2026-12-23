@@ -57,6 +57,7 @@ OpenHarmony 应用以中央 `app.run_loop(|event| ...)` 事件循环为核心驱
 | `crates/plugin-resource` | `plugins/resource` | `ohos.resource` | 由 `initContext` 预注入的 `NativeResourceManager` |
 | `crates/plugin-statusbar` | `plugins/statusbar` | `ohos.statusbar` | 桌面状态栏托盘图标与菜单（依赖 `plugin-menu`） |
 | `crates/plugin-system-state` | `plugins/system-state` | `ohos.system-state` | 温控、休眠、网络、电源/电池、显示器、语言与媒体状态 |
+| `crates/plugin-toast` | `plugins/toast` | `ohos.toast` | 通过调用方 UIContext 显示 transient plain-string toast；不支持 Resource 或自定义样式 |
 | `crates/plugin-updater` | `plugins/updater` | `ohos.updater` | 应用市场更新检查与安装 |
 | `crates/plugin-url` | `plugins/url` | `ohos.url` | 外部链接 `open-url` 与 `check-scheme` |
 | `crates/plugin-webview` | `plugins/webview` | `ohos.webview` / `ohos.webview-sync` | ArkWeb 管理、自定义协议、JS Proxy、Cookie 与同步 URL 查询 |
