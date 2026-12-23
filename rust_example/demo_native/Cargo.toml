@@ -19,6 +19,7 @@ openharmony-ability-derive = { workspace = true }
 openharmony-ability-plugin-app-control = { workspace = true }
 openharmony-ability-plugin-files = { workspace = true }
 openharmony-ability-plugin-permission = { workspace = true }
+openharmony-ability-plugin-preferences = { workspace = true }
 openharmony-ability-plugin-resource = { workspace = true }
 openharmony-ability-plugin-url = { workspace = true }
 openharmony-ability-plugin-webview = { workspace = true }

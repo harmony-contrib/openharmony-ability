@@ -1,6 +1,7 @@
 import { deviceInfo } from "@kit.BasicServicesKit";
 import window from "@ohos.window";
 import { invokeNativeBackPressInterceptor } from "@ohos-rs/ability";
+import { demoPreferencesRecordLaunch, demoPreferencesRememberTab } from "libdemo_native.so";
 import {
   handleNavigationBackPress,
   NavigationBottomTabBarComponent,
@@ -25,7 +26,7 @@ const MODULE_NAME = "demo_native";
 @Entry
 @Component
 struct Index {
-  @State currentDemo: number = 0;
+  @State @Watch("onCurrentDemoChanged") currentDemo: number = 0;
   @State bridgeState: BridgeDemoState = new BridgeDemoState();
   @State webviewState: WebViewDemoState = new WebViewDemoState();
   @State platformState: PlatformDemoState = new PlatformDemoState();
@@ -56,6 +57,41 @@ struct Index {
     } catch (error) {
       console.warn(`[demo] unable to read system avoid area: ${String(error)}`);
     }
+    this.recordLaunch();
+  }
+
+  private async recordLaunch(): Promise<void> {
+    try {
+      const result = await demoPreferencesRecordLaunch();
+      this.platformState.preferencesResult = `✓ ${result}`;
+    } catch (error) {
+      this.platformState.preferencesResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
+  private currentTabName(): string {
+    if (this.currentDemo === 1) {
+      return "webview";
+    }
+    if (this.currentDemo === 2) {
+      return "platform";
+    }
+    if (this.currentDemo === 3) {
+      return "resource";
+    }
+    return "bridge";
+  }
+
+  private async rememberTab(): Promise<void> {
+    try {
+      await demoPreferencesRememberTab(this.currentTabName());
+    } catch (error) {
+      console.warn(`[demo] unable to remember tab: ${String(error)}`);
+    }
+  }
+
+  onCurrentDemoChanged(): void {
+    this.rememberTab();
   }
 
   aboutToDisappear(): void {

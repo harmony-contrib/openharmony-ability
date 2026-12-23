@@ -54,6 +54,7 @@ OpenHarmony 应用以中央 `app.run_loop(|event| ...)` 事件循环为核心驱
 | `crates/plugin-navigation` | `plugins/navigation` | `ohos.navigation` | 移动端顶部导航栈与底部 Tab 栏 |
 | `crates/plugin-notification` | `plugins/notification` | `ohos.notification` | 系统通知、`Uint8Array` 图像、角标与点击响应 |
 | `crates/plugin-permission` | `plugins/permission` | `ohos.permission` | 运行时权限申请、状态查询与设置页重申请 |
+| `crates/plugin-preferences` | `plugins/preferences` | `ohos.preferences` | 字符串、布尔值与数字的持久化偏好设置 |
 | `crates/plugin-resource` | `plugins/resource` | `ohos.resource` | 由 `initContext` 预注入的 `NativeResourceManager` |
 | `crates/plugin-statusbar` | `plugins/statusbar` | `ohos.statusbar` | 桌面状态栏托盘图标与菜单（依赖 `plugin-menu`） |
 | `crates/plugin-system-state` | `plugins/system-state` | `ohos.system-state` | 温控、休眠、网络、电源/电池、显示器、语言与媒体状态 |

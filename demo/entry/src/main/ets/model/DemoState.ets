@@ -110,6 +110,7 @@ export class PlatformDemoState {
   windowAvoidAreaResult: string = "";
   systemStateResult: string = "";
   batteryResult: string = "";
+  preferencesResult: string = "";
   clipboardResult: string = "";
   notificationResult: string = "";
   windowGeometryResult: string = "";

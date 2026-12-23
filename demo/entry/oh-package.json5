@@ -12,6 +12,7 @@
     "@ohos-rs/ability-plugin-app-control": "workspace:*",
     "@ohos-rs/ability-plugin-audio": "workspace:*",
     "@ohos-rs/ability-plugin-permission": "workspace:*",
+    "@ohos-rs/ability-plugin-preferences": "workspace:*",
     "@ohos-rs/ability-plugin-resource": "workspace:*",
     "@ohos-rs/ability-plugin-webview": "workspace:*",
     "@ohos-rs/ability-plugin-window": "workspace:*",

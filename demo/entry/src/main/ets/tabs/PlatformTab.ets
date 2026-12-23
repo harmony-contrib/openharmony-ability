@@ -34,6 +34,9 @@ import {
   demoSystemNetworkStatus,
   demoSystemPowerStatus,
   demoBatteryStatus,
+  demoPreferencesSnapshot,
+  demoPreferencesToggleOption,
+  demoPreferencesReset,
   demoClipboardWrite,
   demoClipboardRead,
   demoClipboardClear,
@@ -321,6 +324,29 @@ export struct PlatformTab {
       this.state.batteryResult = `✓ ${result}`;
     } catch (error) {
       this.state.batteryResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handlePreferences(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "preferences";
+    this.state.preferencesResult = "";
+    try {
+      let result = "";
+      if (action === "snapshot") {
+        result = await demoPreferencesSnapshot();
+      } else if (action === "toggle") {
+        result = await demoPreferencesToggleOption();
+      } else {
+        result = await demoPreferencesReset();
+      }
+      this.state.preferencesResult = `✓ ${result}`;
+    } catch (error) {
+      this.state.preferencesResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1052,6 +1078,28 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p21_action_refresh"), (): void => {
                 this.handleBatteryStatus();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-22",
+            reference:
+              "Plugin: PreferencesBridgePlugin · Methods: get_* / put_* / flush / delete · File: bridge-lab-demo",
+            eyebrow: "PREFERENCES · PERSISTENCE",
+            title: $r("app.string.demo_p22_title"),
+            description: $r("app.string.demo_p22_description"),
+            verify: $r("app.string.demo_p22_verify"),
+            statusText: this.state.preferencesResult,
+            state: this.state.stateOf("preferences", this.state.preferencesResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p22_action_refresh"), (): void => {
+                this.handlePreferences("snapshot");
+              }),
+              new DemoButton($r("app.string.demo_p22_action_toggle"), (): void => {
+                this.handlePreferences("toggle");
+              }),
+              new DemoButton($r("app.string.demo_p22_action_reset"), (): void => {
+                this.handlePreferences("reset");
               }),
             ],
           })

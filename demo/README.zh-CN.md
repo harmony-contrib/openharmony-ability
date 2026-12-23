@@ -133,6 +133,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-19 | URL scheme 声明 | `UrlClient::check_url_scheme("ohos-ability-demo")` | EntryAbility 声明的 viewData scheme 解析成功；未声明 scheme 返回错误。 |
 | PLATFORM-20 | 权限生命周期 | `PermissionClient::check_status`、`request_permission`、`request_permission_in_settings` | 先请求麦克风，拒绝或撤销后通过设置重新申请（API 12+）。申请后自动刷新当前授权状态，已授权时两个入口均跳过弹窗。 |
 | PLATFORM-21 | 电池电量与充电状态 | 来自 `batteryInfo` 的 `SystemStateClient::battery_status` | 电量在 0–100 之间；充电状态和插电类型报告平台枚举值，插拔充电器后刷新会更新。 |
+| PLATFORM-22 | 持久化 Demo 设置 | 来自 `@ohos.data.preferences` 的 `PreferencesClient` | 启动次数与上次标签页自动更新，记住的选项可显式切换；强制停止重启后保留，重置只删除 Demo 自己的键。 |
 
 ### 资源（Resource）
 
@@ -156,6 +157,7 @@ demo 在 `EntryAbility.ets` 中注册了以下插件：
 | Web | `WebviewPlugin`、`WebviewSyncPlugin` | WebView 标签 |
 | 平台 | `WindowPlugin`、`PermissionPlugin`、`AccessibilityPlugin`、`UrlPlugin`、`AudioPlugin`、`FilesPlugin`、`DeepLinkPlugin`、`AutostartPlugin` | 平台标签 |
 | 系统状态 | `SystemStatePlugin` | 平台标签，`PLATFORM-12`、`PLATFORM-21` |
+| Preferences | `PreferencesPlugin` | 平台标签，`PLATFORM-22`；自动记录启动次数/上次标签页，按钮切换记住的选项 |
 | 剪贴板 | `ClipboardPlugin` | 平台标签，`PLATFORM-13`；读取受授权限制，写入会覆盖系统剪贴板 |
 | 通知 | `NotificationPlugin` | 平台标签，`PLATFORM-14`；展示可能请求通知权限 |
 | 导航 | `NavigationPlugin` | 平台标签，`PLATFORM-17`；移动端导航面，用“关闭标签栏”恢复 |

@@ -67,6 +67,7 @@ Rust plugin facades (BridgePlugin) + application business code (run_loop)
 | `crates/plugin-navigation` | `ohos.navigation` — mobile top navigation bar (back, stack, bar items) and bottom tab bar via `NavigationSlot` |
 | `crates/plugin-notification` | `ohos.notification` — system notifications (with raw `Uint8Array` image/avatar), badges, response parsing, dismiss |
 | `crates/plugin-permission` | `ohos.permission` — async permission request |
+| `crates/plugin-preferences` | `ohos.preferences` — persistent string/bool/number application preferences |
 | `crates/plugin-resource` | `ohos.resource` — inbound-only: synchronized `Arc<Mutex<NativeResourceManager>>` seeded from `initContext` and refreshed on `onInstall` |
 | `crates/plugin-statusbar` | `ohos.statusbar` — desktop status-bar tray icon & menu groups (shares `AboutMetadataData` with `plugin-menu`) |
 | `crates/plugin-system-state` | `ohos.system-state` — thermal/sleep/network/power/display/locale/proxy/now-playing state and per-session event streams |

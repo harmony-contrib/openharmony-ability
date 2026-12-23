@@ -903,6 +903,30 @@
     {
       "name": "demo_sort_descending",
       "value": "↓ Descending"
+    },
+    {
+      "name": "demo_p22_title",
+      "value": "Persistent demo settings"
+    },
+    {
+      "name": "demo_p22_description",
+      "value": "Stores launch count, last tab, and a remembered option in bridge-lab-demo. Writes are flushed so they survive force-stop and relaunch."
+    },
+    {
+      "name": "demo_p22_verify",
+      "value": "Launch count and last tab update automatically; the remembered option toggles explicitly. Force-stop and relaunch, then Refresh saved to confirm persistence; Reset only clears the demo keys."
+    },
+    {
+      "name": "demo_p22_action_refresh",
+      "value": "Refresh saved"
+    },
+    {
+      "name": "demo_p22_action_toggle",
+      "value": "Toggle remembered"
+    },
+    {
+      "name": "demo_p22_action_reset",
+      "value": "Reset demo prefs"
     }
   ]
 }

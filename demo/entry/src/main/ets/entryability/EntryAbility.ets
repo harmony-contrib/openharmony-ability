@@ -8,6 +8,7 @@ import { FaultInjectionPlugin } from "@ohos-rs/ability-plugin-fault-injection";
 import { AutostartPlugin } from "@ohos-rs/ability-plugin-autostart";
 import { FilesPlugin } from "@ohos-rs/ability-plugin-files";
 import { PermissionPlugin } from "@ohos-rs/ability-plugin-permission";
+import { PreferencesPlugin } from "@ohos-rs/ability-plugin-preferences";
 import { ResourcePlugin } from "@ohos-rs/ability-plugin-resource";
 import { UrlPlugin } from "@ohos-rs/ability-plugin-url";
 import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webview";
@@ -36,6 +37,7 @@ export default class EntryAbility extends NativeAbility {
   public bridgePlugins = [
     new LazyPlugin(() => new AudioPlugin()),
     new LazyPlugin(() => new PermissionPlugin()),
+    new LazyPlugin(() => new PreferencesPlugin()),
     new LazyPlugin(() => new AppControlPlugin()),
     new LazyPlugin(() => new FilesPlugin()),
     new LazyPlugin(() => new ResourcePlugin()),
