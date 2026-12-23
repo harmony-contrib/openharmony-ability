@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [1.0.0-beta.13] - 2026-12-23
+
+- system-state: Add battery level and charging status query (#182)
+
 ## [1.0.0-beta.12] - 2026-12-21
 
 ### Other

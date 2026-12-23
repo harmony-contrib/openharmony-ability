@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.13](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-system-state-v1.0.0-beta.12...openharmony-ability-plugin-system-state-v1.0.0-beta.13) - 2026-12-23
+
+### Other
+- Add battery level and charging status query ([#182](https://github.com/harmony-contrib/openharmony-ability/pull/182))
+
 ## [1.0.0-beta.12](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-system-state-v1.0.0-beta.11...openharmony-ability-plugin-system-state-v1.0.0-beta.12) - 2026-12-21
 
 ### Other
