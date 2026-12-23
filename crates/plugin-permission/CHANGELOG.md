@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.11](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-permission-v1.0.0-beta.10...openharmony-ability-plugin-permission-v1.0.0-beta.11) - 2026-12-23
+
+### Other
+- Add grant status checks and settings requests ([#179](https://github.com/harmony-contrib/openharmony-ability/pull/179))
+
 ## [1.0.0-beta.10](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-permission-v1.0.0-beta.9...openharmony-ability-plugin-permission-v1.0.0-beta.10) - 2026-12-21
 
 ### Other
