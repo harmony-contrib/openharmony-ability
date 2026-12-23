@@ -81,6 +81,8 @@ export class WindowManager {
   private transparentFlags: Map<number, boolean> = new Map();
   private windowKinds: Map<number, WindowKind> = new Map();
   private windowOpQueues: WeakMap<window.Window, Promise<void>> = new WeakMap();
+  private terminatingAbilityWindows: Set<number> = new Set();
+  private terminatingAbilityWindowsPromise: Promise<void> | undefined = undefined;
 
   private lastFocusedWindow: window.Window | null = null;
   private lastFocusedWindowId: number = -1;
@@ -396,6 +398,7 @@ export class WindowManager {
     this.windowKinds.delete(wid);
     this.transparentFlags.delete(wid);
     this.attachments.clearWindow(wid);
+    this.terminatingAbilityWindows.delete(wid);
     if (
       this.lastFocusedWindowId === wid &&
       (win === undefined || this.lastFocusedWindow === null || this.lastFocusedWindow === win)
@@ -452,7 +455,8 @@ export class WindowManager {
   }
 
   isWindowDestroying(windowId: number): boolean {
-    return this.windows.get(Number(windowId))?.destroying === true;
+    const wid = Number(windowId);
+    return this.windows.get(wid)?.destroying === true || this.terminatingAbilityWindows.has(wid);
   }
 
   isSessionWindowActive(sessionId: string, windowId: number): boolean {
@@ -1301,6 +1305,89 @@ export class WindowManager {
       return;
     }
     await this.destroyFloatingWindow(windowId);
+  }
+
+  /**
+   * Terminate every independent UIAbility window (`NativeWindowAbility` stage,
+   * id > 0) in this process before the main Ability terminates itself. App exit
+   * only calls `terminateSelf` on the caller, so without this sweep the other
+   * UIAbility instances keep the process alive with a disposed bridge session
+   * (white screen until the system reaps them). Idempotent; bounded by a
+   * timeout so a stuck window cannot block the main Ability exit.
+   */
+  async terminateIndependentAbilityWindows(): Promise<void> {
+    if (this.terminatingAbilityWindowsPromise !== undefined) {
+      return this.terminatingAbilityWindowsPromise;
+    }
+    const promise = this.terminateIndependentAbilityWindowsInternal();
+    this.terminatingAbilityWindowsPromise = promise;
+    try {
+      await promise;
+    } finally {
+      if (this.terminatingAbilityWindowsPromise === promise) {
+        this.terminatingAbilityWindowsPromise = undefined;
+      }
+    }
+  }
+
+  private async terminateIndependentAbilityWindowsInternal(): Promise<void> {
+    // Cancel in-flight/deferred independent window creation so no new
+    // WindowAbility instance can come up while the app is exiting.
+    this.creator.releaseWindowIntakeRange(1, 2147483647);
+    const ids = this.stages.getStageIds().filter((id: number): boolean => id > 0);
+    if (ids.length === 0) {
+      return;
+    }
+    hilog.info(
+      DOMAIN,
+      "WindowManager",
+      "Terminating %{public}d independent UIAbility window(s)",
+      ids.length,
+    );
+    const tasks = ids.map(
+      (wid: number): Promise<void> => this.terminateOneIndependentAbilityWindow(wid),
+    );
+    let timedOut = false;
+    await Promise.race([
+      Promise.allSettled(tasks),
+      new Promise<void>((resolve: () => void): void => {
+        setTimeout((): void => {
+          timedOut = true;
+          resolve();
+        }, 1500);
+      }),
+    ]);
+    if (timedOut) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "Timed out waiting for independent UIAbility windows to terminate",
+      );
+    }
+  }
+
+  private async terminateOneIndependentAbilityWindow(windowId: number): Promise<void> {
+    const wid = Number(windowId);
+    if (this.terminatingAbilityWindows.has(wid)) {
+      return;
+    }
+    if (this.stages.getContext(wid) === undefined) {
+      // The window already finished closing while the sweep was being built.
+      return;
+    }
+    this.terminatingAbilityWindows.add(wid);
+    try {
+      await this.terminateAbilityWindow(wid, true);
+    } catch (error) {
+      this.terminatingAbilityWindows.delete(wid);
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "Terminate independent window %{public}d failed: %{public}s",
+        wid,
+        String(error),
+      );
+    }
   }
 
   private async terminateAbilityWindow(windowId: number, cleanupAfter: boolean): Promise<void> {

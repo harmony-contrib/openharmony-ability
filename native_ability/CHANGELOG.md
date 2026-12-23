@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `NativeAbility.onDestroy` now terminates all independent UIAbility windows (`NativeWindowAbility`, id > 0) still alive in the same process before it completes `ability-destroy` and disposes its bridge session. Previously the main Ability exit left spawned UIAbility instances running with a disposed bridge session (white screen) until the system reaped the process. Added `WindowManager.terminateIndependentAbilityWindows()`: it cancels in-flight independent-window creation, calls `terminateSelf` on each remaining independent Ability context, marks those windows as destroying so their `onWindowStageDestroy` does not dispatch another close request, and is idempotent with a 1500 ms timeout.
 
 ## [1.0.0-beta.12] - 2026-12-21
 

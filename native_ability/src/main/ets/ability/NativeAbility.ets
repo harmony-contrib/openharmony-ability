@@ -764,6 +764,19 @@ export class NativeAbility extends UIAbility {
       BridgeHostRegistry.beginClosing(sessionId);
       try {
         await this.destroyWindowStageIfActive();
+        try {
+          const manager = WindowManager.tryGetInstance();
+          if (manager !== null) {
+            await manager.terminateIndependentAbilityWindows();
+          }
+        } catch (err) {
+          hilog.warn(
+            DOMAIN,
+            "NativeAbility",
+            "terminateIndependentAbilityWindows failed: %{public}s",
+            String(err),
+          );
+        }
         await this.notifyBridgeLifecycle({
           kind: "ability-destroy",
           payload: new BridgeEmptyLifecyclePayload(),

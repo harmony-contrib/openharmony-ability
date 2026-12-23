@@ -9,6 +9,7 @@ import {
   DOMAIN,
   expectBridgeRequestType,
   SyncPluginBase,
+  WindowManager,
 } from "@ohos-rs/ability";
 
 const PLUGIN_ID = "ohos.app-control";
@@ -138,19 +139,32 @@ export class AppControlPlugin extends SyncPluginBase {
         request.code,
       );
       setTimeout((): void => {
-        try {
-          ctx.terminateSelf().catch((e: BusinessError): void => {
+        void (async (): Promise<void> => {
+          try {
+            const manager = WindowManager.tryGetInstance();
+            if (manager !== null) {
+              await manager.terminateIndependentAbilityWindows();
+            }
+          } catch (err) {
+            hilog.warn(
+              DOMAIN,
+              "AppControl",
+              "terminateIndependentAbilityWindows failed: %{public}s",
+              String(err),
+            );
+          }
+          try {
+            await ctx.terminateSelf();
+          } catch (err) {
             hilog.error(
               DOMAIN,
               "AppControl",
               "terminateSelf failed: %{public}d %{public}s",
-              e.code,
-              e.message,
+              errorCode(err),
+              errorMessage(err),
             );
-          });
-        } catch (err) {
-          hilog.error(DOMAIN, "AppControl", "terminateSelf threw: %{public}s", String(err));
-        }
+          }
+        })();
       }, 0);
       return { typeName: TERMINATE_RESPONSE_TYPE, value: new BridgeAcknowledgement(true) };
     }

@@ -7,9 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
-
-
+- `terminate` now terminates every independent UIAbility window (`NativeWindowAbility`, id > 0) in the same process before calling `terminateSelf` on the caller Ability, so spawned windows do not stay alive with a disposed bridge session (white screen) after the main window closes. The sweep is best-effort (failures are logged) and bounded by a timeout.
 
 ## [1.0.0-beta.12] - 2026-12-21
 

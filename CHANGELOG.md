@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Terminating the app now also terminates every independent UIAbility window (`NativeWindowAbility`, id > 0) still alive in the same process before the main Ability calls `terminateSelf`. Previously only the caller Ability was terminated, so spawned windows stayed on screen with a disposed bridge session (white screen) until the system reaped the process. The sweep is idempotent, cancels in-flight independent-window creation, suppresses the per-window close-request round trip for the windows it terminates, and is bounded by a timeout; it runs from the `ohos.app-control` `terminate` handler and from `NativeAbility.onDestroy` as a fallback.
 - Add a shared ascending/descending card sort toggle to the Demo search bar, applying to
   Bridge, Platform, and WebView card lists.
 - Add `get-battery-status` to the system-state plugin, exposing battery percent, raw charging
