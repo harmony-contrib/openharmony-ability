@@ -71,12 +71,16 @@ header's **Hide details / Show details** button to hide the What this verifies a
 for a compact view. The setting is shared by all cards and survives tab switches for the current
 app session.
 
-## Search and filter
+## Search and sort
 
 Each tab has a search field above its section intro. Typing filters that tab's cards immediately by
 Check ID, eyebrow, localized title, description, verify condition, and Reference. Multiple words
 are ANDed. The query is shared by all tabs, so switching tabs keeps the filter; the Clear button
 restores the full tab. Filtering only changes visibility and never resets check results or state.
+
+Use **↑ Ascending** or **↓ Descending** beside the search field to order matching cards by the
+number in their ID. All tabs share the direction until the app restarts. BRIDGE-08 stays above
+the grid when it matches the search. The WEBVIEW-03 preview moves and hides with its card.
 
 `Passed` means the Rust call and its ArkTS acceptance checks returned without throwing. System
 dialogs, notification permissions, and external app switches still need to be observed on the
@@ -135,11 +139,6 @@ closing the window.
 | PLATFORM-19 | URL scheme declaration | `UrlClient::check_url_scheme("ohos-ability-demo")` | The viewData scheme declared by EntryAbility resolves; undeclared schemes return an error. |
 | PLATFORM-20 | Permission lifecycle | `PermissionClient::check_status`, `request_permission`, `request_permission_in_settings` | Request the microphone first. After denial or revocation, retry through settings (API 12+). Both actions refresh the status and skip prompts when already granted. |
 | PLATFORM-21 | Battery level and charging | `SystemStateClient::battery_status` from `batteryInfo` | Battery is 0–100; charging state and plugged type report the platform enum values and refresh after a charger change. |
-
-One ascending/descending toggle in the shared **search bar** orders the card lists in every tab.
-Ascending keeps lower card IDs first; Descending puts the newest cards first. On Bridge, the
-full-width BRIDGE-08 safe-smoke suite stays pinned above the sorted grid. The chosen direction
-also applies while a search query filters the cards.
 
 ### Resource
 

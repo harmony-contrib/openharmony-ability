@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@ohos/hypium";
-import { DemoCheckState, orderCardIds, permissionCheckState } from "../main/ets/model/DemoState";
+import { demoCardOrder, DemoCheckState, permissionCheckState } from "../main/ets/model/DemoState";
 
 export default function testsuite() {
   describe("PermissionLifecycle", () => {
@@ -11,11 +11,24 @@ export default function testsuite() {
   });
 
   describe("DemoCardOrder", () => {
-    it("ordersCardIdsWithoutMutatingTheInput", 0, () => {
-      const ids = ["PLATFORM-01", "PLATFORM-02", "PLATFORM-03"];
-      expect(orderCardIds(ids, false).join(",")).assertEqual("PLATFORM-01,PLATFORM-02,PLATFORM-03");
-      expect(orderCardIds(ids, true).join(",")).assertEqual("PLATFORM-03,PLATFORM-02,PLATFORM-01");
-      expect(ids.join(",")).assertEqual("PLATFORM-01,PLATFORM-02,PLATFORM-03");
+    it("usesTheNumericSuffixAcrossDigitBoundaries", 0, () => {
+      expect(demoCardOrder("PLATFORM-09", false)).assertEqual(9);
+      expect(
+        demoCardOrder("PLATFORM-99", false) < demoCardOrder("PLATFORM-100", false),
+      ).assertTrue();
+      expect(demoCardOrder("PLATFORM-99", true) > demoCardOrder("PLATFORM-100", true)).assertTrue();
+    });
+
+    it("reversesNonAdjacentCardsWithoutNegativeGridOrders", 0, () => {
+      const first = demoCardOrder("WEBVIEW-01", true);
+      const last = demoCardOrder("WEBVIEW-04", true);
+      expect(last >= 0 && last < first).assertTrue();
+      expect(demoCardOrder("BRIDGE-07", true) < demoCardOrder("BRIDGE-02", true)).assertTrue();
+    });
+
+    it("keepsUnnumberedCardsLastInBothDirections", 0, () => {
+      expect(demoCardOrder("OTHER", false) > demoCardOrder("PLATFORM-21", false)).assertTrue();
+      expect(demoCardOrder("OTHER", true) > demoCardOrder("PLATFORM-01", true)).assertTrue();
     });
   });
 }

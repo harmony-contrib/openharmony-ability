@@ -68,11 +68,15 @@ hdc shell "aa start -a EntryAbility -b com.ohos.ability_demo -m entry"
 按钮可隐藏“验证内容”和“验证参考”区块，获得更紧凑的视图；该设置由所有卡片共享，并在当前
 应用会话的标签切换间保留。
 
-## 搜索与筛选
+## 搜索与排序
 
 每个标签的内容区顶部都有搜索框。输入内容会立即按 Check ID、eyebrow、本地化标题、说明、
 验证条件和 Reference 过滤当前标签的卡片；多个词按 AND 匹配。查询由所有标签共享，切 tab
 后筛选保留；点“清除”恢复完整列表。筛选只影响可见性，不会重置检查结果或运行状态。
+
+点击搜索框旁的 **↑ 升序** 或 **↓ 降序**，按卡片 ID 末尾的数字排列搜索结果。所有标签共享
+排序方向，应用重启后恢复升序。BRIDGE-08 匹配搜索条件时固定在网格上方。WEBVIEW-03 的
+预览会随卡片一起移动或隐藏。
 
 `通过` 表示 Rust 调用及其 ArkTS 验收检查均正常返回、没有抛错。系统弹窗、通知权限和跳转到
 其他应用仍需在设备上人工观察；卡片不能替代设备日志。
@@ -129,10 +133,6 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-19 | URL scheme 声明 | `UrlClient::check_url_scheme("ohos-ability-demo")` | EntryAbility 声明的 viewData scheme 解析成功；未声明 scheme 返回错误。 |
 | PLATFORM-20 | 权限生命周期 | `PermissionClient::check_status`、`request_permission`、`request_permission_in_settings` | 先请求麦克风，拒绝或撤销后通过设置重新申请（API 12+）。申请后自动刷新当前授权状态，已授权时两个入口均跳过弹窗。 |
 | PLATFORM-21 | 电池电量与充电状态 | 来自 `batteryInfo` 的 `SystemStateClient::battery_status` | 电量在 0–100 之间；充电状态和插电类型报告平台枚举值，插拔充电器后刷新会更新。 |
-
-共享**搜索栏**中的一个升序/降序 toggle 会对每个标签页的卡片列表排序。升序让较小的卡片 ID
-在前，降序让最新卡片在前。Bridge 的整宽 BRIDGE-08 安全测试套件固定在排序网格上方；
-选择的方向同样适用于搜索筛选后的卡片。
 
 ### 资源（Resource）
 
