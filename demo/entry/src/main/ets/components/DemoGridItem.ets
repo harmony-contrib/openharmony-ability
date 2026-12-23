@@ -1,9 +1,9 @@
 import { DemoButton, DemoCard } from "./DemoCard";
-import { DemoCheckState } from "../model/DemoState";
+import { demoCardOrder, DemoCheckState } from "../model/DemoState";
 import { common } from "@kit.AbilityKit";
 import { demoMatchesSearch, demoResourceText } from "../model/DemoSearch";
 
-/** One card in a responsive GridRow: one column on phones, two on medium/large windows. */
+/** A card and its optional preview share one grid position and search result. */
 @Component
 export struct DemoGridItem {
   @Prop checkId: string = "";
@@ -17,9 +17,14 @@ export struct DemoGridItem {
   @Prop disabled: boolean = false;
   @Prop disabledHint: ResourceStr = "";
   @Prop buttons: Array<DemoButton> = [];
-  @StorageLink("demoSearchQuery") searchQuery: string = "";
+  @BuilderParam preview?: () => void;
+  @StorageProp("demoSearchQuery") searchQuery: string = "";
+  @StorageProp("demoSortDescending") sortDescending: boolean = false;
 
   private matchesSearch(): boolean {
+    if (this.searchQuery === "") {
+      return true;
+    }
     const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     return demoMatchesSearch(
       this.searchQuery,
@@ -36,20 +41,26 @@ export struct DemoGridItem {
 
   build() {
     if (this.matchesSearch()) {
-      GridCol({ span: { sm: 1, md: 1, lg: 1 } }) {
-        DemoCard({
-          checkId: this.checkId,
-          eyebrow: this.eyebrow,
-          title: this.title,
-          description: this.description,
-          verify: this.verify,
-          reference: this.reference,
-          statusText: this.statusText,
-          state: this.state,
-          disabled: this.disabled,
-          disabledHint: this.disabledHint,
-          buttons: this.buttons,
-        })
+      GridCol({ order: demoCardOrder(this.checkId, this.sortDescending) }) {
+        Column({ space: 14 }) {
+          DemoCard({
+            checkId: this.checkId,
+            eyebrow: this.eyebrow,
+            title: this.title,
+            description: this.description,
+            verify: this.verify,
+            reference: this.reference,
+            statusText: this.statusText,
+            state: this.state,
+            disabled: this.disabled,
+            disabledHint: this.disabledHint,
+            buttons: this.buttons,
+            searchable: false,
+          })
+          if (this.preview) {
+            this.preview();
+          }
+        }.width("100%")
       };
     }
   }

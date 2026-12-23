@@ -33,6 +33,17 @@ export function demoCheckStateOf(busyKey: string, key: string, result: string): 
   return DemoCheckState.Passed;
 }
 
+// GridCol orders are non-negative. Reverse the numeric suffix without tracking a tab's last ID.
+const MAX_GRID_ORDER = 0x7fffffff;
+
+export function demoCardOrder(checkId: string, descending: boolean): number {
+  const ordinal = Number(checkId.slice(checkId.lastIndexOf("-") + 1));
+  if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > MAX_GRID_ORDER) {
+    return MAX_GRID_ORDER;
+  }
+  return descending ? MAX_GRID_ORDER - ordinal : ordinal;
+}
+
 @Observed
 export class BridgeDemoState {
   busyKey: string = "";

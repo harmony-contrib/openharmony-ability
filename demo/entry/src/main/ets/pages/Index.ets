@@ -39,6 +39,7 @@ struct Index {
   aboutToAppear(): void {
     AppStorage.setOrCreate("demoShowDetails", true);
     AppStorage.setOrCreate("demoSearchQuery", "");
+    AppStorage.setOrCreate("demoSortDescending", false);
     try {
       if (demoWindowStage !== null) {
         this.mainWindow = demoWindowStage.getMainWindowSync();

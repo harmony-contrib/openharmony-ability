@@ -14,7 +14,8 @@ import {
   setBackgroundColor,
   setVisible,
 } from "libdemo_native.so";
-import { DemoButton, DemoCard } from "../components/DemoCard";
+import { DemoButton } from "../components/DemoCard";
+import { DemoGridItem as DemoCard } from "../components/DemoGridItem";
 import { SectionIntro } from "../components/SectionIntro";
 import { DemoSearchBar } from "../components/DemoSearchBar";
 import { WebViewDemoState } from "../model/DemoState";
@@ -240,6 +241,21 @@ export struct WebviewTab {
     }
   }
 
+  @Builder
+  NativePreview() {
+    if (this.state.nativeWebviewContent !== undefined) {
+      Column() {
+        ContentSlot(this.state.nativeWebviewContent)
+      }
+      .width("100%")
+      .height(180)
+      .backgroundColor($r("app.color.card_bg"))
+      .borderRadius(18)
+      .clip(true)
+      .border({ width: 1, color: $r("app.color.card_border") });
+    }
+  }
+
   build() {
     Scroll() {
       Column({ space: 14 }) {
@@ -249,117 +265,109 @@ export struct WebviewTab {
           title: $r("app.string.demo_webview_title"),
           description: $r("app.string.demo_webview_desc"),
         })
-        DemoCard({
-          checkId: "WEBVIEW-01",
-          reference: "Plugin: WebviewPlugin · Method: createDemoWebview · API: FrameNode",
-          eyebrow: "WEBVIEW LIFECYCLE",
-          title: $r("app.string.demo_w1_title"),
-          description: $r("app.string.demo_w1_desc"),
-          verify: $r("app.string.demo_w1_verify"),
-          statusText: this.state.lifecycleResult,
-          state: this.state.stateOf("webview-mount", this.state.lifecycleResult),
-          buttons: [
-            new DemoButton($r("app.string.demo_w1_action_standard"), (): void => {
-              this.handleCreateWebview();
-            }),
-            new DemoButton($r("app.string.demo_w1_action_composed"), (): void => {
-              this.handleCreateComposedWebview();
-            }),
-            new DemoButton($r("app.string.demo_w1_action_bottom"), (): void => {
-              this.handleCreateBottomWebview();
-            }),
-          ],
-        })
-        DemoCard({
-          checkId: "WEBVIEW-02",
-          reference:
-            "Plugins: WebviewPlugin / WebviewSyncPlugin · Methods: style, script, sync queries",
-          eyebrow: "WEBVIEW RUNTIME",
-          title: $r("app.string.demo_w2_title"),
-          description: $r("app.string.demo_w2_desc"),
-          verify: $r("app.string.demo_w2_verify"),
-          statusText: this.state.runtimeResult,
-          state: this.state.stateOf("webview-runtime", this.state.runtimeResult),
-          disabled: !this.state.mounted,
-          disabledHint: $r("app.string.demo_w2_disabled"),
-          buttons: [
-            new DemoButton($r("app.string.demo_w2_action_background"), (): void => {
-              this.handleWebviewBackground();
-            }),
-            new DemoButton($r("app.string.demo_w2_action_js"), (): void => {
-              this.handleWebviewScript();
-            }),
-            new DemoButton($r("app.string.demo_w2_action_cookies"), (): void =>
-              this.handleSyncCookies(),
-            ),
-            new DemoButton($r("app.string.demo_w2_action_url"), (): void => this.handleSyncUrl()),
-            new DemoButton(
-              this.state.visible
-                ? $r("app.string.demo_w2_action_hide")
-                : $r("app.string.demo_w2_action_show"),
-              (): void => {
-                this.handleToggleWebviewVisible();
-              },
-              false,
-              this.state.visible ? "webview-hide" : "webview-show",
-            ),
-          ],
-        })
-        DemoCard({
-          checkId: "WEBVIEW-03",
-          reference:
-            "Plugins: WebviewPlugin + NodeSurfacePlugin · Method: ContentSlot mount/release · API 20",
-          eyebrow: "NODE CONTENT SLOT · API 20",
-          title: $r("app.string.demo_w3_title"),
-          description: $r("app.string.demo_w3_desc"),
-          verify: $r("app.string.demo_w3_verify"),
-          statusText: this.state.nativeResult,
-          state: this.state.stateOf("content-slot", this.state.nativeResult),
-          buttons: [
-            new DemoButton(
-              this.state.nativeWebviewContent === undefined
-                ? $r("app.string.demo_w3_action_mount")
-                : $r("app.string.demo_w3_action_remove"),
-              (): void => {
-                if (this.state.nativeWebviewContent === undefined) {
-                  this.handleMountNativeWebview();
-                } else {
-                  this.handleRemoveNativeWebview();
-                }
-              },
-              false,
-              this.state.nativeWebviewContent === undefined
-                ? "content-slot-mount"
-                : "content-slot-remove",
-            ),
-          ],
-        })
-        if (this.state.nativeWebviewContent !== undefined) {
-          Column() {
-            ContentSlot(this.state.nativeWebviewContent)
-          }
-          .width("100%")
-          .height(180)
-          .backgroundColor($r("app.color.card_bg"))
-          .borderRadius(18)
-          .clip(true)
-          .border({ width: 1, color: $r("app.color.card_border") });
-        }
-        DemoCard({
-          checkId: "WEBVIEW-04",
-          reference: "Module: demo_sub_native · Window: SubWindowPage · API: DefaultXComponent",
-          eyebrow: "MULTI-WINDOW",
-          title: $r("app.string.demo_w4_title"),
-          description: $r("app.string.demo_w4_desc"),
-          verify: $r("app.string.demo_w4_verify"),
-          statusText: this.state.subWindowResult,
-          state: this.state.stateOf("sub-window", this.state.subWindowResult),
-          buttons: [
-            new DemoButton($r("app.string.demo_w4_action_open"), (): void => {
-              this.handleOpenSubWindow();
-            }),
-          ],
-        })
+        GridRow({ columns: 1, gutter: { y: 14 } }) {
+          DemoCard({
+            checkId: "WEBVIEW-01",
+            reference: "Plugin: WebviewPlugin · Method: createDemoWebview · API: FrameNode",
+            eyebrow: "WEBVIEW LIFECYCLE",
+            title: $r("app.string.demo_w1_title"),
+            description: $r("app.string.demo_w1_desc"),
+            verify: $r("app.string.demo_w1_verify"),
+            statusText: this.state.lifecycleResult,
+            state: this.state.stateOf("webview-mount", this.state.lifecycleResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_w1_action_standard"), (): void => {
+                this.handleCreateWebview();
+              }),
+              new DemoButton($r("app.string.demo_w1_action_composed"), (): void => {
+                this.handleCreateComposedWebview();
+              }),
+              new DemoButton($r("app.string.demo_w1_action_bottom"), (): void => {
+                this.handleCreateBottomWebview();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "WEBVIEW-02",
+            reference:
+              "Plugins: WebviewPlugin / WebviewSyncPlugin · Methods: style, script, sync queries",
+            eyebrow: "WEBVIEW RUNTIME",
+            title: $r("app.string.demo_w2_title"),
+            description: $r("app.string.demo_w2_desc"),
+            verify: $r("app.string.demo_w2_verify"),
+            statusText: this.state.runtimeResult,
+            state: this.state.stateOf("webview-runtime", this.state.runtimeResult),
+            disabled: !this.state.mounted,
+            disabledHint: $r("app.string.demo_w2_disabled"),
+            buttons: [
+              new DemoButton($r("app.string.demo_w2_action_background"), (): void => {
+                this.handleWebviewBackground();
+              }),
+              new DemoButton($r("app.string.demo_w2_action_js"), (): void => {
+                this.handleWebviewScript();
+              }),
+              new DemoButton($r("app.string.demo_w2_action_cookies"), (): void =>
+                this.handleSyncCookies(),
+              ),
+              new DemoButton($r("app.string.demo_w2_action_url"), (): void => this.handleSyncUrl()),
+              new DemoButton(
+                this.state.visible
+                  ? $r("app.string.demo_w2_action_hide")
+                  : $r("app.string.demo_w2_action_show"),
+                (): void => {
+                  this.handleToggleWebviewVisible();
+                },
+                false,
+                this.state.visible ? "webview-hide" : "webview-show",
+              ),
+            ],
+          })
+          DemoCard({
+            checkId: "WEBVIEW-03",
+            reference:
+              "Plugins: WebviewPlugin + NodeSurfacePlugin · Method: ContentSlot mount/release · API 20",
+            eyebrow: "NODE CONTENT SLOT · API 20",
+            title: $r("app.string.demo_w3_title"),
+            description: $r("app.string.demo_w3_desc"),
+            verify: $r("app.string.demo_w3_verify"),
+            statusText: this.state.nativeResult,
+            state: this.state.stateOf("content-slot", this.state.nativeResult),
+            buttons: [
+              new DemoButton(
+                this.state.nativeWebviewContent === undefined
+                  ? $r("app.string.demo_w3_action_mount")
+                  : $r("app.string.demo_w3_action_remove"),
+                (): void => {
+                  if (this.state.nativeWebviewContent === undefined) {
+                    this.handleMountNativeWebview();
+                  } else {
+                    this.handleRemoveNativeWebview();
+                  }
+                },
+                false,
+                this.state.nativeWebviewContent === undefined
+                  ? "content-slot-mount"
+                  : "content-slot-remove",
+              ),
+            ],
+            preview: (): void => this.NativePreview(),
+          })
+          DemoCard({
+            checkId: "WEBVIEW-04",
+            reference: "Module: demo_sub_native · Window: SubWindowPage · API: DefaultXComponent",
+            eyebrow: "MULTI-WINDOW",
+            title: $r("app.string.demo_w4_title"),
+            description: $r("app.string.demo_w4_desc"),
+            verify: $r("app.string.demo_w4_verify"),
+            statusText: this.state.subWindowResult,
+            state: this.state.stateOf("sub-window", this.state.subWindowResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_w4_action_open"), (): void => {
+                this.handleOpenSubWindow();
+              }),
+            ],
+          })
+        }.width("100%")
       }
       .width("100%")
       .constraintSize({ minHeight: "100%" })

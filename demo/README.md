@@ -71,12 +71,16 @@ header's **Hide details / Show details** button to hide the What this verifies a
 for a compact view. The setting is shared by all cards and survives tab switches for the current
 app session.
 
-## Search and filter
+## Search and sort
 
 Each tab has a search field above its section intro. Typing filters that tab's cards immediately by
 Check ID, eyebrow, localized title, description, verify condition, and Reference. Multiple words
 are ANDed. The query is shared by all tabs, so switching tabs keeps the filter; the Clear button
 restores the full tab. Filtering only changes visibility and never resets check results or state.
+
+Use **↑ Ascending** or **↓ Descending** beside the search field to order matching cards by the
+number in their ID. All tabs share the direction until the app restarts. BRIDGE-08 stays above
+the grid when it matches the search. The WEBVIEW-03 preview moves and hides with its card.
 
 `Passed` means the Rust call and its ArkTS acceptance checks returned without throwing. System
 dialogs, notification permissions, and external app switches still need to be observed on the
