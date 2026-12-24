@@ -54,8 +54,10 @@ function createTargetScopedExecutor(
   target: window.Window,
   targetCtx: common.UIAbilityContext,
 ): PredefinedActionExecutor {
+  // Quit is an explicit app exit: terminate every live UIAbility (primary last), not just the
+  // target Ability (multi-UIAbility session keepalive, design D9).
   const scoped = new PredefinedActionExecutor(
-    (_code: number): Promise<void> => targetCtx.terminateSelf(),
+    (_code: number): Promise<void> => WindowManager.getInstance().terminateAllAbilityWindows(),
   );
   scoped.setContext(targetCtx);
   scoped.setWindow(target);
@@ -200,9 +202,30 @@ export class PredefinedActionExecutor {
   /**
    * Restore the Ability (app) from background.
    * Called when user clicks the tray icon to bring the app back to foreground.
-   * Uses startAbility() to bring the hidden Ability back to front.
+   * When the main window has been handed off to a surviving independent UIAbility window, restore
+   * that primary window directly; otherwise start the main Ability to bring the hidden app back.
    */
   async showAbility(): Promise<void> {
+    const wm = WindowManager.tryGetInstance();
+    const primaryId = wm !== null ? wm.getPrimaryWindowId() : 0;
+    if (wm !== null && primaryId > 0) {
+      try {
+        const primaryWindow = wm.getPrimaryWindow();
+        if (primaryWindow !== undefined) {
+          await wm.restoreWindow(primaryId, { window: primaryWindow, focus: true });
+        } else {
+          await wm.restoreWindow(primaryId, { focus: true });
+        }
+        return;
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "Menu",
+          "showAbility: restore primary window failed: %{public}s",
+          String(e),
+        );
+      }
+    }
     if (!this.context) {
       hilog.warn(DOMAIN, "Menu", "showAbility: context not set");
       throw new Error("showAbility: Ability context is unavailable");

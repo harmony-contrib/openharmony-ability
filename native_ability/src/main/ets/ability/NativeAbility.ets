@@ -80,6 +80,9 @@ export class NativeAbility extends UIAbility {
   private windowStageGeneration: number = 0;
   private windowStageActive: boolean = false;
   private handoffPending: boolean = false;
+  private deferredToExistingSession: boolean = false;
+  private deferredWindowStage?: window.WindowStage;
+  private deferredModuleName: string = "";
   private registeredWindowStage?: window.WindowStage;
   private readonly displayMonitor = new DisplayLayoutMonitor();
   private readonly windowObserver = new WindowEventObserver(this.createWindowObserverHost());
@@ -218,6 +221,24 @@ export class NativeAbility extends UIAbility {
       continuationData: extractContinuationData(want),
       parameters: extractWantParameters(want),
     };
+    // D10: if a bridge session is still alive (main Ability handed off to a surviving independent
+    // window), do not re-initialize the process or create a second session; bring the surviving
+    // primary window forward and terminate this duplicate launch instead.
+    const activeSessionId = BridgeHostRegistry.findActiveSessionIdForModule(requestedModules[0]);
+    const liveWindowManager = WindowManager.tryGetInstance();
+    const hasLiveWindows =
+      liveWindowManager !== null && liveWindowManager.hasLiveUIAbilityWindows();
+    if (activeSessionId !== "" || hasLiveWindows) {
+      this.deferToExistingSession(
+        activeSessionId,
+        requestedModules,
+        restoredStateMap,
+        state,
+        launchPayload,
+        hasLiveWindows,
+      );
+      return;
+    }
     this.acceptingLifecycle = true;
     const generation = ++this.abilityGeneration;
     this.publishStorage("moduleName", this.moduleName);
@@ -232,6 +253,122 @@ export class NativeAbility extends UIAbility {
         launchPayload,
       );
     });
+  }
+
+  private deferToExistingSession(
+    activeSessionId: string,
+    requestedModules: string[],
+    restoredStateMap: Record<string, string>,
+    state: string,
+    launchPayload: CreateWithWantData,
+    hasLiveWindows: boolean,
+  ): void {
+    this.deferredToExistingSession = true;
+    this.deferredModuleName = requestedModules[0] ?? "";
+    this.acceptingLifecycle = false;
+    if (activeSessionId !== "" && launchPayload.uri !== "") {
+      BridgeHostRegistry.setLatestWantUri(activeSessionId, launchPayload.uri);
+    }
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onCreate - active session %{public}s or live UIAbility windows (%{public}s) detected; deferring to existing session",
+      activeSessionId === "" ? "(none)" : activeSessionId,
+      String(hasLiveWindows),
+    );
+    setTimeout((): void => {
+      void this.recoverExistingSession(
+        requestedModules,
+        restoredStateMap,
+        state,
+        launchPayload,
+        launchPayload.uri,
+      );
+    }, 0);
+  }
+
+  private async recoverExistingSession(
+    requestedModules: string[],
+    restoredStateMap: Record<string, string>,
+    state: string,
+    launchPayload: CreateWithWantData,
+    initialUri: string,
+  ): Promise<void> {
+    if (!this.deferredToExistingSession) {
+      return;
+    }
+    const activeSessionId = BridgeHostRegistry.findActiveSessionIdForModule(requestedModules[0]);
+    const wm = WindowManager.tryGetInstance();
+    const hasLiveWindows = wm !== null && wm.hasLiveUIAbilityWindows();
+    if (activeSessionId !== "" || hasLiveWindows) {
+      if (activeSessionId !== "" && initialUri !== "") {
+        BridgeHostRegistry.setLatestWantUri(activeSessionId, initialUri);
+      }
+      if (wm !== null) {
+        const primaryId = wm.getPrimaryWindowId();
+        if (primaryId > 0) {
+          try {
+            const primaryWindow = wm.getPrimaryWindow();
+            if (primaryWindow !== undefined) {
+              await wm.restoreWindow(primaryId, { window: primaryWindow, focus: true });
+            } else {
+              await wm.restoreWindow(primaryId, { focus: true });
+            }
+          } catch (e) {
+            hilog.warn(
+              DOMAIN,
+              "NativeAbility",
+              "recoverExistingSession: restore primary window %{public}d failed: %{public}s",
+              primaryId,
+              String(e),
+            );
+          }
+        }
+      }
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "Duplicate launch terminated; existing session %{public}s kept alive",
+        activeSessionId === "" ? "(none)" : activeSessionId,
+      );
+      try {
+        await this.context.terminateSelf();
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "NativeAbility",
+          "recoverExistingSession: terminateSelf failed: %{public}s",
+          String(e),
+        );
+      }
+      return;
+    }
+    // The existing session was finalized between detection and recovery; initialize normally.
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "recoverExistingSession: no active session remains; initializing new session",
+    );
+    this.deferredToExistingSession = false;
+    this.acceptingLifecycle = true;
+    const generation = ++this.abilityGeneration;
+    this.publishStorage("moduleName", this.moduleName);
+    this.publishStorage("loadMode", this.loadMode);
+    this.publishStorage("bridgeSessionId", "", false);
+    void this.enqueueLifecycleOperation("ability-create", async (): Promise<void> => {
+      await this.initializeSession(
+        requestedModules,
+        restoredStateMap,
+        state,
+        generation,
+        launchPayload,
+      );
+    });
+    const deferredStage = this.deferredWindowStage;
+    this.deferredWindowStage = undefined;
+    if (deferredStage !== undefined) {
+      this.onWindowStageCreate(deferredStage);
+    }
   }
 
   private async initializeSession(
@@ -505,6 +642,12 @@ export class NativeAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    if (this.deferredToExistingSession) {
+      // D10: keep the stage only for the fallback where the existing session disappears before
+      // recovery; never load content into a duplicate main window.
+      this.deferredWindowStage = windowStage;
+      return;
+    }
     if (!this.acceptingLifecycle) {
       return;
     }
@@ -930,6 +1073,8 @@ export class NativeAbility extends UIAbility {
 
   onDestroy(): Promise<void> {
     this.acceptingLifecycle = false;
+    this.deferredToExistingSession = false;
+    this.deferredWindowStage = undefined;
     this.abilityGeneration += 1;
     this.windowStageGeneration += 1;
     this.windowObserver.detach();
@@ -970,6 +1115,14 @@ export class NativeAbility extends UIAbility {
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     if (!this.acceptingLifecycle) {
+      if (this.deferredToExistingSession && want.uri) {
+        const activeSessionId = BridgeHostRegistry.findActiveSessionIdForModule(
+          this.deferredModuleName,
+        );
+        if (activeSessionId !== "") {
+          BridgeHostRegistry.setLatestWantUri(activeSessionId, want.uri);
+        }
+      }
       hilog.warn(
         DOMAIN,
         "NativeAbility",

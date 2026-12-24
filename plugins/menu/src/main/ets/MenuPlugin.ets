@@ -386,7 +386,7 @@ export class MenuPlugin extends AsyncPluginBase {
       hostContext = context.abilityContext;
     }
     const executor = new PredefinedActionExecutor(
-      (_code: number): Promise<void> => hostContext.terminateSelf(),
+      (_code: number): Promise<void> => WindowManager.getInstance().terminateAllAbilityWindows(),
     );
     executor.setWindow(mainWindow);
     executor.setContext(hostContext);
