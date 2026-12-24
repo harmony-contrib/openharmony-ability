@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::OpenHarmonyApp;
 use crate::bridge::ContextTarget;
 
-pub(super) fn validate_window_id(id: i64) -> Result<()> {
+pub(crate) fn validate_window_id(id: i64) -> Result<()> {
     if !(0..=i64::from(i32::MAX)).contains(&id) {
         return Err(Error::from_reason("Invalid logical window ID"));
     }

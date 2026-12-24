@@ -177,8 +177,17 @@ class LifecycleOrderProbePlugin extends AsyncPluginBase {
 }
 
 class StubRootFrameNode {
-  appendChild(_child: FrameNode): void {}
-  removeChild(_child: FrameNode): void {}
+  children: number = 0;
+  disposed: boolean = false;
+  dispose(): void {
+    this.disposed = true;
+  }
+  appendChild(_child: FrameNode): void {
+    this.children++;
+  }
+  removeChild(_child: FrameNode): void {
+    this.children--;
+  }
 }
 
 class StubMouseEvent {
@@ -444,9 +453,9 @@ class StubNamedUIContext {
 class StubComponentHostOwner implements ComponentHostOwner {
   readonly sessionId: string;
   readonly moduleName: string;
-  private readonly lifecycle: ApplicationLifecycle;
+  private readonly lifecycle?: ApplicationLifecycle;
 
-  constructor(sessionId: string, moduleName: string, lifecycle: ApplicationLifecycle) {
+  constructor(sessionId: string, moduleName: string, lifecycle?: ApplicationLifecycle) {
     this.sessionId = sessionId;
     this.moduleName = moduleName;
     this.lifecycle = lifecycle;
@@ -454,11 +463,19 @@ class StubComponentHostOwner implements ComponentHostOwner {
 
   assertActive(): void {}
 
+  ownsManagedWindowId(windowId: number): boolean {
+    return windowId === 701;
+  }
+
+  isWindowStageReady(): boolean {
+    return true;
+  }
+
   isLive(): boolean {
     return true;
   }
 
-  getApplicationLifecycle(): ApplicationLifecycle {
+  getApplicationLifecycle(): ApplicationLifecycle | undefined {
     return this.lifecycle;
   }
 
@@ -1275,6 +1292,68 @@ export default function localUnitTest() {
       }
       expect(resolve(childId)).assertUndefined();
       expect(BridgeHostRegistry.getAbilityContext(sessionId, moduleName)).assertUndefined();
+    });
+    it("nodeHandlesBelongToOneAttachedWindowRoot", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const id = 701;
+      const root = new StubRootFrameNode();
+      const child = new StubRootFrameNode();
+      const ui = {} as UIContext;
+      const host = new BridgeComponentHost(
+        new StubComponentHostOwner("node-session", "node-owner"),
+        undefined,
+        (context: UIContext): FrameNode => {
+          expect(context === ui).assertTrue();
+          return child as object as FrameNode;
+        },
+      );
+      const expectFailure = (task: () => void): void => {
+        let failed = false;
+        try {
+          task();
+        } catch {
+          failed = true;
+        }
+        expect(failed).assertTrue();
+      };
+      try {
+        const pending = host.beginPendingAttachment(
+          "node-owner",
+          {} as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        expect(host.activatePendingAttachment(pending)).assertTrue();
+        const main = host.rootHandleFor(0);
+        expectFailure(() => {
+          host.rootHandleFor(id);
+        });
+        wm.registerUIContext(id, ui);
+        wm.registerComponentRoot(id, root as object as FrameNode);
+        const parent = host.rootHandleFor(id);
+        expect(host.rootHandleFor(id)).assertEqual(parent);
+        expectFailure(() => host.disposeNode(parent));
+        expectFailure(() => host.appendChildByHandle(parent, main));
+        const handle = host.createContainerNode(id);
+        expectFailure(() => host.appendChildByHandle(main, handle));
+        host.appendChildByHandle(parent, handle);
+        expect(root.children).assertEqual(1);
+        wm.unregisterComponentRoot(id);
+        expect(root.children).assertEqual(0);
+        expect(root.disposed).assertFalse();
+        expect(child.disposed).assertTrue();
+        wm.registerComponentRoot(id, root as object as FrameNode);
+        const replacement = host.rootHandleFor(id);
+        expect(replacement !== parent).assertTrue();
+        expectFailure(() => host.appendChildByHandle(replacement, handle));
+        wm.removeWindow(id);
+        expectFailure(() => {
+          host.getFrameNode(replacement);
+        });
+      } finally {
+        host.disposeAll();
+        wm.removeWindow(id);
+      }
     });
     it("oneNativeModuleRejectsASecondDefaultXComponent", 0, async () => {
       const moduleName = "single_component_module";

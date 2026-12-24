@@ -1611,6 +1611,11 @@ export class WindowManager {
     this.attachments.registerComponentRoot(windowId, root);
   }
 
+  /** Runs once when the current managed root is replaced or removed. Returns an unsubscribe function. */
+  onRootDetached(windowId: number, cleanup: () => void): () => void {
+    return this.attachments.onRootDetached(windowId, cleanup);
+  }
+
   unregisterComponentRoot(windowId: number): void {
     this.attachments.unregisterComponentRoot(windowId);
   }
