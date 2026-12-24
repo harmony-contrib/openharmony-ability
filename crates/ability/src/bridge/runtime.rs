@@ -14,7 +14,7 @@ use std::{
 use futures_channel::oneshot;
 use napi_ohos::{
     bindgen_prelude::{
-        CallbackContext, FnArgs, Function, FunctionRef, JsObjectValue, JsValue,
+        CallbackContext, FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, JsValue,
         JsValuesTupleIntoVec, Object, PromiseRaw, Unknown,
     },
     sys,
@@ -24,6 +24,7 @@ use napi_ohos::{
 
 use super::{
     contract::{validate_plugin_contract, AsyncBridge, BridgePlugin, MainThreadSyncBridge},
+    pending::SessionWaiters,
     wire::{validate_wire_call, BridgeCallOptions, BridgeNapiType},
 };
 
@@ -79,20 +80,38 @@ fn attach_promise<Response: BridgeNapiType, Retained: 'static>(
     sender: oneshot::Sender<std::result::Result<Response, String>>,
     retained: Retained,
 ) {
+    let promise = value.get_type().and_then(|ty| {
+        if ty != ValueType::Object {
+            return Err(Error::from_reason(
+                "Bridge handler did not return a Promise payload",
+            ));
+        }
+        // SAFETY: The returned object is consumed by observe_promise on this callback thread.
+        unsafe { value.cast::<PromiseRaw<'static, Unknown<'static>>>() }
+    });
+    match promise {
+        Ok(promise) => observe_promise(promise, sender, retained, Response::from_bridge_value),
+        Err(error) => {
+            let _ = sender.send(Err(error.to_string()));
+        }
+    }
+}
+
+pub(crate) fn observe_promise<T, Response, Retained: 'static>(
+    promise: PromiseRaw<'_, T>,
+    sender: oneshot::Sender<std::result::Result<Response, String>>,
+    retained: Retained,
+    decode: impl FnOnce(T) -> Result<Response> + 'static,
+) where
+    T: FromNapiValue,
+    Response: 'static,
+{
     let sender = Rc::new(Cell::new(Some(sender)));
     let retained = Rc::new(Cell::new(Some(retained)));
-
     let setup_result = (|| -> Result<()> {
-        if value.get_type()? != ValueType::Object {
-            send_once_cell(
-                &sender,
-                Err("Bridge handler did not return a Promise payload".to_owned()),
-            );
-            let _ = retained.take();
-            return Ok(());
+        if !promise.is_promise()? {
+            return Err(Error::from_reason("Expected an ArkTS Promise"));
         }
-
-        let promise: PromiseRaw<'static, Unknown<'static>> = unsafe { value.cast()? };
         let resolve_sender = Rc::clone(&sender);
         let reject_sender = Rc::clone(&sender);
         let resolve_retained = Rc::clone(&retained);
@@ -100,8 +119,7 @@ fn attach_promise<Response: BridgeNapiType, Retained: 'static>(
 
         promise
             .then(move |context| {
-                let result =
-                    Response::from_bridge_value(context.value).map_err(|error| error.to_string());
+                let result = decode(context.value).map_err(|error| error.to_string());
                 send_once_cell(&resolve_sender, result);
                 let _ = resolve_retained.take();
                 Ok(())
@@ -392,6 +410,7 @@ pub struct BridgeRuntime {
     main_thread_id: std::thread::ThreadId,
     closed: Arc<AtomicBool>,
     session_generation: u64,
+    pub(crate) waiters: Arc<SessionWaiters>,
 }
 
 pub(crate) struct BridgeBindings {
@@ -441,6 +460,7 @@ impl BridgeRuntime {
 
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.waiters.close();
     }
 
     fn ensure_open(&self) -> Result<()> {
@@ -525,6 +545,7 @@ impl BridgeRuntime {
                 main_thread_id: std::thread::current().id(),
                 closed,
                 session_generation: 0,
+                waiters: Arc::default(),
             },
             main_thread_endpoint: MainThreadBridgeEndpoint {
                 owner_env: env.raw() as usize,

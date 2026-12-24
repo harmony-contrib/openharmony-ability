@@ -49,6 +49,7 @@ ohos-image-native-binding = { version = "0.1.0", features = ["api-15"] }
 
 # Bridge runtime and examples use these without pinning versions in member manifests.
 futures-channel = { version = "0.3" }
+raw-window-handle = { version = "0.6" }
 futures-executor = { version = "0.3" }
 http = { version = "1" }
 

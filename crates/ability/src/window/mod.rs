@@ -11,7 +11,7 @@ use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi_ohos::ValueType;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, RwLock};
 
 /// Fixed per-module window ID block size assigned by ArkTS `BridgeHostRegistry`.
@@ -101,6 +101,7 @@ pub(crate) struct WindowCreationRegistry {
     /// or [`Self::take_all_failed`]. Entries stay terminal (not ready) until
     /// `settle(id, true)` or `reset()`, while each failure is reported once.
     failed: Mutex<HashMap<i64, bool>>,
+    live_or_pending: Mutex<HashSet<i64>>,
 }
 
 impl Default for WindowCreationRegistry {
@@ -110,6 +111,7 @@ impl Default for WindowCreationRegistry {
             tsfn: RwLock::new(None),
             pending: Mutex::new(None),
             failed: Mutex::new(HashMap::new()),
+            live_or_pending: Mutex::default(),
         }
     }
 }
@@ -151,6 +153,7 @@ impl WindowCreationRegistry {
                 .unwrap_or_default()
         };
         self.failed_guard().clear();
+        self.live_or_pending.lock().unwrap().clear();
         for waker in wakers {
             waker.wake();
         }
@@ -213,7 +216,16 @@ impl WindowCreationRegistry {
         Ok(id)
     }
 
+    pub(crate) fn forget_window(&self, id: i64) {
+        self.live_or_pending.lock().unwrap().remove(&id);
+    }
+
+    pub(crate) fn is_live_or_pending(&self, id: i64) -> bool {
+        self.live_or_pending.lock().unwrap().contains(&id)
+    }
+
     pub(crate) fn register_pending(&self, id: i64) {
+        self.live_or_pending.lock().unwrap().insert(id);
         self.pending_guard()
             .get_or_insert_with(HashMap::new)
             .insert(
@@ -245,6 +257,7 @@ impl WindowCreationRegistry {
     /// Drops the pending gate for `id` without marking it failed, waking any
     /// attached waiter. Used when the create request could not be dispatched.
     pub(crate) fn cancel_pending(&self, id: i64) {
+        self.forget_window(id);
         let waker = {
             let mut guard = self.pending_guard();
             let mut waker = None;
@@ -333,6 +346,11 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn settle(&self, window_id: i64, registered: bool) {
+        if registered {
+            self.live_or_pending.lock().unwrap().insert(window_id);
+        } else {
+            self.forget_window(window_id);
+        }
         {
             let mut failed = self.failed_guard();
             if registered {
@@ -514,6 +532,24 @@ mod tests {
     const A: i64 = 9_000_001;
     const B: i64 = 9_000_002;
     const C: i64 = 9_000_003;
+
+    #[test]
+    fn surface_wait_tracks_the_interval_between_creation_and_close() {
+        let registry = WindowCreationRegistry::new();
+        assert!(!registry.is_live_or_pending(4));
+        registry.register_pending(4);
+        assert!(registry.is_live_or_pending(4));
+        registry.settle(4, true);
+        assert!(registry.is_live_or_pending(4));
+        registry.forget_window(4);
+        assert!(!registry.is_live_or_pending(4));
+        registry.register_pending(5);
+        registry.settle(5, false);
+        assert!(!registry.is_live_or_pending(5));
+        registry.register_pending(6);
+        registry.reset();
+        assert!(!registry.is_live_or_pending(6));
+    }
 
     #[test]
     fn register_gates_and_notify_settles() {

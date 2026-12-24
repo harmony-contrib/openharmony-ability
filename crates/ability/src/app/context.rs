@@ -1,7 +1,8 @@
 //! Resolve platform objects inside one N-API callback, without retaining them across awaits.
 
+use futures_channel::oneshot;
 use napi_ohos::{
-    bindgen_prelude::{Function, JsObjectValue, Object},
+    bindgen_prelude::{FromNapiValue, Function, JsObjectValue, Object, PromiseRaw},
     Env, Error, Result,
 };
 use std::sync::Arc;
@@ -71,6 +72,42 @@ impl OpenHarmonyApp {
     {
         self.with_context(ContextTarget::Ui(window_id), operation)
             .await
+    }
+
+    /// Starts an ArkTS Promise on the component UI thread and awaits its owned result.
+    pub async fn with_ui_context_promise<F, T>(&self, operation: F) -> Result<T>
+    where
+        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<PromiseRaw<'env, T>>
+            + Send
+            + 'static,
+        T: FromNapiValue + Send + 'static,
+    {
+        self.with_ui_context_promise_for(0, operation).await
+    }
+
+    /// Like [`Self::with_ui_context_for`], with an ArkTS Promise result. Session
+    /// teardown cancels the Rust wait. The platform operation may still finish.
+    pub async fn with_ui_context_promise_for<F, T>(&self, window_id: i64, operation: F) -> Result<T>
+    where
+        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<PromiseRaw<'env, T>>
+            + Send
+            + 'static,
+        T: FromNapiValue + Send + 'static,
+    {
+        validate_window_id(window_id)?;
+        let runtime = self.bridge()?;
+        let shutdown = runtime.waiters.subscribe(None)?;
+        let (sender, result) = oneshot::channel();
+        self.with_ui_context_for(window_id, move |env, ui| {
+            if runtime.is_closed() {
+                return Err(Error::from_reason("Bridge session ended"));
+            }
+            let promise = operation(env, ui)?;
+            crate::bridge::observe_promise(promise, sender, (), Ok);
+            Ok(())
+        })
+        .await?;
+        shutdown.until_closed(result).await
     }
 
     /// Uses the session's UIAbilityContext, even before its component mounts.

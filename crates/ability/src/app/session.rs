@@ -201,6 +201,7 @@ impl OpenHarmonyApp {
     // ─── Window lifecycle notifications & creation facades ───────────────────
 
     pub(crate) fn dispatch_window_stage_destroyed(&self, window_id: i64) {
+        self.notify_surface(window_id, false);
         self.unobserve_window_mouse(window_id);
         if window_id == 0 {
             self.clear_window_geometry_caches(0);
@@ -225,6 +226,9 @@ impl OpenHarmonyApp {
 
     #[doc(hidden)]
     pub fn dispatch_sub_window_closed(&self, window_id: i64) {
+        #[cfg(feature = "window")]
+        self.window_creation.forget_window(window_id);
+        self.notify_surface(window_id, false);
         self.clear_window_caches(window_id);
         self.emit_event(Event::SubWindowClosed(window_id));
     }
@@ -328,10 +332,8 @@ impl OpenHarmonyApp {
     }
 
     fn close_active_bridge_runtime(&self) {
-        if let Ok(session) = self.bridge_session.write() {
-            if let Some(active) = session.as_ref() {
-                active.runtime.close();
-            }
+        if let Ok(runtime) = self.bridge() {
+            runtime.close();
         }
     }
 

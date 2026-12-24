@@ -6,6 +6,7 @@ use ohos_arkui_binding::gesture::inner_gesture::Gesture;
 use ohos_arkui_binding::XComponent;
 use ohos_ime_binding::{EnterKey, InputType, Rect as ImeCursorRect, TextState, IME};
 use ohos_xcomponent_binding::{KeyEventData, RawWindow};
+use raw_window_handle::RawWindowHandle;
 
 use crate::{Event, KeyboardInputDelivery, Rect, TouchInputDelivery};
 
@@ -358,10 +359,17 @@ impl OpenHarmonyApp {
         raw_window: Option<RawWindow>,
         rect: Rect,
     ) -> bool {
-        self.inner
-            .write()
-            .map(|mut inner| inner.activate_surface(owner, raw_window, rect))
-            .unwrap_or(false)
+        let id = self.inner.write().ok().and_then(|mut inner| {
+            if inner.activate_surface(owner, raw_window, rect) {
+                inner.render_window_id(owner)
+            } else {
+                None
+            }
+        });
+        if let Some(id) = id {
+            self.notify_surface(id, true);
+        }
+        id.is_some()
     }
 
     pub(crate) fn update_render_surface_rect(&self, owner: &str, rect: Rect) -> bool {
@@ -417,6 +425,7 @@ impl OpenHarmonyApp {
         let Some((window_id, surface_was_active)) = released else {
             return;
         };
+        self.notify_surface(window_id, false);
         if let Err(error) = self.ui_surfaces.with_mut(|surfaces| {
             if let Some(mut ui_surface) = surfaces.remove(&window_id) {
                 ui_surface.release();
@@ -440,6 +449,58 @@ impl OpenHarmonyApp {
 
     pub fn native_window_for(&self, window_id: i64) -> Option<RawWindow> {
         self.inner.read().unwrap().native_window_for(window_id)
+    }
+
+    /// Returns the logical ID of a currently mounted native window from this app.
+    /// The lookup compares handles without dereferencing the platform pointer.
+    pub fn window_id_for_handle(&self, handle: RawWindowHandle) -> Option<i64> {
+        self.inner
+            .read()
+            .ok()?
+            .surfaces
+            .iter()
+            .find_map(|(&id, surface)| {
+                (surface.active && surface.raw_window?.raw_window_handle()? == handle).then_some(id)
+            })
+    }
+
+    pub(crate) fn notify_surface(&self, window_id: i64, ready: bool) {
+        if let Ok(bridge) = self.bridge() {
+            bridge.waiters.surface(window_id, ready);
+        }
+    }
+
+    /// Waits for an active render surface on this session. ID zero may be used
+    /// before attachment. A managed ID may be used immediately after creation.
+    /// Failure, render release or session teardown cancels pending observers.
+    pub async fn wait_for_surface(&self, window_id: i64) -> Result<()> {
+        super::context::validate_window_id(window_id)?;
+        let wait = self.with_active_bridge_session(|runtime| {
+            // Subscribe before reading state so an intervening activation cannot be lost.
+            let pending = runtime.waiters.subscribe(Some(window_id))?;
+            let inner = self
+                .inner
+                .read()
+                .map_err(|_| Error::from_reason("Cannot read surfaces"))?;
+            if let Some(surface) = inner.surfaces.get(&window_id) {
+                if surface.active {
+                    return Ok(None);
+                }
+            } else if window_id != 0 {
+                #[cfg(feature = "window")]
+                let known = self.window_creation.is_live_or_pending(window_id);
+                #[cfg(not(feature = "window"))]
+                let known = false;
+                if !known {
+                    return Err(Error::from_reason("Unknown or closed window"));
+                }
+            }
+            Ok(Some(pending))
+        })?;
+        if let Some(pending) = wait {
+            pending.ready().await?;
+        }
+        Ok(())
     }
 
     /// Request focus for a mounted render surface on the N-API/UI thread.
@@ -615,6 +676,37 @@ impl OpenHarmonyApp {
 mod tests {
     use super::{OpenHarmonyApp, OpenHarmonyAppInner};
     use crate::{AvoidArea, AvoidAreaType, Rect, TouchInputDelivery};
+
+    #[test]
+    fn native_handle_lookup_only_matches_current_surfaces() {
+        use ohos_xcomponent_binding::RawWindow;
+        let app = OpenHarmonyApp::new();
+        let mut storage = [0u8; 2];
+        let main = RawWindow::new(std::ptr::from_mut(&mut storage[0]).cast());
+        let child = RawWindow::new(std::ptr::from_mut(&mut storage[1]).cast());
+        let handle = child.raw_window_handle().unwrap();
+        {
+            let mut inner = app.inner.write().unwrap();
+            inner.claim_render_for(0, "main").unwrap();
+            inner.claim_render_for(41, "child").unwrap();
+            assert!(inner.activate_surface("main", Some(main), Rect::default()));
+        }
+        assert_eq!(
+            app.window_id_for_handle(main.raw_window_handle().unwrap()),
+            Some(0)
+        );
+        assert_eq!(app.window_id_for_handle(handle), None);
+        assert!(app.activate_render_surface("child", Some(child), Rect::default()));
+        assert_eq!(app.window_id_for_handle(handle), Some(41));
+        assert!(app
+            .inner
+            .write()
+            .unwrap()
+            .deactivate_surface_by_owner("child")
+            .is_some());
+        assert_eq!(app.window_id_for_handle(handle), None);
+        assert_eq!(OpenHarmonyApp::new().window_id_for_handle(handle), None);
+    }
 
     #[test]
     fn frame_delivery_is_per_window_and_defaults_to_continuous() {
