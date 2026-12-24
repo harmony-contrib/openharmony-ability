@@ -19,7 +19,7 @@ use napi_ohos::{
     },
     sys,
     threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode},
-    Env, Error, Result, Status, ValueType,
+    Env, Error, Result, Status,
 };
 
 use super::{
@@ -80,15 +80,7 @@ fn attach_promise<Response: BridgeNapiType, Retained: 'static>(
     sender: oneshot::Sender<std::result::Result<Response, String>>,
     retained: Retained,
 ) {
-    let promise = value.get_type().and_then(|ty| {
-        if ty != ValueType::Object {
-            return Err(Error::from_reason(
-                "Bridge handler did not return a Promise payload",
-            ));
-        }
-        // SAFETY: The returned object is consumed by observe_promise on this callback thread.
-        unsafe { value.cast::<PromiseRaw<'static, Unknown<'static>>>() }
-    });
+    let promise = PromiseRaw::<'_, Unknown<'static>>::from_unknown(value);
     match promise {
         Ok(promise) => observe_promise(promise, sender, retained, Response::from_bridge_value),
         Err(error) => {
@@ -458,9 +450,8 @@ impl BridgeRuntime {
         self.session_generation = generation;
     }
 
-    pub(crate) fn close(&self) {
+    pub(crate) fn mark_closed(&self) {
         self.closed.store(true, Ordering::Release);
-        self.waiters.close();
     }
 
     fn ensure_open(&self) -> Result<()> {

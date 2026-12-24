@@ -94,19 +94,16 @@ impl OpenHarmonyApp {
             + 'static,
         T: FromNapiValue + Send + 'static,
     {
-        validate_window_id(window_id)?;
-        let runtime = self.bridge()?;
-        let shutdown = runtime.waiters.subscribe(None)?;
-        let (sender, result) = oneshot::channel();
-        self.with_ui_context_for(window_id, move |env, ui| {
-            if runtime.is_closed() {
-                return Err(Error::from_reason("Bridge session ended"));
-            }
-            let promise = operation(env, ui)?;
-            crate::bridge::observe_promise(promise, sender, (), Ok);
-            Ok(())
-        })
-        .await?;
+        let app = self.clone();
+        let (shutdown, result) = self
+            .with_ui_context_for(window_id, move |env, ui| {
+                let shutdown = app.bridge()?.waiters.subscribe(None)?;
+                let (sender, result) = oneshot::channel();
+                let promise = operation(env, ui)?;
+                crate::bridge::observe_promise(promise, sender, (), Ok);
+                Ok((shutdown, result))
+            })
+            .await?;
         shutdown.until_closed(result).await
     }
 
@@ -168,7 +165,7 @@ impl OpenHarmonyApp {
         self.with_prompt_action_for(0, operation).await
     }
 
-    /// Uses the selected window’s PromptAction on the N-API thread.
+    /// Uses the selected window's PromptAction on the N-API thread.
     pub async fn with_prompt_action_for<F, T>(&self, window_id: i64, operation: F) -> Result<T>
     where
         F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,

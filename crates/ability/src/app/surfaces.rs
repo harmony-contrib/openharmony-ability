@@ -474,7 +474,7 @@ impl OpenHarmonyApp {
     /// before attachment. A managed ID may be used immediately after creation.
     /// Failure, render release or session teardown cancels pending observers.
     pub async fn wait_for_surface(&self, window_id: i64) -> Result<()> {
-        super::context::validate_window_id(window_id)?;
+        super::validate_window_id(window_id)?;
         let wait = self.with_active_bridge_session(|runtime| {
             // Subscribe before reading state so an intervening activation cannot be lost.
             let pending = runtime.waiters.subscribe(Some(window_id))?;

@@ -332,8 +332,14 @@ impl OpenHarmonyApp {
     }
 
     fn close_active_bridge_runtime(&self) {
-        if let Ok(runtime) = self.bridge() {
-            runtime.close();
+        let waiters = self.bridge_session.write().ok().and_then(|session| {
+            let runtime = &session.as_ref()?.runtime;
+            runtime.mark_closed();
+            Some(Arc::clone(&runtime.waiters))
+        });
+        // Wakers may synchronously re-enter the app and acquire the session lock.
+        if let Some(waiters) = waiters {
+            waiters.close();
         }
     }
 
@@ -442,10 +448,12 @@ impl OpenHarmonyApp {
             if session.as_ref().map(|active| active.owner.as_str()) != Some(owner) {
                 return None;
             }
-            session.take()
+            let active = session.take()?;
+            active.runtime.mark_closed();
+            Some(active)
         });
         if let Some(released) = released {
-            released.runtime.close();
+            released.runtime.waiters.close();
             let _ = self
                 .bridge_plugins
                 .dispatch_lifecycle(PluginLifecycleEvent::AbilityDestroyed);

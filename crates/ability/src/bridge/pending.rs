@@ -102,13 +102,31 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.owner.state.lock().unwrap().entries.remove(&self.key);
+        let entry = self.owner.state.lock().unwrap().entries.remove(&self.key);
+        drop(entry);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_cancels_a_never_resolving_promise() {
+        use std::task::{Context, Waker};
+
+        let waiters = Arc::new(SessionWaiters::default());
+        let mut cx = Context::from_waker(Waker::noop());
+        let (sender, receiver) = oneshot::channel::<std::result::Result<i32, String>>();
+        let mut request = Box::pin(waiters.subscribe(None).unwrap().until_closed(receiver));
+        assert!(request.as_mut().poll(&mut cx).is_pending());
+        waiters.close();
+        let Poll::Ready(Err(error)) = request.as_mut().poll(&mut cx) else {
+            panic!("an unsettled Promise must not delay teardown");
+        };
+        assert!(error.reason.contains("session ended"));
+        assert!(sender.send(Ok(42)).is_err());
+    }
 
     #[test]
     fn observers_are_independent_and_removed_on_cancellation() {
