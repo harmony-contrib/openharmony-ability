@@ -1,3 +1,4 @@
+mod context;
 mod geometry;
 mod session;
 mod surfaces;

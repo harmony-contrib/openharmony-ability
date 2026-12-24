@@ -386,20 +386,55 @@ export class BridgeHostRegistry {
       ?.detachComponent(componentOwner);
   }
 
+  static getAbilityContext(
+    sessionId: string,
+    moduleName: string,
+  ): common.UIAbilityContext | undefined {
+    const host = BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName);
+    return host?.isLive() && host.isAbilityReady() ? host.abilityContext : undefined;
+  }
+
+  static getWindowStage(sessionId: string, moduleName: string): window.WindowStage | undefined {
+    return BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.getActiveWindowStage();
+  }
+
+  private static windowHost(
+    sessionId: string,
+    moduleName: string,
+    windowId: number,
+  ): BridgeSessionHost | undefined {
+    const host = BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName);
+    if (!host?.isLive() || !host.isWindowStageReady()) {
+      return undefined;
+    }
+    const ready = windowId === 0 ? host.isUiContextReady() : host.ownsManagedWindowId(windowId);
+    return ready ? host : undefined;
+  }
+
+  static getWindow(
+    sessionId: string,
+    moduleName: string,
+    windowId: number,
+    getManagedWindow: (id: number) => window.Window | undefined,
+  ): window.Window | undefined {
+    const host = BridgeHostRegistry.windowHost(sessionId, moduleName, windowId);
+    if (!host) {
+      return undefined;
+    }
+    return windowId === 0 ? host.componentHost.getWindow() : getManagedWindow(windowId);
+  }
+
   static getUIContext(
     sessionId: string,
     moduleName: string,
     windowId: number,
     getManagedContext: (id: number) => UIContext | undefined,
   ): UIContext | undefined {
-    const host = BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName);
-    if (!host?.isLive() || !host.isWindowStageReady()) {
+    const host = BridgeHostRegistry.windowHost(sessionId, moduleName, windowId);
+    if (!host) {
       return undefined;
     }
-    if (windowId === 0) {
-      return host.isUiContextReady() ? host.componentHost.getUIContext() : undefined;
-    }
-    return host.ownsManagedWindowId(windowId) ? getManagedContext(windowId) : undefined;
+    return windowId === 0 ? host.componentHost.getUIContext() : getManagedContext(windowId);
   }
 
   static getComponentWindowBindingInfo(

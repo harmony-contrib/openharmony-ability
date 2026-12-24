@@ -14,8 +14,8 @@ use std::{
 use futures_channel::oneshot;
 use napi_ohos::{
     bindgen_prelude::{
-        CallbackContext, FnArgs, Function, FunctionRef, JsObjectValue, JsValue, Object, PromiseRaw,
-        Unknown,
+        CallbackContext, FnArgs, Function, FunctionRef, JsObjectValue, JsValue,
+        JsValuesTupleIntoVec, Object, PromiseRaw, Unknown,
     },
     sys,
     threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode},
@@ -240,6 +240,42 @@ fn check_pending_exception(env: &Env) -> Result<()> {
     Ok(())
 }
 
+pub(crate) enum ContextTarget {
+    Ability,
+    Stage,
+    Window(i64),
+    Ui(i64),
+}
+
+type Resolver<A> = FunctionRef<A, Option<Object<'static>>>;
+
+fn optional_resolver<A: JsValuesTupleIntoVec>(
+    bindings: &Object<'_>,
+    key: &str,
+) -> Result<Option<Resolver<A>>> {
+    bindings
+        .get::<Function<'_, A, Option<Object<'static>>>>(key)?
+        .map(|resolve| resolve.create_ref())
+        .transpose()
+}
+
+fn resolve<'env, A: JsValuesTupleIntoVec>(
+    env: &'env Env,
+    resolver: &Option<Resolver<A>>,
+    args: A,
+    name: &str,
+) -> Result<Object<'env>> {
+    let function = resolver.as_ref().ok_or_else(|| {
+        Error::from_reason(format!(
+            "{name} access requires a newer @ohos-rs/ability HAR"
+        ))
+    })?;
+    function
+        .borrow_back(env)?
+        .call(args)?
+        .ok_or_else(|| Error::from_reason(format!("No active {name}")))
+}
+
 type SyncBridgeFunctionRef = FunctionRef<SyncBridgeArgs, Unknown<'static>>;
 
 /// UI-thread-owned references to the ArkTS session bindings.
@@ -249,7 +285,10 @@ type SyncBridgeFunctionRef = FunctionRef<SyncBridgeArgs, Unknown<'static>>;
 pub(crate) struct MainThreadBridgeEndpoint {
     owner_env: usize,
     invoke_sync: SyncBridgeFunctionRef,
-    get_ui_context: Option<FunctionRef<i64, Option<Object<'static>>>>,
+    get_ui_context: Option<Resolver<i64>>,
+    get_window: Option<Resolver<i64>>,
+    get_ability_context: Option<Resolver<()>>,
+    get_window_stage: Option<Resolver<()>>,
 }
 
 impl MainThreadBridgeEndpoint {
@@ -261,18 +300,31 @@ impl MainThreadBridgeEndpoint {
         }
     }
 
-    pub(crate) fn ui_context<'env>(&self, env: &'env Env, window_id: i64) -> Result<Object<'env>> {
+    pub(crate) fn resolve<'env>(
+        &self,
+        env: &'env Env,
+        target: ContextTarget,
+    ) -> Result<Object<'env>> {
         if env.raw() as usize != self.owner_env {
             return Err(Error::from_reason(
-                "UIContext belongs to another N-API environment",
+                "Context belongs to another N-API environment",
             ));
         }
-        let resolve = self.get_ui_context.as_ref().ok_or_else(|| {
-            Error::from_reason("UIContext access requires a newer @ohos-rs/ability HAR")
-        })?;
-        resolve.borrow_back(env)?.call(window_id)?.ok_or_else(|| {
-            Error::from_reason(format!("No active UIContext for window {window_id}"))
-        })
+        match target {
+            ContextTarget::Ability => {
+                resolve(env, &self.get_ability_context, (), "UIAbilityContext")
+            }
+            ContextTarget::Stage => resolve(env, &self.get_window_stage, (), "WindowStage"),
+            ContextTarget::Window(id) => {
+                resolve(env, &self.get_window, id, &format!("Window for ID {id}"))
+            }
+            ContextTarget::Ui(id) => resolve(
+                env,
+                &self.get_ui_context,
+                id,
+                &format!("UIContext for window {id}"),
+            ),
+        }
     }
 }
 
@@ -412,10 +464,6 @@ impl BridgeRuntime {
         let dispatch: Function<'_, (), ()> = bindings.get_named_property("bridgeDispatch")?;
 
         let invoke_sync_ref = invoke_sync.create_ref()?;
-        let get_ui_context = bindings
-            .get::<Function<'_, i64, Option<Object<'static>>>>("bridgeGetUIContext")?
-            .map(|resolve| resolve.create_ref())
-            .transpose()?;
 
         let invoke = invoke
             .build_threadsafe_function::<WireRequest>()
@@ -481,7 +529,10 @@ impl BridgeRuntime {
             main_thread_endpoint: MainThreadBridgeEndpoint {
                 owner_env: env.raw() as usize,
                 invoke_sync: invoke_sync_ref,
-                get_ui_context,
+                get_ui_context: optional_resolver(bindings, "bridgeGetUIContext")?,
+                get_window: optional_resolver(bindings, "bridgeGetWindow")?,
+                get_ability_context: optional_resolver(bindings, "bridgeGetAbilityContext")?,
+                get_window_stage: optional_resolver(bindings, "bridgeGetWindowStage")?,
             },
             #[cfg(feature = "window")]
             create_sub_window_tsfn,

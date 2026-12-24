@@ -159,6 +159,9 @@ export interface BridgeBindings {
     value: ESObject,
   ) => ESObject;
   bridgeDispatch: () => void;
+  bridgeGetAbilityContext?: () => common.UIAbilityContext | undefined;
+  bridgeGetWindowStage?: () => window.WindowStage | undefined;
+  bridgeGetWindow?: (windowId: number) => window.Window | undefined;
   bridgeGetUIContext?: (windowId: number) => UIContext | undefined;
   createSubWindow?: (config: SubWindowOptions) => Promise<number>;
   /**

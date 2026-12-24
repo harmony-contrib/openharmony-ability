@@ -452,6 +452,14 @@ export class NativeAbility extends UIAbility {
           value,
         ),
       bridgeDispatch: (): void => {},
+      bridgeGetAbilityContext: (): common.UIAbilityContext | undefined =>
+        BridgeHostRegistry.getAbilityContext(sessionId, moduleName),
+      bridgeGetWindowStage: (): window.WindowStage | undefined =>
+        BridgeHostRegistry.getWindowStage(sessionId, moduleName),
+      bridgeGetWindow: (windowId: number): window.Window | undefined =>
+        BridgeHostRegistry.getWindow(sessionId, moduleName, windowId, (id: number) =>
+          WindowManager.getInstance().getWindow(id),
+        ),
       bridgeGetUIContext: (windowId: number): UIContext | undefined =>
         BridgeHostRegistry.getUIContext(sessionId, moduleName, windowId, (id: number) =>
           WindowManager.getInstance().getUIContext(id),

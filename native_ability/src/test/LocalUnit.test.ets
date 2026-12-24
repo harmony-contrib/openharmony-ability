@@ -1197,14 +1197,13 @@ export default function localUnitTest() {
       BridgeHostRegistry.beginClosing(sessionId);
       await BridgeHostRegistry.dispose(sessionId);
     });
-    it("resolveUIContextUsesTheCurrentComponentAndItsManagedWindows", 0, async () => {
+    it("resolveContextsForActiveSessionAndOwnedWindows", 0, async () => {
       const moduleName = "ui_context_owner";
       const peer = "ui_context_peer";
-      const sessionId = BridgeHostRegistry.prepare(
-        [moduleName, peer],
-        {} as common.UIAbilityContext,
-        [],
-      );
+      const ability = {} as common.UIAbilityContext;
+      const stage = {} as window.WindowStage;
+      const win = {} as window.Window;
+      const sessionId = BridgeHostRegistry.prepare([moduleName, peer], ability, []);
       const component = {} as UIContext;
       const child = {} as UIContext;
       const childId = BridgeHostRegistry.getWindowIdBase(sessionId, moduleName) + 1;
@@ -1216,14 +1215,25 @@ export default function localUnitTest() {
         BridgeHostRegistry.getUIContext(sessionId, moduleName, id, (key: number) =>
           contexts.get(key),
         );
+      const resolveWindow = (id: number): window.Window | undefined =>
+        BridgeHostRegistry.getWindow(sessionId, moduleName, id, (_key: number) => win);
       try {
+        expect(BridgeHostRegistry.getAbilityContext(sessionId, moduleName)).assertUndefined();
         BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
         await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
           kind: "ability-create",
           payload: new BridgeAbilityCreateLifecyclePayload(""),
         });
         expect(resolve(childId)).assertUndefined();
-        await BridgeHostRegistry.setWindowStage(sessionId, moduleName, {} as window.WindowStage);
+        expect(
+          BridgeHostRegistry.getAbilityContext(sessionId, moduleName) === ability,
+        ).assertTrue();
+        expect(BridgeHostRegistry.getWindowStage(sessionId, moduleName)).assertUndefined();
+        await BridgeHostRegistry.setWindowStage(sessionId, moduleName, stage);
+        expect(BridgeHostRegistry.getWindowStage(sessionId, moduleName) === stage).assertTrue();
+        expect(resolveWindow(0)).assertUndefined();
+        expect(resolveWindow(peerId)).assertUndefined();
+        expect(resolveWindow(childId) === win).assertTrue();
         expect(resolve(0)).assertUndefined();
         await BridgeHostRegistry.attachComponent(
           sessionId,
@@ -1252,6 +1262,11 @@ export default function localUnitTest() {
         expect(resolve(0) === replacement).assertTrue();
         contexts.set(childId, child);
         BridgeHostRegistry.invalidateWindowStage(sessionId, moduleName);
+        expect(BridgeHostRegistry.getWindowStage(sessionId, moduleName)).assertUndefined();
+        expect(
+          BridgeHostRegistry.getAbilityContext(sessionId, moduleName) === ability,
+        ).assertTrue();
+        expect(resolveWindow(childId)).assertUndefined();
         expect(resolve(0)).assertUndefined();
         expect(resolve(childId)).assertUndefined();
       } finally {
@@ -1259,6 +1274,7 @@ export default function localUnitTest() {
         await BridgeHostRegistry.dispose(sessionId);
       }
       expect(resolve(childId)).assertUndefined();
+      expect(BridgeHostRegistry.getAbilityContext(sessionId, moduleName)).assertUndefined();
     });
     it("oneNativeModuleRejectsASecondDefaultXComponent", 0, async () => {
       const moduleName = "single_component_module";

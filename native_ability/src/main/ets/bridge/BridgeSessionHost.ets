@@ -591,6 +591,10 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
     );
   }
 
+  getActiveWindowStage(): window.WindowStage | undefined {
+    return this.isLive() && this.windowStageReady ? this.windowStage : undefined;
+  }
+
   getWindowStageForPlugin(pluginId: string): window.WindowStage {
     if (this.windowStage === undefined) {
       throw new Error(`Bridge plugin '${pluginId}' requires a WindowStage that is not ready`);
