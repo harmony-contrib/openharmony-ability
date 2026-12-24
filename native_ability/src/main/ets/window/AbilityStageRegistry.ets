@@ -145,6 +145,7 @@ export class AbilityStageRegistry {
     onCancelDeferredForStage: (stage: window.WindowStage) => void,
     onCancelUnownedDeferred: () => void,
     onDetachWindow?: (win: window.Window) => void,
+    isEligibleStage?: (windowId: number) => boolean,
   ): UnregisterStageResult {
     const wid = Number(windowId);
     const currentStage = this.uiAbilityStages.get(wid);
@@ -173,7 +174,7 @@ export class AbilityStageRegistry {
     let promotedWindowId: number | undefined;
     let promotedContext: common.UIAbilityContext | undefined;
     if (wid === 0 || wid === this.primaryWindowId) {
-      const survivor = this.selectSurvivorWindowId();
+      const survivor = this.selectSurvivorWindowId(undefined, isEligibleStage);
       if (survivor !== undefined) {
         this.primaryWindowId = survivor;
         promotedWindowId = survivor;
@@ -250,16 +251,23 @@ export class AbilityStageRegistry {
     return this.getLiveStageIds().length > 0;
   }
 
-  selectSurvivorWindowId(excludeWindowId?: number): number | undefined {
+  selectSurvivorWindowId(
+    excludeWindowId?: number,
+    isEligible?: (windowId: number) => boolean,
+  ): number | undefined {
     const exclude = excludeWindowId !== undefined ? Number(excludeWindowId) : undefined;
+    const eligible = (wid: number): boolean => isEligible === undefined || isEligible(wid);
     if (
       this.focusedStageWindowId >= 0 &&
       this.focusedStageWindowId !== exclude &&
-      this.isLiveStageId(this.focusedStageWindowId)
+      this.isLiveStageId(this.focusedStageWindowId) &&
+      eligible(this.focusedStageWindowId)
     ) {
       return this.focusedStageWindowId;
     }
-    const live = this.getLiveStageIds().filter((wid: number): boolean => wid !== exclude);
+    const live = this.getLiveStageIds().filter(
+      (wid: number): boolean => wid !== exclude && eligible(wid),
+    );
     return live.length > 0 ? live[0] : undefined;
   }
 

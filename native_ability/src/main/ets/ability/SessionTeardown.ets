@@ -1,7 +1,11 @@
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BridgeHostRegistry } from "../bridge/BridgeHost";
 import { DOMAIN } from "../helper/constants";
-import { clearSessionNativeMouseTracked } from "../helper/cursor_feed";
+import {
+  clearSessionNativeMouseTracked,
+  notifyPrimaryStagePromoted,
+  PrimaryStagePromotedTarget,
+} from "../helper/cursor_feed";
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { WindowManager } from "../window/WindowManager";
 import { ProcessInitializer } from "./ProcessInitializer";
@@ -35,6 +39,88 @@ export class SessionTeardown {
     void SessionTeardown.finalize(sessionId);
   }
 
+  /**
+   * Propagates a primary-stage reselection that happened when a promoted primary independent
+   * window closed while other survivors remain (`WindowManager.unregisterUIAbilityStage` returned
+   * the new primary id). Mirrors the handoff rebind: bridge hosts, `ProcessInitializer` context
+   * mapping, and Rust readiness/mouse observers all move to the new primary stage.
+   */
+  static propagatePrimaryPromotion(promotedWindowId: number): void {
+    const wm = WindowManager.tryGetInstance();
+    if (wm === null) {
+      return;
+    }
+    const sessionId = BridgeHostRegistry.findActiveSessionId();
+    if (!sessionId) {
+      return;
+    }
+    const primaryId = wm.getPrimaryWindowId();
+    const context = wm.getPrimaryContext();
+    const stage = wm.getPrimaryStage();
+    if (primaryId !== Number(promotedWindowId) || context === undefined || stage === undefined) {
+      return;
+    }
+    void (async (): Promise<void> => {
+      try {
+        await BridgeHostRegistry.rebindPrimary(sessionId, primaryId, context, stage);
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "SessionTeardown",
+          "propagatePrimaryPromotion: rebindPrimary failed for %{public}s: %{public}s",
+          sessionId,
+          String(e),
+        );
+      }
+      if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+        return;
+      }
+      const moduleNames = BridgeHostRegistry.getSessionModuleNames(sessionId);
+      const lifecycles = ProcessInitializer.getLifecycles();
+      const targets: PrimaryStagePromotedTarget[] = [];
+      for (const moduleName of moduleNames) {
+        const lifecycle = lifecycles.get(moduleName);
+        if (lifecycle === undefined) {
+          continue;
+        }
+        ProcessInitializer.rebindPrimaryContext(moduleName, context, stage);
+        targets.push({
+          moduleName,
+          onPrimaryStagePromoted: (windowId: number, nativeWindowId: number): boolean | void =>
+            lifecycle.windowStageEventCallback.onPrimaryStagePromoted?.(windowId, nativeWindowId),
+        });
+      }
+      let nativeWindowId = 0;
+      try {
+        const nativeId = wm.getPrimaryWindow()?.getWindowProperties().id;
+        if (typeof nativeId === "number" && Number.isFinite(nativeId) && nativeId > 0) {
+          nativeWindowId = Math.floor(nativeId);
+        }
+      } catch {}
+      notifyPrimaryStagePromoted(
+        sessionId,
+        primaryId,
+        nativeWindowId,
+        targets,
+        (error: Error): void => {
+          hilog.error(
+            DOMAIN,
+            "SessionTeardown",
+            "propagatePrimaryPromotion: onPrimaryStagePromoted callback error: %{public}s",
+            String(error),
+          );
+        },
+      );
+      hilog.info(
+        DOMAIN,
+        "SessionTeardown",
+        "Primary stage promoted on survivor close: id=%{public}d (session %{public}s)",
+        primaryId,
+        sessionId,
+      );
+    })();
+  }
+
   static async finalize(sessionId: string): Promise<void> {
     if (!sessionId) return;
     if (SessionTeardown.finalizing.has(sessionId) || SessionTeardown.finalized.has(sessionId)) {
@@ -47,6 +133,7 @@ export class SessionTeardown {
         return;
       }
       hilog.info(DOMAIN, "SessionTeardown", "Finalizing bridge session %{public}s", sessionId);
+      BridgeHostRegistry.markProcessExiting();
       BridgeHostRegistry.beginClosing(sessionId);
       const moduleNames = BridgeHostRegistry.getSessionModuleNames(sessionId);
       const lifecycles = ProcessInitializer.getLifecycles();

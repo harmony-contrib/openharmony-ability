@@ -224,6 +224,15 @@ export class WindowManager {
     if (wid < 0) {
       return false;
     }
+    if (this.terminatingAbilityWindows.has(wid)) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "promotePrimaryStage: stage id=%{public}d is terminating",
+        wid,
+      );
+      return false;
+    }
     const stage = this.stages.getStage(wid);
     const context = this.stages.getContext(wid);
     if (stage === undefined || context === undefined) {
@@ -242,7 +251,10 @@ export class WindowManager {
   }
 
   selectSurvivorWindowId(excludeWindowId?: number): number | undefined {
-    return this.stages.selectSurvivorWindowId(excludeWindowId);
+    return this.stages.selectSurvivorWindowId(
+      excludeWindowId,
+      (wid: number): boolean => !this.terminatingAbilityWindows.has(wid),
+    );
   }
 
   getAbilityContext(windowId: number): common.UIAbilityContext | undefined {
@@ -414,7 +426,14 @@ export class WindowManager {
     return this.stages.isStageCurrent(windowId, expectedStage);
   }
 
-  unregisterUIAbilityStage(windowId: number, expectedStage?: window.WindowStage): void {
+  /**
+   * Unregisters a UIAbility stage. Returns the window id promoted to primary by this unregister
+   * (when the unregistered stage was main or primary and another eligible survivor exists).
+   */
+  unregisterUIAbilityStage(
+    windowId: number,
+    expectedStage?: window.WindowStage,
+  ): number | undefined {
     const wid = Number(windowId);
     this.terminatingAbilityWindows.delete(wid);
     const result = this.stages.unregisterStage(
@@ -423,9 +442,10 @@ export class WindowManager {
       (stage: window.WindowStage): void => this.creator.cancelDeferredForStage(stage),
       (): void => this.creator.cancelUnownedDeferred(),
       (win: window.Window): void => this.clearTrackedWindowIfMatches(win),
+      (candidate: number): boolean => !this.terminatingAbilityWindows.has(candidate),
     );
     if (!result.removed) {
-      return;
+      return undefined;
     }
     this.removeCloseListener(wid);
     this.clearWindowState(wid, result.removedWindow);
@@ -443,6 +463,7 @@ export class WindowManager {
       );
     }
     hilog.info(DOMAIN, "WindowManager", "UIAbility stage unregistered: id=%{public}d", wid);
+    return result.promotedWindowId;
   }
 
   private clearTrackedWindowIfMatches(win: window.Window, fallbackWindowId?: number): void {
@@ -1397,12 +1418,28 @@ export class WindowManager {
 
   /**
    * Terminates one UIAbility stage (default: main if alive, otherwise current primary).
+   * An explicit target id (including 0 = main) never falls back to the promoted primary survivor:
+   * an explicit main request fails when stage 0 is already gone.
    * Fire-and-forget: does not wait for `terminateSelf()`, and never sweeps other stages.
    */
   closeAbility(targetWindowId?: number): boolean {
-    let targetId = targetWindowId !== undefined ? Number(targetWindowId) : -1;
-    if (targetId <= 0) {
+    let targetId: number;
+    if (targetWindowId === undefined) {
       targetId = this.stages.hasStage(0) ? 0 : this.stages.getPrimaryWindowId();
+    } else {
+      targetId = Number(targetWindowId);
+      if (!Number.isInteger(targetId) || targetId < 0) {
+        hilog.warn(DOMAIN, "WindowManager", "closeAbility: invalid target id");
+        return false;
+      }
+      if (targetId === 0 && !this.stages.hasStage(0)) {
+        hilog.info(
+          DOMAIN,
+          "WindowManager",
+          "closeAbility: main stage (id=0) is already gone; refusing to fall back to primary",
+        );
+        return false;
+      }
     }
     if (targetId < 0) {
       hilog.warn(DOMAIN, "WindowManager", "closeAbility: no target stage available");
@@ -1460,6 +1497,10 @@ export class WindowManager {
    * exit paths; fire-and-forget with a bounded 1500ms guard.
    */
   terminateAllAbilityWindows(): Promise<void> {
+    // Explicit exit: latch process exit before any async teardown so a UIAbility the system
+    // launches into this process during the teardown (e.g. the tray-menu click's unconditional
+    // startAbility) terminates itself instead of initializing a session against a dead runtime.
+    BridgeHostRegistry.markProcessExiting();
     return new Promise<void>((resolve: () => void): void => {
       setTimeout((): void => {
         const run = async (): Promise<void> => {
@@ -1479,7 +1520,25 @@ export class WindowManager {
               continue;
             }
             try {
-              await this.terminateAbilityWindow(wid, true);
+              if (wid === primaryId) {
+                await this.terminateAbilityWindow(wid, true);
+              } else {
+                // Bound each non-primary step so a hanging terminateSelf cannot keep the loop
+                // from reaching the primary stage (the outer 1500ms guard only resolves the
+                // returned promise, it does not cancel this loop).
+                const stepTimeout = new Promise<void>((res: () => void): void => {
+                  setTimeout((): void => {
+                    hilog.warn(
+                      DOMAIN,
+                      "WindowManager",
+                      "terminateAll: terminate id=%{public}d timed out; continuing to primary",
+                      wid,
+                    );
+                    res();
+                  }, 500);
+                });
+                await Promise.race([this.terminateAbilityWindow(wid, true), stepTimeout]);
+              }
             } catch (err) {
               this.releaseAbilityTermination(wid);
               hilog.error(

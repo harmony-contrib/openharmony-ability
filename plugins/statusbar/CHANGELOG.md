@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Rebind the status bar item to the promoted primary context on `ui-context-ready` after a handoff, and re-check disposed/ownership state after the asynchronous `addToStatusBar` before claiming ownership.
 - `add-items` and `update-icon` accept a single icon variant: when only the white or only the black
   icon is provided, the other variant is filled with the same pixels. At least one variant is
   required.

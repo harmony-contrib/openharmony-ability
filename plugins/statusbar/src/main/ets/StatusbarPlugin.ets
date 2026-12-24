@@ -211,6 +211,9 @@ export class StatusbarPlugin extends AsyncPluginBase {
             resolve();
           });
         });
+        if (this.disposed || !isStatusBarOwner(this)) {
+          return;
+        }
         this.platformContext = newContext;
         claimStatusBarOwner(this, this.getContext(), newContext);
         hilog.info(

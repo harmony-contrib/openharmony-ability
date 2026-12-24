@@ -172,7 +172,10 @@ export class NativeWindowAbility extends UIAbility {
       }
       manager.removeWindow(windowId, this.tryGetStageMainWindow(stage), stage);
     }
-    manager.unregisterUIAbilityStage(windowId, stage);
+    const promotedWindowId = manager.unregisterUIAbilityStage(windowId, stage);
+    if (promotedWindowId !== undefined) {
+      SessionTeardown.propagatePrimaryPromotion(promotedWindowId);
+    }
     SessionTeardown.maybeFinalize();
   }
 

@@ -4427,7 +4427,9 @@ export default function localUnitTest() {
         destroyCalls += 1;
       };
       ProcessInitializer.rememberLifecycle(moduleName, lifecycle, {} as common.UIAbilityContext);
+      BridgeHostRegistry.resetProcessExitingForTest();
       try {
+        expect(BridgeHostRegistry.isProcessExiting()).assertFalse();
         await Promise.all([
           SessionTeardown.finalize(sessionId),
           SessionTeardown.finalize(sessionId),
@@ -4439,7 +4441,10 @@ export default function localUnitTest() {
         ).assertEqual(1);
         expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
         expect(ProcessInitializer.getLifecycles().has(moduleName)).assertFalse();
+        // Final teardown latches process exit so later duplicate launches terminate themselves.
+        expect(BridgeHostRegistry.isProcessExiting()).assertTrue();
       } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
         ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
         BridgeHostRegistry.beginClosing(sessionId);
         await BridgeHostRegistry.dispose(sessionId);
@@ -4467,12 +4472,14 @@ export default function localUnitTest() {
         new StubEventSubWindow() as object as window.Window,
       ) as object as window.WindowStage;
       wm.registerUIAbilityStage(9, liveStage, {} as common.UIAbilityContext, false, false);
+      BridgeHostRegistry.resetProcessExitingForTest();
       try {
         // A live UIAbility stage keeps the session alive; maybeFinalize must be a no-op.
         SessionTeardown.maybeFinalize();
         await flushMicrotasks();
         expect(BridgeHostRegistry.isSessionActive(sessionId)).assertTrue();
         expect(destroyCalls).assertEqual(0);
+        expect(BridgeHostRegistry.isProcessExiting()).assertFalse();
       } finally {
         wm.unregisterUIAbilityStage(9, liveStage);
       }
@@ -4488,7 +4495,9 @@ export default function localUnitTest() {
         expect(destroyCalls).assertEqual(1);
         expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
         expect(ProcessInitializer.getLifecycles().has(moduleName)).assertFalse();
+        expect(BridgeHostRegistry.isProcessExiting()).assertTrue();
       } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
         ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
         BridgeHostRegistry.beginClosing(sessionId);
         await BridgeHostRegistry.dispose(sessionId);
@@ -4516,13 +4525,16 @@ export default function localUnitTest() {
       wm.registerUIAbilityStage(2, stage2, ctx2 as object as common.UIAbilityContext, false, false);
       try {
         expect(wm.getPrimaryWindowId()).assertEqual(0);
+        BridgeHostRegistry.resetProcessExitingForTest();
         await wm.terminateAllAbilityWindows();
         expect(order.join(",")).assertEqual("1,2,0");
         expect(ctx0.calls).assertEqual(1);
         expect(ctx1.calls).assertEqual(1);
         expect(ctx2.calls).assertEqual(1);
         expect(wm.hasAnyUIAbilityStage()).assertFalse();
+        expect(BridgeHostRegistry.isProcessExiting()).assertTrue();
       } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
         wm.unregisterUIAbilityStage(0, stage0);
         wm.unregisterUIAbilityStage(1, stage1);
         wm.unregisterUIAbilityStage(2, stage2);
@@ -4556,6 +4568,7 @@ export default function localUnitTest() {
         // Stage 1 was already claimed by closeAbility, so terminateAll skipped it.
         expect(wm.hasAnyUIAbilityStage()).assertTrue();
       } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
         wm.unregisterUIAbilityStage(0, stage0);
         wm.unregisterUIAbilityStage(1, stage1);
       }
@@ -4577,6 +4590,7 @@ export default function localUnitTest() {
         expect(ctx.calls).assertEqual(1);
         expect(elapsed >= 1000).assertTrue();
       } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
         wm.unregisterUIAbilityStage(0, stage0);
       }
     });

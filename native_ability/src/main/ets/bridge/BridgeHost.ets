@@ -43,6 +43,7 @@ export class BridgeHostRegistry {
   > = new Set();
   private static nextSession: number = 1;
   private static nextModuleIndex: number = 0;
+  private static processExiting: boolean = false;
 
   static prepare(
     moduleNames: string[],
@@ -408,6 +409,26 @@ export class BridgeHostRegistry {
     return "";
   }
 
+  /**
+   * Process-level latch: the bridge session in this process has entered final teardown (explicit
+   * exit / last UIAbility window destroyed). The Rust runtime is exiting or has exited and can
+   * no longer host a new session, so a UIAbility instance the system creates in this same process
+   * afterwards (e.g. the tray-menu click's unconditional startAbility racing the Quit teardown)
+   * must terminate itself instead of initializing a new session against a dead runtime.
+   */
+  static markProcessExiting(): void {
+    BridgeHostRegistry.processExiting = true;
+  }
+
+  static isProcessExiting(): boolean {
+    return BridgeHostRegistry.processExiting;
+  }
+
+  /** Test-only reset for the process-level latch. */
+  static resetProcessExitingForTest(): void {
+    BridgeHostRegistry.processExiting = false;
+  }
+
   static getSessionModuleNames(sessionId: string): string[] {
     const names: string[] = [];
     const hosts = BridgeHostRegistry.sessions.get(sessionId);
@@ -566,6 +587,14 @@ export class BridgeHostRegistry {
     if (!hosts) return;
     BridgeHostRegistry.sessions.delete(sessionId);
     BridgeHostRegistry.sessionPrimaryWindowIds.delete(sessionId);
+    // Release module ownership synchronously, before any await: a relaunch (D10 fallback) during
+    // the in-flight dispose must be able to prepare a fresh session for the same module instead
+    // of failing with "already belongs to active Ability session".
+    for (const moduleName of hosts.keys()) {
+      if (BridgeHostRegistry.moduleOwners.get(moduleName) === sessionId) {
+        BridgeHostRegistry.moduleOwners.delete(moduleName);
+      }
+    }
     try {
       const values = Array.from(hosts.values());
       for (const host of values) {
@@ -576,11 +605,6 @@ export class BridgeHostRegistry {
         values.map(async (host: BridgeSessionHost): Promise<void> => await host.dispose()),
       );
     } finally {
-      for (const moduleName of hosts.keys()) {
-        if (BridgeHostRegistry.moduleOwners.get(moduleName) === sessionId) {
-          BridgeHostRegistry.moduleOwners.delete(moduleName);
-        }
-      }
       hosts.clear();
     }
   }
