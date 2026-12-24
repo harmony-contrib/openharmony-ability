@@ -386,6 +386,22 @@ export class BridgeHostRegistry {
       ?.detachComponent(componentOwner);
   }
 
+  static getUIContext(
+    sessionId: string,
+    moduleName: string,
+    windowId: number,
+    getManagedContext: (id: number) => UIContext | undefined,
+  ): UIContext | undefined {
+    const host = BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName);
+    if (!host?.isLive() || !host.isWindowStageReady()) {
+      return undefined;
+    }
+    if (windowId === 0) {
+      return host.isUiContextReady() ? host.componentHost.getUIContext() : undefined;
+    }
+    return host.ownsManagedWindowId(windowId) ? getManagedContext(windowId) : undefined;
+  }
+
   static getComponentWindowBindingInfo(
     sessionId: string,
     moduleName: string,

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the optional `bridgeGetUIContext` binding to resolve a live UIContext for the calling module.
 
 ## [1.0.0-beta.12] - 2026-12-21
 

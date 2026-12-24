@@ -1,6 +1,7 @@
 import { AbilityConstant, Configuration, UIAbility, Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
+import { UIContext } from "@ohos.arkui.UIContext";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import * as Entry from "../components/MainPage";
 import { BridgeHostRegistry, ComponentWindowChannel } from "../bridge/BridgeHost";
@@ -451,6 +452,10 @@ export class NativeAbility extends UIAbility {
           value,
         ),
       bridgeDispatch: (): void => {},
+      bridgeGetUIContext: (windowId: number): UIContext | undefined =>
+        BridgeHostRegistry.getUIContext(sessionId, moduleName, windowId, (id: number) =>
+          WindowManager.getInstance().getUIContext(id),
+        ),
       createSubWindow: (config: SubWindowOptions): Promise<number> => {
         if (
           !this.acceptingLifecycle ||

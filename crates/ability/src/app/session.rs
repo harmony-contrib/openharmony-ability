@@ -5,7 +5,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use napi_ohos::{Env, Error, Result};
+use napi_ohos::{bindgen_prelude::Object, Env, Error, Result};
 use ohos_resource_manager_binding::ResourceManager as NativeResourceManager;
 
 #[cfg(feature = "window")]
@@ -340,6 +340,47 @@ impl OpenHarmonyApp {
         Ok(self.bridge()?.main_thread())
     }
 
+    /// Queues an operation on the N-API/UI thread with this module's component UIContext.
+    /// Call from any thread after the component attaches. This selects logical
+    /// window zero, even when the component is hosted in a subwindow.
+    /// See [`Self::with_ui_context_for`] for managed windows and callback lifetime.
+    pub async fn with_ui_context<F, T>(&self, operation: F) -> Result<T>
+    where
+        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.with_ui_context_for(0, operation).await
+    }
+
+    /// Queues the operation on the N-API/UI thread, even when called there.
+    /// Use zero for this module's component or a logical ID from `create_os_window`
+    /// or `Event::SubWindowSurfaceCreate`. The context is resolved at execution time.
+    /// Missing, detached or foreign windows return an error.
+    /// Use `Env` and `Object` only inside the synchronous callback. Return owned
+    /// Rust data and avoid blocking the UI thread while awaiting this future.
+    pub async fn with_ui_context_for<F, T>(&self, window_id: i64, operation: F) -> Result<T>
+    where
+        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        if !(0..=i64::from(i32::MAX)).contains(&window_id) {
+            return Err(Error::from_reason("Invalid logical window ID"));
+        }
+        let endpoint = Arc::clone(&self.main_thread_endpoint);
+        self.main_thread()?
+            .run_napi(move |env| {
+                let context = endpoint
+                    .with(|slot| {
+                        slot.as_ref()
+                            .ok_or_else(|| Error::from_reason("UIContext session ended"))?
+                            .ui_context(env, window_id)
+                    })
+                    .map_err(|error| Error::from_reason(error.to_string()))??;
+                operation(env, context)
+            })
+            .await
+    }
+
     /// Runs a synchronous bridge call while the caller owns the current N-API main-thread `Env`.
     pub fn with_main_thread_bridge<T>(
         &self,
@@ -477,6 +518,30 @@ mod tests {
     use crate::{
         AbilityInitConfiguration, AvoidArea, AvoidAreaType, ColorMode, CursorUntracked, Event, Rect,
     };
+
+    #[test]
+    fn ui_context_rejects_invalid_ids_and_missing_sessions_before_dispatch() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+
+        let app = OpenHarmonyApp::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        for id in [-1, i64::from(i32::MAX) + 1, i64::MAX] {
+            let mut request =
+                std::pin::pin!(app.with_ui_context_for::<_, ()>(id, |_, _| unreachable!()));
+            let Poll::Ready(Err(error)) = request.as_mut().poll(&mut cx) else {
+                panic!("invalid window ID should fail before queueing");
+            };
+            assert!(error.reason.contains("Invalid logical window ID"));
+        }
+        let mut request = std::pin::pin!(app.with_ui_context::<_, ()>(|_, _| unreachable!()));
+        let Poll::Ready(Err(error)) = request.as_mut().poll(&mut cx) else {
+            panic!("the app has no active session");
+        };
+        assert!(error.reason.contains("Bridge runtime is not ready"));
+    }
 
     #[test]
     fn continuation_and_want_session_state_is_isolated_per_app() {

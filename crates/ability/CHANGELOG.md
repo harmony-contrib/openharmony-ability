@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add `OpenHarmonyApp::with_ui_context` and `with_ui_context_for` for main-thread access to the component or a managed window.
+
 ## [1.0.0-beta.10](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.9...openharmony-ability-v1.0.0-beta.10) - 2026-12-21
 
 ### Added

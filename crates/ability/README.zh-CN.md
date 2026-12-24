@@ -15,6 +15,37 @@ Rust 的 `OpenHarmonyApp` 通过 `init_context()`、`module_name()`、`base_path
 Harmony `resourceManager` 属于插件能力：当前 registry 注册的 `ResourceBridgePlugin` 持有 native
 指针，应用通过 `OpenHarmonyApp` 上的 `ResourceExt` 访问。
 
+## 在 Rust 中使用窗口的 UIContext
+
+`app.with_ui_context(callback).await` 使用当前模块组件所在窗口的 UIContext（逻辑 ID 为 `0`）。
+访问托管窗口时，在组件挂载后调用 `app.with_ui_context_for(id, callback).await`。
+使用 `app.create_os_window(...)` 返回的逻辑 ID，也可以从 `Event::SubWindowSurfaceCreate(id)`
+获取该 ID。这里不能传入系统窗口 ID。
+
+两个方法都可以从任意线程调用，回调始终排队到 N-API/UI 线程同步执行。
+使用 `.await` 等待结果，避免阻塞 UI 线程。`env` 和 `context` 只在回调内使用，
+返回值应为 Rust 自有数据。上下文未就绪、窗口属于其他模块、会话已结束，
+或旧版 HAR 未提供 `bridgeGetUIContext` 时，调用会返回错误。
+
+```rust
+use openharmony_ability::{
+    napi_ohos::{bindgen_prelude::{Function, JsObjectValue, Object}, Result},
+    OpenHarmonyApp,
+};
+
+async fn show_saved(app: &OpenHarmonyApp) -> Result<()> {
+    app.with_ui_context(|env, context| {
+        let get: Function<'_, (), Object<'_>> = context.get_named_property("getPromptAction")?;
+        let prompt = get.apply(context, ())?;
+        let show: Function<'_, Object<'_>, ()> = prompt.get_named_property("showToast")?;
+        let mut options = Object::new(env)?;
+        options.set_named_property("message", "Saved")?;
+        show.apply(prompt, options)
+    })
+    .await
+}
+```
+
 ## XComponent 输入
 
 `Event::Input` 区分原始 XComponent 输入与 Rust 自有的 ArkUI 语义事件：

@@ -141,20 +141,23 @@ fn send_once_cell<T>(sender: &PromiseResultSender<T>, result: std::result::Resul
 
 struct MainThreadTask {
     closed: Arc<AtomicBool>,
-    task: Box<dyn FnOnce() + Send + 'static>,
+    task: Box<dyn FnOnce(&Env) + Send + 'static>,
 }
 
 impl MainThreadTask {
-    fn execute(self) {
-        if !self.closed.load(Ordering::Acquire) {
-            let _ = catch_unwind(AssertUnwindSafe(self.task));
+    fn execute(self, env: &Env) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if catch_unwind(AssertUnwindSafe(|| (self.task)(env))).is_err() {
+            let _ = check_pending_exception(env);
         }
     }
 }
 
 type MainThreadTsfn = ThreadsafeFunction<MainThreadTask, (), (), Status, false>;
 
-/// Schedules Rust-only state transitions onto the ArkTS/N-API main thread.
+/// Schedules tasks on the ArkTS/N-API main thread.
 #[derive(Clone)]
 pub struct MainThreadScheduler {
     dispatch: Arc<MainThreadTsfn>,
@@ -165,6 +168,13 @@ impl MainThreadScheduler {
     pub fn dispatch<F>(&self, task: F) -> Result<()>
     where
         F: FnOnce() + Send + 'static,
+    {
+        self.dispatch_with_env(move |_| task())
+    }
+
+    fn dispatch_with_env<F>(&self, task: F) -> Result<()>
+    where
+        F: FnOnce(&Env) + Send + 'static,
     {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::from_reason("Bridge runtime has been closed"));
@@ -183,6 +193,28 @@ impl MainThreadScheduler {
         })
     }
 
+    pub(crate) async fn run_napi<F, T>(&self, task: F) -> Result<T>
+    where
+        F: FnOnce(&Env) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (sender, receiver) = oneshot::channel();
+        self.dispatch_with_env(move |env| {
+            if sender.is_canceled() {
+                return;
+            }
+            let result = task(env);
+            // Some N-API calls leave a JS exception pending on the dispatcher.
+            let result = check_pending_exception(env).and(result);
+            // Drop any JS error references on their owning thread.
+            let owned = result.map_err(|error| Error::new(error.status, error.reason.clone()));
+            let _ = sender.send(owned);
+        })?;
+        receiver
+            .await
+            .map_err(|_| Error::from_reason("Main-thread task was cancelled or panicked"))?
+    }
+
     pub async fn run<F, T>(&self, task: F) -> Result<T>
     where
         F: FnOnce() -> T + Send + 'static,
@@ -198,30 +230,49 @@ impl MainThreadScheduler {
     }
 }
 
+fn check_pending_exception(env: &Env) -> Result<()> {
+    let mut pending = false;
+    // SAFETY: The TSFN callback supplies the current thread's live environment.
+    napi_ohos::check_status!(unsafe { sys::napi_is_exception_pending(env.raw(), &mut pending) })?;
+    if pending {
+        napi_ohos::check_pending_exception!(env.raw(), sys::Status::napi_pending_exception)?;
+    }
+    Ok(())
+}
+
 type SyncBridgeFunctionRef = FunctionRef<SyncBridgeArgs, Unknown<'static>>;
 
-/// UI-thread-owned reference to the ArkTS synchronous dispatcher.
+/// UI-thread-owned references to the ArkTS session bindings.
 ///
 /// Stored exclusively inside `UiThreadState` on `OpenHarmonyApp` so it is never dereferenced
 /// or dropped off the N-API main thread.
 pub(crate) struct MainThreadBridgeEndpoint {
     owner_env: usize,
-    invoke_sync: Option<SyncBridgeFunctionRef>,
+    invoke_sync: SyncBridgeFunctionRef,
+    get_ui_context: Option<FunctionRef<i64, Option<Object<'static>>>>,
 }
 
 impl MainThreadBridgeEndpoint {
-    /// Explicitly releases the underlying `napi_ref` while the originating UI-thread `Env`
-    /// is active. If called without a matching `Env`, leaks the ref instead of invoking
-    /// `napi_delete_reference` against a stale environment.
-    pub(crate) fn dispose(mut self, env: Option<&Env>) {
-        let Some(invoke_sync) = self.invoke_sync.take() else {
-            return;
-        };
-        if env.is_some_and(|e| e.raw() as usize == self.owner_env) {
-            drop(invoke_sync);
-        } else {
-            std::mem::forget(invoke_sync);
+    /// Release references only in the originating UI-thread environment.
+    /// A stale environment cannot safely call `napi_delete_reference`.
+    pub(crate) fn dispose(self, env: Option<&Env>) {
+        if env.is_none_or(|e| e.raw() as usize != self.owner_env) {
+            std::mem::forget(self);
         }
+    }
+
+    pub(crate) fn ui_context<'env>(&self, env: &'env Env, window_id: i64) -> Result<Object<'env>> {
+        if env.raw() as usize != self.owner_env {
+            return Err(Error::from_reason(
+                "UIContext belongs to another N-API environment",
+            ));
+        }
+        let resolve = self.get_ui_context.as_ref().ok_or_else(|| {
+            Error::from_reason("UIContext access requires a newer @ohos-rs/ability HAR")
+        })?;
+        resolve.borrow_back(env)?.call(window_id)?.ok_or_else(|| {
+            Error::from_reason(format!("No active UIContext for window {window_id}"))
+        })
     }
 }
 
@@ -265,11 +316,8 @@ impl<'env> BridgeMainThread<'env> {
             ));
         }
 
-        let invoke_ref = self.endpoint.invoke_sync.as_ref().ok_or_else(|| {
-            Error::from_reason("Synchronous bridge endpoint has already been disposed")
-        })?;
         let request = request.into_bridge_value(self.env)?.raw();
-        let invoke = invoke_ref.borrow_back(self.env)?;
+        let invoke = self.endpoint.invoke_sync.borrow_back(self.env)?;
         let response = invoke.call(FnArgs {
             data: (
                 P::ID.to_owned(),
@@ -364,6 +412,10 @@ impl BridgeRuntime {
         let dispatch: Function<'_, (), ()> = bindings.get_named_property("bridgeDispatch")?;
 
         let invoke_sync_ref = invoke_sync.create_ref()?;
+        let get_ui_context = bindings
+            .get::<Function<'_, i64, Option<Object<'static>>>>("bridgeGetUIContext")?
+            .map(|resolve| resolve.create_ref())
+            .transpose()?;
 
         let invoke = invoke
             .build_threadsafe_function::<WireRequest>()
@@ -404,7 +456,7 @@ impl BridgeRuntime {
             .build_threadsafe_function::<MainThreadTask>()
             .callee_handled::<false>()
             .build_callback(|context: ThreadsafeCallContext<MainThreadTask>| {
-                context.value.execute();
+                context.value.execute(&context.env);
                 Ok(())
             })?;
 
@@ -428,7 +480,8 @@ impl BridgeRuntime {
             },
             main_thread_endpoint: MainThreadBridgeEndpoint {
                 owner_env: env.raw() as usize,
-                invoke_sync: Some(invoke_sync_ref),
+                invoke_sync: invoke_sync_ref,
+                get_ui_context,
             },
             #[cfg(feature = "window")]
             create_sub_window_tsfn,

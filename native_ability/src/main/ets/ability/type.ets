@@ -159,6 +159,7 @@ export interface BridgeBindings {
     value: ESObject,
   ) => ESObject;
   bridgeDispatch: () => void;
+  bridgeGetUIContext?: (windowId: number) => UIContext | undefined;
   createSubWindow?: (config: SubWindowOptions) => Promise<number>;
   /**
    * Process-unique base offset for managed window IDs allocated by this native module session.

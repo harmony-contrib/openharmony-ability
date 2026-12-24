@@ -10,6 +10,37 @@ openharmony-ability is the Rust runtime crate in this repository. It provides li
 
 `NativeAbility` opens the module/session bridge and passes the ArkTS init context into native code before any component render. In the Rust runtime, `OpenHarmonyApp` can read `moduleName`, `basePath` (`filesDir`), `cachePath` (`cacheDir`), `tempPath` (`tempDir`), `prefPath` (`preferencesDir`), and `preferredLocales` via `init_context()`, `module_name()`, `base_path()`, `cache_path()`, `temp_path()`, `pref_path()`, and `preferred_locales()`. The Harmony `resourceManager` is a plugin capability: the `ResourceBridgePlugin` registered in the current bridge registry owns its native pointer. Access it through the `ResourceExt` extension trait on `OpenHarmonyApp`.
 
+## Using a window's UIContext from Rust
+
+`app.with_ui_context(callback).await` uses the window hosting this module's component (logical ID `0`).
+For a managed window, pass the ID from `app.create_os_window(...)` to
+`app.with_ui_context_for(id, callback).await` once its component has attached.
+`Event::SubWindowSurfaceCreate(id)` also supplies this logical ID. Platform window IDs are unrelated.
+
+Both methods queue the synchronous callback on the N-API/UI thread from any thread.
+Await the future without blocking the UI thread. Keep `env` and `context` inside the callback
+and return owned Rust data. A missing context, foreign window, closed session or older HAR
+without `bridgeGetUIContext` returns an error.
+
+```rust
+use openharmony_ability::{
+    napi_ohos::{bindgen_prelude::{Function, JsObjectValue, Object}, Result},
+    OpenHarmonyApp,
+};
+
+async fn show_saved(app: &OpenHarmonyApp) -> Result<()> {
+    app.with_ui_context(|env, context| {
+        let get: Function<'_, (), Object<'_>> = context.get_named_property("getPromptAction")?;
+        let prompt = get.apply(context, ())?;
+        let show: Function<'_, Object<'_>, ()> = prompt.get_named_property("showToast")?;
+        let mut options = Object::new(env)?;
+        options.set_named_property("message", "Saved")?;
+        show.apply(prompt, options)
+    })
+    .await
+}
+```
+
 ## XComponent Input
 
 `Event::Input` separates raw XComponent input from owned ArkUI semantics:
