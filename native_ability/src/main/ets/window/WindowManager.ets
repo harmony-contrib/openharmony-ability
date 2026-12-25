@@ -9,6 +9,7 @@ import { windowTitleBarNodeId } from "../components/WindowTitleBar";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { clearWindowNativeMouseTracked } from "../helper/cursor_feed";
 import { BridgeHostRegistry } from "../bridge/BridgeHost";
+import { SessionTeardown } from "../ability/SessionTeardown";
 import { BridgeSurfaceRegion, SubWindowOptions } from "../ability/type";
 import {
   WindowAvoidAreaEventWrap,
@@ -1602,6 +1603,17 @@ export class WindowManager {
     });
   }
 
+  /**
+   * Cleanup after `terminateSelf` resolves can unregister the stage before the system delivers
+   * `onWindowStageDestroy`; if that unregister promoted a survivor, propagate the promotion here
+   * (the later `onWindowStageDestroy` sees the stage already removed and cannot propagate it).
+   */
+  private propagatePromotedPrimary(promotedWindowId: number | undefined): void {
+    if (promotedWindowId !== undefined) {
+      SessionTeardown.propagatePrimaryPromotion(promotedWindowId);
+    }
+  }
+
   private async terminateAbilityWindow(windowId: number, cleanupAfter: boolean): Promise<void> {
     const wid = Number(windowId);
     const entry = this.windows.get(wid);
@@ -1611,7 +1623,7 @@ export class WindowManager {
       await entry.destroyPromise;
       if (cleanupAfter && context !== undefined && this.stages.getContext(wid) === context) {
         this.removeWindow(wid, undefined, stage);
-        this.unregisterUIAbilityStage(wid, stage);
+        this.propagatePromotedPrimary(this.unregisterUIAbilityStage(wid, stage));
       }
       return;
     }
@@ -1627,7 +1639,7 @@ export class WindowManager {
         await context.terminateSelf();
         if (cleanupAfter && this.stages.getContext(wid) === context) {
           this.removeWindow(wid, undefined, stage);
-          this.unregisterUIAbilityStage(wid, stage);
+          this.propagatePromotedPrimary(this.unregisterUIAbilityStage(wid, stage));
         }
       } catch (error) {
         if (entry && this.windows.get(wid) === entry) {

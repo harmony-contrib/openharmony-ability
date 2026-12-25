@@ -4250,6 +4250,61 @@ export default function localUnitTest() {
       expect(BridgeHostRegistry.findActiveSessionId() !== sessionId).assertTrue();
     });
 
+    it("destroyWindowOfPromotedPrimaryPropagatesPromotion", 0, async () => {
+      const moduleName = "destroy_promoted_primary_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, [
+        new LazyPlugin(() => new LifecycleOrderProbePlugin()),
+      ]);
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const order: string[] = [];
+      const ctx7 = new StubTerminateAbilityContext("7", order) as object as common.UIAbilityContext;
+      const ctx8 = {} as common.UIAbilityContext;
+      const stage7 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage8 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      wm.registerUIAbilityStage(7, stage7, ctx7, false, false);
+      wm.registerUIAbilityStage(8, stage8, ctx8, false, false);
+      try {
+        BridgeHostRegistry.configurePlugins(sessionId, moduleName, [
+          asyncPluginDeclaration("test.lifecycle-order-probe", ["ui-context"]),
+        ]);
+        await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+          kind: "ability-create",
+          payload: new BridgeAbilityCreateLifecyclePayload(""),
+        });
+        await BridgeHostRegistry.setWindowStage(sessionId, moduleName, stage7);
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          moduleName,
+          "owner-destroy",
+          new StubNamedUIContext("destroy") as object as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        await BridgeHostRegistry.rebindPrimary(sessionId, 7, ctx7, stage7);
+        expect(BridgeHostRegistry.getPrimaryWindowId(sessionId)).assertEqual(7);
+        // destroyWindow unregisters the promoted primary before the system delivers
+        // onWindowStageDestroy; the cleanup path must still propagate the promotion to stage 8.
+        await wm.destroyWindow(7);
+        await waitUntil(
+          (): boolean => BridgeHostRegistry.getPrimaryWindowId(sessionId) === 8,
+          1000,
+        );
+        expect(BridgeHostRegistry.getPrimaryWindowId(sessionId)).assertEqual(8);
+        expect(wm.getPrimaryWindowId()).assertEqual(8);
+        expect(wm.hasAnyUIAbilityStage()).assertTrue();
+        expect(wm.getPrimaryContext() === ctx8).assertTrue();
+      } finally {
+        wm.unregisterUIAbilityStage(7, stage7);
+        wm.unregisterUIAbilityStage(8, stage8);
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+
     it("rebindPrimaryRestoresReadinessAndLateDetachIsNoOp", 0, async () => {
       const probe = new PrimaryContextProbePlugin();
       const ctx0 = {} as common.UIAbilityContext;

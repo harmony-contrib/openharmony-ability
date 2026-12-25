@@ -288,6 +288,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     if (
       existing !== undefined &&
       existing.window === targetWindow &&
+      existing.windowId === windowId &&
       getNavigationPort(targetWindow) === existing.port
     ) {
       return existing;
