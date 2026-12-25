@@ -4226,13 +4226,21 @@ export default function localUnitTest() {
 
         const survivorContext = {} as common.UIAbilityContext;
         const survivorStage = {} as window.WindowStage;
-        await BridgeHostRegistry.rebindPrimary(sessionId, 7, survivorContext, survivorStage);
-        expect(BridgeHostRegistry.getPrimaryWindowId(sessionId)).assertEqual(7);
-        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertTrue();
-        expect(BridgeHostRegistry.findActiveSessionId()).assertEqual(sessionId);
-        expect(lifecycleOrderProbe.join(",")).assertEqual(
-          "ui-context-destroy,window-stage-destroy,window-stage-create,ui-context-ready",
-        );
+        // rebindPrimary only proceeds while the promoted window id is still the current primary.
+        WindowManager.init({} as common.UIAbilityContext);
+        const wm = WindowManager.getInstance();
+        wm.registerUIAbilityStage(7, survivorStage, survivorContext, false, false);
+        try {
+          await BridgeHostRegistry.rebindPrimary(sessionId, 7, survivorContext, survivorStage);
+          expect(BridgeHostRegistry.getPrimaryWindowId(sessionId)).assertEqual(7);
+          expect(BridgeHostRegistry.isSessionActive(sessionId)).assertTrue();
+          expect(BridgeHostRegistry.findActiveSessionId()).assertEqual(sessionId);
+          expect(lifecycleOrderProbe.join(",")).assertEqual(
+            "ui-context-destroy,window-stage-destroy,window-stage-create,ui-context-ready",
+          );
+        } finally {
+          wm.unregisterUIAbilityStage(7, survivorStage);
+        }
       } finally {
         BridgeHostRegistry.beginClosing(sessionId);
         await BridgeHostRegistry.dispose(sessionId);
@@ -4300,26 +4308,34 @@ export default function localUnitTest() {
       expect(host.isUiContextLifecycleReady()).assertFalse();
 
       // Rebinding the primary restores readiness and rebinds the dynamic context/stage.
-      await host.rebindPrimary(5, ctx1, stage1);
-      expect(host.isWindowStageReady()).assertTrue();
-      expect(host.isWindowStageLifecycleReady()).assertTrue();
-      expect(host.isUiContextReady()).assertTrue();
-      expect(host.isUiContextLifecycleReady()).assertTrue();
-      expect(host.abilityContext === ctx1).assertTrue();
-      expect(host.getPrimaryAbilityContext() === ctx1).assertTrue();
-      expect(host.getWindowStageForPlugin("test.primary-context-probe") === stage1).assertTrue();
-      expect(probe.readyContexts.length).assertEqual(2);
-      expect(probe.readyContexts[1].abilityContext === ctx1).assertTrue();
-      expect(probe.readyContexts[1].getWindowStage() === stage1).assertTrue();
-      // Rebind does not re-notify Rust lifecycle; readiness is promoted via
-      // on_primary_stage_promoted from NativeAbility.handoffSession.
-      expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
+      // The promoted window id must be the current primary for the queued rebind to proceed.
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      wm.registerUIAbilityStage(5, stage1, ctx1, false, false);
+      try {
+        await host.rebindPrimary(5, ctx1, stage1);
+        expect(host.isWindowStageReady()).assertTrue();
+        expect(host.isWindowStageLifecycleReady()).assertTrue();
+        expect(host.isUiContextReady()).assertTrue();
+        expect(host.isUiContextLifecycleReady()).assertTrue();
+        expect(host.abilityContext === ctx1).assertTrue();
+        expect(host.getPrimaryAbilityContext() === ctx1).assertTrue();
+        expect(host.getWindowStageForPlugin("test.primary-context-probe") === stage1).assertTrue();
+        expect(probe.readyContexts.length).assertEqual(2);
+        expect(probe.readyContexts[1].abilityContext === ctx1).assertTrue();
+        expect(probe.readyContexts[1].getWindowStage() === stage1).assertTrue();
+        // Rebind does not re-notify Rust lifecycle; readiness is promoted via
+        // on_primary_stage_promoted from NativeAbility.handoffSession.
+        expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
 
-      // A late detach of the invalidated main component is a no-op after rebind.
-      await host.detachComponent("owner-a");
-      expect(host.isUiContextReady()).assertTrue();
-      expect(host.isUiContextLifecycleReady()).assertTrue();
-      expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
+        // A late detach of the invalidated main component is a no-op after rebind.
+        await host.detachComponent("owner-a");
+        expect(host.isUiContextReady()).assertTrue();
+        expect(host.isUiContextLifecycleReady()).assertTrue();
+        expect(rustLifecycle.join(",")).assertEqual("ui-context-ready");
+      } finally {
+        wm.unregisterUIAbilityStage(5, stage1);
+      }
 
       host.beginClosing();
       await host.dispose();

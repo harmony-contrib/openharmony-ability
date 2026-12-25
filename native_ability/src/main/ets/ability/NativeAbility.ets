@@ -374,6 +374,10 @@ export class NativeAbility extends UIAbility {
       }
       if (wm !== null) {
         const primaryId = wm.getPrimaryWindowId();
+        // Only a handed-off primary (independent UIAbility window, id > 0) needs an explicit
+        // restore/focus. Id 0 is the main window of the fresh Ability: the system already brings
+        // the main Ability to the foreground on launch (same convention as menu `showAbility`
+        // and StatusBarUtils), and -1 means no primary stage remains (teardown in progress).
         if (primaryId > 0) {
           try {
             const primaryWindow = wm.getPrimaryWindow();
@@ -852,6 +856,19 @@ export class NativeAbility extends UIAbility {
       // Take over window event forwarding synchronously after the main-window observer was
       // detached: the surviving independent windows keep emitting hub events during handoff.
       SessionWindowEvents.attach(sessionId);
+      // Close the handoff gap: unregisterOwnedWindowStage just unbound the main stage from
+      // ProcessInitializer while the context mapping still pointed at the main stage, so a
+      // window created before handoffSession rebinds would hit "WindowStage not ready for
+      // module". unregisterOwnedWindowStage already promoted the survivor to primary, so
+      // rebind to the current primary right away (handoffSession re-applies the same values
+      // when it completes).
+      const primaryContext = wm.getPrimaryContext();
+      const primaryStage = wm.getPrimaryStage();
+      if (primaryContext !== undefined && primaryStage !== undefined) {
+        for (const runtime of this.moduleRuntimes) {
+          ProcessInitializer.rebindPrimaryContext(runtime.moduleName, primaryContext, primaryStage);
+        }
+      }
       hilog.info(
         DOMAIN,
         "NativeAbility",
@@ -1017,7 +1034,7 @@ export class NativeAbility extends UIAbility {
     // Re-resolve the primary stage after the async main-stage cleanup: the initially selected
     // survivor may have been destroyed (or the last survivor may have closed) while
     // destroyMainWindowStageForHandoff was awaiting. Following the current primary avoids
-    // rebinding a dead stage and racing the newer promotion's rebind.
+    // rebinding a dead stage.
     const targetId = wm.getPrimaryWindowId();
     const targetContext = wm.getPrimaryContext();
     const targetStage = wm.getPrimaryStage();
@@ -1032,14 +1049,20 @@ export class NativeAbility extends UIAbility {
       return;
     }
     if (targetId !== survivorId) {
+      // The selected survivor closed during cleanup; its own stage destroy already promoted the
+      // new primary and `SessionTeardown.propagatePrimaryPromotion` owns the rebind + Rust
+      // promotion notify for it. Doing it again here would double-rebind the bridge hosts and
+      // deliver window-stage-create/ui-context-ready twice.
       hilog.info(
         DOMAIN,
         "NativeAbility",
-        "handoffSession: primary moved from %{public}d to %{public}d during cleanup; rebinding current primary (session %{public}s)",
+        "handoffSession: primary moved from %{public}d to %{public}d during cleanup; newer promotion owns the rebind (session %{public}s)",
         survivorId,
         targetId,
         sessionId,
       );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
     }
     // Update the ProcessInitializer mapping before rebindPrimary delivers plugin lifecycle so
     // plugins see the new primary context/stage while handling window-stage-create/ui-context-ready.

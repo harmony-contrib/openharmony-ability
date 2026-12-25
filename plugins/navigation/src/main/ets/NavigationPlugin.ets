@@ -191,10 +191,12 @@ export class NavigationPlugin extends AsyncPluginBase {
 
   override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
     if (event.kind === "ui-context-destroy" || event.kind === "window-stage-destroy") {
-      this.onDispose(context);
+      this.releaseMainBinding();
     } else if (event.kind === "ui-context-ready") {
       this.ownerContext = context;
-      this.bindWindow(0, context.getWindow());
+      const wm = WindowManager.tryGetInstance();
+      const primaryId = wm !== null ? wm.getPrimaryWindowId() : 0;
+      this.bindWindow(primaryId >= 0 ? primaryId : 0, context.getWindow());
     }
   }
 
@@ -204,6 +206,16 @@ export class NavigationPlugin extends AsyncPluginBase {
     }
     this.bindings.clear();
     this.ownerContext = undefined;
+  }
+
+  private releaseMainBinding(): void {
+    // Only the main stage's binding belongs to the destroyed WindowStage; independent UIAbility
+    // windows survive a main-Ability handoff and keep their own navigation state and bindings.
+    for (const binding of Array.from(this.bindings.values())) {
+      if (binding.windowId === 0) {
+        this.releaseBinding(binding);
+      }
+    }
   }
 
   private makeEventSink(): NavigationEventSink {

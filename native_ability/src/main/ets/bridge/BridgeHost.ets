@@ -468,6 +468,8 @@ export class BridgeHostRegistry {
    * no longer host a new session, so a UIAbility instance the system creates in this same process
    * afterwards (e.g. the tray-menu click's unconditional startAbility racing the Quit teardown)
    * must terminate itself instead of initializing a new session against a dead runtime.
+   * Deliberately one-way: there is no production release because the process is exiting; only
+   * `resetProcessExitingForTest` clears it between test cases.
    */
   static markProcessExiting(): void {
     BridgeHostRegistry.processExiting = true;

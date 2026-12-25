@@ -1533,6 +1533,7 @@ export class WindowManager {
     // Explicit exit: latch process exit before any async teardown so a UIAbility the system
     // launches into this process during the teardown (e.g. the tray-menu click's unconditional
     // startAbility) terminates itself instead of initializing a session against a dead runtime.
+    // The latch is one-way by design (see BridgeHostRegistry.markProcessExiting).
     BridgeHostRegistry.markProcessExiting();
     return new Promise<void>((resolve: () => void): void => {
       setTimeout((): void => {

@@ -1108,16 +1108,19 @@ export class WebviewSurface {
   }
 
   /**
-   * Releases only the entries hosted by the primary window's attached component (windowId <= 0:
-   * main-window entries, including parent-handle mounts and native-embedded targets attached to
-   * the primary component). Sub-window / independent UIAbility window entries (windowId > 0,
-   * whether or not they carry a parent handle) mount into their own component roots and must
+   * Releases only the entries hosted by the primary window's attached component: entries with
+   * windowId <= 0 (main-window entries, including parent-handle mounts and native-embedded
+   * targets attached to the primary component) plus entries mounted through a parent handle
+   * (`mountParentHandle !== null`), which `mountEntryNode` always appends to the primary plugin
+   * context's frame node regardless of windowId. Sub-window / independent UIAbility window
+   * entries (windowId > 0 without a parent handle) mount into their own component roots and must
    * survive a primary stage handoff (main Ability destroyed while independent windows stay); the
    * surface stays usable for them afterwards.
    */
   async disposePrimaryEntries(cleanup?: BridgePluginHookContext): Promise<void> {
     const primaryEntries = Array.from(this.entries.entries()).filter(
-      (pair): boolean => (pair[1].data.windowId ?? 0) <= 0,
+      (pair): boolean =>
+        (pair[1].data.windowId ?? 0) <= 0 || pair[1].data.mountParentHandle !== null,
     );
     await Promise.allSettled(
       primaryEntries.map((pair) => {
