@@ -23,12 +23,9 @@ Rust 的 `OpenHarmonyApp` 通过 `init_context()`、`module_name()`、`base_path
 | OpenHarmonyApp 方法 | 回调接收的对象 |
 | --- | --- |
 | `with_ability_context` | 会话所属的 UIAbilityContext，Ability 激活后即可使用 |
-| `with_ability_context_for(id, ...)` | 指定 UIContext 的宿主上下文 |
 | `with_window_stage` | 当前 Ability 的有效 WindowStage |
 | `with_window`、`with_window_for` | 组件所在窗口或指定托管窗口的 ArkTS Window |
 | `with_ui_context`、`with_ui_context_for` | 组件所在窗口或指定托管窗口的 UIContext |
-| `with_prompt_action`、`with_prompt_action_for` | 对应 UIContext 的 PromptAction |
-| `with_resource_manager` | 会话所属 Ability 的 ArkTS resourceManager |
 
 逻辑 ID `0` 代表当前模块组件所在的窗口，也适用于组件挂在子窗口的情况。
 其他窗口使用 `create_os_window` 返回的逻辑 ID，也可以从 `Event::SubWindowSurfaceCreate(id)`
@@ -41,7 +38,9 @@ use openharmony_ability::{
 };
 
 async fn show_saved(app: &OpenHarmonyApp) -> Result<()> {
-    app.with_prompt_action(|env, prompt| {
+    app.with_ui_context(|env, ui| {
+        let get_prompt: Function<'_, (), Object<'_>> = ui.get_named_property("getPromptAction")?;
+        let prompt = get_prompt.apply(ui, ())?;
         let show: Function<'_, Object<'_>, ()> = prompt.get_named_property("showToast")?;
         let mut options = Object::new(env)?;
         options.set_named_property("message", "Saved")?;
@@ -62,7 +61,8 @@ async fn show_saved(app: &OpenHarmonyApp) -> Result<()> {
 无需轮询。丢弃 Future 会移除对应的等待者。如果已有 `raw_window_handle::RawWindowHandle`，
 可以用 `app.window_id_for_handle(handle)` 反查该应用当前挂载的逻辑窗口 ID。
 
-组件根节点挂载后，可以通过当前会话的节点接口和根节点句柄操作子节点。
+组件根节点挂载后，可通过 `with_root_frame_node`（主组件窗口 `0`）或
+`with_root_frame_node_for(id, ...)` 使用当前会话的节点接口和根节点句柄操作子节点。
 这里的 Rust 闭包在调用方的执行器上运行，支持异步等待节点操作。
 
 ```rust

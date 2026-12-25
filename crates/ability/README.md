@@ -19,12 +19,9 @@ inside the callback. Return owned Rust data and avoid blocking the UI thread.
 | OpenHarmonyApp method | Object available to the callback |
 | --- | --- |
 | `with_ability_context` | Session UIAbilityContext, available after Ability activation |
-| `with_ability_context_for(id, ...)` | Host context of the selected UIContext |
 | `with_window_stage` | Current Ability's active WindowStage |
 | `with_window`, `with_window_for` | Component or managed ArkTS Window |
 | `with_ui_context`, `with_ui_context_for` | Component or managed UIContext |
-| `with_prompt_action`, `with_prompt_action_for` | PromptAction of that UIContext |
-| `with_resource_manager` | Session Ability's ArkTS resourceManager |
 
 Logical ID `0` selects the module's mounted component, including when hosted in a subwindow.
 For other windows use the logical ID from `create_os_window` or `Event::SubWindowSurfaceCreate(id)`.
@@ -37,7 +34,9 @@ use openharmony_ability::{
 };
 
 async fn show_saved(app: &OpenHarmonyApp) -> Result<()> {
-    app.with_prompt_action(|env, prompt| {
+    app.with_ui_context(|env, ui| {
+        let get_prompt: Function<'_, (), Object<'_>> = ui.get_named_property("getPromptAction")?;
+        let prompt = get_prompt.apply(ui, ())?;
         let show: Function<'_, Object<'_>, ()> = prompt.get_named_property("showToast")?;
         let mut options = Object::new(env)?;
         options.set_named_property("message", "Saved")?;
@@ -60,8 +59,9 @@ Window creation can finish before a surface exists. Dropping the future removes 
 observer. `app.window_id_for_handle(handle)` looks up an attached
 `raw_window_handle::RawWindowHandle` in the current app and returns its logical ID.
 
-Once the component root is attached, use the session's node facade and an opaque parent
-handle. The Rust closure runs on the caller's executor and can await node operations.
+Once the component root is attached, use `with_root_frame_node` (for window `0`) or
+`with_root_frame_node_for(id, ...)` to work with the session's node facade and an opaque
+parent handle. The Rust closure runs on the caller's executor and can await node operations.
 
 ```rust
 async fn mount(app: &OpenHarmonyApp, id: i64) -> Result<u32> {
