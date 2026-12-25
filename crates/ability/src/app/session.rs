@@ -201,9 +201,15 @@ impl OpenHarmonyApp {
     // ─── Window lifecycle notifications & creation facades ───────────────────
 
     pub(crate) fn dispatch_window_stage_destroyed(&self, window_id: i64) {
+        self.mark_surface_closing(window_id);
         self.notify_surface(window_id, false);
         self.unobserve_window_mouse(window_id);
         if window_id == 0 {
+            #[cfg(feature = "window")]
+            for sub_id in self.window_creation.forget_stage_hosted_windows() {
+                self.mark_surface_closing(sub_id);
+                self.notify_surface(sub_id, false);
+            }
             self.clear_window_geometry_caches(0);
         }
         let _ = self.dispatch_plugin_lifecycle(PluginLifecycleEvent::WindowStageDestroyed);
@@ -228,6 +234,7 @@ impl OpenHarmonyApp {
     pub fn dispatch_sub_window_closed(&self, window_id: i64) {
         #[cfg(feature = "window")]
         self.window_creation.forget_window(window_id);
+        self.mark_surface_closing(window_id);
         self.notify_surface(window_id, false);
         self.clear_window_caches(window_id);
         self.emit_event(Event::SubWindowClosed(window_id));
@@ -240,7 +247,9 @@ impl OpenHarmonyApp {
     /// `position` to leave that choice to the system.
     #[cfg(feature = "window")]
     pub fn create_os_window(&self, params: crate::window::WindowCreateParams) -> Result<i64> {
-        self.window_creation.create_os_window(params)
+        let current_module = self.module_name();
+        self.window_creation
+            .create_os_window(params, current_module.as_deref())
     }
 
     /// Whether window `id` is neither awaiting ArkTS creation settlement nor in
@@ -510,6 +519,28 @@ mod tests {
             panic!("the app has no active session");
         };
         assert!(error.reason.contains("Bridge runtime is not ready"));
+
+        let mut root_request = std::pin::pin!(
+            app.with_root_frame_node(|_, _| async { Ok::<(), napi_ohos::Error>(()) })
+        );
+        let Poll::Ready(Err(error)) = root_request.as_mut().poll(&mut cx) else {
+            panic!("with_root_frame_node requires an active session");
+        };
+        assert!(error.reason.contains("Bridge runtime is not ready"));
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn window_stage_destroy_forgets_stage_hosted_sub_windows_only() {
+        let app = OpenHarmonyApp::new();
+        app.window_creation.register_pending_window(21, true, true);
+        app.window_creation.register_pending_window(22, true, false);
+        assert!(app.window_creation.is_live_or_pending(21));
+        assert!(app.window_creation.is_live_or_pending(22));
+
+        app.dispatch_window_stage_destroyed(0);
+        assert!(!app.window_creation.is_live_or_pending(21));
+        assert!(app.window_creation.is_live_or_pending(22));
     }
 
     #[test]

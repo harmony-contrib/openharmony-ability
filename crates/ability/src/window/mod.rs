@@ -90,6 +90,37 @@ impl WindowIdRange {
     }
 }
 
+#[derive(Default)]
+struct SurfaceWindowState {
+    /// Managed window IDs expected to mount a render surface on this app,
+    /// mapped to whether they are hosted on main `WindowStage` (`0`).
+    live_or_pending: HashMap<i64, bool>,
+    /// Managed window IDs hosted on an independent `NativeWindowAbility` stage
+    /// (or parented under one) so nested child windows inherit that ancestry.
+    independent_ancestry: HashSet<i64>,
+}
+
+pub(crate) fn params_expect_surface(
+    params: &WindowCreateParams,
+    current_module_name: Option<&str>,
+) -> bool {
+    let Some(target) = params
+        .native_module_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    match current_module_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        Some(current) => target == current,
+        None => true,
+    }
+}
+
 /// Per-[`crate::OpenHarmonyApp`] window creation transport and readiness registry.
 pub(crate) struct WindowCreationRegistry {
     id_range: Mutex<WindowIdRange>,
@@ -101,7 +132,7 @@ pub(crate) struct WindowCreationRegistry {
     /// or [`Self::take_all_failed`]. Entries stay terminal (not ready) until
     /// `settle(id, true)` or `reset()`, while each failure is reported once.
     failed: Mutex<HashMap<i64, bool>>,
-    live_or_pending: Mutex<HashSet<i64>>,
+    surface_windows: Mutex<SurfaceWindowState>,
 }
 
 impl Default for WindowCreationRegistry {
@@ -111,7 +142,7 @@ impl Default for WindowCreationRegistry {
             tsfn: RwLock::new(None),
             pending: Mutex::new(None),
             failed: Mutex::new(HashMap::new()),
-            live_or_pending: Mutex::default(),
+            surface_windows: Mutex::default(),
         }
     }
 }
@@ -153,10 +184,20 @@ impl WindowCreationRegistry {
                 .unwrap_or_default()
         };
         self.failed_guard().clear();
-        self.live_or_pending.lock().unwrap().clear();
+        {
+            let mut surface_windows = self.surface_windows_guard();
+            surface_windows.live_or_pending.clear();
+            surface_windows.independent_ancestry.clear();
+        }
         for waker in wakers {
             waker.wake();
         }
+    }
+
+    fn surface_windows_guard(&self) -> std::sync::MutexGuard<'_, SurfaceWindowState> {
+        self.surface_windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn pending_guard(&self) -> std::sync::MutexGuard<'_, Option<HashMap<i64, PendingFloat>>> {
@@ -171,7 +212,11 @@ impl WindowCreationRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(crate) fn create_os_window(&self, params: WindowCreateParams) -> napi_ohos::Result<i64> {
+    pub(crate) fn create_os_window(
+        &self,
+        params: WindowCreateParams,
+        current_module_name: Option<&str>,
+    ) -> napi_ohos::Result<i64> {
         params.validate()?;
         let tsfn_guard = self
             .tsfn
@@ -184,12 +229,17 @@ impl WindowCreationRegistry {
             return Err(Error::from_reason("create_sub_window TSFN not initialized"));
         };
 
+        let expects_surface = params_expect_surface(&params, current_module_name);
+        let independent = params.independent;
+        let parent_window_id = params.parent_window_id;
+
         let id = self
             .id_range_guard()
-            .allocate_with_parent(params.parent_window_id)?;
+            .allocate_with_parent(parent_window_id)?;
         crate::debug!("create_os_window: Pre-allocated window ID: {}", id);
 
-        self.register_pending(id);
+        let stage_hosted = !independent && self.is_parent_stage_hosted(parent_window_id);
+        self.register_pending_window(id, expects_surface, stage_hosted);
 
         let status = tsfn.call(
             CreateSubWindowWire { id, params },
@@ -216,16 +266,56 @@ impl WindowCreationRegistry {
         Ok(id)
     }
 
+    fn is_parent_stage_hosted(&self, parent_window_id: Option<i64>) -> bool {
+        let Some(parent_id) = parent_window_id.filter(|&id| id > 0) else {
+            return true;
+        };
+        !self
+            .surface_windows_guard()
+            .independent_ancestry
+            .contains(&parent_id)
+    }
+
     pub(crate) fn forget_window(&self, id: i64) {
-        self.live_or_pending.lock().unwrap().remove(&id);
+        let mut surface_windows = self.surface_windows_guard();
+        surface_windows.live_or_pending.remove(&id);
+        surface_windows.independent_ancestry.remove(&id);
+    }
+
+    pub(crate) fn forget_stage_hosted_windows(&self) -> Vec<i64> {
+        let mut surface_windows = self.surface_windows_guard();
+        surface_windows
+            .live_or_pending
+            .extract_if(|_, stage_hosted| *stage_hosted)
+            .map(|(id, _)| id)
+            .collect()
     }
 
     pub(crate) fn is_live_or_pending(&self, id: i64) -> bool {
-        self.live_or_pending.lock().unwrap().contains(&id)
+        self.surface_windows_guard()
+            .live_or_pending
+            .contains_key(&id)
     }
 
-    pub(crate) fn register_pending(&self, id: i64) {
-        self.live_or_pending.lock().unwrap().insert(id);
+    pub(crate) fn register_pending_window(
+        &self,
+        id: i64,
+        expects_surface: bool,
+        stage_hosted: bool,
+    ) {
+        {
+            let mut surface_windows = self.surface_windows_guard();
+            if stage_hosted {
+                surface_windows.independent_ancestry.remove(&id);
+            } else {
+                surface_windows.independent_ancestry.insert(id);
+            }
+            if expects_surface {
+                surface_windows.live_or_pending.insert(id, stage_hosted);
+            } else {
+                surface_windows.live_or_pending.remove(&id);
+            }
+        }
         self.pending_guard()
             .get_or_insert_with(HashMap::new)
             .insert(
@@ -239,6 +329,11 @@ impl WindowCreationRegistry {
             "register_pending_float: id={} (createSubWindow dispatched, awaiting ArkTS settlement)",
             id
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_pending(&self, id: i64) {
+        self.register_pending_window(id, true, true);
     }
 
     pub(crate) fn is_intake_pending(&self, id: i64) -> bool {
@@ -346,9 +441,7 @@ impl WindowCreationRegistry {
     }
 
     pub(crate) fn settle(&self, window_id: i64, registered: bool) {
-        if registered {
-            self.live_or_pending.lock().unwrap().insert(window_id);
-        } else {
+        if !registered {
             self.forget_window(window_id);
         }
         {
@@ -700,7 +793,7 @@ mod tests {
 
         // Without an attached TSFN, create_os_window must fail before consuming an ID or registering pending.
         let err = reg
-            .create_os_window(WindowCreateParams::default())
+            .create_os_window(WindowCreateParams::default(), None)
             .unwrap_err();
         assert!(err.reason.contains("not initialized"));
         assert_eq!(reg.id_range_guard().next_id, 1);
@@ -734,7 +827,9 @@ mod tests {
         for invalid_base in [-1, MAX_WINDOW_ID, 2_148_000_000, 4_295_000_000] {
             reg.set_tsfn(None, Some(invalid_base));
             assert!(reg.id_range_guard().allocate_with_parent(None).is_err());
-            assert!(reg.create_os_window(WindowCreateParams::default()).is_err());
+            assert!(reg
+                .create_os_window(WindowCreateParams::default(), None)
+                .is_err());
             assert!(reg.pending_guard().is_none());
         }
     }
@@ -889,10 +984,13 @@ mod tests {
         let reg = WindowCreationRegistry::new();
         for (width, height) in [(0, 1), (1, 0), (-1, 1), (1, -1)] {
             let err = reg
-                .create_os_window(WindowCreateParams {
-                    size: Some(crate::Size { width, height }),
-                    ..Default::default()
-                })
+                .create_os_window(
+                    WindowCreateParams {
+                        size: Some(crate::Size { width, height }),
+                        ..Default::default()
+                    },
+                    None,
+                )
                 .unwrap_err();
             assert!(err.reason.contains("width and height must be positive"));
             assert_eq!(reg.id_range_guard().next_id, 1);
@@ -912,7 +1010,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(params.validate().is_ok());
-            let err = reg.create_os_window(params).unwrap_err();
+            let err = reg.create_os_window(params, None).unwrap_err();
             assert!(err.reason.contains("not initialized"));
             assert_eq!(reg.id_range_guard().next_id, 1);
             assert!(reg.pending_guard().is_none());
@@ -921,10 +1019,13 @@ mod tests {
         // Negative or > MAX_WINDOW_ID fails validation before TSFN / ID allocation.
         for invalid_parent in [-1, i64::MIN, MAX_WINDOW_ID + 1, i64::MAX] {
             let err = reg
-                .create_os_window(WindowCreateParams {
-                    parent_window_id: Some(invalid_parent),
-                    ..Default::default()
-                })
+                .create_os_window(
+                    WindowCreateParams {
+                        parent_window_id: Some(invalid_parent),
+                        ..Default::default()
+                    },
+                    None,
+                )
                 .unwrap_err();
             assert!(err.reason.contains("parent_window_id"));
             assert_eq!(reg.id_range_guard().next_id, 1);
@@ -934,16 +1035,80 @@ mod tests {
         // independent: true + parent_window_id: Some(_) rejected before ID allocation.
         for parent in [0, 7] {
             let err = reg
-                .create_os_window(WindowCreateParams {
-                    independent: true,
-                    parent_window_id: Some(parent),
-                    ..Default::default()
-                })
+                .create_os_window(
+                    WindowCreateParams {
+                        independent: true,
+                        parent_window_id: Some(parent),
+                        ..Default::default()
+                    },
+                    None,
+                )
                 .unwrap_err();
             assert!(err.reason.contains("Independent Ability"));
             assert_eq!(reg.id_range_guard().next_id, 1);
             assert!(reg.pending_guard().is_none());
         }
+    }
+
+    #[test]
+    fn params_expect_surface_filters_webview_only_and_cross_module_windows() {
+        let webview_only = WindowCreateParams::default();
+        assert!(!params_expect_surface(&webview_only, Some("mod_a")));
+        assert!(!params_expect_surface(&webview_only, None));
+
+        let blank_module = WindowCreateParams {
+            native_module_name: Some("   ".into()),
+            ..Default::default()
+        };
+        assert!(!params_expect_surface(&blank_module, Some("mod_a")));
+        assert!(!params_expect_surface(&blank_module, None));
+
+        let foreign_module = WindowCreateParams {
+            native_module_name: Some("mod_b".into()),
+            ..Default::default()
+        };
+        assert!(!params_expect_surface(&foreign_module, Some("mod_a")));
+        assert!(params_expect_surface(&foreign_module, Some("mod_b")));
+        assert!(params_expect_surface(&foreign_module, Some(" mod_b ")));
+        // Without init_context.module_name (e.g. unit tests), a non-empty target is allowed.
+        assert!(params_expect_surface(&foreign_module, None));
+    }
+
+    #[test]
+    fn surface_window_tracking_excludes_non_rendering_and_forgets_stage_hosted_windows() {
+        let registry = WindowCreationRegistry::new();
+
+        // WebView-only / cross-module window never enters live_or_pending, even after settle(true).
+        registry.register_pending_window(10, false, true);
+        assert!(!registry.is_live_or_pending(10));
+        registry.settle(10, true);
+        assert!(!registry.is_live_or_pending(10));
+
+        // Stage-hosted rendering window is forgotten when main WindowStage is destroyed.
+        registry.register_pending_window(11, true, true);
+        // Independent NativeWindowAbility rendering window survives main WindowStage destruction.
+        registry.register_pending_window(12, true, false);
+        assert!(!registry.is_parent_stage_hosted(Some(12)));
+        assert!(registry.is_parent_stage_hosted(Some(11)));
+        // Child floating sub-window under an independent window inherits non-stage-hosted ancestry.
+        let child_stage_hosted = registry.is_parent_stage_hosted(Some(12));
+        registry.register_pending_window(13, true, child_stage_hosted);
+        // Child floating sub-window under a stage-hosted window is stage-hosted.
+        let nested_stage_hosted = registry.is_parent_stage_hosted(Some(11));
+        registry.register_pending_window(14, true, nested_stage_hosted);
+
+        let mut forgotten = registry.forget_stage_hosted_windows();
+        forgotten.sort_unstable();
+        assert_eq!(forgotten, vec![11, 14]);
+        assert!(!registry.is_live_or_pending(11));
+        assert!(!registry.is_live_or_pending(14));
+        assert!(registry.is_live_or_pending(12));
+        assert!(registry.is_live_or_pending(13));
+
+        registry.forget_window(12);
+        registry.forget_window(13);
+        assert!(!registry.is_live_or_pending(12));
+        assert!(!registry.is_live_or_pending(13));
     }
 
     #[test]

@@ -161,6 +161,12 @@ impl NodeSurface {
         self.window_handle("create-container-for", window_id).await
     }
 
+    /// Borrows this module's component root as a parent handle until it detaches.
+    /// It cannot be disposed or appended as a child.
+    pub async fn root_handle(&self) -> Result<u32> {
+        self.root_handle_for(0).await
+    }
+
     /// Borrows the root as a parent handle until the component detaches.
     /// It cannot be disposed or appended as a child.
     pub async fn root_handle_for(&self, window_id: i64) -> Result<u32> {
@@ -208,6 +214,16 @@ impl NodeSurface {
 }
 
 impl crate::OpenHarmonyApp {
+    /// Passes a session-bound node facade and this module's borrowed root handle
+    /// (`window_id = 0`) to Rust. See [`Self::with_root_frame_node_for`].
+    pub async fn with_root_frame_node<F, Fut, T>(&self, operation: F) -> Result<T>
+    where
+        F: FnOnce(NodeSurface, u32) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        self.with_root_frame_node_for(0, operation).await
+    }
+
     /// Passes a session-bound node facade and a borrowed root handle to Rust.
     /// Only opaque IDs cross N-API. The ArkTS host owns and validates the root.
     pub async fn with_root_frame_node_for<F, Fut, T>(

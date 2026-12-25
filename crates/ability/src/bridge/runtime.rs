@@ -15,11 +15,11 @@ use futures_channel::oneshot;
 use napi_ohos::{
     bindgen_prelude::{
         CallbackContext, FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, JsValue,
-        JsValuesTupleIntoVec, Object, PromiseRaw, Unknown,
+        JsValuesTupleIntoVec, Object, PromiseRaw, ToNapiValue, Unknown,
     },
     sys,
     threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode},
-    Env, Error, Result, Status,
+    Env, Error, Result, Status, ValueType,
 };
 
 use super::{
@@ -117,13 +117,7 @@ pub(crate) fn observe_promise<T, Response, Retained: 'static>(
                 Ok(())
             })?
             .catch(move |context: CallbackContext<Unknown>| {
-                let message = context
-                    .value
-                    .coerce_to_string()
-                    .and_then(|value| value.into_utf8().and_then(|value| value.into_owned()))
-                    .unwrap_or_else(|_| {
-                        "Bridge handler rejected without a string message".to_owned()
-                    });
+                let message = format_js_rejection(&context.env, context.value);
                 send_once_cell(&reject_sender, Err(message));
                 let _ = reject_retained.take();
                 Ok(())
@@ -216,8 +210,8 @@ impl MainThreadScheduler {
             let result = task(env);
             // Some N-API calls leave a JS exception pending on the dispatcher.
             let result = check_pending_exception(env).and(result);
-            // Drop any JS error references on their owning thread.
-            let owned = result.map_err(|error| Error::new(error.status, error.reason.clone()));
+            // Format JS/BusinessError exceptions and drop any JS references on their owning thread.
+            let owned = result.map_err(|error| own_napi_error(env, error));
             let _ = sender.send(owned);
         })?;
         receiver
@@ -245,9 +239,224 @@ fn check_pending_exception(env: &Env) -> Result<()> {
     // SAFETY: The TSFN callback supplies the current thread's live environment.
     napi_ohos::check_status!(unsafe { sys::napi_is_exception_pending(env.raw(), &mut pending) })?;
     if pending {
-        napi_ohos::check_pending_exception!(env.raw(), sys::Status::napi_pending_exception)?;
+        let mut raw_exception = std::ptr::null_mut();
+        // SAFETY: An exception is pending in `env`; clear and inspect it directly
+        // without `Error::from(Unknown)` (which fails on primitive throws and
+        // recurses without cycle detection on cyclic `.cause` objects).
+        napi_ohos::check_status!(unsafe {
+            sys::napi_get_and_clear_last_exception(env.raw(), &mut raw_exception)
+        })?;
+        // SAFETY: `raw_exception` is a live JS value in `env` just cleared above.
+        let value = unsafe { Unknown::from_raw_unchecked(env.raw(), raw_exception) };
+        let message = format_js_error_value(env, value, "Pending JavaScript exception");
+        return Err(Error::from_reason(message));
     }
     Ok(())
+}
+
+fn clear_pending_exception(env: &Env) {
+    let mut pending = false;
+    // SAFETY: Called on the N-API thread with a live environment.
+    let status = unsafe { sys::napi_is_exception_pending(env.raw(), &mut pending) };
+    if status == sys::Status::napi_ok && pending {
+        let mut ignored = std::ptr::null_mut();
+        // SAFETY: Clears a pending exception left by a throwing getter or coercion.
+        let _ = unsafe { sys::napi_get_and_clear_last_exception(env.raw(), &mut ignored) };
+    }
+}
+
+struct JsErrorFields {
+    name: Option<String>,
+    code: Option<String>,
+    message: Option<String>,
+    coerced: Option<String>,
+}
+
+fn coerce_js_value_to_string(env: &Env, value: Unknown<'_>) -> Option<String> {
+    match value
+        .coerce_to_string()
+        .and_then(|text| text.into_utf8().and_then(|utf8| utf8.into_owned()))
+    {
+        Ok(text) => Some(text),
+        Err(_) => {
+            clear_pending_exception(env);
+            None
+        }
+    }
+}
+
+fn read_js_error_property(
+    env: &Env,
+    object: &Object<'_>,
+    key: &str,
+    allow_numeric: bool,
+) -> Option<String> {
+    let value = match object.get_named_property::<Unknown<'_>>(key) {
+        Ok(value) => value,
+        Err(_) => {
+            clear_pending_exception(env);
+            return None;
+        }
+    };
+    let value_type = match value.get_type() {
+        Ok(value_type) => value_type,
+        Err(_) => {
+            clear_pending_exception(env);
+            return None;
+        }
+    };
+    match value_type {
+        ValueType::String => coerce_js_value_to_string(env, value),
+        ValueType::Number | ValueType::BigInt if allow_numeric => {
+            coerce_js_value_to_string(env, value)
+        }
+        _ => None,
+    }
+}
+
+fn inspect_js_error(env: &Env, value: Unknown<'_>) -> JsErrorFields {
+    let mut fields = JsErrorFields {
+        name: None,
+        code: None,
+        message: None,
+        coerced: None,
+    };
+    match value.get_type() {
+        Ok(ValueType::Object) => {
+            let object = Object::from_raw(env.raw(), value.raw());
+            fields.name = read_js_error_property(env, &object, "name", false);
+            fields.code = read_js_error_property(env, &object, "code", true);
+            fields.message = read_js_error_property(env, &object, "message", false);
+        }
+        Ok(_) => {}
+        Err(_) => clear_pending_exception(env),
+    }
+    fields.coerced = coerce_js_value_to_string(env, value);
+    fields
+}
+
+fn format_js_error_parts(
+    name: Option<&str>,
+    code: Option<&str>,
+    message: Option<&str>,
+    coerced: Option<&str>,
+    fallback: &str,
+) -> String {
+    let name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "Object");
+    let code = code.map(str::trim).filter(|s| !s.is_empty());
+    let message = message.map(str::trim).filter(|s| !s.is_empty());
+    let coerced = coerced
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "[object Object]");
+
+    if let Some(code) = code {
+        let prefix = name.unwrap_or("BusinessError");
+        if let Some(message) = message {
+            return format!("{prefix} {code}: {message}");
+        }
+        if let Some(coerced) = coerced {
+            if coerced.contains(code) {
+                return coerced.to_owned();
+            }
+            return format!("{coerced} (code {code})");
+        }
+        return format!("{prefix} {code}");
+    }
+
+    if let Some(coerced) = coerced {
+        return coerced.to_owned();
+    }
+    if let Some(message) = message {
+        return match name {
+            Some(name) => format!("{name}: {message}"),
+            None => message.to_owned(),
+        };
+    }
+    if let Some(name) = name {
+        return name.to_owned();
+    }
+    fallback.to_owned()
+}
+
+fn format_thrown_js_error_parts(
+    name: Option<&str>,
+    code: Option<&str>,
+    message: Option<&str>,
+    coerced: Option<&str>,
+    original_reason: &str,
+) -> Option<String> {
+    let trimmed_code = code.map(str::trim).filter(|s| !s.is_empty());
+    // `ToNapiValue` for a pure Rust `Error::from_reason` synthesizes a JS Error
+    // with `code = "GenericFailure"` and `message = original_reason`. Preserve the
+    // original Rust reason verbatim in that case.
+    if trimmed_code == Some(Status::GenericFailure.as_ref())
+        && message.unwrap_or("") == original_reason
+    {
+        return None;
+    }
+    let has_distinct_code = trimmed_code.is_some_and(|c| c != Status::GenericFailure.as_ref());
+    let needs_plain_object_fallback =
+        original_reason.trim().is_empty() || original_reason.trim() == "[object Object]";
+    if !has_distinct_code && !needs_plain_object_fallback {
+        return None;
+    }
+    let effective_code = has_distinct_code.then_some(trimmed_code).flatten();
+    let formatted = format_js_error_parts(name, effective_code, message, coerced, original_reason);
+    (!formatted.is_empty()).then_some(formatted)
+}
+
+fn format_js_error_value(env: &Env, value: Unknown<'_>, fallback: &str) -> String {
+    let fields = inspect_js_error(env, value);
+    format_js_error_parts(
+        fields.name.as_deref(),
+        fields.code.as_deref(),
+        fields.message.as_deref(),
+        fields.coerced.as_deref(),
+        fallback,
+    )
+}
+
+fn format_js_rejection(env: &Env, value: Unknown<'_>) -> String {
+    format_js_error_value(
+        env,
+        value,
+        "Bridge handler rejected without a string message",
+    )
+}
+
+fn own_napi_error(env: &Env, error: Error) -> Error {
+    let status = error.status;
+    let original_reason = error.reason.clone();
+    if status != Status::GenericFailure {
+        drop(error);
+        return Error::new(status, original_reason);
+    }
+    // Unwrap any JS error reference (`maybe_raw`) on its owning N-API thread so we can
+    // preserve OHOS `BusinessError` `.code`/`.message` and release the `napi_ref` here.
+    // SAFETY: `env` is the current N-API/UI thread's live environment.
+    let raw = unsafe { <Error as ToNapiValue>::to_napi_value(env.raw(), error) };
+    let reason = match raw {
+        Ok(raw) => {
+            // SAFETY: `raw` is a live JS value in `env` returned by `to_napi_value`.
+            let value = unsafe { Unknown::from_raw_unchecked(env.raw(), raw) };
+            let fields = inspect_js_error(env, value);
+            format_thrown_js_error_parts(
+                fields.name.as_deref(),
+                fields.code.as_deref(),
+                fields.message.as_deref(),
+                fields.coerced.as_deref(),
+                &original_reason,
+            )
+            .unwrap_or(original_reason)
+        }
+        Err(_) => {
+            clear_pending_exception(env);
+            original_reason
+        }
+    };
+    Error::new(status, reason)
 }
 
 pub(crate) enum ContextTarget {
@@ -603,7 +812,7 @@ impl BridgeRuntime {
         let status = self.invoke.call_with_return_value(
             request,
             ThreadsafeFunctionCallMode::NonBlocking,
-            move |result, _env| {
+            move |result, env| {
                 let retained = callback_retained
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -612,7 +821,8 @@ impl BridgeRuntime {
                     Ok(value) => attach_promise::<Response, _>(value, sender, retained),
                     Err(error) => {
                         drop(retained);
-                        let _ = sender.send(Err(error.to_string()));
+                        let owned = own_napi_error(&env, error);
+                        let _ = sender.send(Err(owned.to_string()));
                     }
                 }
                 Ok(())
@@ -661,10 +871,10 @@ impl BridgeRuntime {
         let status = self.invoke_sync_from_worker.call_with_return_value(
             request,
             ThreadsafeFunctionCallMode::NonBlocking,
-            move |result, _env| {
+            move |result, env| {
                 let wire_result = match result {
                     Ok(value) => Response::from_bridge_value(value).map_err(|e| e.to_string()),
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => Err(own_napi_error(&env, error).to_string()),
                 };
                 let _ = sender.send(wire_result);
                 Ok(())
@@ -684,11 +894,157 @@ impl BridgeRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::WireRequest;
+    use super::{format_js_error_parts, format_thrown_js_error_parts, WireRequest};
 
     #[test]
     fn wire_request_payload_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<WireRequest>();
+    }
+
+    #[test]
+    fn business_error_formatting_preserves_code_and_message() {
+        // Plain OHOS BusinessError object (`{ code: 801, message: "..." }`)
+        assert_eq!(
+            format_js_error_parts(
+                None,
+                Some("801"),
+                Some("Capability not supported."),
+                Some("[object Object]"),
+                "fallback",
+            ),
+            "BusinessError 801: Capability not supported."
+        );
+        // Subclassed Error / BusinessError with numeric code
+        assert_eq!(
+            format_js_error_parts(
+                Some("BusinessError"),
+                Some("401"),
+                Some("Parameter error."),
+                Some("BusinessError: Parameter error."),
+                "fallback",
+            ),
+            "BusinessError 401: Parameter error."
+        );
+        // Plain object with code only
+        assert_eq!(
+            format_js_error_parts(
+                None,
+                Some("1300002"),
+                None,
+                Some("[object Object]"),
+                "fallback"
+            ),
+            "BusinessError 1300002"
+        );
+        // Plain object with message only
+        assert_eq!(
+            format_js_error_parts(
+                None,
+                None,
+                Some("Custom failure"),
+                Some("[object Object]"),
+                "fallback",
+            ),
+            "Custom failure"
+        );
+        // Standard JS Error without code preserves coerced form
+        assert_eq!(
+            format_js_error_parts(
+                Some("Error"),
+                None,
+                Some("Boom"),
+                Some("Error: Boom"),
+                "fallback",
+            ),
+            "Error: Boom"
+        );
+        // Plain string rejection / primitive throw
+        assert_eq!(
+            format_js_error_parts(None, None, None, Some("denied"), "fallback"),
+            "denied"
+        );
+        assert_eq!(
+            format_js_error_parts(None, None, None, Some("42"), "Pending JavaScript exception"),
+            "42"
+        );
+        // Uncoercible / empty object uses fallback
+        assert_eq!(
+            format_js_error_parts(None, None, None, Some("[object Object]"), "fallback"),
+            "fallback"
+        );
+        assert_eq!(
+            format_js_error_parts(None, None, None, None, "Pending JavaScript exception"),
+            "Pending JavaScript exception"
+        );
+    }
+
+    #[test]
+    fn thrown_error_formatter_keeps_rust_errors_verbatim_and_enriches_business_errors() {
+        // Pure Rust Error::from_reason synthesized by ToNapiValue (`code == "GenericFailure"`).
+        assert_eq!(
+            format_thrown_js_error_parts(
+                Some("Error"),
+                Some("GenericFailure"),
+                Some("No active UIContext"),
+                Some("Error: No active UIContext"),
+                "No active UIContext",
+            ),
+            None
+        );
+        assert_eq!(
+            format_thrown_js_error_parts(
+                Some("Error"),
+                Some("GenericFailure"),
+                Some(""),
+                Some("Error"),
+                "",
+            ),
+            None
+        );
+        // Plain JS Error without BusinessError code stays unchanged.
+        assert_eq!(
+            format_thrown_js_error_parts(
+                Some("Error"),
+                None,
+                Some("Boom"),
+                Some("Error: Boom"),
+                "Error: Boom",
+            ),
+            None
+        );
+        // Plain OHOS BusinessError object thrown across N-API.
+        assert_eq!(
+            format_thrown_js_error_parts(
+                None,
+                Some("801"),
+                Some("Capability not supported."),
+                Some("[object Object]"),
+                "[object Object]",
+            ),
+            Some("BusinessError 801: Capability not supported.".to_owned())
+        );
+        // Error subclass carrying numeric BusinessError code.
+        assert_eq!(
+            format_thrown_js_error_parts(
+                Some("BusinessError"),
+                Some("401"),
+                Some("Parameter error."),
+                Some("BusinessError: Parameter error."),
+                "BusinessError: Parameter error.",
+            ),
+            Some("BusinessError 401: Parameter error.".to_owned())
+        );
+        // Plain object with only message thrown across N-API.
+        assert_eq!(
+            format_thrown_js_error_parts(
+                None,
+                None,
+                Some("Missing permission"),
+                Some("[object Object]"),
+                "[object Object]",
+            ),
+            Some("Missing permission".to_owned())
+        );
     }
 }

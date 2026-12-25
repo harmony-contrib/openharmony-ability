@@ -2,7 +2,7 @@
 
 use futures_channel::oneshot;
 use napi_ohos::{
-    bindgen_prelude::{FromNapiValue, Function, JsObjectValue, Object, PromiseRaw},
+    bindgen_prelude::{FromNapiValue, Object, PromiseRaw},
     Env, Error, Result,
 };
 use std::sync::Arc;
@@ -15,12 +15,6 @@ pub(crate) fn validate_window_id(id: i64) -> Result<()> {
         return Err(Error::from_reason("Invalid logical window ID"));
     }
     Ok(())
-}
-
-fn call_getter<'env>(object: Object<'env>, name: &str) -> Result<Object<'env>> {
-    let get: Function<'_, (), Option<Object<'env>>> = object.get_named_property(name)?;
-    get.apply(object, ())?
-        .ok_or_else(|| Error::from_reason(format!("{name} returned no object")))
 }
 
 impl OpenHarmonyApp {
@@ -63,8 +57,11 @@ impl OpenHarmonyApp {
     /// Use zero for this module's component or a logical ID from `create_os_window`
     /// or `Event::SubWindowSurfaceCreate`. The context is resolved at execution time.
     /// Missing, detached or foreign windows return an error.
-    /// Use `Env` and `Object` only inside the synchronous callback. Return owned
-    /// Rust data and avoid blocking the UI thread while awaiting this future.
+    /// Use `Env` and `Object` only inside the synchronous callback; do not retain
+    /// N-API references (such as `ObjectRef` or `FunctionRef` from `create_ref()`)
+    /// past the callback, as dropping them off the N-API thread or after session
+    /// teardown is unsafe. Return owned Rust data and avoid blocking the UI thread
+    /// while awaiting this future.
     pub async fn with_ui_context_for<F, T>(&self, window_id: i64, operation: F) -> Result<T>
     where
         F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,
@@ -87,6 +84,8 @@ impl OpenHarmonyApp {
 
     /// Like [`Self::with_ui_context_for`], with an ArkTS Promise result. Session
     /// teardown cancels the Rust wait. The platform operation may still finish.
+    /// Decode resolved values into owned Rust types (for example `Vec<u8>` or
+    /// `Uint8Array`) rather than borrowed typed-array slices (`&'static [u8]`).
     pub async fn with_ui_context_promise_for<F, T>(&self, window_id: i64, operation: F) -> Result<T>
     where
         F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<PromiseRaw<'env, T>>
@@ -116,18 +115,6 @@ impl OpenHarmonyApp {
         self.with_context(ContextTarget::Ability, operation).await
     }
 
-    /// Uses the selected UIContext's host. A missing host fails without falling back to the session Ability.
-    pub async fn with_ability_context_for<F, T>(&self, window_id: i64, operation: F) -> Result<T>
-    where
-        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.with_ui_context_for(window_id, move |env, ui| {
-            operation(env, call_getter(ui, "getHostContext")?)
-        })
-        .await
-    }
-
     /// Uses the active WindowStage of this Ability session.
     pub async fn with_window_stage<F, T>(&self, operation: F) -> Result<T>
     where
@@ -154,38 +141,5 @@ impl OpenHarmonyApp {
     {
         self.with_context(ContextTarget::Window(window_id), operation)
             .await
-    }
-
-    /// Uses the PromptAction bound to this module's component.
-    pub async fn with_prompt_action<F, T>(&self, operation: F) -> Result<T>
-    where
-        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.with_prompt_action_for(0, operation).await
-    }
-
-    /// Uses the selected window's PromptAction on the N-API thread.
-    pub async fn with_prompt_action_for<F, T>(&self, window_id: i64, operation: F) -> Result<T>
-    where
-        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.with_ui_context_for(window_id, move |env, ui| {
-            operation(env, call_getter(ui, "getPromptAction")?)
-        })
-        .await
-    }
-
-    /// Uses the ArkTS resourceManager of the session Ability on the N-API thread.
-    pub async fn with_resource_manager<F, T>(&self, operation: F) -> Result<T>
-    where
-        F: for<'env> FnOnce(&'env Env, Object<'env>) -> Result<T> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.with_ability_context(move |env, context| {
-            operation(env, context.get_named_property("resourceManager")?)
-        })
-        .await
     }
 }

@@ -118,7 +118,7 @@ mod tests {
         let waiters = Arc::new(SessionWaiters::default());
         let mut cx = Context::from_waker(Waker::noop());
         let (sender, receiver) = oneshot::channel::<std::result::Result<i32, String>>();
-        let mut request = Box::pin(waiters.subscribe(None).unwrap().until_closed(receiver));
+        let mut request = std::pin::pin!(waiters.subscribe(None).unwrap().until_closed(receiver));
         assert!(request.as_mut().poll(&mut cx).is_pending());
         waiters.close();
         let Poll::Ready(Err(error)) = request.as_mut().poll(&mut cx) else {

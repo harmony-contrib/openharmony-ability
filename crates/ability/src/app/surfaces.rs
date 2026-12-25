@@ -17,6 +17,7 @@ pub(crate) struct RenderSurface {
     pub(crate) raw_window: Option<RawWindow>,
     pub(crate) rect: Rect,
     pub(crate) active: bool,
+    pub(crate) closing: bool,
 }
 
 /// UI-thread-affine ArkUI handles for one rendered window (`0` = main, `>0` = sub-window).
@@ -57,6 +58,7 @@ impl OpenHarmonyAppInner {
                 raw_window: None,
                 rect: Rect::default(),
                 active: false,
+                closing: false,
             },
         );
         Ok(())
@@ -89,7 +91,14 @@ impl OpenHarmonyAppInner {
         surface.raw_window = raw_window;
         surface.rect = rect;
         surface.active = true;
+        surface.closing = false;
         true
+    }
+
+    pub(crate) fn mark_surface_closing(&mut self, window_id: i64) {
+        if let Some(surface) = self.surfaces.get_mut(&window_id) {
+            surface.closing = true;
+        }
     }
 
     pub(crate) fn update_surface_rect(&mut self, owner: &str, rect: Rect) -> bool {
@@ -460,8 +469,17 @@ impl OpenHarmonyApp {
             .surfaces
             .iter()
             .find_map(|(&id, surface)| {
-                (surface.active && surface.raw_window?.raw_window_handle()? == handle).then_some(id)
+                (surface.active
+                    && !surface.closing
+                    && surface.raw_window?.raw_window_handle()? == handle)
+                    .then_some(id)
             })
+    }
+
+    pub(crate) fn mark_surface_closing(&self, window_id: i64) {
+        if let Ok(mut inner) = self.inner.write() {
+            inner.mark_surface_closing(window_id);
+        }
     }
 
     pub(crate) fn notify_surface(&self, window_id: i64, ready: bool) {
@@ -483,6 +501,11 @@ impl OpenHarmonyApp {
                 .read()
                 .map_err(|_| Error::from_reason("Cannot read surfaces"))?;
             if let Some(surface) = inner.surfaces.get(&window_id) {
+                if surface.closing {
+                    return Err(Error::from_reason(
+                        "Unknown, closed, or non-rendering window",
+                    ));
+                }
                 if surface.active {
                     return Ok(None);
                 }
@@ -492,7 +515,9 @@ impl OpenHarmonyApp {
                 #[cfg(not(feature = "window"))]
                 let known = false;
                 if !known {
-                    return Err(Error::from_reason("Unknown or closed window"));
+                    return Err(Error::from_reason(
+                        "Unknown, closed, or non-rendering window",
+                    ));
                 }
             }
             Ok(Some(pending))
@@ -706,6 +731,83 @@ mod tests {
             .is_some());
         assert_eq!(app.window_id_for_handle(handle), None);
         assert_eq!(OpenHarmonyApp::new().window_id_for_handle(handle), None);
+    }
+
+    #[test]
+    fn closing_surface_hides_handle_while_preserving_surface_destroy_event() {
+        use crate::Event;
+        use ohos_xcomponent_binding::RawWindow;
+        use std::sync::{Arc, Mutex};
+
+        let app = OpenHarmonyApp::new();
+        let mut storage = [0u8; 2];
+        let main = RawWindow::new(std::ptr::from_mut(&mut storage[0]).cast());
+        let child = RawWindow::new(std::ptr::from_mut(&mut storage[1]).cast());
+        let main_handle = main.raw_window_handle().unwrap();
+        let child_handle = child.raw_window_handle().unwrap();
+
+        {
+            let mut inner = app.inner.write().unwrap();
+            inner.claim_render_for(0, "main").unwrap();
+            inner.claim_render_for(41, "child").unwrap();
+            assert!(inner.activate_surface("main", Some(main), Rect::default()));
+            assert!(inner.activate_surface("child", Some(child), Rect::default()));
+        }
+        assert_eq!(app.window_id_for_handle(main_handle), Some(0));
+        assert_eq!(app.window_id_for_handle(child_handle), Some(41));
+
+        let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed_clone = Arc::clone(&observed);
+        let app_clone = app.clone();
+        app.run_loop(move |event| match event {
+            Event::SubWindowClosed(id) => {
+                // Handle must already be hidden inside the synchronous close callback.
+                assert_eq!(app_clone.window_id_for_handle(child_handle), None);
+                observed_clone.lock().unwrap().push(format!("closed:{id}"));
+            }
+            Event::SubWindowSurfaceDestroy(id) => {
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("sub-surface-destroy:{id}"));
+            }
+            Event::WindowDestroy { window_id } => {
+                assert_eq!(app_clone.window_id_for_handle(main_handle), None);
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("window-destroy:{window_id}"));
+            }
+            Event::SurfaceDestroy => {
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push("surface-destroy".to_owned());
+            }
+            _ => {}
+        });
+
+        app.dispatch_sub_window_closed(41);
+        assert_eq!(app.window_id_for_handle(child_handle), None);
+        assert!(app.inner.read().unwrap().surfaces.get(&41).unwrap().closing);
+        assert!(app.inner.read().unwrap().surfaces.get(&41).unwrap().active);
+        app.release_render("child");
+
+        app.dispatch_window_stage_destroyed(0);
+        assert_eq!(app.window_id_for_handle(main_handle), None);
+        assert!(app.inner.read().unwrap().surfaces.get(&0).unwrap().closing);
+        assert!(app.inner.read().unwrap().surfaces.get(&0).unwrap().active);
+        app.release_render("main");
+
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![
+                "closed:41",
+                "sub-surface-destroy:41",
+                "window-destroy:0",
+                "surface-destroy",
+            ]
+        );
     }
 
     #[test]
