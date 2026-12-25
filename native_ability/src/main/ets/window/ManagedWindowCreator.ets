@@ -82,6 +82,8 @@ export interface ManagedWindowCreatorHost {
   getStage: (windowId: number) => window.WindowStage | undefined;
   getStageContext: (windowId: number) => common.UIAbilityContext | undefined;
   findStageContext?: (stage: window.WindowStage) => common.UIAbilityContext | undefined;
+  isStageActive?: (stage: window.WindowStage) => boolean;
+  isStageRetired?: (stage: window.WindowStage) => boolean;
   hasStage: (windowId: number) => boolean;
   hasWindow: (windowId: number) => boolean;
   getWindow: (windowId: number) => window.Window | undefined;
@@ -419,6 +421,7 @@ export class ManagedWindowCreator {
         undefined,
         context,
         stage,
+        this.host.isStageActive?.(stage) === true,
       );
       if (pending.canceled) {
         throw new Error(`Ability window ${windowId} creation was canceled`);
@@ -706,6 +709,18 @@ export class ManagedWindowCreator {
     let win: window.Window;
     let resolvedOwnerStage: window.WindowStage | undefined = undefined;
     let resolvedOwnerContext: common.UIAbilityContext | undefined = undefined;
+    let ownerStageWasActive: boolean = false;
+    const captureOwnerStage = (stage: window.WindowStage | undefined): void => {
+      resolvedOwnerStage = stage;
+      if (stage !== undefined) {
+        if (this.host.isStageRetired?.(stage) === true) {
+          throw new Error(`Window ${windowId} creation was canceled`);
+        }
+        ownerStageWasActive = this.host.isStageActive?.(stage) === true;
+      } else {
+        ownerStageWasActive = false;
+      }
+    };
     if (opts.parentWindowId !== undefined && opts.parentWindowId > 0) {
       const parentWindowId = opts.parentWindowId;
       try {
@@ -727,7 +742,7 @@ export class ManagedWindowCreator {
         }
         const parentStage = this.host.getStage(parentWindowId);
         if (parentStage !== undefined) {
-          resolvedOwnerStage = parentStage;
+          captureOwnerStage(parentStage);
           resolvedOwnerContext =
             this.host.getStageContext(parentWindowId) ?? this.host.findStageContext?.(parentStage);
           hilog.info(
@@ -757,6 +772,7 @@ export class ManagedWindowCreator {
               name,
               windowId,
             );
+            captureOwnerStage(parentEntry.ownerStage);
             let nestedWin: window.Window | undefined = undefined;
             if (this.host.supportsSubWindowOptions) {
               try {
@@ -773,7 +789,6 @@ export class ManagedWindowCreator {
             }
             if (nestedWin !== undefined && nestedWin !== null) {
               win = nestedWin;
-              resolvedOwnerStage = parentEntry.ownerStage;
               resolvedOwnerContext =
                 parentEntry.ownerContext ?? this.host.getStageContext(parentWindowId);
             } else {
@@ -809,7 +824,7 @@ export class ManagedWindowCreator {
               if (!fallbackStage) {
                 throw new Error("WindowStage not set");
               }
-              resolvedOwnerStage = fallbackStage;
+              captureOwnerStage(fallbackStage);
               resolvedOwnerContext =
                 this.host.findStageContext?.(fallbackStage) ??
                 (parentEntry.ownerStage === fallbackStage ? parentEntry.ownerContext : undefined) ??
@@ -890,7 +905,12 @@ export class ManagedWindowCreator {
         return this.createAbilityWindow(opts, independentAbility, owner);
       }
 
-      resolvedOwnerStage = mainStage;
+      try {
+        captureOwnerStage(mainStage);
+      } catch (err) {
+        this.host.clearWindowState(windowId);
+        throw err as Error;
+      }
       resolvedOwnerContext = owner?.ownerContext ?? this.host.findStageContext?.(mainStage);
 
       hilog.info(
@@ -946,6 +966,7 @@ export class ManagedWindowCreator {
         },
         ownerContext,
         resolvedOwnerStage,
+        ownerStageWasActive,
       );
     } catch (error) {
       if (registeredEntryForWin !== undefined) {
@@ -987,6 +1008,7 @@ export class ManagedWindowCreator {
     onRegistered?: (entry: WindowEntry) => void,
     ownerContext?: common.UIAbilityContext,
     ownerStage?: window.WindowStage,
+    ownerStageWasActive: boolean = false,
   ): Promise<number> {
     const windowId = opts.windowId;
     const pending = this.pendingAbilityWindows.get(windowId);
@@ -994,6 +1016,15 @@ export class ManagedWindowCreator {
     const ensureCreationActive = (): void => {
       if (pending && (pending.canceled || !this.host.hasStage(windowId))) {
         throw new Error(`Ability window ${windowId} creation was canceled`);
+      }
+      if (
+        ownerStage !== undefined &&
+        ((ownerStageWasActive &&
+          this.host.isStageActive !== undefined &&
+          !this.host.isStageActive(ownerStage)) ||
+          this.host.isStageRetired?.(ownerStage) === true)
+      ) {
+        throw new Error(`Window ${windowId} creation was canceled`);
       }
       if (
         opts.bridgeSessionId !== undefined &&

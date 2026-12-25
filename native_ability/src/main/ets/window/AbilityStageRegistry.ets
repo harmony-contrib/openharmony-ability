@@ -31,6 +31,7 @@ export interface UnregisterStageResult {
  */
 export class AbilityStageRegistry {
   private readonly activeAbilityStages: Set<window.WindowStage> = new Set();
+  private readonly retiredStages: WeakSet<window.WindowStage> = new WeakSet();
   private readonly stageContexts: WeakMap<window.WindowStage, common.UIAbilityContext> =
     new WeakMap();
   private readonly stageMainWindows: WeakMap<window.WindowStage, window.Window> = new WeakMap();
@@ -49,6 +50,7 @@ export class AbilityStageRegistry {
     handlers?: StageWindowHandlers,
   ): void {
     const wid = Number(windowId);
+    this.retiredStages.delete(windowStage);
     this.activeAbilityStages.add(windowStage);
     this.stageContexts.set(windowStage, context);
     this.uiAbilityStages.set(wid, windowStage);
@@ -142,6 +144,7 @@ export class AbilityStageRegistry {
     const currentStage = this.uiAbilityStages.get(wid);
     if (expectedStage !== undefined && currentStage !== expectedStage) {
       onCancelDeferredForStage(expectedStage);
+      this.retiredStages.add(expectedStage);
       if (this.activeAbilityStages.delete(expectedStage)) {
         this.detachStageWindowListeners(expectedStage, onDetachWindow);
       }
@@ -153,6 +156,7 @@ export class AbilityStageRegistry {
     if (targetStage !== undefined) {
       removedWindow = this.resolveStageWindow(targetStage);
       onCancelDeferredForStage(targetStage);
+      this.retiredStages.add(targetStage);
       this.activeAbilityStages.delete(targetStage);
       this.detachStageWindowListeners(targetStage, onDetachWindow);
       this.stageMainWindows.delete(targetStage);
@@ -183,6 +187,14 @@ export class AbilityStageRegistry {
       return false;
     }
     return expectedStage === undefined || stage === expectedStage;
+  }
+
+  isStageActive(stage: window.WindowStage): boolean {
+    return this.activeAbilityStages.has(stage);
+  }
+
+  isStageRetired(stage: window.WindowStage): boolean {
+    return this.retiredStages.has(stage);
   }
 
   isUIAbilityMainWindow(windowId: number, windowKinds: Map<number, WindowKind>): boolean {

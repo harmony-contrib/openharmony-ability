@@ -120,6 +120,24 @@ export class BridgeHostRegistry {
     return BridgeHostRegistry.host(sessionId, moduleName).windowIdBase;
   }
 
+  static isWindowOwnedByAnotherSession(sessionId: string, windowId: number): boolean {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > MAX_WINDOW_ID) {
+      return false;
+    }
+    for (const pair of BridgeHostRegistry.sessions.entries()) {
+      const otherSessionId = pair[0];
+      if (otherSessionId === sessionId) {
+        continue;
+      }
+      for (const host of pair[1].values()) {
+        if (host.ownsManagedWindowId(windowId)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   static ownsManagedWindowId(sessionId: string, windowId: number): boolean {
     if (!sessionId) {
       return false;
@@ -386,6 +404,39 @@ export class BridgeHostRegistry {
       ?.detachComponent(componentOwner);
   }
 
+  static attachSubWindowRender(
+    sessionId: string,
+    moduleName: string,
+    windowId: number,
+    renderOwner: string,
+    onCleanup?: (detach: () => void) => () => void,
+  ): boolean {
+    if (!sessionId || BridgeHostRegistry.isWindowOwnedByAnotherSession(sessionId, windowId)) {
+      return false;
+    }
+    const host = BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName);
+    if (!host?.isLive()) {
+      return false;
+    }
+    const unregister = onCleanup?.((): void => {
+      host.detachRenderedSubWindow(windowId, renderOwner);
+    });
+    host.attachRenderedSubWindow(windowId, renderOwner, unregister);
+    return true;
+  }
+
+  static detachSubWindowRender(
+    sessionId: string,
+    moduleName: string,
+    windowId: number,
+    renderOwner?: string,
+  ): void {
+    BridgeHostRegistry.sessions
+      .get(sessionId)
+      ?.get(moduleName)
+      ?.detachRenderedSubWindow(windowId, renderOwner);
+  }
+
   static getAbilityContext(
     sessionId: string,
     moduleName: string,
@@ -407,7 +458,7 @@ export class BridgeHostRegistry {
     if (!host?.isLive() || !host.isWindowStageReady()) {
       return undefined;
     }
-    const ready = windowId === 0 ? host.isUiContextReady() : host.ownsManagedWindowId(windowId);
+    const ready = windowId === 0 ? host.isUiContextReady() : host.canAccessManagedWindow(windowId);
     return ready ? host : undefined;
   }
 

@@ -137,10 +137,14 @@ export class WindowAttachmentRegistry {
     };
   }
 
-  unregisterComponentRoot(windowId: number): void {
-    this.componentRoots.delete(windowId);
-    const callbacks = this.rootCleanups.get(windowId);
-    this.rootCleanups.delete(windowId);
+  unregisterComponentRoot(windowId: number, expectedRoot?: FrameNode): void {
+    const wid = Number(windowId);
+    if (expectedRoot !== undefined && this.componentRoots.get(wid) !== expectedRoot) {
+      return;
+    }
+    this.componentRoots.delete(wid);
+    const callbacks = this.rootCleanups.get(wid);
+    this.rootCleanups.delete(wid);
     callbacks?.forEach((cleanup: () => void) => {
       try {
         cleanup();
@@ -149,7 +153,7 @@ export class WindowAttachmentRegistry {
           DOMAIN,
           "WindowManager",
           "Root cleanup failed for %{public}d: %{public}s",
-          windowId,
+          wid,
           String(error),
         );
       }
@@ -173,8 +177,12 @@ export class WindowAttachmentRegistry {
     this.underlayComponentRoots.set(Number(windowId), root);
   }
 
-  unregisterUnderlayComponentRoot(windowId: number): void {
-    this.underlayComponentRoots.delete(Number(windowId));
+  unregisterUnderlayComponentRoot(windowId: number, expectedRoot?: FrameNode): void {
+    const wid = Number(windowId);
+    if (expectedRoot !== undefined && this.underlayComponentRoots.get(wid) !== expectedRoot) {
+      return;
+    }
+    this.underlayComponentRoots.delete(wid);
   }
 
   getUnderlayComponentRoot(windowId: number): FrameNode | undefined {
