@@ -94,8 +94,11 @@ export class BaseBridgePluginContext implements BridgePluginContext {
   readonly clearSurfaceHitExclusions = (key: string): void =>
     this.host.componentHost.clearSurfaceHitExclusions(key);
 
-  readonly getFrameNode = (handle: number): FrameNode =>
-    this.host.componentHost.getFrameNode(handle);
+  readonly getFrameNode = (handle: number, expectedWindowId?: number): FrameNode =>
+    this.host.componentHost.getFrameNode(handle, expectedWindowId);
+
+  readonly getFrameNodeWindowId = (handle: number): number =>
+    this.host.componentHost.getFrameNodeWindowId(handle);
 
   readonly invokeNativeSync = (
     event: string,

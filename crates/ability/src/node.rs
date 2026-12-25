@@ -37,6 +37,15 @@ impl_bridge_napi_type!(
     "ohos.node.CreateContainerRequest"
 );
 
+/// Logical target for a managed container or borrowed root.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct NodeWindowRequest {
+    pub window_id: i64,
+}
+
+impl_bridge_napi_type!(NodeWindowRequest, "ohos.node.WindowRequest");
+
 /// Appends the node of `child_handle` under the node of `parent_handle`.
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -131,6 +140,39 @@ impl NodeSurface {
         Ok(response.handle)
     }
 
+    async fn window_handle(&self, action: &str, window_id: i64) -> Result<u32> {
+        crate::app::validate_window_id(window_id)?;
+        let response = self
+            .bridge
+            .call_async::<NodeSurfaceBridgePlugin, NodeWindowRequest, NodeHandleResponse>(
+                action,
+                NodeWindowRequest { window_id },
+                BridgeCallOptions::default(),
+            )
+            .await?;
+        Ok(response.handle)
+    }
+
+    /// Creates a container using the target window's UIContext.
+    pub async fn create_container_for(&self, window_id: i64) -> Result<u32> {
+        if window_id == 0 {
+            return self.create_container().await;
+        }
+        self.window_handle("create-container-for", window_id).await
+    }
+
+    /// Borrows this module's component root as a parent handle until it detaches.
+    /// It cannot be disposed or appended as a child.
+    pub async fn root_handle(&self) -> Result<u32> {
+        self.root_handle_for(0).await
+    }
+
+    /// Borrows the root as a parent handle until the component detaches.
+    /// It cannot be disposed or appended as a child.
+    pub async fn root_handle_for(&self, window_id: i64) -> Result<u32> {
+        self.window_handle("get-root", window_id).await
+    }
+
     /// Appends the node of `child_handle` under the node of `parent_handle`.
     pub async fn append_child(&self, parent_handle: u32, child_handle: u32) -> Result<()> {
         self.bridge
@@ -146,7 +188,7 @@ impl NodeSurface {
             .ensure()
     }
 
-    /// Appends a handle-owned node to this module's component root.
+    /// Appends a container to its owning window's component root.
     pub async fn mount_into_root(&self, handle: u32) -> Result<()> {
         self.bridge
             .call_async::<NodeSurfaceBridgePlugin, NodeMountIntoRootRequest, NodeAcknowledgement>(
@@ -171,6 +213,34 @@ impl NodeSurface {
     }
 }
 
+impl crate::OpenHarmonyApp {
+    /// Passes a session-bound node facade and this module's borrowed root handle
+    /// (`window_id = 0`) to Rust. See [`Self::with_root_frame_node_for`].
+    pub async fn with_root_frame_node<F, Fut, T>(&self, operation: F) -> Result<T>
+    where
+        F: FnOnce(NodeSurface, u32) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        self.with_root_frame_node_for(0, operation).await
+    }
+
+    /// Passes a session-bound node facade and a borrowed root handle to Rust.
+    /// Only opaque IDs cross N-API. The ArkTS host owns and validates the root.
+    pub async fn with_root_frame_node_for<F, Fut, T>(
+        &self,
+        window_id: i64,
+        operation: F,
+    ) -> Result<T>
+    where
+        F: FnOnce(NodeSurface, u32) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let nodes = self.node()?;
+        let root = nodes.root_handle_for(window_id).await?;
+        operation(nodes, root).await
+    }
+}
+
 /// Convenience accessor: `app.node()` returns the outbound surface facade.
 pub trait NodeExt {
     fn node(&self) -> Result<NodeSurface>;
@@ -189,6 +259,10 @@ mod tests {
 
     #[test]
     fn node_actions_have_named_napi_contracts() {
+        assert_eq!(
+            <NodeWindowRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.node.WindowRequest"
+        );
         assert_eq!(
             <NativeNodeReady as BridgeNapiType>::TYPE_NAME,
             "ohos.node.NativeNodeReady"

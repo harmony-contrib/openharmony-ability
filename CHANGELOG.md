@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Expose session and window objects to Rust callbacks on the N-API thread, support awaiting
+  UI Promises and render surfaces, and scope node handles to the owning window.
 - Add a shared ascending/descending card sort toggle to the Demo search bar, applying to
   Bridge, Platform, and WebView card lists.
 - Add `get-battery-status` to the system-state plugin, exposing battery percent, raw charging

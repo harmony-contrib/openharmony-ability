@@ -261,9 +261,10 @@ export { LoginPlugin };
 | Rust `WebviewHandle` / `WebviewDefaultStoreClient` Cookie 方法（无桥接 action） | 原生 `ohos_web_binding::CookieManager`（API 12 基线：`fetch_cookie_sync` / `config_cookie_sync` / `clear_all_cookies_sync`） | 调度到 UI 线程执行；`incognito` 与 native tag 一起记录在 controller 登记表中（controller attach 时）；ArkTS 仅保留 `cookies-details`（API 23+）与 `get-url` |
 | `ohos.webview-sync` / `get-url` | `ohos.webview-sync.UrlGetRequest { id }` → `ohos.webview-sync.UrlGetResponse { url }` | sync-main-thread / `ui-context`；`WebviewController.getUrl()` 同步读取；控制器由 `ohos.webview` 按宿主 `rootFrameNode` 隔离索引按 WebView ID 解析 |
 | `ohos.node`（内置） / `create-container` | `ohos.node.CreateContainerRequest` → `ohos.node.HandleResponse { handle }` | async / `ui-context` |
-| `ohos.node`（内置） / `append-child` | `ohos.node.AppendChildRequest { parentHandle, childHandle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
-| `ohos.node`（内置） / `mount-into-root` | `ohos.node.MountIntoRootRequest { handle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
-| `ohos.node`（内置） / `dispose` | `ohos.node.DisposeRequest { handle }` → `ohos.node.Acknowledgement` | async / `ui-context` |
+| `ohos.node`（内置） / `get-root`、`create-container-for` | `ohos.node.WindowRequest { windowId }` → `ohos.node.HandleResponse { handle }` | async / `ui-context`；`windowId=0` 为当前组件窗口，`windowId>0` 为当前模块拥有或正在渲染的托管子窗口；借用根节点不可移动或销毁，目标根节点卸载时自动失效关联句柄 |
+| `ohos.node`（内置） / `append-child` | `ohos.node.AppendChildRequest { parentHandle, childHandle }` → `ohos.node.Acknowledgement` | async / `ui-context`；拒绝跨窗口移动、移动根节点或成环 |
+| `ohos.node`（内置） / `mount-into-root` | `ohos.node.MountIntoRootRequest { handle }` → `ohos.node.Acknowledgement` | async / `ui-context`；挂入该句柄所属窗口的组件根节点 |
+| `ohos.node`（内置） / `dispose` | `ohos.node.DisposeRequest { handle }` → `ohos.node.Acknowledgement` | async / `ui-context`；自底向上级联释放嵌套子句柄，拒绝销毁借用的根节点 |
 | `ohos.webview` / 控制器 action | `ohos.webview.ControllerRequest` → `ohos.webview.Acknowledgement` / `StringResponse` / `ScriptResponse` | async / `ui-context` |
 | ohos.webview / create-native | NativeCreateRequest { targetId, webview: CreateRequest, settings: NativeSettings } → CreateResponse | async / ui-context; target ID is the non-reused Ability attachment lifetime |
 | ohos.webview / configure-native | NativeSettings { id, scrollEnabled, injectedJavascript?, htmlBaseUrl? } → Acknowledgement | async / ui-context |
@@ -533,9 +534,11 @@ Stack() {
   后续 appearance，同时必须贯穿 XComponent surface/input/frame callback，防止旧 surface 的延迟
   回调覆盖新组件的 raw window、IME 或尺寸。组件快速消失会使 generation 失效并取消 pending
   attach，旧异步 continuation 不得重新挂载已经消失的组件。
-- `BridgePluginContext` 的 `getUIContext` / `getRootFrameNode` / `appendChild` / `removeChild` /
-  `getFrameNode` 均只操作当前 Host 的组件，不接受窗口 key；`getWindow()` 通过该 UIContext 定位
-  组件实际所在窗口，不能用 Ability 的主窗口替代 sub window。
+- `BridgePluginContext` 的 `getUIContext` / `getRootFrameNode` / `appendChild` / `removeChild` 均只操作
+  当前 Host 的组件，不接受窗口 key；`getWindow()` 通过该 UIContext 定位组件实际所在窗口，不能用
+  Ability 的主窗口替代 sub window。`getFrameNode(handle, expectedWindowId?)` 与
+  `getFrameNodeWindowId(handle)` 解析当前 Host 发放的 `ohos.node` 句柄并校验所属窗口，避免跨
+  `UIContext` 挂载。
 - Window size/rect/avoid-area/keyboard/focus/status listener 与组件 attach/detach 同寿命，回调必须校验当前
   组件状态；主窗口事件不得广播给 sub-window module，旧窗口的延迟回调也不得命中新 appearance。
   - `NativeAbility` 的主窗口 listener 通过 `collectMainWindowRecipients` 只转发给**尚未绑定组件**的 module，
@@ -550,8 +553,11 @@ Stack() {
   - 仅在 `WindowTitleBar` 面积变更/卸载以及 `setDecorations` / `setFullscreen` 切换时，以纯事件驱动、
     按观察者去重的方式同步刷新 `FloatPage` 的 client `drawable`（零定时器、零延迟队列）；菜单与导航插槽仍位于
     客户区内部，`DefaultXComponent`、`FloatPage` 内容区、菜单与导航的布局回调不得触发窗口属性读取或几何推送。
-- `ohos.node` action 与 `WebviewCreateRequest` 不携带 `window_key`；要在另一个窗口操作，调用该窗口
-  对应 native module 导出的 Rust API。
+- `ohos.node` action 与 `WebviewCreateRequest` 不使用任意 `window_key` 字符串，而是在需要操作托管子窗口时
+  通过整数 `windowId`（`0` 为当前组件窗口，`>0` 为当前模块拥有或正在渲染的托管子窗口）限定目标窗口
+  与 `UIContext`（如 `ohos.node` 的 `get-root` / `create-container-for` 与 `WebviewCreateRequest.window_id`），
+  并禁止跨窗口移动节点或混用不同窗口的 `parentHandle`；若另一窗口由其他独立 native module 托管组件，
+  仍应调用该 module 导出的 Rust API。
 - 一个 module/component 内的 `WebviewSurface.entries` 按 WebView ID 保存多个 controller；不同 ID
   必须并存并使用独立 mount key，同 ID 的重新 create 才替换旧实例。所有 controller 平台回调都要
   携带内部 native tag，并在 Rust 分发前校验当前 generation，禁止旧实例的延迟回调命中替代实例。

@@ -59,6 +59,11 @@ interface ActiveBridgeCall {
   scope: CancellableTaskScope;
 }
 
+interface RenderedSubWindowEntry {
+  renderOwner: string;
+  unregister?: () => void;
+}
+
 export const WINDOW_ID_BASE_STRIDE = 1_000_000;
 export const MAX_WINDOW_ID = 0x7fffffff;
 
@@ -97,6 +102,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
   private windowStageGeneration: number = 0;
   private windowStageClearPromise?: Promise<void>;
   private readonly activeDetachPromises: Map<string, Promise<void>> = new Map();
+  private readonly renderedSubWindows: Map<number, RenderedSubWindowEntry> = new Map();
   private abilityReady: boolean = false;
   private abilityLifecycleReady: boolean = false;
   private windowStageReady: boolean = false;
@@ -200,6 +206,58 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       return false;
     }
     return windowId >= this.windowIdRangeStart() && windowId <= this.windowIdRangeEnd();
+  }
+
+  hasRenderedSubWindow(windowId: number): boolean {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > MAX_WINDOW_ID) {
+      return false;
+    }
+    return this.renderedSubWindows.has(windowId);
+  }
+
+  canAccessManagedWindow(windowId: number): boolean {
+    return this.ownsManagedWindowId(windowId) || this.hasRenderedSubWindow(windowId);
+  }
+
+  attachRenderedSubWindow(windowId: number, renderOwner: string, unregister?: () => void): void {
+    if (
+      !this.isLive() ||
+      !renderOwner ||
+      !Number.isSafeInteger(windowId) ||
+      windowId <= 0 ||
+      windowId > MAX_WINDOW_ID
+    ) {
+      unregister?.();
+      return;
+    }
+    const previous = this.renderedSubWindows.get(windowId);
+    if (previous !== undefined) {
+      this.renderedSubWindows.delete(windowId);
+      previous.unregister?.();
+    }
+    this.renderedSubWindows.set(windowId, { renderOwner, unregister });
+  }
+
+  detachRenderedSubWindow(windowId: number, renderOwner?: string): void {
+    const entry = this.renderedSubWindows.get(windowId);
+    if (entry === undefined) {
+      return;
+    }
+    if (renderOwner !== undefined && entry.renderOwner !== renderOwner) {
+      return;
+    }
+    this.renderedSubWindows.delete(windowId);
+    entry.unregister?.();
+  }
+
+  private clearRenderedSubWindows(): void {
+    const entries = Array.from(this.renderedSubWindows.values());
+    this.renderedSubWindows.clear();
+    for (const entry of entries) {
+      try {
+        entry.unregister?.();
+      } catch {}
+    }
   }
 
   isWindowIntakePending(windowId: number): boolean {
@@ -591,6 +649,10 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
     );
   }
 
+  getActiveWindowStage(): window.WindowStage | undefined {
+    return this.isLive() && this.windowStageReady ? this.windowStage : undefined;
+  }
+
   getWindowStageForPlugin(pluginId: string): window.WindowStage {
     if (this.windowStage === undefined) {
       throw new Error(`Bridge plugin '${pluginId}' requires a WindowStage that is not ready`);
@@ -697,6 +759,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       this.lifecycleSink = undefined;
       this.applicationLifecycle = undefined;
       this.componentHost.disposeAll();
+      this.clearRenderedSubWindows();
       this.activeDetachPromises.clear();
       this.abilityReady = false;
       this.abilityLifecycleReady = false;

@@ -177,8 +177,27 @@ class LifecycleOrderProbePlugin extends AsyncPluginBase {
 }
 
 class StubRootFrameNode {
-  appendChild(_child: FrameNode): void {}
-  removeChild(_child: FrameNode): void {}
+  children: number = 0;
+  disposed: boolean = false;
+  readonly label: string;
+  private readonly log?: string[];
+
+  constructor(label: string = "node", log?: string[]) {
+    this.label = label;
+    this.log = log;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.log?.push(`dispose:${this.label}`);
+  }
+  appendChild(_child: FrameNode): void {
+    this.children++;
+  }
+  removeChild(_child: FrameNode): void {
+    this.children--;
+    this.log?.push(`removeChild:${this.label}:disposed=${String(this.disposed)}`);
+  }
 }
 
 class StubMouseEvent {
@@ -444,9 +463,10 @@ class StubNamedUIContext {
 class StubComponentHostOwner implements ComponentHostOwner {
   readonly sessionId: string;
   readonly moduleName: string;
-  private readonly lifecycle: ApplicationLifecycle;
+  private readonly lifecycle?: ApplicationLifecycle;
+  readonly renderedSubWindows: Set<number> = new Set();
 
-  constructor(sessionId: string, moduleName: string, lifecycle: ApplicationLifecycle) {
+  constructor(sessionId: string, moduleName: string, lifecycle?: ApplicationLifecycle) {
     this.sessionId = sessionId;
     this.moduleName = moduleName;
     this.lifecycle = lifecycle;
@@ -454,11 +474,23 @@ class StubComponentHostOwner implements ComponentHostOwner {
 
   assertActive(): void {}
 
+  ownsManagedWindowId(windowId: number): boolean {
+    return windowId === 701;
+  }
+
+  hasRenderedSubWindow(windowId: number): boolean {
+    return this.renderedSubWindows.has(windowId);
+  }
+
+  isWindowStageReady(): boolean {
+    return true;
+  }
+
   isLive(): boolean {
     return true;
   }
 
-  getApplicationLifecycle(): ApplicationLifecycle {
+  getApplicationLifecycle(): ApplicationLifecycle | undefined {
     return this.lifecycle;
   }
 
@@ -491,9 +523,18 @@ class StubNestedParentFloatWindow extends StubFloatWindow {
 class StubTrackedSubWindowStage {
   readonly createdChildren: RecordedChildCreation[] = [];
   private readonly childFactory: () => Promise<window.Window>;
+  private readonly mainWin?: window.Window;
 
-  constructor(childFactory: () => Promise<window.Window>) {
+  constructor(childFactory: () => Promise<window.Window>, mainWin?: window.Window) {
     this.childFactory = childFactory;
+    this.mainWin = mainWin;
+  }
+
+  getMainWindowSync(): window.Window {
+    if (this.mainWin === undefined) {
+      throw new Error("no main window configured");
+    }
+    return this.mainWin;
   }
 
   createSubWindow(name: string): Promise<window.Window> {
@@ -508,6 +549,28 @@ class StubTrackedSubWindowStage {
     this.createdChildren.push({ name, options });
     return this.childFactory();
   }
+}
+
+class StubDeferredDestroyFloatWindow extends StubFloatWindow {
+  private readonly gate: Promise<void>;
+
+  constructor(gate: Promise<void>) {
+    super();
+    this.gate = gate;
+  }
+
+  override async destroyWindow(): Promise<void> {
+    this.destroyWindowCalls += 1;
+    await this.gate;
+  }
+}
+
+interface StubNodeWindowRequest {
+  windowId: number;
+}
+
+interface StubNodeHandleResponse {
+  handle: number;
 }
 
 function emptyAvoidRect(): window.Rect {
@@ -1196,6 +1259,598 @@ export default function localUnitTest() {
       expect(reuseError.indexOf("cannot be reused") >= 0).assertTrue();
       BridgeHostRegistry.beginClosing(sessionId);
       await BridgeHostRegistry.dispose(sessionId);
+    });
+    it("resolveContextsForActiveSessionAndOwnedWindows", 0, async () => {
+      const moduleName = "ui_context_owner";
+      const peer = "ui_context_peer";
+      const ability = {} as common.UIAbilityContext;
+      const stage = {} as window.WindowStage;
+      const win = {} as window.Window;
+      const sessionId = BridgeHostRegistry.prepare([moduleName, peer], ability, []);
+      const component = {} as UIContext;
+      const child = {} as UIContext;
+      const childId = BridgeHostRegistry.getWindowIdBase(sessionId, moduleName) + 1;
+      const peerId = BridgeHostRegistry.getWindowIdBase(sessionId, peer) + 1;
+      const contexts = new Map<number, UIContext>();
+      contexts.set(childId, child);
+      contexts.set(peerId, {} as UIContext);
+      const resolve = (id: number): UIContext | undefined =>
+        BridgeHostRegistry.getUIContext(sessionId, moduleName, id, (key: number) =>
+          contexts.get(key),
+        );
+      const resolveWindow = (id: number): window.Window | undefined =>
+        BridgeHostRegistry.getWindow(sessionId, moduleName, id, (_key: number) => win);
+      try {
+        expect(BridgeHostRegistry.getAbilityContext(sessionId, moduleName)).assertUndefined();
+        BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+        await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+          kind: "ability-create",
+          payload: new BridgeAbilityCreateLifecyclePayload(""),
+        });
+        expect(resolve(childId)).assertUndefined();
+        expect(
+          BridgeHostRegistry.getAbilityContext(sessionId, moduleName) === ability,
+        ).assertTrue();
+        expect(BridgeHostRegistry.getWindowStage(sessionId, moduleName)).assertUndefined();
+        await BridgeHostRegistry.setWindowStage(sessionId, moduleName, stage);
+        expect(BridgeHostRegistry.getWindowStage(sessionId, moduleName) === stage).assertTrue();
+        expect(resolveWindow(0)).assertUndefined();
+        expect(resolveWindow(peerId)).assertUndefined();
+        expect(resolveWindow(childId) === win).assertTrue();
+        expect(resolve(0)).assertUndefined();
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          moduleName,
+          "owner",
+          component,
+          {} as FrameNode,
+        );
+        expect(resolve(0) === component).assertTrue();
+        expect(resolve(childId) === child).assertTrue();
+        expect(resolve(peerId)).assertUndefined();
+        expect(resolve(-1)).assertUndefined();
+        contexts.delete(childId);
+        expect(resolve(childId)).assertUndefined();
+
+        await BridgeHostRegistry.detachComponent(sessionId, moduleName, "owner");
+        expect(resolve(0)).assertUndefined();
+        const replacement = {} as UIContext;
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          moduleName,
+          "replacement",
+          replacement,
+          {} as FrameNode,
+        );
+        expect(resolve(0) === replacement).assertTrue();
+        contexts.set(childId, child);
+        BridgeHostRegistry.invalidateWindowStage(sessionId, moduleName);
+        expect(BridgeHostRegistry.getWindowStage(sessionId, moduleName)).assertUndefined();
+        expect(
+          BridgeHostRegistry.getAbilityContext(sessionId, moduleName) === ability,
+        ).assertTrue();
+        expect(resolveWindow(childId)).assertUndefined();
+        expect(resolve(0)).assertUndefined();
+        expect(resolve(childId)).assertUndefined();
+      } finally {
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+      expect(resolve(childId)).assertUndefined();
+      expect(BridgeHostRegistry.getAbilityContext(sessionId, moduleName)).assertUndefined();
+    });
+    it("nodeHandlesBelongToOneAttachedWindowRoot", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const id = 701;
+      const root = new StubRootFrameNode();
+      const child = new StubRootFrameNode();
+      const ui = {} as UIContext;
+      const host = new BridgeComponentHost(
+        new StubComponentHostOwner("node-session", "node-owner"),
+        undefined,
+        (context: UIContext): FrameNode => {
+          expect(context === ui).assertTrue();
+          return child as object as FrameNode;
+        },
+      );
+      const expectFailure = (task: () => void): void => {
+        let failed = false;
+        try {
+          task();
+        } catch {
+          failed = true;
+        }
+        expect(failed).assertTrue();
+      };
+      try {
+        const pending = host.beginPendingAttachment(
+          "node-owner",
+          {} as UIContext,
+          new StubRootFrameNode() as object as FrameNode,
+        );
+        expect(host.activatePendingAttachment(pending)).assertTrue();
+        const main = host.rootHandleFor(0);
+        expectFailure(() => {
+          host.rootHandleFor(id);
+        });
+        wm.registerUIContext(id, ui);
+        wm.registerComponentRoot(id, root as object as FrameNode);
+        const parent = host.rootHandleFor(id);
+        expect(host.rootHandleFor(id)).assertEqual(parent);
+        expectFailure(() => host.disposeNode(parent));
+        expectFailure(() => host.appendChildByHandle(parent, main));
+        const handle = host.createContainerNode(id);
+        expectFailure(() => host.appendChildByHandle(main, handle));
+        host.appendChildByHandle(parent, handle);
+        expect(root.children).assertEqual(1);
+        wm.unregisterComponentRoot(id);
+        expect(root.children).assertEqual(0);
+        expect(root.disposed).assertFalse();
+        expect(child.disposed).assertTrue();
+        wm.registerComponentRoot(id, root as object as FrameNode);
+        const replacement = host.rootHandleFor(id);
+        expect(replacement !== parent).assertTrue();
+        expectFailure(() => host.appendChildByHandle(replacement, handle));
+        wm.removeWindow(id);
+        expectFailure(() => {
+          host.getFrameNode(replacement);
+        });
+      } finally {
+        host.disposeAll();
+        wm.removeWindow(id);
+      }
+    });
+    it("multiModuleRenderedSubWindowGrantsScopedAccessUntilDetached", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const modA = "sub_render_allocator";
+      const modB = "sub_render_renderer";
+      const modC = "sub_render_foreign";
+      const ability = {} as common.UIAbilityContext;
+      const stage = {} as window.WindowStage;
+      const subWin = new StubFloatWindow() as object as window.Window;
+      const subUi = {} as UIContext;
+      const subRoot = new StubRootFrameNode("sub-root");
+      const sessionId = BridgeHostRegistry.prepare([modA, modB, modC], ability, []);
+      const idA = BridgeHostRegistry.getWindowIdBase(sessionId, modA) + 1;
+      try {
+        for (const name of [modA, modB, modC]) {
+          BridgeHostRegistry.configurePlugins(sessionId, name, []);
+          await BridgeHostRegistry.activateAbility(sessionId, name, {
+            kind: "ability-create",
+            payload: new BridgeAbilityCreateLifecyclePayload(""),
+          });
+          await BridgeHostRegistry.setWindowStage(sessionId, name, stage);
+        }
+        await BridgeHostRegistry.attachComponent(
+          sessionId,
+          modB,
+          "mod-b-main",
+          {} as UIContext,
+          new StubRootFrameNode("mod-b-root") as object as FrameNode,
+        );
+        wm.registerUIContext(idA, subUi);
+        wm.registerComponentRoot(idA, subRoot as object as FrameNode);
+
+        // Before sub-window render attachment, only allocator modA can access idA.
+        expect(
+          BridgeHostRegistry.getWindow(sessionId, modA, idA, () => subWin) === subWin,
+        ).assertTrue();
+        expect(BridgeHostRegistry.getWindow(sessionId, modB, idA, () => subWin)).assertUndefined();
+        expect(
+          BridgeHostRegistry.getUIContext(sessionId, modB, idA, () => subUi),
+        ).assertUndefined();
+        expect(BridgeHostRegistry.getWindow(sessionId, modC, idA, () => subWin)).assertUndefined();
+
+        // Attaching sub-window render to modB grants modB access without exposing idA to modC.
+        BridgeHostRegistry.attachSubWindowRender(
+          sessionId,
+          modB,
+          idA,
+          "render-b-1",
+          (detach: () => void): (() => void) => wm.onRootDetached(idA, detach),
+        );
+        expect(
+          BridgeHostRegistry.getWindow(sessionId, modB, idA, () => subWin) === subWin,
+        ).assertTrue();
+        expect(
+          BridgeHostRegistry.getUIContext(sessionId, modB, idA, () => subUi) === subUi,
+        ).assertTrue();
+        expect(BridgeHostRegistry.getWindow(sessionId, modC, idA, () => subWin)).assertUndefined();
+        // NodeSurface get-root on modB now succeeds for idA as well.
+        const req: StubNodeWindowRequest = { windowId: idA };
+        const rootResp = (await BridgeHostRegistry.invokeAsync(
+          sessionId,
+          modB,
+          "ohos.node",
+          "get-root",
+          "ohos.node.WindowRequest",
+          "ohos.node.HandleResponse",
+          req as ESObject,
+          5000,
+        )) as StubNodeHandleResponse;
+        expect(rootResp.handle > 0).assertTrue();
+
+        // Stale render owner must not detach active attachment.
+        BridgeHostRegistry.detachSubWindowRender(sessionId, modB, idA, "stale-owner");
+        expect(
+          BridgeHostRegistry.getUIContext(sessionId, modB, idA, () => subUi) === subUi,
+        ).assertTrue();
+
+        // Root detachment automatically revokes modB's rendered sub-window access.
+        wm.unregisterComponentRoot(idA);
+        expect(BridgeHostRegistry.getWindow(sessionId, modB, idA, () => subWin)).assertUndefined();
+        expect(
+          BridgeHostRegistry.getUIContext(sessionId, modB, idA, () => subUi),
+        ).assertUndefined();
+        // Allocator modA still owns idA's stride.
+        expect(
+          BridgeHostRegistry.getWindow(sessionId, modA, idA, () => subWin) === subWin,
+        ).assertTrue();
+
+        // Cross-session isolation: a separate session cannot attach or access sessionId's window.
+        const stageForCreate = new StubSubWindowStage(
+          Promise.resolve(subWin),
+        ) as object as window.WindowStage;
+        await wm.createSubWindow(
+          { name: "session_a_float", windowId: idA, bridgeSessionId: sessionId },
+          { ownerStage: stageForCreate },
+        );
+        expect(wm.getWindowSessionId(idA)).assertEqual(sessionId);
+        const foreignMod = "sub_render_other_session";
+        const otherSessionId = BridgeHostRegistry.prepare([foreignMod], ability, []);
+        try {
+          BridgeHostRegistry.configurePlugins(otherSessionId, foreignMod, []);
+          await BridgeHostRegistry.activateAbility(otherSessionId, foreignMod, {
+            kind: "ability-create",
+            payload: new BridgeAbilityCreateLifecyclePayload(""),
+          });
+          await BridgeHostRegistry.setWindowStage(otherSessionId, foreignMod, stage);
+          expect(BridgeHostRegistry.isWindowOwnedByAnotherSession(sessionId, idA)).assertFalse();
+          expect(
+            BridgeHostRegistry.isWindowOwnedByAnotherSession(otherSessionId, idA),
+          ).assertTrue();
+          expect(BridgeHostRegistry.isWindowOwnedByAnotherSession("", idA)).assertTrue();
+          expect(
+            BridgeHostRegistry.attachSubWindowRender(
+              otherSessionId,
+              foreignMod,
+              idA,
+              "hijack-owner",
+            ),
+          ).assertFalse();
+          expect(
+            BridgeHostRegistry.getWindow(otherSessionId, foreignMod, idA, () => subWin),
+          ).assertUndefined();
+          expect(
+            BridgeHostRegistry.getUIContext(otherSessionId, foreignMod, idA, () => subUi),
+          ).assertUndefined();
+        } finally {
+          BridgeHostRegistry.beginClosing(otherSessionId);
+          await BridgeHostRegistry.dispose(otherSessionId);
+        }
+      } finally {
+        wm.removeWindow(idA);
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+      }
+    });
+    it("nestedNodeHandlesCascadeBottomUpAndValidateWindowScopeAndDestroyingGuard", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const id = 701;
+      const log: string[] = [];
+      const root = new StubRootFrameNode("root", log);
+      const created: StubRootFrameNode[] = [];
+      const ui = {} as UIContext;
+      const owner = new StubComponentHostOwner("nested-node-session", "nested-node-owner");
+      const host = new BridgeComponentHost(owner, undefined, (_context: UIContext): FrameNode => {
+        const node = new StubRootFrameNode(`c${created.length}`, log);
+        created.push(node);
+        return node as object as FrameNode;
+      });
+      const expectFailure = (task: () => void): void => {
+        let failed = false;
+        try {
+          task();
+        } catch {
+          failed = true;
+        }
+        expect(failed).assertTrue();
+      };
+      let releaseDestroy: (() => void) | undefined;
+      const destroyGate = new Promise<void>((resolve) => {
+        releaseDestroy = resolve;
+      });
+      const destroyingStub = new StubDeferredDestroyFloatWindow(destroyGate);
+      const destroyingWin = destroyingStub as object as window.Window;
+      const stage = new StubSubWindowStage(
+        Promise.resolve(destroyingWin),
+      ) as object as window.WindowStage;
+      try {
+        const pending = host.beginPendingAttachment(
+          "nested-node-owner",
+          {} as UIContext,
+          new StubRootFrameNode("main-root") as object as FrameNode,
+        );
+        expect(host.activatePendingAttachment(pending)).assertTrue();
+        await wm.createSubWindow({ name: "nested_float", windowId: id }, { ownerStage: stage });
+        wm.registerUIContext(id, ui);
+        wm.registerComponentRoot(id, root as object as FrameNode);
+
+        const rootHandle = host.rootHandleFor(id);
+        const outer = host.createContainerNode(id); // c0
+        const inner = host.createContainerNode(id); // c1
+        const grandchild = host.createContainerNode(id); // c2
+        const other = host.createContainerNode(id); // c3
+
+        // Window-scoped getFrameNode / getFrameNodeWindowId validation.
+        expect(host.getFrameNodeWindowId(outer)).assertEqual(id);
+        expect(host.getFrameNode(outer, id) === (created[0] as object as FrameNode)).assertTrue();
+        expectFailure(() => {
+          host.getFrameNode(outer, 0);
+        });
+
+        host.appendChildByHandle(rootHandle, outer);
+        host.appendChildByHandle(outer, inner);
+        host.appendChildByHandle(inner, grandchild);
+        host.appendChildByHandle(rootHandle, other);
+
+        // Cycle prevention.
+        expectFailure(() => host.appendChildByHandle(outer, outer));
+        expectFailure(() => host.appendChildByHandle(grandchild, outer));
+
+        // Reparent grandchild from inner -> other; inner child count decrements cleanly.
+        expect(created[1].children).assertEqual(1);
+        host.appendChildByHandle(other, grandchild);
+        expect(created[1].children).assertEqual(0);
+        expect(created[3].children).assertEqual(1);
+
+        // Disposing outer cascades bottom-up to inner (detached before outer is disposed),
+        // invalidates both handles, and leaves reparented grandchild alive under other.
+        log.length = 0;
+        host.disposeNode(outer);
+        expect(created[1].disposed).assertTrue();
+        expect(created[0].disposed).assertTrue();
+        expect(created[2].disposed).assertFalse();
+        expect(created[3].disposed).assertFalse();
+        expect(log.indexOf("removeChild:c0:disposed=false") >= 0).assertTrue();
+        expect(log.indexOf("dispose:c1") < log.indexOf("dispose:c0")).assertTrue();
+        expectFailure(() => {
+          host.getFrameNode(outer);
+        });
+        expectFailure(() => {
+          host.getFrameNode(inner);
+        });
+        expect(
+          host.getFrameNode(grandchild, id) === (created[2] as object as FrameNode),
+        ).assertTrue();
+
+        // While window is mid-destruction (`isWindowDestroying(id) === true`),
+        // all non-disposal node handle operations and guarded window/UIContext lookups must fail,
+        // while disposeNode remains allowed for teardown.
+        const extra = host.createContainerNode(id); // c4
+        const destroyPromise = wm.closeWindow(id);
+        expect(wm.isWindowDestroying(id)).assertTrue();
+        expectFailure(() => {
+          host.rootHandleFor(id);
+        });
+        expectFailure(() => {
+          host.createContainerNode(id);
+        });
+        expectFailure(() => {
+          host.appendChildByHandle(other, extra);
+        });
+        expectFailure(() => {
+          host.mountIntoRoot(extra);
+        });
+        expectFailure(() => {
+          host.getFrameNode(other);
+        });
+        expectFailure(() => {
+          host.getFrameNode(other, id);
+        });
+        expectFailure(() => {
+          host.getFrameNodeWindowId(other);
+        });
+        expect(wm.isWindowDestroying(id) ? undefined : wm.getWindow(id)).assertUndefined();
+        expect(wm.isWindowDestroying(id) ? undefined : wm.getUIContext(id)).assertUndefined();
+        // Disposal remains permitted while closing.
+        host.disposeNode(extra);
+        expect(created[4].disposed).assertTrue();
+
+        releaseDestroy?.();
+        await destroyPromise;
+        // Window teardown cleaned up remaining handles (other & grandchild) bottom-up.
+        expect(created[2].disposed).assertTrue();
+        expect(created[3].disposed).assertTrue();
+      } finally {
+        releaseDestroy?.();
+        host.disposeAll();
+        wm.removeWindow(id, destroyingWin);
+      }
+    });
+    it(
+      "unregisterUIAbilityStageClosesStageOwnedFloatsWithoutTouchingIndependentWindows",
+      0,
+      async () => {
+        WindowManager.init({} as common.UIAbilityContext);
+        const wm = WindowManager.getInstance();
+        const floatId = 9_101;
+        const indId = 9_102;
+        const mainWin = new StubFloatWindow() as object as window.Window;
+        const floatWin = new StubFloatWindow() as object as window.Window;
+        const indWin = new StubFloatWindow() as object as window.Window;
+        const mainStage = new StubTrackedSubWindowStage(
+          () => Promise.resolve(floatWin),
+          mainWin,
+        ) as object as window.WindowStage;
+        const indStage = new StubMainWindowOnlyStage(indWin) as object as window.WindowStage;
+
+        const closedWindows: number[] = [];
+        const observerLifecycle: ApplicationLifecycle = {
+          bridgePlugins: [],
+          environmentCallback: {
+            onConfigurationUpdated: (): void => {},
+            onMemoryLevel: (): void => {},
+          },
+          windowStageEventCallback: {
+            onWindowStageCreate: (): void => {},
+            onWindowStageDestroy: (): void => {},
+            onAbilityCreate: (): void => {},
+            onAbilityCreateWithWant: (): void => {},
+            onAbilityDestroy: (): void => {},
+            onAbilitySaveState: (): string => "",
+            onWindowStageEvent: (): void => {},
+            onWindowSizeChange: (): void => {},
+            onWindowRectChange: (): void => {},
+            onWindowFocusChange: (): void => {},
+            onAvoidAreaChange: (): void => {},
+            onSubWindowClosed: (wid: number): void => {
+              closedWindows.push(wid);
+            },
+            onNewWant: (): void => {},
+          },
+          keyboardEventCallback: {
+            onKeyboardHeightChange: (): void => {},
+          },
+        };
+        const observerHost: WindowObserverHost = {
+          getSessionId: (): string => "",
+          ownsManagedWindow: (wid: number): boolean => wid === floatId || wid === indId,
+          isStageCurrent: (): boolean => true,
+          forEachLifecycle: (handler: (lifecycle: ApplicationLifecycle) => void): void => {
+            handler(observerLifecycle);
+          },
+          collectMainWindowRecipients: (): ApplicationLifecycle[] => [],
+          getFallbackMainWindow: (): window.Window | undefined => undefined,
+          onWindowStageEvent: (): void => {},
+          logCallbackError: (): void => {},
+        };
+        const observer = new WindowEventObserver(observerHost);
+
+        wm.registerUIAbilityStage(0, mainStage, {} as common.UIAbilityContext, false, false);
+        wm.registerUIAbilityStage(indId, indStage, {} as common.UIAbilityContext, false, false);
+        observer.attachWindowManagerCallbacks(wm);
+        // Attaching twice is idempotent and must not duplicate close notifications.
+        observer.attachWindowManagerCallbacks(wm);
+        try {
+          await wm.createSubWindow(
+            { name: "stage_owned_float", windowId: floatId },
+            {
+              ownerStage: mainStage,
+            },
+          );
+          expect(wm.getWindow(floatId) === floatWin).assertTrue();
+          expect(wm.getWindow(indId) === indWin).assertTrue();
+
+          // Unregister stage and detach only stage listeners (matching NativeAbility.onWindowStageDestroy).
+          wm.unregisterUIAbilityStage(0, mainStage);
+          observer.detachStageListeners();
+
+          expect(wm.getWindow(floatId)).assertUndefined();
+          expect(closedWindows.length).assertEqual(1);
+          expect(closedWindows[0]).assertEqual(floatId);
+          // Independent NativeWindowAbility window survives main WindowStage teardown,
+          // and closing it before a replacement main stage attaches STILL delivers onSubWindowClosed.
+          expect(wm.getWindow(indId) === indWin).assertTrue();
+          wm.unregisterUIAbilityStage(indId, indStage);
+          expect(closedWindows.length).assertEqual(2);
+          expect(closedWindows[1]).assertEqual(indId);
+
+          // Full observer.detach() stops further WindowManager notifications (session teardown).
+          observer.detach();
+          wm.registerUIAbilityStage(indId, indStage, {} as common.UIAbilityContext, false, false);
+          wm.unregisterUIAbilityStage(indId, indStage);
+          expect(closedWindows.length).assertEqual(2);
+        } finally {
+          observer.detach();
+          wm.removeWindow(floatId, floatWin);
+          wm.unregisterUIAbilityStage(indId, indStage);
+          wm.unregisterUIAbilityStage(0, mainStage);
+        }
+      },
+    );
+    it("lateCreateSubWindowAfterStageReplacementRollsBackAndDestroysWindow", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const lateId = 9_103;
+      const mainWinA = new StubFloatWindow() as object as window.Window;
+      const mainWinB = new StubFloatWindow() as object as window.Window;
+      const lateStub = new StubFloatWindow();
+      const lateWin = lateStub as object as window.Window;
+      let resolveSubWindow: ((win: window.Window) => void) | undefined;
+      const stageA = new StubTrackedSubWindowStage(
+        () =>
+          new Promise<window.Window>((resolve) => {
+            resolveSubWindow = resolve;
+          }),
+        mainWinA,
+      ) as object as window.WindowStage;
+      const stageB = new StubMainWindowOnlyStage(mainWinB) as object as window.WindowStage;
+
+      wm.registerUIAbilityStage(0, stageA, {} as common.UIAbilityContext, false, false);
+      try {
+        const pendingCreate = wm.createSubWindow(
+          { name: "late_float", windowId: lateId },
+          { ownerStage: stageA },
+        );
+        // Retire stageA and register replacement stageB while createSubWindowWithOptions is in flight.
+        wm.unregisterUIAbilityStage(0, stageA);
+        wm.registerUIAbilityStage(0, stageB, {} as common.UIAbilityContext, false, false);
+
+        resolveSubWindow?.(lateWin);
+        let failed = false;
+        try {
+          await pendingCreate;
+        } catch {
+          failed = true;
+        }
+        expect(failed).assertTrue();
+        expect(lateStub.destroyWindowCalls).assertEqual(1);
+        expect(wm.getWindow(lateId)).assertUndefined();
+      } finally {
+        resolveSubWindow?.(lateWin);
+        wm.removeWindow(lateId, lateWin);
+        wm.unregisterUIAbilityStage(0, stageB);
+        wm.unregisterUIAbilityStage(0, stageA);
+      }
+    });
+    it("unregisterComponentRootWithExpectedRootIgnoresStaleComponentCleanup", 0, () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const wid = 9_104;
+      const rootA = new StubRootFrameNode("rootA") as object as FrameNode;
+      const rootB = new StubRootFrameNode("rootB") as object as FrameNode;
+      const underlayA = new StubRootFrameNode("underlayA") as object as FrameNode;
+      const underlayB = new StubRootFrameNode("underlayB") as object as FrameNode;
+      let detachedB = 0;
+      try {
+        wm.registerComponentRoot(wid, rootA);
+        wm.registerUnderlayComponentRoot(wid, underlayA);
+        wm.registerComponentRoot(wid, rootB);
+        wm.registerUnderlayComponentRoot(wid, underlayB);
+        wm.onRootDetached(wid, (): void => {
+          detachedB += 1;
+        });
+
+        // Stale component A disappearing must NOT unregister B's roots or fire B's cleanup.
+        wm.unregisterComponentRoot(wid, rootA);
+        wm.unregisterUnderlayComponentRoot(wid, underlayA);
+        expect(wm.getComponentRoot(wid) === rootB).assertTrue();
+        expect(wm.getUnderlayComponentRoot(wid) === underlayB).assertTrue();
+        expect(detachedB).assertEqual(0);
+
+        // Matching component B disappearing unregisters both and fires B's cleanup once.
+        wm.unregisterComponentRoot(wid, rootB);
+        wm.unregisterUnderlayComponentRoot(wid, underlayB);
+        expect(wm.getComponentRoot(wid)).assertUndefined();
+        expect(wm.getUnderlayComponentRoot(wid)).assertUndefined();
+        expect(detachedB).assertEqual(1);
+      } finally {
+        wm.removeWindow(wid);
+      }
     });
     it("oneNativeModuleRejectsASecondDefaultXComponent", 0, async () => {
       const moduleName = "single_component_module";

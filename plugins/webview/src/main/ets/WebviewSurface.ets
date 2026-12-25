@@ -56,6 +56,8 @@ import {
   clearSurfaceHitExclusions,
   detachEntryNode,
   mountEntryNode,
+  resolveParentHandleWindowId,
+  subscribeSubWindowRetirement,
   syncSurfaceHitExclusions,
 } from "./WebviewLayout";
 import {
@@ -210,7 +212,8 @@ export class WebviewSurface {
     if (windowId <= 0 || this.windowCleanups.has(windowId)) {
       return;
     }
-    const unsubscribe = WindowManager.getInstance().registerWindowCleanupCallback(
+    const unsubscribe = subscribeSubWindowRetirement(
+      WindowManager.getInstance(),
       windowId,
       (): void => {
         this.windowCleanups.delete(windowId);
@@ -292,7 +295,12 @@ export class WebviewSurface {
     this.assertActive();
     this.assertCallActive(callContext);
 
-    const windowId = payload.windowId ?? 0;
+    const parentHandle = payload.parentHandle ?? null;
+    const windowId = resolveParentHandleWindowId(
+      this.pluginContext,
+      parentHandle,
+      payload.windowId,
+    );
     const isSubWindow = windowId > 0;
     const wm = isSubWindow ? WindowManager.getInstance() : null;
 
@@ -337,7 +345,6 @@ export class WebviewSurface {
     }
 
     const eventOptions = normalizeEventOptions(payload.eventOptions);
-    const parentHandle = payload.parentHandle ?? null;
     const nativeTag = allocateWebviewNativeTag(this.pluginContext.sessionId);
     let builderUiCtx: UIContext;
     if (isSubWindow) {

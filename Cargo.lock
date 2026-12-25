@@ -784,6 +784,7 @@ dependencies = [
  "ohos-udmf-binding",
  "ohos-window-manager-binding",
  "ohos-xcomponent-binding",
+ "raw-window-handle",
 ]
 
 [[package]]
