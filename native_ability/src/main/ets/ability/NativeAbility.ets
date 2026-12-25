@@ -41,6 +41,7 @@ import {
 } from "../helper/cursor_feed";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { ProcessInitializer } from "./ProcessInitializer";
+import { SessionWindowEvents } from "./SessionWindowEvents";
 
 export const STATE_KEY = "ohos.rs.ability.application.state";
 
@@ -194,6 +195,7 @@ export class NativeAbility extends UIAbility {
     this.bridgeSessionId = "";
     this.moduleRuntimes = [];
     this.windowStageActive = false;
+    SessionWindowEvents.detach(previousSessionId);
     clearSessionNativeMouseTracked(previousSessionId);
     const ownsAppSession =
       previousSessionId !== "" && AppStorage.get<string>("bridgeSessionId") === previousSessionId;
@@ -725,6 +727,7 @@ export class NativeAbility extends UIAbility {
         throw new Error("Bridge session is unavailable during window-stage-create");
       }
 
+      SessionWindowEvents.detach(this.bridgeSessionId);
       this.windowObserver.detach();
       this.registeredWindowStage = windowStage;
       for (const r of this.moduleRuntimes) ProcessInitializer.bindStage(r.moduleName, windowStage);
@@ -846,6 +849,9 @@ export class NativeAbility extends UIAbility {
       sessionId !== "" && wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
     if (hasSurvivors) {
       this.handoffPending = true;
+      // Take over window event forwarding synchronously after the main-window observer was
+      // detached: the surviving independent windows keep emitting hub events during handoff.
+      SessionWindowEvents.attach(sessionId);
       hilog.info(
         DOMAIN,
         "NativeAbility",
@@ -907,6 +913,9 @@ export class NativeAbility extends UIAbility {
     this.unregisterOwnedWindowStage();
     const sessionId = this.bridgeSessionId;
     if (sessionId) {
+      // Synchronous hand-off from the instance observer to the session-level forwarder (no await
+      // between detach and attach, so surviving window events are not lost during handoff).
+      SessionWindowEvents.attach(sessionId);
       await Promise.all(
         this.moduleRuntimes.map((r) =>
           BridgeHostRegistry.clearWindowStage(sessionId, r.moduleName).catch((e: Error): void => {
@@ -1121,6 +1130,7 @@ export class NativeAbility extends UIAbility {
     if (this.bridgeSessionId !== sessionId) {
       return;
     }
+    SessionWindowEvents.detach(sessionId);
     BridgeHostRegistry.markProcessExiting();
     BridgeHostRegistry.beginClosing(sessionId);
     this.notifyRuntimesDestroy(this.moduleRuntimes);
@@ -1219,6 +1229,7 @@ export class NativeAbility extends UIAbility {
     const wm = WindowManager.tryGetInstance();
     const hasSurvivors = wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
     if (hasSurvivors) {
+      SessionWindowEvents.attach(sessionId);
       hilog.info(
         DOMAIN,
         "NativeAbility",
@@ -1229,6 +1240,7 @@ export class NativeAbility extends UIAbility {
         await this.handoffSession(sessionId);
       });
     }
+    SessionWindowEvents.detach(sessionId);
     if (this.handoffPending) {
       hilog.info(
         DOMAIN,

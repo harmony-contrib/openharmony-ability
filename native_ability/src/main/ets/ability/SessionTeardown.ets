@@ -9,6 +9,7 @@ import {
 import { NativeModuleLoader } from "../runtime/NativeModuleLoader";
 import { WindowManager } from "../window/WindowManager";
 import { ProcessInitializer } from "./ProcessInitializer";
+import { SessionWindowEvents } from "./SessionWindowEvents";
 import { ApplicationLifecycle, BridgeEmptyLifecyclePayload } from "./type";
 
 /**
@@ -51,18 +52,42 @@ export class SessionTeardown {
   static propagatePrimaryPromotion(promotedWindowId: number): void {
     const wm = WindowManager.tryGetInstance();
     if (wm === null) {
+      hilog.warn(
+        DOMAIN,
+        "SessionTeardown",
+        "propagatePrimaryPromotion skipped: WindowManager is not initialized (promoted=%{public}d)",
+        promotedWindowId,
+      );
       return;
     }
     const sessionId = BridgeHostRegistry.findActiveSessionId();
     if (!sessionId) {
+      hilog.info(
+        DOMAIN,
+        "SessionTeardown",
+        "propagatePrimaryPromotion skipped: no active session (promoted=%{public}d)",
+        promotedWindowId,
+      );
       return;
     }
     const primaryId = wm.getPrimaryWindowId();
     const context = wm.getPrimaryContext();
     const stage = wm.getPrimaryStage();
     if (primaryId !== Number(promotedWindowId) || context === undefined || stage === undefined) {
+      hilog.info(
+        DOMAIN,
+        "SessionTeardown",
+        "propagatePrimaryPromotion skipped: primary no longer matches promoted stage (promoted=%{public}d, primary=%{public}d, hasContext=%{public}s, hasStage=%{public}s)",
+        promotedWindowId,
+        primaryId,
+        String(context !== undefined),
+        String(stage !== undefined),
+      );
       return;
     }
+    // Idempotent: make sure the session-level window event forwarder is attached (it may already
+    // have been attached during handoff / main stage destroy).
+    SessionWindowEvents.attach(sessionId);
     void (async (): Promise<void> => {
       // Update the ProcessInitializer context mapping and snapshot the lifecycle targets before
       // rebindPrimary delivers plugin lifecycle so plugins observe the new primary context/stage.
@@ -94,6 +119,12 @@ export class SessionTeardown {
         return;
       }
       if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+        hilog.info(
+          DOMAIN,
+          "SessionTeardown",
+          "propagatePrimaryPromotion: session %{public}s is no longer active; skipping promotion notify",
+          sessionId,
+        );
         return;
       }
       // A newer promotion (another survivor close or a handoff) owns the session if the primary
@@ -136,7 +167,15 @@ export class SessionTeardown {
         primaryId,
         sessionId,
       );
-    })();
+    })().catch((e: Error): void => {
+      hilog.error(
+        DOMAIN,
+        "SessionTeardown",
+        "propagatePrimaryPromotion failed for %{public}s: %{public}s",
+        sessionId,
+        String(e),
+      );
+    });
   }
 
   static async finalize(sessionId: string): Promise<void> {
@@ -147,6 +186,8 @@ export class SessionTeardown {
     SessionTeardown.finalizing.add(sessionId);
     let completed = false;
     try {
+      // No window events may reach the session lifecycles once final teardown begins.
+      SessionWindowEvents.detach(sessionId);
       // Another path (e.g. the main NativeAbility final teardown) may already be closing it.
       if (!BridgeHostRegistry.isSessionActive(sessionId)) {
         return;

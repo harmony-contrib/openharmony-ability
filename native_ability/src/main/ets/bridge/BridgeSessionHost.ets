@@ -506,6 +506,9 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       if (!this.isLive() || generation !== this.windowStageGeneration) {
         return;
       }
+      if (!this.isPromotedPrimaryCurrent(windowId)) {
+        return;
+      }
       this.primaryAbilityContext = abilityContext;
       this.windowStage = windowStage;
       this.windowStageReady = true;
@@ -515,6 +518,9 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
         payload: new BridgeEmptyLifecyclePayload(),
       });
       if (!this.isLive() || generation !== this.windowStageGeneration || !this.windowStageReady) {
+        return;
+      }
+      if (!this.isPromotedPrimaryCurrent(windowId)) {
         return;
       }
       this.windowStageLifecycleReady = true;
@@ -532,12 +538,28 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       ) {
         return;
       }
+      if (!this.isPromotedPrimaryCurrent(windowId)) {
+        return;
+      }
       this.uiContextLifecycleReady = true;
       console.info(
         `[BridgeHost:${this.moduleName}] primary stage promoted to windowId=${windowId} (session ${this.sessionId})`,
       );
       this.notifyContextChanged();
     });
+  }
+
+  /**
+   * Re-checks that the promoted window id is still the current primary before a queued rebind
+   * task writes readiness/plugin lifecycle, so a stale promotion cannot overwrite a newer one.
+   */
+  private isPromotedPrimaryCurrent(windowId: number): boolean {
+    const wm = WindowManager.tryGetInstance();
+    if (wm === null) {
+      return true;
+    }
+    const currentPrimary = wm.getPrimaryWindowId();
+    return currentPrimary < 0 || currentPrimary === windowId;
   }
 
   async emitLifecycle(event: BridgeLifecycleEvent): Promise<void> {

@@ -196,6 +196,12 @@ export class StatusbarPlugin extends AsyncPluginBase {
     if (this.platformContext === newContext) {
       return;
     }
+    try {
+      this.ensureApi14("rebind");
+    } catch (e) {
+      hilog.warn(DOMAIN, "StatusbarPlugin", "rebind skipped: %{public}s", String(e));
+      return;
+    }
     void runStatusBarMutation(async (): Promise<void> => {
       // Re-read the cached options inside the serialized mutation so a concurrent update-icon /
       // update-menu-items / update-tips that ran first is reflected in the rebind payload.

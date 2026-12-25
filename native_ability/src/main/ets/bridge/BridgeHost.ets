@@ -38,6 +38,8 @@ export class BridgeHostRegistry {
   private static readonly sessions: Map<string, Map<string, BridgeSessionHost>> = new Map();
   private static readonly moduleOwners: Map<string, string> = new Map();
   private static readonly sessionPrimaryWindowIds: Map<string, number> = new Map();
+  private static readonly sessionRebindTokens: Map<string, number> = new Map();
+  private static nextRebindToken: number = 1;
   private static readonly sessionWindowRangeClosingListeners: Set<
     (minWindowId: number, maxWindowId: number) => void
   > = new Set();
@@ -385,10 +387,47 @@ export class BridgeHostRegistry {
         return;
       }
     }
+    // Per-session promotion token: a newer rebindPrimary supersedes any in-flight older one, so
+    // the older promotion cannot write its stage to a later host after a newer promotion started.
+    const token = BridgeHostRegistry.nextRebindToken++;
+    BridgeHostRegistry.sessionRebindTokens.set(sessionId, token);
     BridgeHostRegistry.sessionPrimaryWindowIds.set(sessionId, wid);
     for (const host of hosts.values()) {
+      if (!BridgeHostRegistry.isRebindCurrent(sessionId, token, wid, wm)) {
+        console.warn(
+          `[BridgeHostRegistry] rebindPrimary aborted before host '${host.moduleName}': windowId=${wid} was superseded (session ${sessionId})`,
+        );
+        return;
+      }
       await host.rebindPrimary(wid, abilityContext, windowStage);
+      if (!BridgeHostRegistry.isRebindCurrent(sessionId, token, wid, wm)) {
+        console.warn(
+          `[BridgeHostRegistry] rebindPrimary aborted after host '${host.moduleName}': windowId=${wid} was superseded (session ${sessionId})`,
+        );
+        return;
+      }
     }
+  }
+
+  private static isRebindCurrent(
+    sessionId: string,
+    token: number,
+    windowId: number,
+    wm: WindowManager | null,
+  ): boolean {
+    if (BridgeHostRegistry.sessionRebindTokens.get(sessionId) !== token) {
+      return false;
+    }
+    if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+      return false;
+    }
+    if (wm !== null) {
+      const currentPrimary = wm.getPrimaryWindowId();
+      if (currentPrimary >= 0 && currentPrimary !== windowId) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static getPrimaryWindowId(sessionId: string): number {
@@ -601,6 +640,7 @@ export class BridgeHostRegistry {
     if (!hosts) return;
     BridgeHostRegistry.sessions.delete(sessionId);
     BridgeHostRegistry.sessionPrimaryWindowIds.delete(sessionId);
+    BridgeHostRegistry.sessionRebindTokens.delete(sessionId);
     // Release module ownership synchronously, before any await: a relaunch (D10 fallback) during
     // the in-flight dispose must be able to prepare a fresh session for the same module instead
     // of failing with "already belongs to active Ability session".
