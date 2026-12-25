@@ -18,6 +18,9 @@ import { ApplicationLifecycle, BridgeEmptyLifecyclePayload } from "./type";
  * surviving `NativeWindowAbility` instances own the session. When the last one is destroyed,
  * this coordinator performs the final teardown (ability-destroy lifecycle, bridge release,
  * render disposal, storage reset). Idempotent per session id.
+ *
+ * Process-wide lookups (`findActiveSessionId`) assume the single-active-session invariant
+ * enforced by Rust (`begin_bridge_session` rejects a second active session per module).
  */
 export class SessionTeardown {
   private static readonly finalizing: Set<string> = new Set();
@@ -61,20 +64,8 @@ export class SessionTeardown {
       return;
     }
     void (async (): Promise<void> => {
-      try {
-        await BridgeHostRegistry.rebindPrimary(sessionId, primaryId, context, stage);
-      } catch (e) {
-        hilog.warn(
-          DOMAIN,
-          "SessionTeardown",
-          "propagatePrimaryPromotion: rebindPrimary failed for %{public}s: %{public}s",
-          sessionId,
-          String(e),
-        );
-      }
-      if (!BridgeHostRegistry.isSessionActive(sessionId)) {
-        return;
-      }
+      // Update the ProcessInitializer context mapping and snapshot the lifecycle targets before
+      // rebindPrimary delivers plugin lifecycle so plugins observe the new primary context/stage.
       const moduleNames = BridgeHostRegistry.getSessionModuleNames(sessionId);
       const lifecycles = ProcessInitializer.getLifecycles();
       const targets: PrimaryStagePromotedTarget[] = [];
@@ -89,6 +80,33 @@ export class SessionTeardown {
           onPrimaryStagePromoted: (windowId: number, nativeWindowId: number): boolean | void =>
             lifecycle.windowStageEventCallback.onPrimaryStagePromoted?.(windowId, nativeWindowId),
         });
+      }
+      try {
+        await BridgeHostRegistry.rebindPrimary(sessionId, primaryId, context, stage);
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "SessionTeardown",
+          "propagatePrimaryPromotion: rebindPrimary failed for %{public}s: %{public}s",
+          sessionId,
+          String(e),
+        );
+        return;
+      }
+      if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+        return;
+      }
+      // A newer promotion (another survivor close or a handoff) owns the session if the primary
+      // moved while this async rebind was awaiting; do not promote stale readiness in Rust.
+      if (wm.getPrimaryWindowId() !== primaryId || wm.getPrimaryStage() !== stage) {
+        hilog.info(
+          DOMAIN,
+          "SessionTeardown",
+          "propagatePrimaryPromotion: primary changed while rebinding (target=%{public}d, now=%{public}d); skipping promotion notify",
+          primaryId,
+          wm.getPrimaryWindowId(),
+        );
+        return;
       }
       let nativeWindowId = 0;
       try {
@@ -127,6 +145,7 @@ export class SessionTeardown {
       return;
     }
     SessionTeardown.finalizing.add(sessionId);
+    let completed = false;
     try {
       // Another path (e.g. the main NativeAbility final teardown) may already be closing it.
       if (!BridgeHostRegistry.isSessionActive(sessionId)) {
@@ -202,6 +221,7 @@ export class SessionTeardown {
         }
       } catch {}
       await BridgeHostRegistry.dispose(sessionId);
+      completed = true;
     } catch (e) {
       hilog.error(
         DOMAIN,
@@ -212,7 +232,11 @@ export class SessionTeardown {
       );
     } finally {
       SessionTeardown.finalizing.delete(sessionId);
-      SessionTeardown.finalized.add(sessionId);
+      // Only latch `finalized` after a successful teardown; a failed/early-returned attempt must
+      // stay retryable (e.g. a later maybeFinalize call).
+      if (completed) {
+        SessionTeardown.finalized.add(sessionId);
+      }
     }
   }
 }

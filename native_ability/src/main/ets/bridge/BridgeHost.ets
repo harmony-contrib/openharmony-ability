@@ -371,9 +371,23 @@ export class BridgeHostRegistry {
   ): Promise<void> {
     const hosts = BridgeHostRegistry.sessions.get(sessionId);
     if (!hosts) return;
-    BridgeHostRegistry.sessionPrimaryWindowIds.set(sessionId, Number(windowId));
+    const wid = Number(windowId);
+    // Guard against a stale rebind racing a newer promotion: when a primary stage is known,
+    // only the current primary may be rebound (the higher generation would otherwise win and
+    // leave hosts pointing at a stage that is no longer primary).
+    const wm = WindowManager.tryGetInstance();
+    if (wm !== null) {
+      const currentPrimary = wm.getPrimaryWindowId();
+      if (currentPrimary >= 0 && currentPrimary !== wid) {
+        console.warn(
+          `[BridgeHostRegistry] rebindPrimary ignored: windowId=${wid} is not the current primary (primary=${currentPrimary}, session ${sessionId})`,
+        );
+        return;
+      }
+    }
+    BridgeHostRegistry.sessionPrimaryWindowIds.set(sessionId, wid);
     for (const host of hosts.values()) {
-      await host.rebindPrimary(Number(windowId), abilityContext, windowStage);
+      await host.rebindPrimary(wid, abilityContext, windowStage);
     }
   }
 

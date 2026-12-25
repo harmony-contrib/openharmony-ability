@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `get-url` falls back to the id-indexed live controller when the scoped lookup returns `undefined` (not only when it throws), keeping independent-window controllers reachable after a primary handoff.
 
 
 

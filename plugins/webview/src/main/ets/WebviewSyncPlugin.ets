@@ -61,6 +61,9 @@ export class WebviewSyncPlugin extends SyncPluginBase {
       try {
         controller = liveWebviewController(context.getRootFrameNode(), request.id);
       } catch {
+        controller = undefined;
+      }
+      if (controller === undefined) {
         controller = liveWebviewControllerById(request.id);
       }
       if (controller === undefined) {

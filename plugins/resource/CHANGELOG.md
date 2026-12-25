@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Re-push the primary Ability context's `resourceManager` on `ui-context-ready` so a main-Ability handoff to a surviving independent UIAbility window keeps Rust reading through a live Ability context.
 
 
 

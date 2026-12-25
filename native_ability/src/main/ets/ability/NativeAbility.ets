@@ -815,7 +815,12 @@ export class NativeAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
-    if (!this.acceptingLifecycle) return;
+    if (!this.acceptingLifecycle) {
+      // Deferred duplicate launch (D10): the captured stage is gone; never replay a destroyed
+      // WindowStage into onWindowStageCreate if the existing session ends before recovery.
+      this.deferredWindowStage = undefined;
+      return;
+    }
     this.windowStageGeneration += 1;
     this.windowObserver.detach();
     this.displayMonitor.unregister();
@@ -1000,7 +1005,51 @@ export class NativeAbility extends UIAbility {
       return;
     }
 
-    await BridgeHostRegistry.rebindPrimary(sessionId, survivorId, survivorContext, survivorStage);
+    // Re-resolve the primary stage after the async main-stage cleanup: the initially selected
+    // survivor may have been destroyed (or the last survivor may have closed) while
+    // destroyMainWindowStageForHandoff was awaiting. Following the current primary avoids
+    // rebinding a dead stage and racing the newer promotion's rebind.
+    const targetId = wm.getPrimaryWindowId();
+    const targetContext = wm.getPrimaryContext();
+    const targetStage = wm.getPrimaryStage();
+    if (targetId < 0 || targetContext === undefined || targetStage === undefined) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: no live primary stage remains after main stage cleanup; finalizing session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+    if (targetId !== survivorId) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: primary moved from %{public}d to %{public}d during cleanup; rebinding current primary (session %{public}s)",
+        survivorId,
+        targetId,
+        sessionId,
+      );
+    }
+    // Update the ProcessInitializer mapping before rebindPrimary delivers plugin lifecycle so
+    // plugins see the new primary context/stage while handling window-stage-create/ui-context-ready.
+    for (const runtime of this.moduleRuntimes) {
+      ProcessInitializer.rebindPrimaryContext(runtime.moduleName, targetContext, targetStage);
+    }
+    try {
+      await BridgeHostRegistry.rebindPrimary(sessionId, targetId, targetContext, targetStage);
+    } catch (e) {
+      hilog.error(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: rebindPrimary failed for session %{public}s: %{public}s",
+        sessionId,
+        String(e),
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
     if (this.bridgeSessionId !== sessionId || !BridgeHostRegistry.isSessionActive(sessionId)) {
       hilog.info(
         DOMAIN,
@@ -1011,8 +1060,16 @@ export class NativeAbility extends UIAbility {
       this.clearInstanceAfterHandoff(sessionId);
       return;
     }
-    for (const runtime of this.moduleRuntimes) {
-      ProcessInitializer.rebindPrimaryContext(runtime.moduleName, survivorContext, survivorStage);
+    if (wm.getPrimaryWindowId() !== targetId) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: primary changed again during rebind (target=%{public}d, now=%{public}d); newer promotion owns the session",
+        targetId,
+        wm.getPrimaryWindowId(),
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
     }
     let survivorNativeWindowId = 0;
     try {
@@ -1023,7 +1080,7 @@ export class NativeAbility extends UIAbility {
     } catch {}
     notifyPrimaryStagePromoted(
       sessionId,
-      survivorId,
+      targetId,
       survivorNativeWindowId,
       this.moduleRuntimes.map(
         (runtime: NativeModuleRuntime): PrimaryStagePromotedTarget => ({
@@ -1042,7 +1099,7 @@ export class NativeAbility extends UIAbility {
       "NativeAbility",
       "Session %{public}s handed off to primary stage windowId=%{public}d",
       sessionId,
-      survivorId,
+      targetId,
     );
     this.clearInstanceAfterHandoff(sessionId);
   }

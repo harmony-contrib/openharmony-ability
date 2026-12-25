@@ -416,8 +416,13 @@ pub fn create_lifecycle_handle<'a>(
             } else {
                 false
             };
-            let _ = on_primary_stage_promoted_app
-                .dispatch_plugin_lifecycle(PluginLifecycleEvent::PrimaryStagePromoted);
+            if let Err(error) = on_primary_stage_promoted_app
+                .dispatch_plugin_lifecycle(PluginLifecycleEvent::PrimaryStagePromoted)
+            {
+                crate::warn!(
+                    "[lifecycle] on_primary_stage_promoted: dispatch_plugin_lifecycle failed: {error}"
+                );
+            }
             Ok(native_mouse_tracked)
         })?;
 

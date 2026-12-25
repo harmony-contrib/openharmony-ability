@@ -203,12 +203,13 @@ export class AppControlPlugin extends SyncPluginBase {
       if (wm === null) {
         throw new Error("close-ability requires WindowManager to be initialized");
       }
-      // Resolve the target stage explicitly. `main` (the default, or windowId 0) must never fall
-      // back to the promoted primary survivor when stage 0 is already gone (e.g. the system
-      // destroyed the main Ability): that would terminate a surviving independent window. Only an
-      // explicit `primary` request targets the current primary stage.
+      // Resolve the target stage explicitly. An explicit windowId always wins (including
+      // windowId 0 = main). Otherwise `main` (the default) must never fall back to the promoted
+      // primary survivor when stage 0 is already gone (e.g. the system destroyed the main
+      // Ability): that would terminate a surviving independent window. Only an explicit
+      // `primary` request targets the current primary stage.
       let targetWindowId: number;
-      if (request.windowId !== undefined && request.windowId !== 0) {
+      if (request.windowId !== undefined) {
         targetWindowId = request.windowId;
       } else if (request.target === "primary") {
         targetWindowId = wm.getPrimaryWindowId();

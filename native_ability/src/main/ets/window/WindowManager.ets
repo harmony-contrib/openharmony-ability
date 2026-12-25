@@ -199,7 +199,12 @@ export class WindowManager {
   }
 
   getPrimaryContext(): common.UIAbilityContext | undefined {
-    return this.stages.getPrimaryContext() ?? this.context;
+    const primaryContext = this.stages.getPrimaryContext();
+    if (primaryContext !== undefined) {
+      return primaryContext;
+    }
+    // No primary stage (primaryWindowId < 0): do not fall back to the stale last-known context.
+    return this.stages.getPrimaryWindowId() < 0 ? undefined : this.context;
   }
 
   hasLiveUIAbilityWindows(): boolean {
@@ -216,7 +221,7 @@ export class WindowManager {
   }
 
   hasAnyUIAbilityStage(): boolean {
-    return this.stages.getStageIds().length > 0;
+    return this.stages.getLiveStageIds().length > 0;
   }
 
   promotePrimaryStage(windowId: number): boolean {
@@ -229,6 +234,15 @@ export class WindowManager {
         DOMAIN,
         "WindowManager",
         "promotePrimaryStage: stage id=%{public}d is terminating",
+        wid,
+      );
+      return false;
+    }
+    if (!this.stages.getLiveStageIds().includes(wid)) {
+      hilog.warn(
+        DOMAIN,
+        "WindowManager",
+        "promotePrimaryStage: stage id=%{public}d is not live",
         wid,
       );
       return false;
@@ -1465,19 +1479,38 @@ export class WindowManager {
       return true;
     }
     hilog.info(DOMAIN, "WindowManager", "closeAbility requested: id=%{public}d", targetId);
+    const claimedContext = ctx;
     setTimeout((): void => {
       try {
-        ctx.terminateSelf().catch((e: BusinessError): void => {
-          this.releaseAbilityTermination(targetId);
-          hilog.error(
-            DOMAIN,
-            "WindowManager",
-            "closeAbility terminateSelf failed id=%{public}d: %{public}d %{public}s",
-            targetId,
-            e.code,
-            e.message,
-          );
-        });
+        ctx
+          .terminateSelf()
+          .then((): void => {
+            // terminateSelf resolving normally is followed by onWindowStageDestroy/unregister.
+            // If the stage is still registered under the same context after a short grace
+            // window, release the claim so the stage is not stuck "terminating" forever.
+            setTimeout((): void => {
+              if (this.stages.getContext(targetId) === claimedContext) {
+                this.releaseAbilityTermination(targetId);
+                hilog.warn(
+                  DOMAIN,
+                  "WindowManager",
+                  "closeAbility: stage id=%{public}d still registered 1500ms after terminateSelf resolved; releasing termination claim",
+                  targetId,
+                );
+              }
+            }, 1500);
+          })
+          .catch((e: BusinessError): void => {
+            this.releaseAbilityTermination(targetId);
+            hilog.error(
+              DOMAIN,
+              "WindowManager",
+              "closeAbility terminateSelf failed id=%{public}d: %{public}d %{public}s",
+              targetId,
+              e.code,
+              e.message,
+            );
+          });
       } catch (err) {
         this.releaseAbilityTermination(targetId);
         hilog.error(
