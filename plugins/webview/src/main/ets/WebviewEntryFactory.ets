@@ -125,7 +125,7 @@ export function buildManagedWebview(
       },
     ),
     id: payload.id,
-    windowId: payload.windowId ?? null,
+    windowId: windowId > 0 ? windowId : (payload.windowId ?? null),
     underlay: payload.underlay === true,
     mountParentHandle: parentHandle,
     mountedUnderlay: false,

@@ -1,6 +1,10 @@
 import common from "@ohos.app.ability.common";
+import { FrameNode } from "@ohos.arkui.node";
 import { UIContext, window } from "@kit.ArkUI";
+import { BridgePluginContext, WindowManager } from "@ohos-rs/ability";
 import { describe, expect, it } from "@ohos/hypium";
+import { buildManagedWebview, WebviewEntryFactoryContext } from "../main/ets/WebviewEntryFactory";
+import { NewWindowDialogHost } from "../main/ets/NewWindowDialog";
 import {
   buildFileSuffixFilters,
   buildFileSuffixFiltersFromGroups,
@@ -13,6 +17,10 @@ import {
   handleWebviewPrompt,
   webDialogTitle,
 } from "../main/ets/WebviewJsDialogs";
+import {
+  resolveParentHandleWindowId,
+  subscribeSubWindowRetirement,
+} from "../main/ets/WebviewLayout";
 import { WebviewPendingHandlers } from "../main/ets/WebviewPendingHandlers";
 
 class FakeJsResult {
@@ -76,6 +84,49 @@ class FakeHostWindow {
   getUIContext(): UIContext {
     return this.ctx as object as UIContext;
   }
+}
+
+class FakeNodeWindowContext {
+  private readonly handleWindows: Map<number, number>;
+
+  constructor(handleWindows: Map<number, number>) {
+    this.handleWindows = handleWindows;
+  }
+
+  getFrameNodeWindowId = (handle: number): number => {
+    const wid = this.handleWindows.get(handle);
+    if (wid === undefined) {
+      throw new Error(`Unknown ohos.node handle '${handle}'`);
+    }
+    return wid;
+  };
+
+  getFrameNode = (handle: number, expectedWindowId?: number): FrameNode => {
+    const wid = this.handleWindows.get(handle);
+    if (wid === undefined) {
+      throw new Error(`Unknown ohos.node handle '${handle}'`);
+    }
+    if (expectedWindowId !== undefined && wid !== expectedWindowId) {
+      throw new Error(`Window mismatch: ${wid} != ${expectedWindowId}`);
+    }
+    return new FakeHostWindow() as object as FrameNode;
+  };
+}
+
+class FakeLegacyNodeContext {
+  private readonly handleWindows: Map<number, number>;
+
+  constructor(handleWindows: Map<number, number>) {
+    this.handleWindows = handleWindows;
+  }
+
+  getFrameNode = (handle: number, expectedWindowId?: number): FrameNode => {
+    const wid = this.handleWindows.get(handle);
+    if (wid === undefined || (expectedWindowId !== undefined && wid !== expectedWindowId)) {
+      throw new Error("handle mismatch");
+    }
+    return new FakeHostWindow() as object as FrameNode;
+  };
 }
 
 interface FakeFileSelectorEvent {
@@ -450,6 +501,150 @@ export default function webviewUiHelpersTest() {
       ).assertTrue();
       expect(detachedCaptureResult.calls.length).assertEqual(1);
       expect(detachedCaptureResult.calls[0].length).assertEqual(0);
+    });
+
+    it("resolveParentHandleWindowIdPreventsCrossWindowUiContextMismatch", 0, () => {
+      const handleWindows = new Map<number, number>();
+      handleWindows.set(10, 0);
+      handleWindows.set(20, 7);
+      const fakeContext = new FakeNodeWindowContext(handleWindows) as object as BridgePluginContext;
+
+      const expectThrows = (fn: () => void): void => {
+        let threw = false;
+        try {
+          fn();
+        } catch {
+          threw = true;
+        }
+        expect(threw).assertTrue();
+      };
+
+      // No parentHandle preserves requestedWindowId (defaulting to 0).
+      expect(resolveParentHandleWindowId(fakeContext, null, undefined)).assertEqual(0);
+      expect(resolveParentHandleWindowId(fakeContext, null, null)).assertEqual(0);
+      expect(resolveParentHandleWindowId(fakeContext, null, 7)).assertEqual(7);
+
+      // Matching or omitted windowId resolves to the parentHandle's owning window.
+      expect(resolveParentHandleWindowId(fakeContext, 10, undefined)).assertEqual(0);
+      expect(resolveParentHandleWindowId(fakeContext, 10, 0)).assertEqual(0);
+      expect(resolveParentHandleWindowId(fakeContext, 20, undefined)).assertEqual(7);
+      expect(resolveParentHandleWindowId(fakeContext, 20, null)).assertEqual(7);
+      expect(resolveParentHandleWindowId(fakeContext, 20, 7)).assertEqual(7);
+
+      // Explicit mismatched windowId (including 0 for a sub-window handle) is rejected.
+      expectThrows(() => {
+        resolveParentHandleWindowId(fakeContext, 20, 0);
+      });
+      expectThrows(() => {
+        resolveParentHandleWindowId(fakeContext, 20, 9);
+      });
+      expectThrows(() => {
+        resolveParentHandleWindowId(fakeContext, 10, 7);
+      });
+      expectThrows(() => {
+        resolveParentHandleWindowId(fakeContext, 99, undefined);
+      });
+
+      // Fallback context without getFrameNodeWindowId still validates via getFrameNode.
+      const legacyContext = new FakeLegacyNodeContext(
+        handleWindows,
+      ) as object as BridgePluginContext;
+      expect(resolveParentHandleWindowId(legacyContext, 10, undefined)).assertEqual(0);
+      expect(resolveParentHandleWindowId(legacyContext, 20, 7)).assertEqual(7);
+      expectThrows(() => {
+        resolveParentHandleWindowId(legacyContext, 20, undefined);
+      });
+    });
+
+    it("buildManagedWebviewStoresResolvedSubWindowIdWhenPayloadOmitsWindowId", 0, () => {
+      const handleWindows = new Map<number, number>();
+      handleWindows.set(20, 7);
+      const fakeContext = new FakeNodeWindowContext(handleWindows) as object as BridgePluginContext;
+      const rootNode = new FakeHostWindow() as object as FrameNode;
+      const factoryCtx: WebviewEntryFactoryContext = {
+        pluginContext: fakeContext,
+        rootFrameNode: rootNode,
+        newWindowDialog: new NewWindowDialogHost(),
+        isDisposed: (): boolean => false,
+        isEntryActive: (): boolean => true,
+        onWindowControllerAttached: (): void => {},
+        onFocusChanged: (): void => {},
+      };
+      const uiCtx = new FakeEmptyUiContext() as object as UIContext;
+
+      const resolvedWindowId = resolveParentHandleWindowId(fakeContext, 20, undefined);
+      expect(resolvedWindowId).assertEqual(7);
+      const subData = buildManagedWebview(
+        factoryCtx,
+        { id: "sub-wv", parentHandle: 20, url: "https://example.com" },
+        {},
+        {},
+        20,
+        resolvedWindowId,
+        "tag-sub",
+        null,
+        null,
+        false,
+        false,
+        uiCtx,
+      );
+      expect(subData.windowId).assertEqual(7);
+
+      const mainData = buildManagedWebview(
+        factoryCtx,
+        { id: "main-wv", url: "https://example.com" },
+        {},
+        {},
+        null,
+        0,
+        "tag-main",
+        null,
+        null,
+        false,
+        false,
+        uiCtx,
+      );
+      expect(mainData.windowId === null).assertTrue();
+    });
+
+    it("subscribeSubWindowRetirementTriggersOnceOnRootDetachOrWindowCleanup", 0, () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const wid = 8_201;
+      const rootA = new FakeHostWindow() as object as FrameNode;
+      const rootB = new FakeHostWindow() as object as FrameNode;
+      try {
+        // Case 1: unregisterComponentRoot triggers retirement once; subsequent removeWindow does not double-fire.
+        wm.registerComponentRoot(wid, rootA);
+        let retireCount = 0;
+        subscribeSubWindowRetirement(wm, wid, (): void => {
+          retireCount += 1;
+        });
+        wm.unregisterComponentRoot(wid, rootA);
+        expect(retireCount).assertEqual(1);
+        wm.removeWindow(wid);
+        expect(retireCount).assertEqual(1);
+
+        // Case 2: replacing component root with a new root triggers retirement once.
+        wm.registerComponentRoot(wid, rootA);
+        let replaceRetireCount = 0;
+        subscribeSubWindowRetirement(wm, wid, (): void => {
+          replaceRetireCount += 1;
+        });
+        wm.registerComponentRoot(wid, rootB);
+        expect(replaceRetireCount).assertEqual(1);
+
+        // Case 3: explicit unsubscribe prevents retirement callback on later detach.
+        let unsubRetireCount = 0;
+        const unsubscribe = subscribeSubWindowRetirement(wm, wid, (): void => {
+          unsubRetireCount += 1;
+        });
+        unsubscribe();
+        wm.unregisterComponentRoot(wid, rootB);
+        expect(unsubRetireCount).assertEqual(0);
+      } finally {
+        wm.removeWindow(wid);
+      }
     });
   });
 }
