@@ -4,6 +4,7 @@ use napi_ohos::{Error, Result};
 use openharmony_ability::AvoidAreaType;
 use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
+use openharmony_ability_plugin_certificate_manager::CertificateManagerExt;
 use openharmony_ability_plugin_clipboard::ClipboardExt;
 use openharmony_ability_plugin_deep_link::DeepLinkExt;
 use openharmony_ability_plugin_navigation::{
@@ -14,6 +15,24 @@ use openharmony_ability_plugin_permission::PermissionExt;
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
+
+/// Lists user-installed trusted CA certificates; count=0 is a valid successful result.
+#[napi]
+pub async fn demo_user_trusted_certificates() -> Result<String> {
+    let certificates = super::current_app()?
+        .certificate_manager()?
+        .list_user_trusted_certificates()
+        .await?;
+    let mut lines = Vec::with_capacity(certificates.len() + 1);
+    lines.push(format!("count={}", certificates.len()));
+    for certificate in certificates {
+        lines.push(format!(
+            "{} | {} | {}",
+            certificate.cert_alias, certificate.subject_name, certificate.state
+        ));
+    }
+    Ok(lines.join("\n"))
+}
 
 /// Reads the delivery-time `want.uri` without consuming it. An empty string means no URI was delivered.
 #[napi]

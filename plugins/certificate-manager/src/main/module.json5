@@ -1,0 +1,7 @@
+{
+  "module": {
+    "name": "plugin_certificate_manager",
+    "type": "har",
+    "deviceTypes": ["default", "tablet", "2in1"],
+  },
+}

@@ -897,6 +897,22 @@
       "value": "Refresh battery"
     },
     {
+      "name": "demo_p24_title",
+      "value": "User trusted CA certificates"
+    },
+    {
+      "name": "demo_p24_description",
+      "value": "Read-only list of user-installed trusted CA certificates through DeviceCertificateKit. Requires ACCESS_CERT_MANAGER; system root CAs, certificate bodies, and management UI are not in this version."
+    },
+    {
+      "name": "demo_p24_verify",
+      "value": "Tap List trusted CAs. count=0 is valid when no user CA certificates are installed; non-empty results show alias and subject only. No certificate bytes or private keys are shown."
+    },
+    {
+      "name": "demo_p24_action_list",
+      "value": "List trusted CAs"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ Ascending"
     },
