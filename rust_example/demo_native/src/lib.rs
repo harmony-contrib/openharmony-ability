@@ -34,6 +34,7 @@ use openharmony_ability_plugin_fault_injection::{
 use openharmony_ability_plugin_files::{
     dialog_type, FileDialogFilter, FileDialogOptions, FilesExt,
 };
+use openharmony_ability_plugin_huks::HuksBridgePlugin;
 use openharmony_ability_plugin_navigation::NavigationBridgePlugin;
 use openharmony_ability_plugin_notification::NotificationBridgePlugin;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
@@ -530,6 +531,8 @@ fn openharmony_app(app: OpenHarmonyApp) {
         .expect("demo system-state facade must be registered");
     app.register_plugin(ClipboardBridgePlugin)
         .expect("demo clipboard facade must be registered");
+    app.register_plugin(HuksBridgePlugin)
+        .expect("demo huks facade must be registered");
     app.register_plugin(NotificationBridgePlugin)
         .expect("demo notification facade must be registered");
     app.register_plugin(NavigationBridgePlugin::new())

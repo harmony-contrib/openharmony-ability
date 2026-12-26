@@ -897,6 +897,22 @@
       "value": "Refresh battery"
     },
     {
+      "name": "demo_p25_title",
+      "value": "HUKS key lifecycle"
+    },
+    {
+      "name": "demo_p25_description",
+      "value": "Generate an RSA-2048 sign/verify key in HUKS through the native ohos-huks-binding, check existence, export its public key, and delete the test alias."
+    },
+    {
+      "name": "demo_p25_verify",
+      "value": "Expect after_generate=true, public_key_bytes>0, and after_delete=false. The key stays in the app HUKS namespace; only the public key is exported."
+    },
+    {
+      "name": "demo_p25_action_run",
+      "value": "Run HUKS lifecycle"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ Ascending"
     },

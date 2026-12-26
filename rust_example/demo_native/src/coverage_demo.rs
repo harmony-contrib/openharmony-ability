@@ -6,6 +6,9 @@ use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
 use openharmony_ability_plugin_clipboard::ClipboardExt;
 use openharmony_ability_plugin_deep_link::DeepLinkExt;
+use openharmony_ability_plugin_huks::{
+    GenerateKeyRequest, HuksExt, HuksKeyAlg, HuksKeyDigest, HuksKeyPadding, HuksKeyPurpose,
+};
 use openharmony_ability_plugin_navigation::{
     NavigationExt, NavigationSetTabsRequest, NavigationTabItem,
 };
@@ -14,6 +17,38 @@ use openharmony_ability_plugin_permission::PermissionExt;
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
+
+const HUKS_DEMO_ALIAS: &str = "ohos-ability-demo-huks-lifecycle";
+
+/// Generates, exports, and deletes an RSA-2048 sign/verify key through the native HUKS facade.
+#[napi]
+pub async fn demo_huks_key_lifecycle() -> Result<String> {
+    let client = super::current_app()?.huks()?;
+    let existed_before = client.is_key_exist(HUKS_DEMO_ALIAS)?;
+    if existed_before {
+        client.delete_key(HUKS_DEMO_ALIAS)?;
+    }
+
+    let request = GenerateKeyRequest {
+        alias: HUKS_DEMO_ALIAS.into(),
+        algorithm: HuksKeyAlg::Rsa,
+        purposes: vec![HuksKeyPurpose::Sign, HuksKeyPurpose::Verify],
+        key_size: Some(2048),
+        digest: Some(HuksKeyDigest::Sha256),
+        padding: Some(HuksKeyPadding::Pss),
+        block_mode: None,
+    };
+    client.generate_key(&request)?;
+    let existed_after_generate = client.is_key_exist(HUKS_DEMO_ALIAS)?;
+    let public_key = client.export_public_key(HUKS_DEMO_ALIAS)?;
+    client.delete_key(HUKS_DEMO_ALIAS)?;
+    let existed_after_delete = client.is_key_exist(HUKS_DEMO_ALIAS)?;
+
+    Ok(format!(
+        "before(existing_cleaned)={existed_before}; after_generate={existed_after_generate}; public_key_bytes={}; after_delete={existed_after_delete}",
+        public_key.len()
+    ))
+}
 
 /// Reads the delivery-time `want.uri` without consuming it. An empty string means no URI was delivered.
 #[napi]

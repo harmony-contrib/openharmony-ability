@@ -14,6 +14,7 @@ import { WebviewPlugin, WebviewSyncPlugin } from "@ohos-rs/ability-plugin-webvie
 import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
 import { SystemStatePlugin } from "@ohos-rs/ability-plugin-system-state";
 import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
+import { HuksPlugin } from "@ohos-rs/ability-plugin-huks";
 import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
 import { NavigationPlugin } from "@ohos-rs/ability-plugin-navigation";
 import {
@@ -49,6 +50,7 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new AccessibilityPlugin()),
     new LazyPlugin(() => new SystemStatePlugin()),
     new LazyPlugin(() => new ClipboardPlugin()),
+    new LazyPlugin(() => new HuksPlugin()),
     new LazyPlugin(() => new NotificationPlugin()),
     new LazyPlugin(() => new NavigationPlugin()),
     new LazyPlugin(() => new DemoLoginPlugin(new DemoIdentityProvider())),

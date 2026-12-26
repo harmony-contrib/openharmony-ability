@@ -897,6 +897,22 @@
       "value": "刷新电池"
     },
     {
+      "name": "demo_p25_title",
+      "value": "HUKS 密钥生命周期"
+    },
+    {
+      "name": "demo_p25_description",
+      "value": "通过 native ohos-huks-binding 在 HUKS 中生成 RSA-2048 签名/验签密钥，检查存在性，导出公钥并删除测试 alias。"
+    },
+    {
+      "name": "demo_p25_verify",
+      "value": "预期 after_generate=true、public_key_bytes>0、after_delete=false；密钥保留在应用的 HUKS 命名空间，只导出公钥。"
+    },
+    {
+      "name": "demo_p25_action_run",
+      "value": "运行 HUKS 生命周期"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ 升序"
     },

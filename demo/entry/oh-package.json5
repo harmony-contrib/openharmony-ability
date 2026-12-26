@@ -23,6 +23,7 @@
     "@ohos-rs/ability-plugin-accessibility": "workspace:*",
     "@ohos-rs/ability-plugin-system-state": "workspace:*",
     "@ohos-rs/ability-plugin-clipboard": "workspace:*",
+    "@ohos-rs/ability-plugin-huks": "workspace:*",
     "@ohos-rs/ability-plugin-notification": "workspace:*",
     "@ohos-rs/ability-plugin-navigation": "workspace:*",
   },
