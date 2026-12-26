@@ -34,6 +34,7 @@ import {
   demoSystemNetworkStatus,
   demoSystemPowerStatus,
   demoBatteryStatus,
+  demoUserTrustedCertificates,
   demoClipboardWrite,
   demoClipboardRead,
   demoClipboardClear,
@@ -321,6 +322,22 @@ export struct PlatformTab {
       this.state.batteryResult = `✓ ${result}`;
     } catch (error) {
       this.state.batteryResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleCertificateManager() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "certificate-manager";
+    this.state.certificateManagerResult = "";
+    try {
+      const result = await demoUserTrustedCertificates();
+      this.state.certificateManagerResult = `✓ list returned; ${result}`;
+    } catch (error) {
+      this.state.certificateManagerResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1052,6 +1069,22 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p21_action_refresh"), (): void => {
                 this.handleBatteryStatus();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-24",
+            reference:
+              "Plugin: CertificateManagerBridgePlugin · Method: CertificateManagerClient::list_user_trusted_certificates · API: certificateManager",
+            eyebrow: "CERTIFICATE MANAGER · TRUSTED CA",
+            title: $r("app.string.demo_p24_title"),
+            description: $r("app.string.demo_p24_description"),
+            verify: $r("app.string.demo_p24_verify"),
+            statusText: this.state.certificateManagerResult,
+            state: this.state.stateOf("certificate-manager", this.state.certificateManagerResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p24_action_list"), (): void => {
+                this.handleCertificateManager();
               }),
             ],
           })

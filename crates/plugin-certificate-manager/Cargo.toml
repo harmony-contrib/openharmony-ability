@@ -1,0 +1,11 @@
+[package]
+name = "openharmony-ability-plugin-certificate-manager"
+version = "1.0.0-beta.12"
+edition.workspace = true
+license.workspace = true
+description = "Read-only certificate-manager bridge plugin for openharmony-ability"
+
+[dependencies]
+openharmony-ability = { workspace = true }
+napi-ohos = { workspace = true }
+napi-derive-ohos = { workspace = true }

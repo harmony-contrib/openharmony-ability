@@ -47,6 +47,7 @@ OpenHarmony applications are callback-driven around the central `app.run_loop(|e
 | `crates/plugin-audio` | `plugins/audio` | `ohos.audio` | Reusable `AVPlayer` playback with borrowed FD duplication |
 | `crates/plugin-autostart` | `plugins/autostart` | `ohos.autostart` | PC/2in1 auto-startup query & settings entry (API 21+) |
 | `crates/plugin-clipboard` | `plugins/clipboard` | `ohos.clipboard` | Native `OH_Pasteboard` + UDMF read/write |
+| `crates/plugin-certificate-manager` | `plugins/certificate-manager` | `ohos.certificate-manager` | Read-only list of user trusted CA certificates (API 12; `ACCESS_CERT_MANAGER`) |
 | `crates/plugin-deep-link` | `plugins/deep-link` | `ohos.deep-link` | Session-scoped initial & latest `want.uri` queries |
 | `crates/plugin-fault-injection` | `plugins/fault-injection` | `ohos.fault-injection` | Per-session fault injection via `registerDispatchHook` |
 | `crates/plugin-files` | `plugins/files` | `ohos.files` | File dialogs, trash, raw PNG `Uint8Array` icons, open & reveal |

@@ -16,6 +16,7 @@ import { SystemStatePlugin } from "@ohos-rs/ability-plugin-system-state";
 import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
 import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
 import { NavigationPlugin } from "@ohos-rs/ability-plugin-navigation";
+import { CertificateManagerPlugin } from "@ohos-rs/ability-plugin-certificate-manager";
 import {
   DemoLoginPlugin,
   DemoIdentityProvider,
@@ -51,6 +52,7 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new ClipboardPlugin()),
     new LazyPlugin(() => new NotificationPlugin()),
     new LazyPlugin(() => new NavigationPlugin()),
+    new LazyPlugin(() => new CertificateManagerPlugin()),
     new LazyPlugin(() => new DemoLoginPlugin(new DemoIdentityProvider())),
     new LazyPlugin(() => new DemoMainThreadPlugin()),
     new LazyPlugin(() => new DemoTypedPlugin()),
