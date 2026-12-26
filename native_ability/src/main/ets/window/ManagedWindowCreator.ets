@@ -81,6 +81,8 @@ export interface ManagedWindowCreatorHost {
   getFallbackContext: () => common.UIAbilityContext;
   getStage: (windowId: number) => window.WindowStage | undefined;
   getStageContext: (windowId: number) => common.UIAbilityContext | undefined;
+  getPrimaryStage?: () => window.WindowStage | undefined;
+  getPrimaryContext?: () => common.UIAbilityContext | undefined;
   findStageContext?: (stage: window.WindowStage) => common.UIAbilityContext | undefined;
   hasStage: (windowId: number) => boolean;
   hasWindow: (windowId: number) => boolean;
@@ -438,7 +440,7 @@ export class ManagedWindowCreator {
       const requested = await new Promise<boolean>((resolve) => {
         this.deferredAbilityWindows.set(opts.windowId, {
           options: opts,
-          ownerStage: owner?.ownerStage ?? this.host.getStage(0),
+          ownerStage: owner?.ownerStage ?? this.host.getPrimaryStage?.() ?? this.host.getStage(0),
           ownerContext: owner?.ownerContext,
           start: (): void => resolve(true),
           cancel: (): void => resolve(false),
@@ -502,7 +504,10 @@ export class ManagedWindowCreator {
       const parameters: Record<string, Object> = {};
       parameters[INDEPENDENT_WINDOW_ID_PARAMETER] = opts.windowId;
       const launchContext =
-        owner?.ownerContext ?? this.host.getStageContext(0) ?? this.host.getFallbackContext();
+        owner?.ownerContext ??
+        this.host.getPrimaryContext?.() ??
+        this.host.getStageContext(0) ??
+        this.host.getFallbackContext();
       await Promise.all([
         ready,
         launchContext
@@ -805,7 +810,10 @@ export class ManagedWindowCreator {
                 throw new Error("WindowStage not ready for module");
               }
               const fallbackStage =
-                parentEntry.ownerStage ?? owner?.ownerStage ?? this.host.getStage(0);
+                parentEntry.ownerStage ??
+                owner?.ownerStage ??
+                this.host.getPrimaryStage?.() ??
+                this.host.getStage(0);
               if (!fallbackStage) {
                 throw new Error("WindowStage not set");
               }
@@ -864,7 +872,8 @@ export class ManagedWindowCreator {
           hilog.error(DOMAIN, "WindowManager", "WindowStage not ready for module");
           throw new Error("WindowStage not ready for module");
         }
-        const resolvedStage = owner?.ownerStage ?? this.host.getStage(0);
+        const resolvedStage =
+          owner?.ownerStage ?? this.host.getPrimaryStage?.() ?? this.host.getStage(0);
         if (!resolvedStage) {
           hilog.error(DOMAIN, "WindowManager", "WindowStage not set. Call setWindowStage() first.");
           throw new Error("WindowStage not set");
@@ -933,6 +942,7 @@ export class ManagedWindowCreator {
     const ownerContext =
       resolvedOwnerContext ??
       owner?.ownerContext ??
+      this.host.getPrimaryContext?.() ??
       this.host.getStageContext(0) ??
       this.host.getFallbackContext();
 

@@ -5,7 +5,7 @@ import { image } from "@kit.ImageKit";
 import { statusBarManager } from "@kit.DeskTopExtensionKit";
 import { emitter, BusinessError } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { BridgePluginContext, DOMAIN } from "@ohos-rs/ability";
+import { BridgePluginContext, DOMAIN, WindowManager } from "@ohos-rs/ability";
 
 let activeOwner: object | null = null;
 let activePluginContext: BridgePluginContext | null = null;
@@ -111,9 +111,14 @@ const iconClickHandler = (event: emitter.EventData): void => {
   // menuClickHandler never does, the rightMenuClick path specifically is broken.
   hilog.info(DOMAIN, "StatusBar", "iconClickHandler fired");
 
-  // Auto-restore app from background when tray icon is clicked
-  // Uses startAbility() to bring the hidden Ability back to front
-  if (abilityContext) {
+  // Auto-restore app from background when tray icon is clicked.
+  // When the main window has been handed off to a surviving independent UIAbility window,
+  // restore that primary window directly; otherwise (or when the restore fails) start the
+  // main Ability to bring it forward.
+  const startMainAbility = (): void => {
+    if (!abilityContext) {
+      return;
+    }
     try {
       const bundleName = abilityContext.abilityInfo.bundleName;
       const abilityName = abilityContext.abilityInfo.name;
@@ -130,6 +135,40 @@ const iconClickHandler = (event: emitter.EventData): void => {
     } catch (e) {
       hilog.warn(DOMAIN, "StatusBar", "startAbility error: %{public}s", String(e));
     }
+  };
+  const wm = WindowManager.tryGetInstance();
+  const primaryId = wm !== null ? wm.getPrimaryWindowId() : 0;
+  if (wm !== null && primaryId > 0) {
+    try {
+      const primaryWindow = wm.getPrimaryWindow();
+      const restore =
+        primaryWindow !== undefined
+          ? wm.restoreWindow(primaryId, { window: primaryWindow, focus: true })
+          : wm.restoreWindow(primaryId, { focus: true });
+      restore
+        .then(() => {
+          hilog.info(DOMAIN, "StatusBar", "restore primary window succeeded");
+        })
+        .catch((e: Error) => {
+          hilog.warn(
+            DOMAIN,
+            "StatusBar",
+            "restore primary window failed: %{public}s; falling back to startAbility",
+            String(e),
+          );
+          startMainAbility();
+        });
+    } catch (e) {
+      hilog.warn(
+        DOMAIN,
+        "StatusBar",
+        "restore primary window error: %{public}s; falling back to startAbility",
+        String(e),
+      );
+      startMainAbility();
+    }
+  } else {
+    startMainAbility();
   }
 
   try {

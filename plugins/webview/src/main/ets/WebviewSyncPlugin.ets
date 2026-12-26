@@ -1,3 +1,4 @@
+import webview from "@ohos.web.webview";
 import {
   BridgeCallContext,
   BridgeTypedValue,
@@ -5,7 +6,7 @@ import {
   expectBridgeRequestType,
   SyncPluginBase,
 } from "@ohos-rs/ability";
-import { liveWebviewController } from "./WebviewEngine";
+import { liveWebviewController, liveWebviewControllerById } from "./WebviewEngine";
 
 const GET_URL_REQUEST_TYPE = "ohos.webview-sync.UrlGetRequest";
 const GET_URL_RESPONSE_TYPE = "ohos.webview-sync.UrlGetResponse";
@@ -54,7 +55,17 @@ export class WebviewSyncPlugin extends SyncPluginBase {
       if (typeof request.id !== "string" || request.id.trim().length === 0) {
         throw new Error("get-url.id must be a non-empty string");
       }
-      const controller = liveWebviewController(context.getRootFrameNode(), request.id);
+      // After a primary handoff the main component root is disposed and getRootFrameNode() throws,
+      // while independent-window controllers stay alive; fall back to the id index then.
+      let controller: webview.WebviewController | undefined = undefined;
+      try {
+        controller = liveWebviewController(context.getRootFrameNode(), request.id);
+      } catch {
+        controller = undefined;
+      }
+      if (controller === undefined) {
+        controller = liveWebviewControllerById(request.id);
+      }
       if (controller === undefined) {
         throw new Error(`Unknown WebView controller '${request.id}'`);
       }

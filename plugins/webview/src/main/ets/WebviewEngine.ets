@@ -138,6 +138,11 @@ const liveControllersByRoot: WeakMap<
   Map<string, webview.WebviewController>
 > = new WeakMap();
 
+// Fallback index used by `ohos.webview-sync` after a primary handoff: the main component root is
+// disposed then, so `context.getRootFrameNode()` is unavailable while independent-window
+// controllers (keyed under the original root above) are still alive.
+const liveControllersById: Map<string, webview.WebviewController> = new Map();
+
 export function registerLiveWebviewController(
   rootFrameNode: FrameNode,
   id: string,
@@ -149,6 +154,7 @@ export function registerLiveWebviewController(
     liveControllersByRoot.set(rootFrameNode, map);
   }
   map.set(id, controller);
+  liveControllersById.set(id, controller);
 }
 
 export function unregisterLiveWebviewController(
@@ -164,9 +170,20 @@ export function unregisterLiveWebviewController(
   if (map.size === 0) {
     liveControllersByRoot.delete(rootFrameNode);
   }
+  if (liveControllersById.get(id) === controller) {
+    liveControllersById.delete(id);
+  }
 }
 
 export function clearLiveWebviewControllers(rootFrameNode: FrameNode): void {
+  const map = liveControllersByRoot.get(rootFrameNode);
+  if (map !== undefined) {
+    for (const pair of map.entries()) {
+      if (liveControllersById.get(pair[0]) === pair[1]) {
+        liveControllersById.delete(pair[0]);
+      }
+    }
+  }
   liveControllersByRoot.delete(rootFrameNode);
 }
 
@@ -175,6 +192,10 @@ export function liveWebviewController(
   id: string,
 ): webview.WebviewController | undefined {
   return liveControllersByRoot.get(rootFrameNode)?.get(id);
+}
+
+export function liveWebviewControllerById(id: string): webview.WebviewController | undefined {
+  return liveControllersById.get(id);
 }
 
 // ─── Reverse ArkTS -> Rust synchronous bridge dispatch helpers ───────────────

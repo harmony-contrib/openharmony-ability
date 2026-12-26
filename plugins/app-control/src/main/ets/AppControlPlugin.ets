@@ -9,11 +9,14 @@ import {
   DOMAIN,
   expectBridgeRequestType,
   SyncPluginBase,
+  WindowManager,
 } from "@ohos-rs/ability";
 
 const PLUGIN_ID = "ohos.app-control";
 const TERMINATE_REQUEST_TYPE = "ohos.app_control.TerminateRequest";
 const TERMINATE_RESPONSE_TYPE = "ohos.app_control.TerminateResponse";
+const CLOSE_ABILITY_REQUEST_TYPE = "ohos.app_control.CloseAbilityRequest";
+const CLOSE_ABILITY_RESPONSE_TYPE = "ohos.app_control.CloseAbilityResponse";
 const RESTART_REQUEST_TYPE = "ohos.app_control.RestartRequest";
 const RESTART_RESPONSE_TYPE = "ohos.app_control.RestartResponse";
 const SET_COLOR_MODE_REQUEST_TYPE = "ohos.app_control.SetColorModeRequest";
@@ -26,6 +29,11 @@ const SHOW_ABILITY_RESPONSE_TYPE = "ohos.app_control.ShowAbilityResponse";
 
 interface TerminateRequest {
   code: number;
+}
+
+interface CloseAbilityRequest {
+  target?: string;
+  windowId?: number;
 }
 
 interface SetColorModeRequest {
@@ -73,6 +81,25 @@ function parseTerminateRequest(payload: BridgeTypedValue): TerminateRequest {
   return request;
 }
 
+function parseCloseAbilityRequest(payload: BridgeTypedValue): CloseAbilityRequest {
+  const request = expectBridgeRequestType(
+    payload,
+    PLUGIN_ID,
+    "close-ability",
+    CLOSE_ABILITY_REQUEST_TYPE,
+  ) as CloseAbilityRequest;
+  if (request.target !== undefined && request.target !== "main" && request.target !== "primary") {
+    throw new Error("close-ability.target must be 'main' or 'primary' when present");
+  }
+  if (
+    request.windowId !== undefined &&
+    (!Number.isInteger(request.windowId) || request.windowId < 0)
+  ) {
+    throw new Error("close-ability.windowId must be a non-negative integer when present");
+  }
+  return request;
+}
+
 function parseSetColorModeRequest(payload: BridgeTypedValue): SetColorModeRequest {
   const request = expectBridgeRequestType(
     payload,
@@ -107,7 +134,9 @@ export class AppControlPlugin extends SyncPluginBase {
 
     if (action === "restart") {
       expectBridgeRequestType(payload, PLUGIN_ID, action, RESTART_REQUEST_TYPE);
-      const ability = context.abilityContext;
+      const wm = WindowManager.tryGetInstance();
+      const ability =
+        wm !== null ? (wm.getPrimaryContext() ?? context.abilityContext) : context.abilityContext;
       const want: Want = {
         bundleName: ability.abilityInfo.bundleName,
         moduleName: ability.abilityInfo.moduleName,
@@ -130,29 +159,69 @@ export class AppControlPlugin extends SyncPluginBase {
 
     if (action === "terminate") {
       const request = parseTerminateRequest(payload);
-      const ctx = context.abilityContext;
       hilog.info(
         DOMAIN,
         "AppControl",
-        "terminateSelf requested (exit code %{public}d is advisory)",
+        "terminate requested: terminating all UIAbility windows (exit code %{public}d is advisory)",
         request.code,
       );
-      setTimeout((): void => {
-        try {
-          ctx.terminateSelf().catch((e: BusinessError): void => {
-            hilog.error(
-              DOMAIN,
-              "AppControl",
-              "terminateSelf failed: %{public}d %{public}s",
-              e.code,
-              e.message,
-            );
-          });
-        } catch (err) {
-          hilog.error(DOMAIN, "AppControl", "terminateSelf threw: %{public}s", String(err));
-        }
-      }, 0);
+      const wm = WindowManager.tryGetInstance();
+      if (wm !== null) {
+        // Fire-and-forget: terminateAllAbilityWindows schedules on setTimeout(0) internally.
+        wm.terminateAllAbilityWindows().catch((e: Error): void => {
+          hilog.error(
+            DOMAIN,
+            "AppControl",
+            "terminateAllAbilityWindows failed: %{public}s",
+            String(e),
+          );
+        });
+      } else {
+        const ctx = context.abilityContext;
+        setTimeout((): void => {
+          try {
+            ctx.terminateSelf().catch((e: BusinessError): void => {
+              hilog.error(
+                DOMAIN,
+                "AppControl",
+                "terminateSelf failed: %{public}d %{public}s",
+                e.code,
+                e.message,
+              );
+            });
+          } catch (err) {
+            hilog.error(DOMAIN, "AppControl", "terminateSelf threw: %{public}s", String(err));
+          }
+        }, 0);
+      }
       return { typeName: TERMINATE_RESPONSE_TYPE, value: new BridgeAcknowledgement(true) };
+    }
+
+    if (action === "close-ability") {
+      const request = parseCloseAbilityRequest(payload);
+      const wm = WindowManager.tryGetInstance();
+      if (wm === null) {
+        throw new Error("close-ability requires WindowManager to be initialized");
+      }
+      // Resolve the target stage explicitly. An explicit windowId always wins (including
+      // windowId 0 = main). Otherwise `main` (the default) must never fall back to the promoted
+      // primary survivor when stage 0 is already gone (e.g. the system destroyed the main
+      // Ability): that would terminate a surviving independent window. Only an explicit
+      // `primary` request targets the current primary stage.
+      let targetWindowId: number;
+      if (request.windowId !== undefined) {
+        targetWindowId = request.windowId;
+      } else if (request.target === "primary") {
+        targetWindowId = wm.getPrimaryWindowId();
+      } else {
+        targetWindowId = 0;
+      }
+      if (!wm.closeAbility(targetWindowId)) {
+        throw new Error(
+          `close-ability target context is unavailable (target=${request.target ?? "main"}, windowId=${request.windowId ?? "main"})`,
+        );
+      }
+      return { typeName: CLOSE_ABILITY_RESPONSE_TYPE, value: new BridgeAcknowledgement(true) };
     }
 
     if (action === "set-color-mode") {
@@ -163,7 +232,9 @@ export class AppControlPlugin extends SyncPluginBase {
 
     if (action === "hide-ability") {
       expectBridgeRequestType(payload, PLUGIN_ID, action, HIDE_ABILITY_REQUEST_TYPE);
-      const ctx = context.abilityContext;
+      const wm = WindowManager.tryGetInstance();
+      const ctx =
+        wm !== null ? (wm.getPrimaryContext() ?? context.abilityContext) : context.abilityContext;
       ctx.hideAbility().catch((e: BusinessError): void => {
         hilog.error(
           DOMAIN,
@@ -178,7 +249,9 @@ export class AppControlPlugin extends SyncPluginBase {
 
     if (action === "show-ability") {
       expectBridgeRequestType(payload, PLUGIN_ID, action, SHOW_ABILITY_REQUEST_TYPE);
-      const ctx = context.abilityContext;
+      const wm = WindowManager.tryGetInstance();
+      const ctx =
+        wm !== null ? (wm.getPrimaryContext() ?? context.abilityContext) : context.abilityContext;
       const want: Want = {
         bundleName: ctx.abilityInfo.bundleName,
         moduleName: ctx.abilityInfo.moduleName,
@@ -219,7 +292,10 @@ export class AppControlPlugin extends SyncPluginBase {
         throw new Error(`Invalid colorMode ${code}`);
     }
 
-    const applicationContext = context.abilityContext.getApplicationContext();
+    const wm = WindowManager.tryGetInstance();
+    const abilityContext =
+      wm !== null ? (wm.getPrimaryContext() ?? context.abilityContext) : context.abilityContext;
+    const applicationContext = abilityContext.getApplicationContext();
 
     // Defer setColorMode to the next event-loop tick to avoid N-API re-entrancy
     // deadlock (setColorMode synchronously fires onConfigurationUpdate).

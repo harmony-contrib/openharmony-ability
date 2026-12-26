@@ -107,6 +107,18 @@ pub fn ability(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
 
         #[napi_derive_ohos::napi]
+        pub fn dispose_window_render(window_id: u32) {
+            let removed = ROOT_NODES.with(|nodes| {
+                ::openharmony_ability::take_window_render_entry(&mut nodes.borrow_mut(), window_id)
+            });
+            if let Some((owner, root)) = removed {
+                // Release before root drop — see dispose_render for the UAF rationale.
+                (*APP).release_render(&owner);
+                drop(root);
+            }
+        }
+
+        #[napi_derive_ohos::napi]
         pub fn dispose_all_renders() {
             let removed = ROOT_NODES.with(|nodes| {
                 let mut nodes = nodes.borrow_mut();

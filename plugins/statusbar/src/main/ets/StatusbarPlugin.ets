@@ -14,6 +14,7 @@ import {
   AsyncPluginBase,
   BridgeAcknowledgement,
   BridgeCallContext,
+  BridgeLifecycleEvent,
   BridgeTypedValue,
   BridgeContextRequirement,
   BridgePluginContext,
@@ -174,9 +175,73 @@ export class StatusbarPlugin extends AsyncPluginBase {
   private menuPixelMaps: image.PixelMap[] = [];
   private fallbackExecutor: PredefinedActionExecutor | null = null;
   private disposed: boolean = false;
+  private lastAddedOpts: statusBarManager.StatusBarItem | null = null;
+  private platformContext: common.UIAbilityContext | null = null;
 
   override onInstall(_context: BridgePluginHookContext): void {
     // Ownership of the process-wide tray click handlers is claimed only when add-items succeeds.
+  }
+
+  override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
+    if (event.kind !== "ui-context-ready") {
+      return;
+    }
+    // Primary handoff (multi-UIAbility session keepalive): re-register the status bar item on the
+    // new primary Ability context and rebind the module-level click handler context. Duplicate
+    // registration is a platform no-op when the item survived, so this is safe in both cases.
+    const newContext = context.abilityContext;
+    if (this.disposed || !isStatusBarOwner(this) || this.lastAddedOpts === null) {
+      return;
+    }
+    if (this.platformContext === newContext) {
+      return;
+    }
+    try {
+      this.ensureApi14("rebind");
+    } catch (e) {
+      hilog.warn(DOMAIN, "StatusbarPlugin", "rebind skipped: %{public}s", String(e));
+      return;
+    }
+    void runStatusBarMutation(async (): Promise<void> => {
+      // Re-read the cached options inside the serialized mutation so a concurrent update-icon /
+      // update-menu-items / update-tips that ran first is reflected in the rebind payload.
+      const currentOpts = this.lastAddedOpts;
+      if (this.disposed || !isStatusBarOwner(this) || this.platformContext === newContext) {
+        return;
+      }
+      if (currentOpts === null) {
+        return;
+      }
+      try {
+        await new Promise<void>((resolve, reject) => {
+          statusBarManager.addToStatusBar(newContext, currentOpts, (err: BusinessError) => {
+            if (err) {
+              reject(err);
+              return;
+            }
+            resolve();
+          });
+        });
+        if (this.disposed || !isStatusBarOwner(this)) {
+          return;
+        }
+        this.platformContext = newContext;
+        claimStatusBarOwner(this, this.getContext(), newContext);
+        hilog.info(
+          DOMAIN,
+          "StatusbarPlugin",
+          "rebound status bar registration to new primary Ability context",
+        );
+      } catch (e) {
+        const err = e as BusinessError;
+        hilog.warn(
+          DOMAIN,
+          "StatusbarPlugin",
+          "rebind addToStatusBar failed: %{public}s",
+          err && typeof err.code === "number" ? `code=${err.code} msg=${err.message}` : String(e),
+        );
+      }
+    });
   }
 
   private async removePlatformStatusBarSafe(ctx: common.UIAbilityContext): Promise<void> {
@@ -203,6 +268,8 @@ export class StatusbarPlugin extends AsyncPluginBase {
       releasePixelMaps(this.menuPixelMaps);
       this.menuPixelMaps = [];
       this.fallbackExecutor = null;
+      this.lastAddedOpts = null;
+      this.platformContext = null;
       if (ownedContext !== null) {
         await this.removePlatformStatusBarSafe(ownedContext);
       }
@@ -263,10 +330,7 @@ export class StatusbarPlugin extends AsyncPluginBase {
     }
     const resolvedContext = targetContext;
     const executor = new PredefinedActionExecutor(async (_code: number): Promise<void> => {
-      if (resolvedContext === undefined) {
-        throw new Error("quit: unable to resolve Ability context for target window");
-      }
-      await resolvedContext.terminateSelf();
+      await WindowManager.getInstance().terminateAllAbilityWindows();
     });
     if (resolvedContext !== undefined) {
       executor.setContext(resolvedContext);
@@ -468,6 +532,8 @@ export class StatusbarPlugin extends AsyncPluginBase {
           releasePixelMaps(this.menuPixelMaps);
           this.iconPixelMaps = newIconPixelMaps;
           this.menuPixelMaps = newMenuPixelMaps;
+          this.lastAddedOpts = opts;
+          this.platformContext = abilityContext;
           return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
         } catch (e) {
           releasePixelMaps(newIconPixelMaps);
@@ -539,6 +605,8 @@ export class StatusbarPlugin extends AsyncPluginBase {
         this.iconPixelMaps = [];
         releasePixelMaps(this.menuPixelMaps);
         this.menuPixelMaps = [];
+        this.lastAddedOpts = null;
+        this.platformContext = null;
         if (this.disposed || !context.isActive()) {
           throw new Error("Statusbar bridge session ended during remove");
         }
@@ -591,6 +659,24 @@ export class StatusbarPlugin extends AsyncPluginBase {
           statusBarManager.updateStatusBarIcon(abilityContext, icons);
           releasePixelMaps(this.iconPixelMaps);
           this.iconPixelMaps = newIconPixelMaps;
+          // Keep the cached add options in sync so a later ui-context-ready rebind re-registers
+          // the current icon instead of released PixelMaps from the original add-items call.
+          const previous = this.lastAddedOpts;
+          if (previous !== null) {
+            this.lastAddedOpts =
+              previous.hoverTips !== undefined
+                ? {
+                    icons,
+                    quickOperation: previous.quickOperation,
+                    statusBarGroupMenu: previous.statusBarGroupMenu ?? [],
+                    hoverTips: previous.hoverTips,
+                  }
+                : {
+                    icons,
+                    quickOperation: previous.quickOperation,
+                    statusBarGroupMenu: previous.statusBarGroupMenu ?? [],
+                  };
+          }
           return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
         } catch (e) {
           releasePixelMaps(newIconPixelMaps);
@@ -637,6 +723,24 @@ export class StatusbarPlugin extends AsyncPluginBase {
           statusBarManager.updateStatusBarMenu(abilityContext, statusBarGroupMenu);
           releasePixelMaps(this.menuPixelMaps);
           this.menuPixelMaps = newMenuPixelMaps;
+          // Keep the cached add options in sync so a later ui-context-ready rebind re-registers
+          // the current menu instead of released PixelMaps from the original add-items call.
+          const previous = this.lastAddedOpts;
+          if (previous !== null) {
+            this.lastAddedOpts =
+              previous.hoverTips !== undefined
+                ? {
+                    icons: previous.icons,
+                    quickOperation: previous.quickOperation,
+                    statusBarGroupMenu,
+                    hoverTips: previous.hoverTips,
+                  }
+                : {
+                    icons: previous.icons,
+                    quickOperation: previous.quickOperation,
+                    statusBarGroupMenu,
+                  };
+          }
           return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
         } catch (e) {
           releasePixelMaps(newMenuPixelMaps);
@@ -678,6 +782,24 @@ export class StatusbarPlugin extends AsyncPluginBase {
           await statusBarManager.updateStatusBarHoverTips(abilityContext, request.tips);
           if (this.disposed || !context.isActive()) {
             throw new Error("Statusbar bridge session ended during update-tips");
+          }
+          // Keep the cached add options in sync so a later ui-context-ready rebind restores the
+          // latest hover tips rather than the ones captured at add-items time.
+          const previous = this.lastAddedOpts;
+          if (previous !== null) {
+            this.lastAddedOpts =
+              request.tips.length > 0
+                ? {
+                    icons: previous.icons,
+                    quickOperation: previous.quickOperation,
+                    statusBarGroupMenu: previous.statusBarGroupMenu ?? [],
+                    hoverTips: request.tips,
+                  }
+                : {
+                    icons: previous.icons,
+                    quickOperation: previous.quickOperation,
+                    statusBarGroupMenu: previous.statusBarGroupMenu ?? [],
+                  };
           }
           return { typeName: ACKNOWLEDGEMENT_TYPE, value: new BridgeAcknowledgement(true) };
         } catch (e) {

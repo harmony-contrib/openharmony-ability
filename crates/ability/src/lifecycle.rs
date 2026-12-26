@@ -26,6 +26,10 @@ pub struct EnvironmentCallback<'a> {
 pub struct WindowStageEventCallback<'a> {
     pub on_window_stage_create: Function<'a, Option<i32>, bool>,
     pub on_window_stage_destroy: Function<'a, (), ()>,
+    /// Promotes a surviving independent UIAbility window to the primary stage after the
+    /// main Ability is destroyed (session handoff): `(windowId, nativeWindowId?) -> bool`
+    /// where `true` means passive `api-15` native mouse observation is active for `windowId`.
+    pub on_primary_stage_promoted: Function<'a, FnArgs<(i64, Option<i32>)>, bool>,
     pub on_ability_create: Function<'a, String, ()>,
     pub on_ability_destroy: Function<'a, (), ()>,
     pub on_ability_save_state: Function<'a, (), String>,
@@ -402,6 +406,26 @@ pub fn create_lifecycle_handle<'a>(
             Ok(())
         })?;
 
+    let on_primary_stage_promoted_app = app.clone();
+    let on_primary_stage_promoted: Function<'_, FnArgs<(i64, Option<i32>)>, bool> = env
+        .create_function_from_closure("on_primary_stage_promoted", move |ctx| {
+            let window_id = ctx.first_arg::<i64>()?;
+            let native_window_id = ctx.get::<Option<i32>>(1).ok().flatten().unwrap_or(0);
+            let native_mouse_tracked = if native_window_id > 0 {
+                on_primary_stage_promoted_app.observe_window_mouse(window_id, native_window_id)
+            } else {
+                false
+            };
+            if let Err(error) = on_primary_stage_promoted_app
+                .dispatch_plugin_lifecycle(PluginLifecycleEvent::PrimaryStagePromoted)
+            {
+                crate::warn!(
+                    "[lifecycle] on_primary_stage_promoted: dispatch_plugin_lifecycle failed: {error}"
+                );
+            }
+            Ok(native_mouse_tracked)
+        })?;
+
     let on_ability_create_app = app.clone();
     let on_ability_create: Function<'_, String, ()> =
         env.create_function_from_closure("on_ability_create", move |ctx| {
@@ -540,6 +564,7 @@ pub fn create_lifecycle_handle<'a>(
         window_stage_event_callback: WindowStageEventCallback {
             on_window_stage_create,
             on_window_stage_destroy,
+            on_primary_stage_promoted,
             on_ability_create,
             on_ability_destroy,
             on_ability_save_state,

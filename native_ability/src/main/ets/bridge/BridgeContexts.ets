@@ -22,6 +22,7 @@ export interface BridgeContextHost {
   isDisposed(): boolean;
   isClosingOrDisposed(): boolean;
   getWindowStageForPlugin(pluginId: string): window.WindowStage;
+  getWindowForPlugin(pluginId: string): window.Window;
   invokeNativeSyncForPlugin(
     pluginId: string,
     event: string,
@@ -52,7 +53,6 @@ export interface BridgeContextHost {
 export class BaseBridgePluginContext implements BridgePluginContext {
   readonly pluginId: string;
   readonly sessionId: string;
-  readonly abilityContext: common.UIAbilityContext;
   protected readonly host: BridgeContextHost;
   private readonly cleanupPermit?: () => boolean;
 
@@ -60,8 +60,11 @@ export class BaseBridgePluginContext implements BridgePluginContext {
     this.host = host;
     this.pluginId = pluginId;
     this.sessionId = host.sessionId;
-    this.abilityContext = host.abilityContext;
     this.cleanupPermit = cleanupPermit;
+  }
+
+  get abilityContext(): common.UIAbilityContext {
+    return this.host.abilityContext;
   }
 
   isActive = (): boolean => this.host.isPluginActive(this.pluginId);
@@ -69,7 +72,7 @@ export class BaseBridgePluginContext implements BridgePluginContext {
   readonly getWindowStage = (): window.WindowStage =>
     this.host.getWindowStageForPlugin(this.pluginId);
 
-  readonly getWindow = (): window.Window => this.host.componentHost.getWindow();
+  readonly getWindow = (): window.Window => this.host.getWindowForPlugin(this.pluginId);
 
   readonly getUIContext = (): UIContext => this.host.componentHost.getUIContext();
 

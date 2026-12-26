@@ -33,11 +33,15 @@ import { WindowManager } from "../window/WindowManager";
 import { WindowEventObserver, WindowObserverHost } from "../window/WindowEventObserver";
 import {
   clearSessionNativeMouseTracked,
+  clearWindowNativeMouseTracked,
   MainWindowStageTarget,
   notifyMainWindowStageCreated,
+  notifyPrimaryStagePromoted,
+  PrimaryStagePromotedTarget,
 } from "../helper/cursor_feed";
 import { DOMAIN, MAIN_WINDOW_ID } from "../helper/constants";
 import { ProcessInitializer } from "./ProcessInitializer";
+import { SessionWindowEvents } from "./SessionWindowEvents";
 
 export const STATE_KEY = "ohos.rs.ability.application.state";
 
@@ -76,6 +80,10 @@ export class NativeAbility extends UIAbility {
   private abilityGeneration: number = 0;
   private windowStageGeneration: number = 0;
   private windowStageActive: boolean = false;
+  private handoffPending: boolean = false;
+  private deferredToExistingSession: boolean = false;
+  private deferredWindowStage?: window.WindowStage;
+  private deferredModuleName: string = "";
   private registeredWindowStage?: window.WindowStage;
   private readonly displayMonitor = new DisplayLayoutMonitor();
   private readonly windowObserver = new WindowEventObserver(this.createWindowObserverHost());
@@ -187,6 +195,7 @@ export class NativeAbility extends UIAbility {
     this.bridgeSessionId = "";
     this.moduleRuntimes = [];
     this.windowStageActive = false;
+    SessionWindowEvents.detach(previousSessionId);
     clearSessionNativeMouseTracked(previousSessionId);
     const ownsAppSession =
       previousSessionId !== "" && AppStorage.get<string>("bridgeSessionId") === previousSessionId;
@@ -200,6 +209,13 @@ export class NativeAbility extends UIAbility {
       "onCreate - moduleName: %{public}s",
       Array.isArray(this.moduleName) ? this.moduleName.join(",") : this.moduleName,
     );
+    // Process exit already latched (explicit exit, or the last UIAbility window was destroyed):
+    // the process-global Rust runtime has exited, so a session created here would stay white and
+    // keep the process alive. Terminate this duplicate launch instead.
+    if (BridgeHostRegistry.isProcessExiting()) {
+      this.terminateLaunchInExitingProcess();
+      return;
+    }
 
     const isRestore: boolean =
       (want.parameters?.["ohos.ability.params.abilityRecoveryRestart"] as boolean) ?? false;
@@ -214,6 +230,24 @@ export class NativeAbility extends UIAbility {
       continuationData: extractContinuationData(want),
       parameters: extractWantParameters(want),
     };
+    // D10: if a bridge session is still alive (main Ability handed off to a surviving independent
+    // window), do not re-initialize the process or create a second session; bring the surviving
+    // primary window forward and terminate this duplicate launch instead.
+    const activeSessionId = BridgeHostRegistry.findActiveSessionIdForModule(requestedModules[0]);
+    const liveWindowManager = WindowManager.tryGetInstance();
+    const hasLiveWindows =
+      liveWindowManager !== null && liveWindowManager.hasLiveUIAbilityWindows();
+    if (activeSessionId !== "" || hasLiveWindows) {
+      this.deferToExistingSession(
+        activeSessionId,
+        requestedModules,
+        restoredStateMap,
+        state,
+        launchPayload,
+        hasLiveWindows,
+      );
+      return;
+    }
     this.acceptingLifecycle = true;
     const generation = ++this.abilityGeneration;
     this.publishStorage("moduleName", this.moduleName);
@@ -228,6 +262,185 @@ export class NativeAbility extends UIAbility {
         launchPayload,
       );
     });
+  }
+
+  /**
+   * A UIAbility instance created in this process after the bridge session's final teardown
+   * (explicit exit, or the last UIAbility window was destroyed). The process-global Rust
+   * runtime has already exited, so initializing a new session here would leave a white window
+   * and keep the process alive forever; terminate this duplicate launch so the OS can reap
+   * the process. The next launch then starts in a fresh process with a fresh runtime.
+   */
+  private terminateLaunchInExitingProcess(): void {
+    this.acceptingLifecycle = false;
+    this.deferredToExistingSession = false;
+    this.deferredWindowStage = undefined;
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "Process exit already latched (session finalized in this process); terminating duplicate UIAbility launch",
+    );
+    setTimeout((): void => {
+      this.context.terminateSelf().catch((e: Error): void => {
+        hilog.warn(
+          DOMAIN,
+          "NativeAbility",
+          "terminateLaunchInExitingProcess: terminateSelf failed: %{public}s",
+          String(e),
+        );
+      });
+    }, 0);
+  }
+
+  private deferToExistingSession(
+    activeSessionId: string,
+    requestedModules: string[],
+    restoredStateMap: Record<string, string>,
+    state: string,
+    launchPayload: CreateWithWantData,
+    hasLiveWindows: boolean,
+  ): void {
+    this.deferredToExistingSession = true;
+    this.deferredModuleName = requestedModules[0] ?? "";
+    this.acceptingLifecycle = false;
+    if (activeSessionId !== "" && launchPayload.uri !== "") {
+      BridgeHostRegistry.setLatestWantUri(activeSessionId, launchPayload.uri);
+    }
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "onCreate - active session %{public}s or live UIAbility windows (%{public}s) detected; deferring to existing session",
+      activeSessionId === "" ? "(none)" : activeSessionId,
+      String(hasLiveWindows),
+    );
+    setTimeout((): void => {
+      void this.recoverExistingSession(
+        requestedModules,
+        restoredStateMap,
+        state,
+        launchPayload,
+        launchPayload.uri,
+      );
+    }, 0);
+  }
+
+  private async recoverExistingSession(
+    requestedModules: string[],
+    restoredStateMap: Record<string, string>,
+    state: string,
+    launchPayload: CreateWithWantData,
+    initialUri: string,
+  ): Promise<void> {
+    if (!this.deferredToExistingSession) {
+      return;
+    }
+    if (BridgeHostRegistry.isProcessExiting()) {
+      this.terminateLaunchInExitingProcess();
+      return;
+    }
+    let activeSessionId = BridgeHostRegistry.findActiveSessionIdForModule(requestedModules[0]);
+    const wm = WindowManager.tryGetInstance();
+    let hasLiveWindows = wm !== null && wm.hasLiveUIAbilityWindows();
+    if (activeSessionId !== "" && !hasLiveWindows && wm !== null && wm.hasAnyUIAbilityStage()) {
+      // Only terminating stages remain (claimed by closeAbility / terminateAll): the session is
+      // about to be finalized when the last stage's onWindowStageDestroy fires. Wait for that
+      // teardown instead of terminating this fresh launch.
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "recoverExistingSession: session %{public}s has only terminating stages; waiting for teardown",
+        activeSessionId,
+      );
+      for (let i = 0; i < 40; i++) {
+        await new Promise<void>((resolve: () => void): void => {
+          setTimeout((): void => resolve(), 50);
+        });
+        activeSessionId = BridgeHostRegistry.findActiveSessionIdForModule(requestedModules[0]);
+        hasLiveWindows = wm.hasLiveUIAbilityWindows();
+        if (activeSessionId === "" || hasLiveWindows) {
+          break;
+        }
+      }
+    }
+    if (BridgeHostRegistry.isProcessExiting()) {
+      // The session entered final teardown while this launch was deferred/waiting; the process
+      // runtime is exiting, so do not restore windows or initialize a new session.
+      this.terminateLaunchInExitingProcess();
+      return;
+    }
+    if (activeSessionId !== "" || hasLiveWindows) {
+      if (activeSessionId !== "" && initialUri !== "") {
+        BridgeHostRegistry.setLatestWantUri(activeSessionId, initialUri);
+      }
+      if (wm !== null) {
+        const primaryId = wm.getPrimaryWindowId();
+        // Only a handed-off primary (independent UIAbility window, id > 0) needs an explicit
+        // restore/focus. Id 0 is the main window of the fresh Ability: the system already brings
+        // the main Ability to the foreground on launch (same convention as menu `showAbility`
+        // and StatusBarUtils), and -1 means no primary stage remains (teardown in progress).
+        if (primaryId > 0) {
+          try {
+            const primaryWindow = wm.getPrimaryWindow();
+            if (primaryWindow !== undefined) {
+              await wm.restoreWindow(primaryId, { window: primaryWindow, focus: true });
+            } else {
+              await wm.restoreWindow(primaryId, { focus: true });
+            }
+          } catch (e) {
+            hilog.warn(
+              DOMAIN,
+              "NativeAbility",
+              "recoverExistingSession: restore primary window %{public}d failed: %{public}s",
+              primaryId,
+              String(e),
+            );
+          }
+        }
+      }
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "Duplicate launch terminated; existing session %{public}s kept alive",
+        activeSessionId === "" ? "(none)" : activeSessionId,
+      );
+      try {
+        await this.context.terminateSelf();
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "NativeAbility",
+          "recoverExistingSession: terminateSelf failed: %{public}s",
+          String(e),
+        );
+      }
+      return;
+    }
+    // The existing session was finalized between detection and recovery; initialize normally.
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "recoverExistingSession: no active session remains; initializing new session",
+    );
+    this.deferredToExistingSession = false;
+    this.acceptingLifecycle = true;
+    const generation = ++this.abilityGeneration;
+    this.publishStorage("moduleName", this.moduleName);
+    this.publishStorage("loadMode", this.loadMode);
+    this.publishStorage("bridgeSessionId", "", false);
+    void this.enqueueLifecycleOperation("ability-create", async (): Promise<void> => {
+      await this.initializeSession(
+        requestedModules,
+        restoredStateMap,
+        state,
+        generation,
+        launchPayload,
+      );
+    });
+    const deferredStage = this.deferredWindowStage;
+    this.deferredWindowStage = undefined;
+    if (deferredStage !== undefined) {
+      this.onWindowStageCreate(deferredStage);
+    }
   }
 
   private async initializeSession(
@@ -414,7 +627,6 @@ export class NativeAbility extends UIAbility {
   }
 
   private createBridgeBindings(sessionId: string, moduleName: string): BridgeBindings {
-    const generation = this.abilityGeneration;
     return {
       bridgeInvoke: async (
         pluginId: string,
@@ -451,36 +663,8 @@ export class NativeAbility extends UIAbility {
           value,
         ),
       bridgeDispatch: (): void => {},
-      createSubWindow: (config: SubWindowOptions): Promise<number> => {
-        if (
-          !this.acceptingLifecycle ||
-          this.bridgeSessionId !== sessionId ||
-          this.abilityGeneration !== generation
-        ) {
-          hilog.warn(
-            DOMAIN,
-            "NativeAbility",
-            "Ignoring stale createSubWindow for %{public}s (session %{public}s)",
-            moduleName,
-            sessionId,
-          );
-          try {
-            WindowManager.getInstance().notifyWindowIntake(config.windowId);
-          } catch {
-            BridgeHostRegistry.markWindowIntakeComplete(config.windowId);
-          }
-          ProcessInitializer.settleRejectedWindowCreation(moduleName, sessionId, config.windowId);
-          return Promise.resolve(0);
-        }
-        config.bridgeSessionId = sessionId;
-        return ProcessInitializer.createSubWindowForModule(moduleName, config).catch(
-          (e: Error): number => {
-            const detail = `${moduleName}: ${String(e)}`;
-            hilog.error(DOMAIN, "NativeAbility", "createSubWindow failed: %{public}s", detail);
-            return 0;
-          },
-        );
-      },
+      createSubWindow: (config: SubWindowOptions): Promise<number> =>
+        BridgeHostRegistry.createSubWindowForSession(sessionId, moduleName, config),
       windowIdBase: BridgeHostRegistry.getWindowIdBase(sessionId, moduleName),
     };
   }
@@ -530,6 +714,12 @@ export class NativeAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    if (this.deferredToExistingSession) {
+      // D10: keep the stage only for the fallback where the existing session disappears before
+      // recovery; never load content into a duplicate main window.
+      this.deferredWindowStage = windowStage;
+      return;
+    }
     if (!this.acceptingLifecycle) {
       return;
     }
@@ -541,6 +731,7 @@ export class NativeAbility extends UIAbility {
         throw new Error("Bridge session is unavailable during window-stage-create");
       }
 
+      SessionWindowEvents.detach(this.bridgeSessionId);
       this.windowObserver.detach();
       this.registeredWindowStage = windowStage;
       for (const r of this.moduleRuntimes) ProcessInitializer.bindStage(r.moduleName, windowStage);
@@ -631,7 +822,12 @@ export class NativeAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
-    if (!this.acceptingLifecycle) return;
+    if (!this.acceptingLifecycle) {
+      // Deferred duplicate launch (D10): the captured stage is gone; never replay a destroyed
+      // WindowStage into onWindowStageCreate if the existing session ends before recovery.
+      this.deferredWindowStage = undefined;
+      return;
+    }
     this.windowStageGeneration += 1;
     this.windowObserver.detach();
     this.displayMonitor.unregister();
@@ -652,6 +848,47 @@ export class NativeAbility extends UIAbility {
         }
       }
     }
+    const wm = WindowManager.tryGetInstance();
+    const survivingWindow =
+      sessionId !== "" && wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
+    // During explicit exit a UIAbility whose terminateSelf failed must not receive the session
+    // as a survivor; the exiting process finalizes instead.
+    const hasSurvivors = survivingWindow && !BridgeHostRegistry.isProcessExiting();
+    if (survivingWindow && !hasSurvivors) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "Main window stage destroyed during process exit with remaining UIAbility windows; deferring session finalization to onDestroy (session %{public}s)",
+        sessionId,
+      );
+    }
+    if (hasSurvivors) {
+      this.handoffPending = true;
+      // Take over window event forwarding synchronously after the main-window observer was
+      // detached: the surviving independent windows keep emitting hub events during handoff.
+      SessionWindowEvents.attach(sessionId);
+      // Close the handoff gap: unregisterOwnedWindowStage just unbound the main stage from
+      // ProcessInitializer while the context mapping still pointed at the main stage, so a
+      // window created before handoffSession rebinds would hit "WindowStage not ready for
+      // module". unregisterOwnedWindowStage already promoted the survivor to primary, so
+      // rebind to the current primary right away (handoffSession re-applies the same values
+      // when it completes).
+      const primaryContext = wm.getPrimaryContext();
+      const primaryStage = wm.getPrimaryStage();
+      if (primaryContext !== undefined && primaryStage !== undefined) {
+        for (const runtime of this.moduleRuntimes) {
+          ProcessInitializer.rebindPrimaryContext(runtime.moduleName, primaryContext, primaryStage);
+        }
+      }
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "Main window stage destroyed with surviving UIAbility windows; deferring teardown to handoff (session %{public}s)",
+        sessionId,
+      );
+      return;
+    }
+    this.handoffPending = false;
     void this.enqueueLifecycleOperation("window-stage-destroy", async (): Promise<void> => {
       await this.destroyWindowStageIfActive();
     });
@@ -666,7 +903,15 @@ export class NativeAbility extends UIAbility {
     if (sessionId) {
       await Promise.all(
         this.moduleRuntimes.map((r) =>
-          BridgeHostRegistry.clearWindowStage(sessionId, r.moduleName),
+          BridgeHostRegistry.clearWindowStage(sessionId, r.moduleName).catch((e: Error): void => {
+            hilog.warn(
+              DOMAIN,
+              "NativeAbility",
+              "clearWindowStage failed for %{public}s: %{public}s",
+              r.moduleName,
+              String(e),
+            );
+          }),
         ),
       );
     }
@@ -678,6 +923,273 @@ export class NativeAbility extends UIAbility {
     this.forEachLifecycle((lifecycle) =>
       lifecycle.windowStageEventCallback.onWindowStageDestroy(MAIN_WINDOW_ID),
     );
+  }
+
+  /**
+   * Handoff-only main stage cleanup: clears the main WindowStage from the bridge hosts and
+   * notifies Rust of `onWindowStageDestroy(0)` without disposing process-wide renders.
+   */
+  private async destroyMainWindowStageForHandoff(): Promise<void> {
+    if (!this.windowStageActive) {
+      this.handoffPending = false;
+      return;
+    }
+    this.windowStageActive = false;
+    this.handoffPending = false;
+    this.windowObserver.detach();
+    this.displayMonitor.unregister();
+    this.unregisterOwnedWindowStage();
+    const sessionId = this.bridgeSessionId;
+    if (sessionId) {
+      // Synchronous hand-off from the instance observer to the session-level forwarder (no await
+      // between detach and attach, so surviving window events are not lost during handoff).
+      SessionWindowEvents.attach(sessionId);
+      await Promise.all(
+        this.moduleRuntimes.map((r) =>
+          BridgeHostRegistry.clearWindowStage(sessionId, r.moduleName).catch((e: Error): void => {
+            hilog.warn(
+              DOMAIN,
+              "NativeAbility",
+              "clearWindowStage failed for %{public}s: %{public}s",
+              r.moduleName,
+              String(e),
+            );
+          }),
+        ),
+      );
+    }
+    for (const runtime of this.moduleRuntimes) {
+      try {
+        runtime.module.disposeWindowRender?.(MAIN_WINDOW_ID);
+      } catch (e) {
+        hilog.warn(
+          DOMAIN,
+          "NativeAbility",
+          "disposeWindowRender(0) fallback failed for %{public}s: %{public}s",
+          runtime.moduleName,
+          String(e),
+        );
+      }
+    }
+    this.forEachLifecycle((lifecycle) =>
+      lifecycle.windowStageEventCallback.onWindowStageDestroy(MAIN_WINDOW_ID),
+    );
+  }
+
+  /**
+   * Hands the active bridge session to a surviving independent UIAbility window when the main
+   * Ability is destroyed. Must not release shared session state (AppStorage, lifecycle map,
+   * bridges, or hosts); only the main stage and this Ability instance's own fields are cleared.
+   */
+  private async handoffSession(sessionId: string): Promise<void> {
+    const wm = WindowManager.tryGetInstance();
+    if (this.bridgeSessionId !== sessionId) {
+      return;
+    }
+    if (wm === null || !BridgeHostRegistry.isSessionActive(sessionId)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession aborted: session %{public}s is no longer active",
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    if (BridgeHostRegistry.isProcessExiting()) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession skipped: process is exiting; finalizing session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+    if (!wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession fallback: no surviving UIAbility windows for session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+    const survivorId = wm.selectSurvivorWindowId(MAIN_WINDOW_ID);
+    if (survivorId === undefined || !wm.promotePrimaryStage(survivorId)) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession fallback: no promotable survivor stage for session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+    const survivorContext = wm.getPrimaryContext();
+    const survivorStage = wm.getPrimaryStage();
+    if (survivorContext === undefined || survivorStage === undefined) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession fallback: survivor stage %{public}d has no context/stage",
+        survivorId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+
+    await this.destroyMainWindowStageForHandoff();
+    if (this.bridgeSessionId !== sessionId || !BridgeHostRegistry.isSessionActive(sessionId)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession aborted after main stage cleanup (session %{public}s)",
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+
+    // Re-resolve the primary stage after the async main-stage cleanup: the initially selected
+    // survivor may have been destroyed (or the last survivor may have closed) while
+    // destroyMainWindowStageForHandoff was awaiting. Following the current primary avoids
+    // rebinding a dead stage.
+    const targetId = wm.getPrimaryWindowId();
+    const targetContext = wm.getPrimaryContext();
+    const targetStage = wm.getPrimaryStage();
+    if (targetId < 0 || targetContext === undefined || targetStage === undefined) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: no live primary stage remains after main stage cleanup; finalizing session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
+      return;
+    }
+    if (targetId !== survivorId) {
+      // The selected survivor closed during cleanup; its own stage destroy already promoted the
+      // new primary and `SessionTeardown.propagatePrimaryPromotion` owns the rebind + Rust
+      // promotion notify for it. Doing it again here would double-rebind the bridge hosts and
+      // deliver window-stage-create/ui-context-ready twice.
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: primary moved from %{public}d to %{public}d during cleanup; newer promotion owns the rebind (session %{public}s)",
+        survivorId,
+        targetId,
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    // Update the ProcessInitializer mapping before rebindPrimary delivers plugin lifecycle so
+    // plugins see the new primary context/stage while handling window-stage-create/ui-context-ready.
+    for (const runtime of this.moduleRuntimes) {
+      ProcessInitializer.rebindPrimaryContext(runtime.moduleName, targetContext, targetStage);
+    }
+    try {
+      await BridgeHostRegistry.rebindPrimary(sessionId, targetId, targetContext, targetStage);
+    } catch (e) {
+      hilog.error(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: rebindPrimary failed for session %{public}s: %{public}s",
+        sessionId,
+        String(e),
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    if (this.bridgeSessionId !== sessionId || !BridgeHostRegistry.isSessionActive(sessionId)) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession aborted after primary rebind (session %{public}s)",
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    if (wm.getPrimaryWindowId() !== targetId) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession: primary changed again during rebind (target=%{public}d, now=%{public}d); newer promotion owns the session",
+        targetId,
+        wm.getPrimaryWindowId(),
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    let survivorNativeWindowId = 0;
+    try {
+      const nativeId = wm.getPrimaryWindow()?.getWindowProperties().id;
+      if (typeof nativeId === "number" && Number.isFinite(nativeId) && nativeId > 0) {
+        survivorNativeWindowId = Math.floor(nativeId);
+      }
+    } catch {}
+    notifyPrimaryStagePromoted(
+      sessionId,
+      targetId,
+      survivorNativeWindowId,
+      this.moduleRuntimes.map(
+        (runtime: NativeModuleRuntime): PrimaryStagePromotedTarget => ({
+          moduleName: runtime.moduleName,
+          onPrimaryStagePromoted: (windowId: number, nativeWindowId: number): boolean | void =>
+            runtime.lifecycle.windowStageEventCallback.onPrimaryStagePromoted?.(
+              windowId,
+              nativeWindowId,
+            ),
+        }),
+      ),
+      (error: Error): void => this.logLifecycleCallbackError(error),
+    );
+    hilog.info(
+      DOMAIN,
+      "NativeAbility",
+      "Session %{public}s handed off to primary stage windowId=%{public}d",
+      sessionId,
+      targetId,
+    );
+    this.clearInstanceAfterHandoff(sessionId);
+  }
+
+  private clearInstanceAfterHandoff(sessionId: string): void {
+    this.bridgeSessionId = "";
+    this.moduleRuntimes = [];
+    this.windowStageActive = false;
+    this.handoffPending = false;
+    this.registeredWindowStage = undefined;
+    if (sessionId) {
+      clearWindowNativeMouseTracked(sessionId, MAIN_WINDOW_ID);
+    }
+    // LocalStorage only: AppStorage.bridgeSessionId is shared with the surviving windows.
+    this.publishStorage("bridgeSessionId", "", false);
+  }
+
+  private async finalizeSessionNow(sessionId: string): Promise<void> {
+    if (this.bridgeSessionId !== sessionId) {
+      return;
+    }
+    SessionWindowEvents.detach(sessionId);
+    BridgeHostRegistry.markProcessExiting();
+    BridgeHostRegistry.beginClosing(sessionId);
+    this.notifyRuntimesDestroy(this.moduleRuntimes);
+    try {
+      await this.destroyWindowStageIfActive();
+      await this.notifyBridgeLifecycle({
+        kind: "ability-destroy",
+        payload: new BridgeEmptyLifecyclePayload(),
+      });
+    } finally {
+      const runtimes = this.moduleRuntimes;
+      this.releaseModuleBridges(runtimes);
+      this.resetSessionState();
+      await BridgeHostRegistry.dispose(sessionId);
+    }
   }
 
   protected async loadWindowStageContent(windowStage: window.WindowStage): Promise<void> {
@@ -747,38 +1259,82 @@ export class NativeAbility extends UIAbility {
 
   onDestroy(): Promise<void> {
     this.acceptingLifecycle = false;
+    this.deferredToExistingSession = false;
+    this.deferredWindowStage = undefined;
     this.abilityGeneration += 1;
     this.windowStageGeneration += 1;
     this.windowObserver.detach();
     this.displayMonitor.unregister();
     this.unregisterOwnedWindowStage();
-    if (this.bridgeSessionId) {
-      BridgeHostRegistry.beginClosing(this.bridgeSessionId);
+    const sessionId = this.bridgeSessionId;
+    if (!sessionId) {
+      return Promise.resolve();
     }
+    const wm = WindowManager.tryGetInstance();
+    const survivingWindow = wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
+    // Explicit exit with a failed survivor: finalize rather than hand the session off.
+    const hasSurvivors = survivingWindow && !BridgeHostRegistry.isProcessExiting();
+    if (survivingWindow && !hasSurvivors) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy during process exit with remaining UIAbility windows; finalizing session %{public}s",
+        sessionId,
+      );
+    }
+    if (hasSurvivors) {
+      SessionWindowEvents.attach(sessionId);
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy with surviving UIAbility windows; handing off session %{public}s",
+        sessionId,
+      );
+      return this.enqueueLifecycleOperation("ability-destroy-handoff", async (): Promise<void> => {
+        await this.handoffSession(sessionId);
+      });
+    }
+    SessionWindowEvents.detach(sessionId);
+    if (this.handoffPending) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "Handoff was pending but no survivors remain; finalizing session %{public}s",
+        sessionId,
+      );
+    }
+    this.handoffPending = false;
+    // No surviving UIAbility windows: this is the final teardown of the process's session.
+    BridgeHostRegistry.markProcessExiting();
+    if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+      // SessionTeardown (last-survivor path) or another finalizer already began closing this
+      // session; do not run a second concurrent finalize.
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy: session %{public}s is already closing or finalized; skipping duplicate finalize",
+        sessionId,
+      );
+      this.clearInstanceAfterHandoff(sessionId);
+      return Promise.resolve();
+    }
+    BridgeHostRegistry.beginClosing(sessionId);
     this.notifyRuntimesDestroy(this.moduleRuntimes);
     return this.enqueueLifecycleOperation("ability-destroy", async (): Promise<void> => {
-      const sessionId = this.bridgeSessionId;
-      if (!sessionId) {
-        return;
-      }
-      BridgeHostRegistry.beginClosing(sessionId);
-      try {
-        await this.destroyWindowStageIfActive();
-        await this.notifyBridgeLifecycle({
-          kind: "ability-destroy",
-          payload: new BridgeEmptyLifecyclePayload(),
-        });
-      } finally {
-        const runtimes = this.moduleRuntimes;
-        this.releaseModuleBridges(runtimes);
-        this.resetSessionState();
-        await BridgeHostRegistry.dispose(sessionId);
-      }
+      await this.finalizeSessionNow(sessionId);
     });
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     if (!this.acceptingLifecycle) {
+      if (this.deferredToExistingSession && want.uri) {
+        const activeSessionId = BridgeHostRegistry.findActiveSessionIdForModule(
+          this.deferredModuleName,
+        );
+        if (activeSessionId !== "") {
+          BridgeHostRegistry.setLatestWantUri(activeSessionId, want.uri);
+        }
+      }
       hilog.warn(
         DOMAIN,
         "NativeAbility",

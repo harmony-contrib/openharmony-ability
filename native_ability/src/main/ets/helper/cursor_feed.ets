@@ -10,6 +10,11 @@ export interface MainWindowStageTarget {
   onWindowStageCreate: (nativeWindowId: number) => boolean | void;
 }
 
+export interface PrimaryStagePromotedTarget {
+  moduleName: string;
+  onPrimaryStagePromoted: (windowId: number, nativeWindowId: number) => boolean | void;
+}
+
 /**
  * `(sessionId, moduleName, windowId)` tuples whose cursor coordinates are observed directly in
  * Rust via `OH_NativeWindowManager_RegisterMouseEventFilter` (`api-15`+). Scoped per session and
@@ -94,6 +99,35 @@ export function notifyMainWindowStageCreated(
     try {
       const candidateWindowId = mouseClaimed ? 0 : mainNativeWindowId;
       const result = entry.onWindowStageCreate(candidateWindowId);
+      tracked = candidateWindowId > 0 && result === true;
+      if (tracked) {
+        mouseClaimed = true;
+      }
+    } catch (e) {
+      onError?.(e as Error);
+    }
+    setWindowNativeMouseTracked(sessionId, entry.moduleName, windowId, tracked);
+  }
+}
+
+/**
+ * Notifies each module that a surviving independent UIAbility window became the session's primary
+ * stage after the main Ability was destroyed (handoff). Mirrors `notifyMainWindowStageCreated`:
+ * at most one module claims the native mouse filter slot for `windowId`.
+ */
+export function notifyPrimaryStagePromoted(
+  sessionId: string,
+  windowId: number,
+  nativeWindowId: number,
+  modules: PrimaryStagePromotedTarget[],
+  onError?: (error: Error) => void,
+): void {
+  let mouseClaimed = false;
+  for (const entry of modules) {
+    let tracked = false;
+    try {
+      const candidateWindowId = mouseClaimed ? 0 : nativeWindowId;
+      const result = entry.onPrimaryStagePromoted(windowId, candidateWindowId);
       tracked = candidateWindowId > 0 && result === true;
       if (tracked) {
         mouseClaimed = true;

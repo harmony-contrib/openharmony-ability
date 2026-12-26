@@ -258,6 +258,34 @@ pub struct TerminateResponse {
 
 impl_bridge_napi_type!(TerminateResponse, "ohos.app_control.TerminateResponse");
 
+// ── close-ability ───────────────────────────────────────────────────────────────
+
+/// Request to terminate exactly one UIAbility instance (`terminateSelf`) while the other
+/// UIAbility windows in the same process keep running (session handoff).
+#[napi(object)]
+#[derive(Clone, Debug, Default)]
+pub struct CloseAbilityRequest {
+    /// Target selector when `window_id` is absent: `"main"` (default) closes the main Ability
+    /// (window id 0); `"primary"` closes the current primary Ability (main, or the promoted
+    /// survivor after a handoff).
+    pub target: Option<String>,
+    /// Explicit independent UIAbility window id (`> 0`) to terminate.
+    pub window_id: Option<u32>,
+}
+
+impl_bridge_napi_type!(CloseAbilityRequest, "ohos.app_control.CloseAbilityRequest");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct CloseAbilityResponse {
+    pub accepted: bool,
+}
+
+impl_bridge_napi_type!(
+    CloseAbilityResponse,
+    "ohos.app_control.CloseAbilityResponse"
+);
+
 /// Restart the application into the calling Ability after application cleanup.
 #[napi(object)]
 #[derive(Clone, Debug, Default)]
@@ -432,7 +460,18 @@ impl AppControlClient {
 /// plus a worker-safe [`AppControlClient`] accessor.
 pub trait AppControlExt {
     /// Requests graceful termination of the calling Ability.
+    ///
+    /// Process-level exit: the ArkTS handler terminates every live UIAbility window in this
+    /// process (`terminateAllAbilityWindows`) and then the primary Ability. To close exactly one
+    /// UIAbility while other windows keep running (session handoff), use
+    /// [`Self::close_ability`] instead.
     fn terminate(&self, env: &Env, code: i32) -> Result<()>;
+    /// Requests termination of exactly one UIAbility instance (`terminateSelf`) without sweeping
+    /// the other UIAbility windows in this process. `request.window_id` selects an independent
+    /// UIAbility window (`> 0`); otherwise `request.target` selects `"main"` (default, window id
+    /// 0) or `"primary"` (main, or the promoted survivor after handoff). Fire-and-forget: the
+    /// ArkTS handler defers `terminateSelf` to a later tick; a missing target returns `Err`.
+    fn close_ability(&self, env: &Env, request: CloseAbilityRequest) -> Result<()>;
     fn restart_application(&self, env: &Env) -> Result<()>;
     fn hide_ability(&self, env: &Env) -> Result<()>;
     fn show_ability(&self, env: &Env) -> Result<()>;
@@ -477,6 +516,22 @@ impl AppControlExt for OpenHarmonyApp {
             if !response.accepted {
                 return Err(Error::from_reason(
                     "App-control plugin rejected termination",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn close_ability(&self, env: &Env, request: CloseAbilityRequest) -> Result<()> {
+        self.with_main_thread_bridge(env, |bridge| {
+            let response = bridge
+                .call_sync::<AppControlBridgePlugin, CloseAbilityRequest, CloseAbilityResponse>(
+                    "close-ability",
+                    request,
+                )?;
+            if !response.accepted {
+                return Err(Error::from_reason(
+                    "App-control plugin rejected close-ability",
                 ));
             }
             Ok(())
@@ -541,10 +596,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        validate_color_mode, AppControlBridgePlugin, AppControlClient, ColorModeRequestGuard,
-        HideAbilityRequest, HideAbilityResponse, RestartRequest, RestartResponse,
-        SetColorModeCompletedEvent, SetColorModeRequest, SetColorModeResponse, ShowAbilityRequest,
-        ShowAbilityResponse, TerminateRequest, TerminateResponse,
+        validate_color_mode, AppControlBridgePlugin, AppControlClient, CloseAbilityRequest,
+        CloseAbilityResponse, ColorModeRequestGuard, HideAbilityRequest, HideAbilityResponse,
+        RestartRequest, RestartResponse, SetColorModeCompletedEvent, SetColorModeRequest,
+        SetColorModeResponse, ShowAbilityRequest, ShowAbilityResponse, TerminateRequest,
+        TerminateResponse,
     };
     use openharmony_ability::{BridgeNapiType, BridgePlugin, PluginLifecycleEvent};
 
@@ -594,6 +650,28 @@ mod tests {
         );
         assert_eq!(TerminateRequest { code: -1 }.code, -1);
         assert!(TerminateResponse { accepted: true }.accepted);
+    }
+
+    #[test]
+    fn close_ability_uses_a_stable_named_napi_contract() {
+        assert_eq!(
+            <CloseAbilityRequest as BridgeNapiType>::TYPE_NAME,
+            "ohos.app_control.CloseAbilityRequest"
+        );
+        assert_eq!(
+            <CloseAbilityResponse as BridgeNapiType>::TYPE_NAME,
+            "ohos.app_control.CloseAbilityResponse"
+        );
+        let default_request = CloseAbilityRequest::default();
+        assert!(default_request.target.is_none());
+        assert!(default_request.window_id.is_none());
+        let request = CloseAbilityRequest {
+            target: Some("main".to_string()),
+            window_id: Some(3),
+        };
+        assert_eq!(request.target.as_deref(), Some("main"));
+        assert_eq!(request.window_id, Some(3));
+        assert!(CloseAbilityResponse { accepted: true }.accepted);
     }
 
     #[test]

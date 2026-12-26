@@ -119,6 +119,10 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     return this.component !== undefined || this.pendingComponent !== undefined;
   }
 
+  hasActiveComponent(): boolean {
+    return this.component !== undefined;
+  }
+
   beginPendingAttachment(
     componentOwner: string,
     uiContext: UIContext,

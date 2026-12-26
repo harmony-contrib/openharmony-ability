@@ -210,6 +210,7 @@ interface PredefinedRequest {
 
 interface WindowMenuBinding {
   key: string;
+  windowId: number;
   window: window.Window;
   port: MenuBarPort;
   release: () => boolean;
@@ -277,12 +278,24 @@ export class MenuPlugin extends AsyncPluginBase {
     if (this.bindings.get(binding.key) === binding) this.bindings.delete(binding.key);
   }
 
+  private releaseMainBinding(): void {
+    // Only the main stage's binding belongs to the destroyed WindowStage; independent UIAbility
+    // windows survive a main-Ability handoff and keep their own menu bar bindings.
+    for (const binding of Array.from(this.bindings.values())) {
+      if (binding.windowId === 0) {
+        this.releaseBinding(binding);
+      }
+    }
+  }
+
   onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
     if (event.kind === "ui-context-destroy" || event.kind === "window-stage-destroy") {
-      this.onDispose();
+      this.releaseMainBinding();
     } else if (event.kind === "ui-context-ready") {
       this.ownerContext = context;
-      this.bindWindow(0, context.getWindow(), context);
+      const wm = WindowManager.tryGetInstance();
+      const primaryId = wm !== null ? wm.getPrimaryWindowId() : 0;
+      this.bindWindow(primaryId >= 0 ? primaryId : 0, context.getWindow(), context);
     }
   }
 
@@ -337,7 +350,11 @@ export class MenuPlugin extends AsyncPluginBase {
   ): WindowMenuBinding {
     const key = menuKeyForWindow(mainWindow);
     const existing = this.bindings.get(key);
-    if (existing?.window === mainWindow && getMenuBarPort(mainWindow) === existing.port)
+    if (
+      existing?.window === mainWindow &&
+      existing.windowId === windowId &&
+      getMenuBarPort(mainWindow) === existing.port
+    )
       return existing;
     if (existing) this.releaseBinding(existing);
     setMenuWillOpenHandler((): void => {
@@ -386,7 +403,7 @@ export class MenuPlugin extends AsyncPluginBase {
       hostContext = context.abilityContext;
     }
     const executor = new PredefinedActionExecutor(
-      (_code: number): Promise<void> => hostContext.terminateSelf(),
+      (_code: number): Promise<void> => WindowManager.getInstance().terminateAllAbilityWindows(),
     );
     executor.setWindow(mainWindow);
     executor.setContext(hostContext);
@@ -458,6 +475,7 @@ export class MenuPlugin extends AsyncPluginBase {
     );
     const binding: WindowMenuBinding = {
       key,
+      windowId,
       window: mainWindow,
       port,
       executor,

@@ -1,7 +1,9 @@
+import common from "@ohos.app.ability.common";
 import {
   AsyncPluginBase,
   BridgeCallContext,
   BridgeContextRequirement,
+  BridgeLifecycleEvent,
   BridgePluginHookContext,
   BridgeTypedValue,
 } from "@ohos-rs/ability";
@@ -25,12 +27,17 @@ const RESOURCE_MANAGER_READY_RESPONSE_TYPE = "ohos.resource.ResourceManagerReady
 export class ResourcePlugin extends AsyncPluginBase {
   readonly id = "ohos.resource";
   readonly requires: BridgeContextRequirement[] = ["ability"];
+  private pushedContext: common.UIAbilityContext | null = null;
 
-  override onInstall(context: BridgePluginHookContext): void {
+  private pushResourceManager(context: BridgePluginHookContext): void {
     if (!context.isActive()) {
       return;
     }
-    const manager = context.abilityContext?.resourceManager;
+    const abilityContext = context.abilityContext;
+    if (this.pushedContext === abilityContext) {
+      return;
+    }
+    const manager = abilityContext?.resourceManager;
     if (manager === undefined) {
       throw new Error("ohos.resource requires abilityContext.resourceManager");
     }
@@ -40,6 +47,20 @@ export class ResourcePlugin extends AsyncPluginBase {
       RESOURCE_MANAGER_READY_RESPONSE_TYPE,
       manager as ESObject,
     );
+    this.pushedContext = abilityContext;
+  }
+
+  override onInstall(context: BridgePluginHookContext): void {
+    this.pushResourceManager(context);
+  }
+
+  override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
+    // Primary handoff (multi-UIAbility session keepalive): re-push the new primary context's
+    // resourceManager so Rust keeps reading through a live Ability context.
+    if (event.kind !== "ui-context-ready") {
+      return;
+    }
+    this.pushResourceManager(context);
   }
 
   async invokeAsync(

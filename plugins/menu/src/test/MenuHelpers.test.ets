@@ -2,7 +2,12 @@ import { describe, expect, it } from "@ohos/hypium";
 import { KeyCode } from "@kit.InputKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
-import { registerWindowEditTarget, WindowEditTarget, WindowManager } from "@ohos-rs/ability";
+import {
+  BridgeHostRegistry,
+  registerWindowEditTarget,
+  WindowEditTarget,
+  WindowManager,
+} from "@ohos-rs/ability";
 import {
   AcceleratorMatcher,
   getAcceleratorMatcher,
@@ -333,16 +338,20 @@ export default function menuHelpersTest() {
         expect(wm.getLastInteractedWindow()).assertEqual(null);
 
         // 2. Unbound secondary Ability window (distinct UIAbilityContext) gets a target-scoped
-        //    executor bound to Ability 1; quit/hide must target Ability 1, NOT Ability 0.
+        //    executor bound to Ability 1; hide must target Ability 1, NOT Ability 0.
+        //    Option B (design D9): quit is an explicit app exit and terminates every live
+        //    UIAbility stage (here only stage 0 is registered), regardless of the target window.
         wm.setUserInteractedWindow(201, secondaryAbilityWin);
         const secondaryExec = getPredefinedActionExecutor();
         expect(secondaryExec !== null).assertTrue();
         expect(secondaryExec !== mainExec).assertTrue();
 
         await secondaryExec!.execute("quit");
-        expect(ability1.terminateCalls).assertEqual(1);
-        expect(ability0.terminateCalls).assertEqual(0);
+        expect(ability0.terminateCalls).assertEqual(1);
+        expect(ability1.terminateCalls).assertEqual(0);
         expect(mainExitCalls).assertEqual(0);
+        // terminateAllAbilityWindows cleaned up stage 0; restore it for the remaining steps.
+        wm.registerUIAbilityStage(0, mainStage, ability0Ctx, false, false);
 
         await secondaryExec!.execute("hide");
         expect(ability1.hideCalls).assertEqual(1);
@@ -356,8 +365,8 @@ export default function menuHelpersTest() {
         expect(pinnedFloatExec !== mainExec).assertTrue();
         await pinnedFloatExec!.execute("quit");
         expect(mainExitCalls).assertEqual(1);
-        expect(ability0.terminateCalls).assertEqual(0);
-        expect(ability1.terminateCalls).assertEqual(1);
+        expect(ability0.terminateCalls).assertEqual(1);
+        expect(ability1.terminateCalls).assertEqual(0);
         await pinnedFloatExec!.execute("copy");
         expect(floatEditTarget.copyCalls).assertEqual(2);
         expect(secondaryEditTarget.copyCalls).assertEqual(0);
@@ -369,9 +378,10 @@ export default function menuHelpersTest() {
         expect(explicitSecondaryExec !== null).assertTrue();
         expect(explicitSecondaryExec !== mainExec).assertTrue();
         await explicitSecondaryExec!.execute("quit");
-        expect(ability1.terminateCalls).assertEqual(2);
-        expect(ability0.terminateCalls).assertEqual(0);
+        expect(ability0.terminateCalls).assertEqual(2);
+        expect(ability1.terminateCalls).assertEqual(0);
         expect(mainExitCalls).assertEqual(1);
+        wm.registerUIAbilityStage(0, mainStage, ability0Ctx, false, false);
         await explicitSecondaryExec!.execute("hide");
         expect(ability1.hideCalls).assertEqual(2);
         expect(ability0.hideCalls).assertEqual(1);
@@ -406,8 +416,10 @@ export default function menuHelpersTest() {
           expect(stageFallbackExec !== null).assertTrue();
           expect(stageFallbackExec !== mainExec).assertTrue();
           await stageFallbackExec!.execute("quit");
-          expect(ability1.terminateCalls).assertEqual(3);
-          expect(ability0.terminateCalls).assertEqual(0);
+          // Explicit exit terminates every live stage (non-primary first, primary last).
+          expect(ability1.terminateCalls).assertEqual(1);
+          expect(ability0.terminateCalls).assertEqual(3);
+          wm.registerUIAbilityStage(202, secondaryStage, ability1Ctx, false, false);
 
           // 3b. Float sub-window created under secondary Ability stage 202 (and a nested Float
           //     child under it) whose getUIContext() throws MUST still resolve Ability 1's
@@ -423,9 +435,10 @@ export default function menuHelpersTest() {
           expect(secondaryFloatExec !== null).assertTrue();
           expect(secondaryFloatExec !== mainExec).assertTrue();
           await secondaryFloatExec!.execute("quit");
-          expect(ability1.terminateCalls).assertEqual(4);
-          expect(ability0.terminateCalls).assertEqual(0);
+          expect(ability1.terminateCalls).assertEqual(2);
+          expect(ability0.terminateCalls).assertEqual(3);
           expect(mainExitCalls).assertEqual(1);
+          wm.registerUIAbilityStage(202, secondaryStage, ability1Ctx, false, false);
 
           await wm.createSubWindow({
             name: "secondary_nested_float_child",
@@ -438,9 +451,10 @@ export default function menuHelpersTest() {
           expect(nestedFloatExec !== null).assertTrue();
           expect(nestedFloatExec !== mainExec).assertTrue();
           await nestedFloatExec!.execute("quit");
-          expect(ability1.terminateCalls).assertEqual(5);
-          expect(ability0.terminateCalls).assertEqual(0);
+          expect(ability1.terminateCalls).assertEqual(3);
+          expect(ability0.terminateCalls).assertEqual(3);
           expect(mainExitCalls).assertEqual(1);
+          wm.registerUIAbilityStage(202, secondaryStage, ability1Ctx, false, false);
 
           // 3c. Tray-only mode (no mainExec registered): Float child of Ability B still
           //     resolves an Ability-B-scoped executor (terminating B, never A), and a
@@ -450,15 +464,16 @@ export default function menuHelpersTest() {
             const trayOnlySecondaryFloatExec = getPredefinedActionExecutor(secondaryFloatWin);
             expect(trayOnlySecondaryFloatExec !== null).assertTrue();
             await trayOnlySecondaryFloatExec!.execute("quit");
-            expect(ability1.terminateCalls).assertEqual(6);
-            expect(ability0.terminateCalls).assertEqual(0);
+            expect(ability1.terminateCalls).assertEqual(4);
+            expect(ability0.terminateCalls).assertEqual(3);
             expect(mainExitCalls).assertEqual(1);
 
             const trayOnlyMainFloatExec = getPredefinedActionExecutor(floatChildWin);
             expect(trayOnlyMainFloatExec !== null).assertTrue();
-            await trayOnlyMainFloatExec!.execute("quit");
-            expect(ability0.terminateCalls).assertEqual(1);
-            expect(ability1.terminateCalls).assertEqual(6);
+            // hide still resolves the target window's own Ability (A), not the secondary one.
+            await trayOnlyMainFloatExec!.execute("hide");
+            expect(ability0.hideCalls).assertEqual(2);
+            expect(ability1.hideCalls).assertEqual(2);
             expect(mainExitCalls).assertEqual(1);
           } finally {
             unregisterMain = registerWindowMenuExecutor(mainWin, mainExec);
@@ -492,6 +507,9 @@ export default function menuHelpersTest() {
         unregisterMain();
         wm.resetUserInteractionTracking();
         wm.unregisterUIAbilityStage(0, mainStage);
+        // execute("quit") drives terminateAllAbilityWindows, which latches the one-way
+        // process-exit flag; reset it so later cases in this process are unaffected.
+        BridgeHostRegistry.resetProcessExitingForTest();
       }
     });
 
@@ -515,9 +533,9 @@ export default function menuHelpersTest() {
         wm.setUserInteractedWindow(0, winB);
         const execB = getPredefinedActionExecutor(winB);
         expect(execB !== null).assertTrue();
-        await execB!.execute("quit");
-        expect(abilityB.terminateCalls).assertEqual(1);
-        expect(abilityA.terminateCalls).assertEqual(0);
+        await execB!.execute("hide");
+        expect(abilityB.hideCalls).assertEqual(1);
+        expect(abilityA.hideCalls).assertEqual(0);
       } finally {
         wm.resetUserInteractionTracking();
         wm.unregisterUIAbilityStage(0, stageA);

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the `close-ability` action (close only the target Ability: explicit `windowId`, `primary`, or the main stage id 0; refuses to fall back to a promoted primary once stage 0 is gone; an explicit `windowId` — including `0` — takes precedence over `target`) and make `terminate` close every Ability window via `WindowManager.terminateAllAbilityWindows` before terminating the primary Ability.
 
 
 

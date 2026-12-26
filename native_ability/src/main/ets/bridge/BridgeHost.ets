@@ -10,6 +10,7 @@ import {
   BridgePluginFactory,
   BridgeSurfaceRegion,
   KeyEventPayload,
+  SubWindowOptions,
 } from "../ability/type";
 import { WindowRectSnapshot } from "../window/WindowEventTypes";
 import { isBridgeIdentifier } from "./BridgeValidator";
@@ -21,6 +22,8 @@ import {
   MAX_WINDOW_ID,
   WINDOW_ID_BASE_STRIDE,
 } from "./BridgeSessionHost";
+import { ProcessInitializer } from "../ability/ProcessInitializer";
+import { WindowManager } from "../window/WindowManager";
 
 export type { ComponentWindowBindingInfo, ComponentWindowChannel };
 const MAX_WINDOW_ID_MODULE_INDEX = Math.floor(
@@ -34,11 +37,15 @@ const MAX_WINDOW_ID_MODULE_INDEX = Math.floor(
 export class BridgeHostRegistry {
   private static readonly sessions: Map<string, Map<string, BridgeSessionHost>> = new Map();
   private static readonly moduleOwners: Map<string, string> = new Map();
+  private static readonly sessionPrimaryWindowIds: Map<string, number> = new Map();
+  private static readonly sessionRebindTokens: Map<string, number> = new Map();
+  private static nextRebindToken: number = 1;
   private static readonly sessionWindowRangeClosingListeners: Set<
     (minWindowId: number, maxWindowId: number) => void
   > = new Set();
   private static nextSession: number = 1;
   private static nextModuleIndex: number = 0;
+  private static processExiting: boolean = false;
 
   static prepare(
     moduleNames: string[],
@@ -104,6 +111,7 @@ export class BridgeHostRegistry {
       );
     }
     BridgeHostRegistry.sessions.set(sessionId, hosts);
+    BridgeHostRegistry.sessionPrimaryWindowIds.set(sessionId, 0);
     for (const moduleName of moduleNames) {
       BridgeHostRegistry.moduleOwners.set(moduleName, sessionId);
     }
@@ -357,6 +365,174 @@ export class BridgeHostRegistry {
     BridgeHostRegistry.sessions.get(sessionId)?.get(moduleName)?.invalidateWindowStage();
   }
 
+  static async rebindPrimary(
+    sessionId: string,
+    windowId: number,
+    abilityContext: common.UIAbilityContext,
+    windowStage: window.WindowStage,
+  ): Promise<void> {
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (!hosts) return;
+    const wid = Number(windowId);
+    // Guard against a stale rebind racing a newer promotion: when a primary stage is known,
+    // only the current primary may be rebound (the higher generation would otherwise win and
+    // leave hosts pointing at a stage that is no longer primary).
+    const wm = WindowManager.tryGetInstance();
+    if (wm !== null) {
+      const currentPrimary = wm.getPrimaryWindowId();
+      if (currentPrimary >= 0 && currentPrimary !== wid) {
+        console.warn(
+          `[BridgeHostRegistry] rebindPrimary ignored: windowId=${wid} is not the current primary (primary=${currentPrimary}, session ${sessionId})`,
+        );
+        return;
+      }
+    }
+    // Per-session promotion token: a newer rebindPrimary supersedes any in-flight older one, so
+    // the older promotion cannot write its stage to a later host after a newer promotion started.
+    const token = BridgeHostRegistry.nextRebindToken++;
+    BridgeHostRegistry.sessionRebindTokens.set(sessionId, token);
+    BridgeHostRegistry.sessionPrimaryWindowIds.set(sessionId, wid);
+    for (const host of hosts.values()) {
+      if (!BridgeHostRegistry.isRebindCurrent(sessionId, token, wid, wm)) {
+        console.warn(
+          `[BridgeHostRegistry] rebindPrimary aborted before host '${host.moduleName}': windowId=${wid} was superseded (session ${sessionId})`,
+        );
+        return;
+      }
+      await host.rebindPrimary(wid, abilityContext, windowStage);
+      if (!BridgeHostRegistry.isRebindCurrent(sessionId, token, wid, wm)) {
+        console.warn(
+          `[BridgeHostRegistry] rebindPrimary aborted after host '${host.moduleName}': windowId=${wid} was superseded (session ${sessionId})`,
+        );
+        return;
+      }
+    }
+  }
+
+  private static isRebindCurrent(
+    sessionId: string,
+    token: number,
+    windowId: number,
+    wm: WindowManager | null,
+  ): boolean {
+    if (BridgeHostRegistry.sessionRebindTokens.get(sessionId) !== token) {
+      return false;
+    }
+    if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+      return false;
+    }
+    if (wm !== null) {
+      const currentPrimary = wm.getPrimaryWindowId();
+      if (currentPrimary >= 0 && currentPrimary !== windowId) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static getPrimaryWindowId(sessionId: string): number {
+    if (!BridgeHostRegistry.sessions.has(sessionId)) {
+      return -1;
+    }
+    return BridgeHostRegistry.sessionPrimaryWindowIds.get(sessionId) ?? 0;
+  }
+
+  static isSessionActive(sessionId: string): boolean {
+    if (!sessionId) {
+      return false;
+    }
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (!hosts || hosts.size === 0) {
+      return false;
+    }
+    for (const host of hosts.values()) {
+      if (host.isLive()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static findActiveSessionId(): string {
+    for (const sessionId of BridgeHostRegistry.sessions.keys()) {
+      if (BridgeHostRegistry.isSessionActive(sessionId)) {
+        return sessionId;
+      }
+    }
+    return "";
+  }
+
+  /**
+   * Process-level latch: the bridge session in this process has entered final teardown (explicit
+   * exit / last UIAbility window destroyed). The Rust runtime is exiting or has exited and can
+   * no longer host a new session, so a UIAbility instance the system creates in this same process
+   * afterwards (e.g. the tray-menu click's unconditional startAbility racing the Quit teardown)
+   * must terminate itself instead of initializing a new session against a dead runtime.
+   * Deliberately one-way: there is no production release because the process is exiting; only
+   * `resetProcessExitingForTest` clears it between test cases.
+   */
+  static markProcessExiting(): void {
+    BridgeHostRegistry.processExiting = true;
+  }
+
+  static isProcessExiting(): boolean {
+    return BridgeHostRegistry.processExiting;
+  }
+
+  /** Test-only reset for the process-level latch. */
+  static resetProcessExitingForTest(): void {
+    BridgeHostRegistry.processExiting = false;
+  }
+
+  static getSessionModuleNames(sessionId: string): string[] {
+    const names: string[] = [];
+    const hosts = BridgeHostRegistry.sessions.get(sessionId);
+    if (hosts !== undefined) {
+      for (const moduleName of hosts.keys()) {
+        names.push(moduleName);
+      }
+    }
+    for (const pair of BridgeHostRegistry.moduleOwners.entries()) {
+      if (pair[1] === sessionId && names.indexOf(pair[0]) < 0) {
+        names.push(pair[0]);
+      }
+    }
+    return names;
+  }
+
+  /**
+   * Session-level `createSubWindow` dispatch (D7): the binding no longer depends on the
+   * NativeAbility instance that initialized the session, so surviving independent windows can
+   * still create Float/independent windows after the main Ability is destroyed.
+   */
+  static createSubWindowForSession(
+    sessionId: string,
+    moduleName: string,
+    config: SubWindowOptions,
+  ): Promise<number> {
+    if (!BridgeHostRegistry.isSessionActive(sessionId)) {
+      console.warn(
+        `[BridgeHost:${moduleName}] Ignoring createSubWindow for inactive session ${sessionId}`,
+      );
+      try {
+        WindowManager.getInstance().notifyWindowIntake(config.windowId);
+      } catch {
+        BridgeHostRegistry.markWindowIntakeComplete(config.windowId);
+      }
+      ProcessInitializer.settleRejectedWindowCreation(moduleName, sessionId, config.windowId);
+      return Promise.resolve(0);
+    }
+    config.bridgeSessionId = sessionId;
+    return ProcessInitializer.createSubWindowForModule(moduleName, config).catch(
+      (e: Error): number => {
+        console.error(
+          `[BridgeHost:${moduleName}] createSubWindow failed (session ${sessionId}): ${String(e)}`,
+        );
+        return 0;
+      },
+    );
+  }
+
   static async attachComponent(
     sessionId: string,
     moduleName: string,
@@ -465,6 +641,16 @@ export class BridgeHostRegistry {
     const hosts = BridgeHostRegistry.sessions.get(sessionId);
     if (!hosts) return;
     BridgeHostRegistry.sessions.delete(sessionId);
+    BridgeHostRegistry.sessionPrimaryWindowIds.delete(sessionId);
+    BridgeHostRegistry.sessionRebindTokens.delete(sessionId);
+    // Release module ownership synchronously, before any await: a relaunch (D10 fallback) during
+    // the in-flight dispose must be able to prepare a fresh session for the same module instead
+    // of failing with "already belongs to active Ability session".
+    for (const moduleName of hosts.keys()) {
+      if (BridgeHostRegistry.moduleOwners.get(moduleName) === sessionId) {
+        BridgeHostRegistry.moduleOwners.delete(moduleName);
+      }
+    }
     try {
       const values = Array.from(hosts.values());
       for (const host of values) {
@@ -475,11 +661,6 @@ export class BridgeHostRegistry {
         values.map(async (host: BridgeSessionHost): Promise<void> => await host.dispose()),
       );
     } finally {
-      for (const moduleName of hosts.keys()) {
-        if (BridgeHostRegistry.moduleOwners.get(moduleName) === sessionId) {
-          BridgeHostRegistry.moduleOwners.delete(moduleName);
-        }
-      }
       hosts.clear();
     }
   }

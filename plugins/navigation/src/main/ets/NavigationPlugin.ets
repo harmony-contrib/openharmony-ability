@@ -191,10 +191,18 @@ export class NavigationPlugin extends AsyncPluginBase {
 
   override onLifecycle(event: BridgeLifecycleEvent, context: BridgePluginHookContext): void {
     if (event.kind === "ui-context-destroy" || event.kind === "window-stage-destroy") {
-      this.onDispose(context);
+      this.releaseMainBinding();
     } else if (event.kind === "ui-context-ready") {
       this.ownerContext = context;
-      this.bindWindow(0, context.getWindow());
+      // A promotion/rebind can deliver ui-context-ready after a managed window closed without
+      // its binding being released: drop stale managed-window bindings (windowId > 0 whose
+      // logical id no longer maps to the bound window object) before binding the new primary.
+      // The old primary's own binding (windowId 0) is released by releaseMainBinding on the
+      // destroy lifecycle events; a promoted window keeps its own logical id.
+      this.pruneClosedManagedWindows();
+      const wm = WindowManager.tryGetInstance();
+      const primaryId = wm !== null ? wm.getPrimaryWindowId() : 0;
+      this.bindWindow(primaryId >= 0 ? primaryId : 0, context.getWindow());
     }
   }
 
@@ -204,6 +212,16 @@ export class NavigationPlugin extends AsyncPluginBase {
     }
     this.bindings.clear();
     this.ownerContext = undefined;
+  }
+
+  private releaseMainBinding(): void {
+    // Only the main stage's binding belongs to the destroyed WindowStage; independent UIAbility
+    // windows survive a main-Ability handoff and keep their own navigation state and bindings.
+    for (const binding of Array.from(this.bindings.values())) {
+      if (binding.windowId === 0) {
+        this.releaseBinding(binding);
+      }
+    }
   }
 
   private makeEventSink(): NavigationEventSink {
@@ -258,7 +276,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     }
   }
 
-  private pruneClosedSubWindows(): void {
+  private pruneClosedManagedWindows(): void {
     for (const binding of Array.from(this.bindings.values())) {
       if (binding.windowId <= 0) {
         continue;
@@ -276,6 +294,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     if (
       existing !== undefined &&
       existing.window === targetWindow &&
+      existing.windowId === windowId &&
       getNavigationPort(targetWindow) === existing.port
     ) {
       return existing;
@@ -320,7 +339,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     callContext: BridgeCallContext,
   ): Promise<WindowNavigationBinding> {
     this.assertCallActive(callContext);
-    this.pruneClosedSubWindows();
+    this.pruneClosedManagedWindows();
     if (Number.isSafeInteger(windowId) && windowId > 0) {
       for (const binding of this.bindings.values()) {
         if (binding.store.ownsLogicalWindow(windowId)) {
@@ -338,7 +357,7 @@ export class NavigationPlugin extends AsyncPluginBase {
         await wm.waitForWindowCreation(windowId);
         this.assertCallActive(callContext);
       }
-      this.pruneClosedSubWindows();
+      this.pruneClosedManagedWindows();
       const mainWindow = pluginContext.getWindow();
       const subWindow = this.tryGetManagedWindow(windowId);
       if (subWindow !== undefined && subWindow !== mainWindow) {
@@ -498,7 +517,7 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         POP_WINDOW_REQUEST_TYPE,
       ) as PopWindowRequestPayload;
-      this.pruneClosedSubWindows();
+      this.pruneClosedManagedWindows();
       for (const binding of this.bindings.values()) {
         if (binding.store.popWindow(payload.windowId)) {
           return this.ack(true);

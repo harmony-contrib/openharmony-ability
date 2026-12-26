@@ -77,6 +77,11 @@ export interface CreateWithWantData {
 export interface WindowStageEventCallback {
   onWindowStageCreate: (nativeWindowId?: number) => boolean | void;
   onWindowStageDestroy: (windowId?: number) => void;
+  /**
+   * Promotes a surviving independent UIAbility window to the session's primary stage after the
+   * main Ability was destroyed. Restores Rust readiness and binds mouse observation to `windowId`.
+   */
+  onPrimaryStagePromoted?: (windowId: number, nativeWindowId?: number) => boolean | void;
   onAbilityCreate: (arg: string) => void;
   onAbilityCreateWithWant: (data: CreateWithWantData) => void;
   onAbilityDestroy: () => void;
@@ -195,6 +200,11 @@ export interface Module {
   ) => void;
   /** Releases only the render tree owned by `renderOwner`. */
   disposeRender: (renderOwner: string) => void;
+  /**
+   * Releases only the render root registered for `windowId` (0 = main window) and its render
+   * owner; idempotent. Used during session handoff so surviving windows keep rendering.
+   */
+  disposeWindowRender?: (windowId: number) => void;
   /** Releases the remaining render tree when the WindowStage is torn down. */
   disposeAllRenders: () => void;
   /**

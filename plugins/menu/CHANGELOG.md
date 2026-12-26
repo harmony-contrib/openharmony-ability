@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- On `ui-context-destroy` / `window-stage-destroy`, release only the main stage's menu binding instead of disposing every window binding, so independent UIAbility windows keep their menu bars across a main-Ability handoff; on `ui-context-ready`, bind the promoted primary window with its real window id and compare the window id when reusing an existing binding.
 
 
 

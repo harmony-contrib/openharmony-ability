@@ -70,6 +70,10 @@ impl BridgeContextReadiness {
                 self.window_stage = false;
                 self.ui_context = false;
             }
+            PluginLifecycleEvent::PrimaryStagePromoted => {
+                self.window_stage = true;
+                self.ui_context = true;
+            }
             PluginLifecycleEvent::UiContextReady => self.ui_context = true,
             PluginLifecycleEvent::UiContextDestroyed => self.ui_context = false,
             PluginLifecycleEvent::ConfigurationUpdated
@@ -543,5 +547,91 @@ mod tests {
         assert!(!r.ui_context && !r.window_stage && r.ability);
         r.observe(&E::AbilityDestroyed);
         assert!(!r.ability);
+    }
+
+    #[test]
+    fn primary_stage_promotion_restores_readiness_without_resetting_session() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let reg = BridgePluginRegistry::default();
+        reg.register(RecordingUiPlugin(Arc::clone(&log))).unwrap();
+
+        fire(
+            &reg,
+            &[created("s1"), E::WindowStageCreated, E::UiContextReady],
+        );
+        assert_eq!(log.lock().unwrap().len(), 3);
+
+        // Main stage destroyed during handoff: window-stage/ui-context readiness drops, but the
+        // session stays active and the already-activated plugin is not reset.
+        fire(&reg, &[E::WindowStageDestroyed]);
+        {
+            let state = reg.state.read().unwrap();
+            assert!(state.session_active);
+            assert!(state.readiness.ability);
+            assert!(!state.readiness.window_stage);
+            assert!(!state.readiness.ui_context);
+            assert!(state.plugins["test.recording-ui"].activated);
+        }
+        assert_eq!(&log.lock().unwrap()[3..], &[E::WindowStageDestroyed]);
+
+        // Promoting the surviving independent stage restores WindowStage + UiContext readiness
+        // without replaying AbilityCreated or resetting activation.
+        fire(&reg, &[E::PrimaryStagePromoted]);
+        {
+            let state = reg.state.read().unwrap();
+            assert!(state.session_active);
+            assert!(state
+                .readiness
+                .supports(&[Req::Ability, Req::WindowStage, Req::UiContext]));
+            assert!(state.plugins["test.recording-ui"].activated);
+            assert_eq!(state.lifecycle_history[0], created("s1"));
+        }
+        assert_eq!(&log.lock().unwrap()[4..], &[E::PrimaryStagePromoted]);
+
+        // Final teardown after promotion synthesizes the reverse-order transitions once; a
+        // duplicate AbilityDestroyed is ignored (idempotent).
+        fire(&reg, &[E::AbilityDestroyed]);
+        let after_destroy = log.lock().unwrap().clone();
+        assert_eq!(
+            &after_destroy[5..],
+            &[
+                E::UiContextDestroyed,
+                E::WindowStageDestroyed,
+                E::AbilityDestroyed
+            ]
+        );
+        assert!(!reg.state.read().unwrap().session_active);
+        fire(&reg, &[E::AbilityDestroyed]);
+        assert_eq!(*log.lock().unwrap(), after_destroy);
+    }
+
+    #[test]
+    fn primary_stage_promoted_activates_a_previously_unready_plugin_with_history() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let reg = BridgePluginRegistry::default();
+        reg.register(RecordingUiPlugin(Arc::clone(&log))).unwrap();
+
+        // A plugin requiring UiContext never became ready before the main stage was destroyed.
+        fire(
+            &reg,
+            &[
+                created("s1"),
+                E::WindowStageCreated,
+                E::WindowStageDestroyed,
+            ],
+        );
+        assert!(log.lock().unwrap().is_empty());
+
+        fire(&reg, &[E::PrimaryStagePromoted]);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                created("s1"),
+                E::WindowStageCreated,
+                E::WindowStageDestroyed,
+                E::PrimaryStagePromoted
+            ]
+        );
+        assert!(reg.state.read().unwrap().plugins["test.recording-ui"].activated);
     }
 }

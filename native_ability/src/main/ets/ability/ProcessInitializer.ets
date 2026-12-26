@@ -40,6 +40,15 @@ export class ProcessInitializer {
     ProcessInitializer.stageByModule.set(moduleName, stage);
   }
 
+  static rebindPrimaryContext(
+    moduleName: string,
+    context: common.UIAbilityContext,
+    stage: window.WindowStage,
+  ): void {
+    ProcessInitializer.contextByModule.set(moduleName, context);
+    ProcessInitializer.stageByModule.set(moduleName, stage);
+  }
+
   static unbindStage(moduleName: string, expected?: window.WindowStage): void {
     if (expected && ProcessInitializer.stageByModule.get(moduleName) !== expected) return;
     ProcessInitializer.stageByModule.delete(moduleName);

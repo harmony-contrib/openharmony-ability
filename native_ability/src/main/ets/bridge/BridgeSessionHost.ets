@@ -35,6 +35,8 @@ import {
   ComponentWindowBindingInfo,
 } from "./BridgeComponentHost";
 import { BridgePluginManager, PluginManagerHost } from "./BridgePluginManager";
+import { WindowManager } from "../window/WindowManager";
+import { MAIN_WINDOW_ID } from "../helper/constants";
 
 export type BridgeMainThreadEventSink = (
   pluginId: string,
@@ -77,7 +79,6 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
   readonly sessionId: string;
   readonly moduleName: string;
   readonly windowIdBase: number;
-  readonly abilityContext: common.UIAbilityContext;
   readonly componentHost: BridgeComponentHost;
 
   private readonly pluginManager: BridgePluginManager;
@@ -93,10 +94,13 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
 
   private mainThreadEventSink?: BridgeMainThreadEventSink;
   private lifecycleSink?: BridgeLifecycleSink;
+  private primaryAbilityContext: common.UIAbilityContext;
   private windowStage?: window.WindowStage;
   private windowStageGeneration: number = 0;
   private windowStageClearPromise?: Promise<void>;
   private readonly activeDetachPromises: Map<string, Promise<void>> = new Map();
+  private componentEpoch: number = 0;
+  private readonly activeComponentEpochs: Map<string, number> = new Map();
   private abilityReady: boolean = false;
   private abilityLifecycleReady: boolean = false;
   private windowStageReady: boolean = false;
@@ -123,7 +127,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
     this.sessionId = sessionId;
     this.moduleName = moduleName;
     this.windowIdBase = windowIdBase;
-    this.abilityContext = abilityContext;
+    this.primaryAbilityContext = abilityContext;
     this.processWideSync = processWideSync;
     this.initialWantUri = initialWantUri;
     this.latestWantUri = initialWantUri;
@@ -133,6 +137,14 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       pluginFactories,
       new NodeSurfacePlugin(this.componentHost),
     );
+  }
+
+  get abilityContext(): common.UIAbilityContext {
+    return this.primaryAbilityContext;
+  }
+
+  getPrimaryAbilityContext(): common.UIAbilityContext {
+    return this.primaryAbilityContext;
   }
 
   configurePlugins(declarations: BridgePluginDeclaration[]): void {
@@ -277,6 +289,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       if (!this.componentHost.activatePendingAttachment(pending)) {
         return;
       }
+      this.activeComponentEpochs.set(componentOwner, ++this.componentEpoch);
       this.uiContextReady = true;
       this.uiContextLifecycleReady = false;
       await this.pluginManager.deliverLifecycle({
@@ -300,6 +313,14 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       await this.lifecycleQueue.enqueue("cancel component attachment", async () => {});
       return;
     }
+    const attachedEpoch = this.activeComponentEpochs.get(componentOwner);
+    if (attachedEpoch !== undefined && attachedEpoch !== this.componentEpoch) {
+      // The component was invalidated by a stage loss or primary handoff (epoch bumped
+      // synchronously in invalidateWindowStage). A late ArkUI release must not flip
+      // readiness back to false after rebindPrimary.
+      this.activeComponentEpochs.delete(componentOwner);
+      return;
+    }
     const state = this.componentHost.claimActiveComponentForOwner(componentOwner);
     if (state === undefined) {
       const inFlightDetach = this.activeDetachPromises.get(componentOwner);
@@ -321,7 +342,15 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
           payload: new BridgeEmptyLifecyclePayload(),
         });
         this.componentHost.disposeComponentState(state);
-        this.notifyRustLifecycle("ui-context-destroy");
+        // ArkUI recycles the main page before onWindowStageDestroy runs, so during main-Ability
+        // handoff this detach fires before the handoff op. Surviving independent UIAbility windows
+        // keep their ArkWeb controllers alive, and Rust's `ui-context-destroy` handler clears the
+        // attached controller state for the whole session, which silently drops IPC from those
+        // windows. Skip the Rust notification while any independent window is alive; readiness
+        // is restored by on_primary_stage_promoted during handoff.
+        if (!this.hasLiveIndependentWindows()) {
+          this.notifyRustLifecycle("ui-context-destroy");
+        }
       },
     );
     this.activeDetachPromises.set(componentOwner, detachPromise);
@@ -334,6 +363,11 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
         this.activeDetachPromises.delete(componentOwner);
       }
     }
+  }
+
+  private hasLiveIndependentWindows(): boolean {
+    const wm = WindowManager.tryGetInstance();
+    return wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
   }
 
   getComponentWindowBindingInfo(): ComponentWindowBindingInfo {
@@ -418,7 +452,6 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
             payload: new BridgeEmptyLifecyclePayload(),
           });
           this.componentHost.disposeComponentState(state);
-          this.notifyRustLifecycle("ui-context-destroy");
         }
         await this.pluginManager.deliverLifecycle({
           kind: "window-stage-destroy",
@@ -442,6 +475,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       return;
     }
     this.windowStageGeneration += 1;
+    this.componentEpoch += 1;
     this.windowStageReady = false;
     this.windowStageLifecycleReady = false;
     this.windowStage = undefined;
@@ -450,6 +484,83 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
     this.uiContextLifecycleReady = false;
     this.cancelCallsWithMissingContext();
     this.notifyContextChanged();
+  }
+
+  /**
+   * Rebinds this module host's primary context/stage after the main Ability is destroyed while
+   * independent UIAbility windows survive (session handoff). Runs in the lifecycle queue after
+   * clearWindowStage, delivering `window-stage-create` then `ui-context-ready` and restoring
+   * uiContextReady/uiContextLifecycleReady. Rust readiness is promoted separately via
+   * `on_primary_stage_promoted` from NativeAbility.handoffSession.
+   */
+  async rebindPrimary(
+    windowId: number,
+    abilityContext: common.UIAbilityContext,
+    windowStage: window.WindowStage,
+  ): Promise<void> {
+    if (!this.isLive()) {
+      return;
+    }
+    const generation = ++this.windowStageGeneration;
+    await this.lifecycleQueue.enqueue("primary-stage-promoted", async (): Promise<void> => {
+      if (!this.isLive() || generation !== this.windowStageGeneration) {
+        return;
+      }
+      if (!this.isPromotedPrimaryCurrent(windowId)) {
+        return;
+      }
+      this.primaryAbilityContext = abilityContext;
+      this.windowStage = windowStage;
+      this.windowStageReady = true;
+      this.windowStageLifecycleReady = false;
+      await this.pluginManager.deliverLifecycle({
+        kind: "window-stage-create",
+        payload: new BridgeEmptyLifecyclePayload(),
+      });
+      if (!this.isLive() || generation !== this.windowStageGeneration || !this.windowStageReady) {
+        return;
+      }
+      if (!this.isPromotedPrimaryCurrent(windowId)) {
+        return;
+      }
+      this.windowStageLifecycleReady = true;
+      this.uiContextReady = true;
+      this.uiContextLifecycleReady = false;
+      await this.pluginManager.deliverLifecycle({
+        kind: "ui-context-ready",
+        payload: new BridgeEmptyLifecyclePayload(),
+      });
+      if (
+        !this.isLive() ||
+        generation !== this.windowStageGeneration ||
+        !this.windowStageReady ||
+        !this.uiContextReady
+      ) {
+        return;
+      }
+      if (!this.isPromotedPrimaryCurrent(windowId)) {
+        return;
+      }
+      this.uiContextLifecycleReady = true;
+      console.info(
+        `[BridgeHost:${this.moduleName}] primary stage promoted to windowId=${windowId} (session ${this.sessionId})`,
+      );
+      this.notifyContextChanged();
+    });
+  }
+
+  /**
+   * Re-checks that the promoted window id is still the current primary before a queued rebind
+   * task writes readiness/plugin lifecycle, so a stale promotion cannot overwrite a newer one.
+   * `getPrimaryWindowId()` returns -1 when no primary stage remains (the last stage was
+   * unregistered and the session is finalizing), so a queued rebind must not proceed either.
+   */
+  private isPromotedPrimaryCurrent(windowId: number): boolean {
+    const wm = WindowManager.tryGetInstance();
+    if (wm === null) {
+      return true;
+    }
+    return wm.getPrimaryWindowId() === windowId;
   }
 
   async emitLifecycle(event: BridgeLifecycleEvent): Promise<void> {
@@ -592,10 +703,25 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
   }
 
   getWindowStageForPlugin(pluginId: string): window.WindowStage {
-    if (this.windowStage === undefined) {
-      throw new Error(`Bridge plugin '${pluginId}' requires a WindowStage that is not ready`);
+    if (this.windowStage !== undefined) {
+      return this.windowStage;
     }
-    return this.windowStage;
+    const primaryStage = WindowManager.tryGetInstance()?.getPrimaryStage();
+    if (primaryStage !== undefined) {
+      return primaryStage;
+    }
+    throw new Error(`Bridge plugin '${pluginId}' requires a WindowStage that is not ready`);
+  }
+
+  getWindowForPlugin(pluginId: string): window.Window {
+    if (this.componentHost.hasActiveComponent()) {
+      return this.componentHost.getWindow();
+    }
+    const primaryWindow = WindowManager.tryGetInstance()?.getPrimaryWindow();
+    if (primaryWindow !== undefined) {
+      return primaryWindow;
+    }
+    throw new Error(`Bridge plugin '${pluginId}' requires a window that is not ready`);
   }
 
   invokeNativeSyncForPlugin(
@@ -698,6 +824,7 @@ export class BridgeSessionHost implements PluginManagerHost, ComponentHostOwner 
       this.applicationLifecycle = undefined;
       this.componentHost.disposeAll();
       this.activeDetachPromises.clear();
+      this.activeComponentEpochs.clear();
       this.abilityReady = false;
       this.abilityLifecycleReady = false;
       this.uiContextReady = false;
