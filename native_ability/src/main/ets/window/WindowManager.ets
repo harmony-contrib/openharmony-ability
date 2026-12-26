@@ -1544,7 +1544,6 @@ export class WindowManager {
           const ordered: number[] = liveIds
             .filter((wid: number): boolean => wid !== primaryId)
             .concat(liveIds.filter((wid: number): boolean => wid === primaryId));
-          const failedIds: number[] = [];
           for (const wid of ordered) {
             if (!this.tryClaimAbilityTermination(wid)) {
               hilog.info(
@@ -1555,29 +1554,22 @@ export class WindowManager {
               );
               continue;
             }
-            if (wid === primaryId) {
-              try {
-                await this.terminateAbilityWindow(wid, true);
-              } catch (err) {
-                this.releaseAbilityTermination(wid);
-                failedIds.push(wid);
-                hilog.error(
-                  DOMAIN,
-                  "WindowManager",
-                  "terminateAll: terminate id=%{public}d failed: %{public}s",
-                  wid,
-                  String(err),
-                );
-              }
-              continue;
-            }
-            // Bound each non-primary step so a hanging terminateSelf cannot keep the loop from
-            // reaching the primary stage (the outer 1500ms guard only resolves the returned
-            // promise, it does not cancel this loop).
+            // Bound every step (primary included) so a hanging terminateSelf cannot keep the
+            // loop from finishing (the outer 1500ms guard only resolves the returned promise,
+            // it does not cancel this loop). A timed-out step releases its termination claim so
+            // the stage is not stuck "terminating" forever; `settled` keeps a late rejection
+            // from releasing a claim that was already released and possibly re-taken.
+            let settled = false;
             const attempt = this.terminateAbilityWindow(wid, true).then(
-              (): boolean => true,
+              (): boolean => {
+                settled = true;
+                return true;
+              },
               (err: Error): boolean => {
-                this.releaseAbilityTermination(wid);
+                if (!settled) {
+                  settled = true;
+                  this.releaseAbilityTermination(wid);
+                }
                 hilog.error(
                   DOMAIN,
                   "WindowManager",
@@ -1588,33 +1580,40 @@ export class WindowManager {
                 return false;
               },
             );
+            let timer = 0;
             const stepTimeout = new Promise<boolean>((res: (value: boolean) => void): void => {
-              setTimeout((): void => {
+              timer = setTimeout((): void => {
+                if (!settled) {
+                  settled = true;
+                  this.releaseAbilityTermination(wid);
+                }
                 hilog.warn(
                   DOMAIN,
                   "WindowManager",
-                  "terminateAll: terminate id=%{public}d timed out; continuing to primary",
+                  "terminateAll: terminate id=%{public}d timed out; continuing",
                   wid,
                 );
                 res(false);
               }, 500);
             });
-            const ok = await Promise.race([attempt, stepTimeout]);
-            if (!ok) {
-              failedIds.push(wid);
+            await Promise.race([attempt, stepTimeout]);
+            if (timer !== 0) {
+              clearTimeout(timer);
             }
           }
-          // Explicit exit must not leave the bridge session alive behind a UIAbility stage whose
-          // terminateSelf failed (or timed out): the failed stage can no longer be handed the
-          // session as a survivor. Finalize the session once all termination attempts finish.
-          const failedLiveIds = failedIds.filter(
-            (wid: number): boolean => this.stages.getContext(wid) !== undefined,
-          );
+          // Explicit exit must not leave the bridge session alive behind a UIAbility stage that
+          // is still registered after the loop -- whether its terminateSelf failed, timed out,
+          // or was skipped because a concurrent closeAbility already claimed it. Such a stage
+          // can no longer be handed the session as a survivor, so finalize the session once all
+          // termination attempts finish.
+          const failedLiveIds = this.stages
+            .getLiveStageIds()
+            .filter((wid: number): boolean => this.stages.getContext(wid) !== undefined);
           if (failedLiveIds.length > 0) {
             hilog.warn(
               DOMAIN,
               "WindowManager",
-              "terminateAll: %{public}d UIAbility stage(s) failed to terminate; finalizing session",
+              "terminateAll: %{public}d UIAbility stage(s) still live after termination; finalizing session",
               failedLiveIds.length,
             );
             const sessionId = BridgeHostRegistry.findActiveSessionId();

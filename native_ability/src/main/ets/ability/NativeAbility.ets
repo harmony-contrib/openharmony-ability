@@ -858,7 +858,7 @@ export class NativeAbility extends UIAbility {
       hilog.warn(
         DOMAIN,
         "NativeAbility",
-        "Main window stage destroyed during process exit with remaining UIAbility windows; finalizing session %{public}s",
+        "Main window stage destroyed during process exit with remaining UIAbility windows; deferring session finalization to onDestroy (session %{public}s)",
         sessionId,
       );
     }

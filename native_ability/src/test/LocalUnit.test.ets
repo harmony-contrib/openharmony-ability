@@ -4623,6 +4623,7 @@ export default function localUnitTest() {
     });
 
     it("closeAbilitySharesTerminationGuardWithTerminateAll", 0, async () => {
+      BridgeHostRegistry.resetProcessExitingForTest();
       WindowManager.init({} as common.UIAbilityContext);
       const wm = WindowManager.getInstance();
       const order: string[] = [];
@@ -4705,6 +4706,7 @@ export default function localUnitTest() {
     });
 
     it("terminateAllAbilityWindowsResolvesAfterTimeoutWhenTerminateHangs", 0, async () => {
+      BridgeHostRegistry.resetProcessExitingForTest();
       WindowManager.init({} as common.UIAbilityContext);
       const wm = WindowManager.getInstance();
       const order: string[] = [];
@@ -4718,10 +4720,116 @@ export default function localUnitTest() {
         await wm.terminateAllAbilityWindows();
         const elapsed = Date.now() - started;
         expect(ctx.calls).assertEqual(1);
-        expect(elapsed >= 1000).assertTrue();
+        // The hanging primary step is bounded by the per-step timeout (~500ms), well before the
+        // outer 1500ms guard.
+        expect(elapsed >= 450).assertTrue();
+        expect(elapsed < 1500).assertTrue();
+        expect(wm.hasAnyUIAbilityStage()).assertTrue();
+        // The timed-out step released its termination claim, so a later close can retry it.
+        expect(wm.closeAbility(0)).assertTrue();
+        await waitUntil((): boolean => ctx.calls === 2, 1000);
+        expect(ctx.calls).assertEqual(2);
       } finally {
         BridgeHostRegistry.resetProcessExitingForTest();
         wm.unregisterUIAbilityStage(0, stage0);
+      }
+    });
+
+    it("terminateAllAbilityWindowsFinalizesSessionWhenPrimaryTerminateHangs", 0, async () => {
+      BridgeHostRegistry.resetProcessExitingForTest();
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const order: string[] = [];
+      const ctx0 = new StubTerminateAbilityContext("0", order, true);
+      const ctx1 = new StubTerminateAbilityContext("1", order);
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const moduleName = "terminate_all_primary_hang_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, []);
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+      await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      let destroyCalls = 0;
+      const lifecycle = createCursorProbeLifecycle((): void => {});
+      lifecycle.windowStageEventCallback.onAbilityDestroy = (): void => {
+        destroyCalls += 1;
+      };
+      ProcessInitializer.rememberLifecycle(moduleName, lifecycle, {} as common.UIAbilityContext);
+      wm.registerUIAbilityStage(0, stage0, ctx0 as object as common.UIAbilityContext, false, false);
+      wm.registerUIAbilityStage(1, stage1, ctx1 as object as common.UIAbilityContext, false, false);
+      try {
+        await wm.terminateAllAbilityWindows();
+        await waitUntil((): boolean => !BridgeHostRegistry.isSessionActive(sessionId), 2000);
+        expect(order.join(",")).assertEqual("1,0");
+        expect(ctx1.calls).assertEqual(1);
+        expect(ctx0.calls).assertEqual(1);
+        // The hanging primary stage is still live after the loop, so the session is finalized
+        // instead of staying alive as a survivor.
+        expect(destroyCalls).assertEqual(1);
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
+        expect(BridgeHostRegistry.isProcessExiting()).assertTrue();
+      } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
+        ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+        wm.unregisterUIAbilityStage(0, stage0);
+        wm.unregisterUIAbilityStage(1, stage1);
+      }
+    });
+
+    it("terminateAllAbilityWindowsFinalizesSessionWhenClaimedStageSkipped", 0, async () => {
+      BridgeHostRegistry.resetProcessExitingForTest();
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const order: string[] = [];
+      const ctx0 = new StubTerminateAbilityContext("0", order);
+      const ctx1 = new StubTerminateAbilityContext("1", order, true);
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const moduleName = "terminate_all_claimed_skip_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, []);
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+      await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      let destroyCalls = 0;
+      const lifecycle = createCursorProbeLifecycle((): void => {});
+      lifecycle.windowStageEventCallback.onAbilityDestroy = (): void => {
+        destroyCalls += 1;
+      };
+      ProcessInitializer.rememberLifecycle(moduleName, lifecycle, {} as common.UIAbilityContext);
+      wm.registerUIAbilityStage(0, stage0, ctx0 as object as common.UIAbilityContext, false, false);
+      wm.registerUIAbilityStage(1, stage1, ctx1 as object as common.UIAbilityContext, false, false);
+      try {
+        // Stage 1 is already claimed by closeAbility and its terminateSelf hangs; terminateAll
+        // skips it, but the still-live stage must still make the session finalize.
+        expect(wm.closeAbility(1)).assertTrue();
+        await wm.terminateAllAbilityWindows();
+        await waitUntil((): boolean => !BridgeHostRegistry.isSessionActive(sessionId), 2000);
+        expect(ctx0.calls).assertEqual(1);
+        expect(ctx1.calls).assertEqual(1);
+        expect(destroyCalls).assertEqual(1);
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
+        expect(BridgeHostRegistry.isProcessExiting()).assertTrue();
+      } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
+        ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
+        wm.unregisterUIAbilityStage(0, stage0);
+        wm.unregisterUIAbilityStage(1, stage1);
       }
     });
 

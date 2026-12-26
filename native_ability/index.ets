@@ -34,6 +34,9 @@ export type {
 export { DefaultXComponent } from "./src/main/ets/components/DefaultXComponent";
 export { invokeNativeBackPressInterceptor } from "./src/main/ets/runtime/NativeModuleLoader";
 export { WindowManager } from "./src/main/ets/window/WindowManager";
+// Process-level bridge host registry (session hosts + the one-way process-exit latch); exported
+// so plugin unit tests can reset the latch between cases after driving an explicit exit.
+export { BridgeHostRegistry } from "./src/main/ets/bridge/BridgeHost";
 
 // ─── Per-window pre-IME key interceptor & UI-agnostic edit target registries ─
 export {

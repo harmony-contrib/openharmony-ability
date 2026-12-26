@@ -2,7 +2,12 @@ import { describe, expect, it } from "@ohos/hypium";
 import { KeyCode } from "@kit.InputKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
-import { registerWindowEditTarget, WindowEditTarget, WindowManager } from "@ohos-rs/ability";
+import {
+  BridgeHostRegistry,
+  registerWindowEditTarget,
+  WindowEditTarget,
+  WindowManager,
+} from "@ohos-rs/ability";
 import {
   AcceleratorMatcher,
   getAcceleratorMatcher,
@@ -502,6 +507,9 @@ export default function menuHelpersTest() {
         unregisterMain();
         wm.resetUserInteractionTracking();
         wm.unregisterUIAbilityStage(0, mainStage);
+        // execute("quit") drives terminateAllAbilityWindows, which latches the one-way
+        // process-exit flag; reset it so later cases in this process are unaffected.
+        BridgeHostRegistry.resetProcessExitingForTest();
       }
     });
 

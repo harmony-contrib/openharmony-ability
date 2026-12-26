@@ -194,9 +194,11 @@ export class NavigationPlugin extends AsyncPluginBase {
       this.releaseMainBinding();
     } else if (event.kind === "ui-context-ready") {
       this.ownerContext = context;
-      // A promoted independent UIAbility window that has become the new primary owns the old
-      // primary's logical window id; prune closed managed windows before binding the new primary
-      // so the promoted window's stale binding is released instead of lingering.
+      // A promotion/rebind can deliver ui-context-ready after a managed window closed without
+      // its binding being released: drop stale managed-window bindings (windowId > 0 whose
+      // logical id no longer maps to the bound window object) before binding the new primary.
+      // The old primary's own binding (windowId 0) is released by releaseMainBinding on the
+      // destroy lifecycle events; a promoted window keeps its own logical id.
       this.pruneClosedManagedWindows();
       const wm = WindowManager.tryGetInstance();
       const primaryId = wm !== null ? wm.getPrimaryWindowId() : 0;
