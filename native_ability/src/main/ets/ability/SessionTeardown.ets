@@ -60,6 +60,15 @@ export class SessionTeardown {
       );
       return;
     }
+    if (BridgeHostRegistry.isProcessExiting()) {
+      hilog.info(
+        DOMAIN,
+        "SessionTeardown",
+        "propagatePrimaryPromotion skipped: process is exiting (promoted=%{public}d)",
+        promotedWindowId,
+      );
+      return;
+    }
     const sessionId = BridgeHostRegistry.findActiveSessionId();
     if (!sessionId) {
       hilog.info(

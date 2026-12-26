@@ -849,8 +849,19 @@ export class NativeAbility extends UIAbility {
       }
     }
     const wm = WindowManager.tryGetInstance();
-    const hasSurvivors =
+    const survivingWindow =
       sessionId !== "" && wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
+    // During explicit exit a UIAbility whose terminateSelf failed must not receive the session
+    // as a survivor; the exiting process finalizes instead.
+    const hasSurvivors = survivingWindow && !BridgeHostRegistry.isProcessExiting();
+    if (survivingWindow && !hasSurvivors) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "Main window stage destroyed during process exit with remaining UIAbility windows; finalizing session %{public}s",
+        sessionId,
+      );
+    }
     if (hasSurvivors) {
       this.handoffPending = true;
       // Take over window event forwarding synchronously after the main-window observer was
@@ -983,6 +994,16 @@ export class NativeAbility extends UIAbility {
         sessionId,
       );
       this.clearInstanceAfterHandoff(sessionId);
+      return;
+    }
+    if (BridgeHostRegistry.isProcessExiting()) {
+      hilog.info(
+        DOMAIN,
+        "NativeAbility",
+        "handoffSession skipped: process is exiting; finalizing session %{public}s",
+        sessionId,
+      );
+      await this.finalizeSessionNow(sessionId);
       return;
     }
     if (!wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID)) {
@@ -1250,7 +1271,17 @@ export class NativeAbility extends UIAbility {
       return Promise.resolve();
     }
     const wm = WindowManager.tryGetInstance();
-    const hasSurvivors = wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
+    const survivingWindow = wm !== null && wm.hasLiveUIAbilityWindowsExcluding(MAIN_WINDOW_ID);
+    // Explicit exit with a failed survivor: finalize rather than hand the session off.
+    const hasSurvivors = survivingWindow && !BridgeHostRegistry.isProcessExiting();
+    if (survivingWindow && !hasSurvivors) {
+      hilog.warn(
+        DOMAIN,
+        "NativeAbility",
+        "onDestroy during process exit with remaining UIAbility windows; finalizing session %{public}s",
+        sessionId,
+      );
+    }
     if (hasSurvivors) {
       SessionWindowEvents.attach(sessionId);
       hilog.info(

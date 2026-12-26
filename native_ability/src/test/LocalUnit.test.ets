@@ -612,17 +612,27 @@ class StubTerminateAbilityContext {
   private readonly label: string;
   private readonly order: string[];
   private readonly neverResolve: boolean;
+  private readonly failMessage: string;
   calls: number = 0;
 
-  constructor(label: string, order: string[], neverResolve: boolean = false) {
+  constructor(
+    label: string,
+    order: string[],
+    neverResolve: boolean = false,
+    failMessage: string = "",
+  ) {
     this.label = label;
     this.order = order;
     this.neverResolve = neverResolve;
+    this.failMessage = failMessage;
   }
 
   terminateSelf(): Promise<void> {
     this.calls += 1;
     this.order.push(this.label);
+    if (this.failMessage !== "") {
+      return Promise.reject(new Error(this.failMessage));
+    }
     if (this.neverResolve) {
       return new Promise<void>((): void => {});
     }
@@ -4640,6 +4650,55 @@ export default function localUnitTest() {
         expect(wm.hasAnyUIAbilityStage()).assertTrue();
       } finally {
         BridgeHostRegistry.resetProcessExitingForTest();
+        wm.unregisterUIAbilityStage(0, stage0);
+        wm.unregisterUIAbilityStage(1, stage1);
+      }
+    });
+
+    it("terminateAllAbilityWindowsFinalizesSessionWhenNonPrimaryTerminateFails", 0, async () => {
+      WindowManager.init({} as common.UIAbilityContext);
+      const wm = WindowManager.getInstance();
+      const order: string[] = [];
+      const ctx0 = new StubTerminateAbilityContext("0", order);
+      const ctx1 = new StubTerminateAbilityContext("1", order, false, "terminate denied");
+      const stage0 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const stage1 = new StubMainWindowOnlyStage(
+        new StubEventSubWindow() as object as window.Window,
+      ) as object as window.WindowStage;
+      const moduleName = "terminate_all_fail_module";
+      const sessionId = BridgeHostRegistry.prepare([moduleName], {} as common.UIAbilityContext, []);
+      BridgeHostRegistry.configurePlugins(sessionId, moduleName, []);
+      await BridgeHostRegistry.activateAbility(sessionId, moduleName, {
+        kind: "ability-create",
+        payload: new BridgeAbilityCreateLifecyclePayload(""),
+      });
+      let destroyCalls = 0;
+      const lifecycle = createCursorProbeLifecycle((): void => {});
+      lifecycle.windowStageEventCallback.onAbilityDestroy = (): void => {
+        destroyCalls += 1;
+      };
+      ProcessInitializer.rememberLifecycle(moduleName, lifecycle, {} as common.UIAbilityContext);
+      wm.registerUIAbilityStage(0, stage0, ctx0 as object as common.UIAbilityContext, false, false);
+      wm.registerUIAbilityStage(1, stage1, ctx1 as object as common.UIAbilityContext, false, false);
+      BridgeHostRegistry.resetProcessExitingForTest();
+      try {
+        await wm.terminateAllAbilityWindows();
+        await waitUntil((): boolean => !BridgeHostRegistry.isSessionActive(sessionId), 2000);
+        expect(order.join(",")).assertEqual("1,0");
+        expect(ctx1.calls).assertEqual(1);
+        expect(ctx0.calls).assertEqual(1);
+        // The failed non-primary stage stays registered but cannot keep the session alive.
+        expect(wm.hasAnyUIAbilityStage()).assertTrue();
+        expect(destroyCalls).assertEqual(1);
+        expect(BridgeHostRegistry.isSessionActive(sessionId)).assertFalse();
+        expect(BridgeHostRegistry.isProcessExiting()).assertTrue();
+      } finally {
+        BridgeHostRegistry.resetProcessExitingForTest();
+        ProcessInitializer.forgetLifecycle(moduleName, lifecycle);
+        BridgeHostRegistry.beginClosing(sessionId);
+        await BridgeHostRegistry.dispose(sessionId);
         wm.unregisterUIAbilityStage(0, stage0);
         wm.unregisterUIAbilityStage(1, stage1);
       }

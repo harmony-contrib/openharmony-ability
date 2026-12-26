@@ -194,6 +194,10 @@ export class NavigationPlugin extends AsyncPluginBase {
       this.releaseMainBinding();
     } else if (event.kind === "ui-context-ready") {
       this.ownerContext = context;
+      // A promoted independent UIAbility window that has become the new primary owns the old
+      // primary's logical window id; prune closed managed windows before binding the new primary
+      // so the promoted window's stale binding is released instead of lingering.
+      this.pruneClosedManagedWindows();
       const wm = WindowManager.tryGetInstance();
       const primaryId = wm !== null ? wm.getPrimaryWindowId() : 0;
       this.bindWindow(primaryId >= 0 ? primaryId : 0, context.getWindow());
@@ -270,7 +274,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     }
   }
 
-  private pruneClosedSubWindows(): void {
+  private pruneClosedManagedWindows(): void {
     for (const binding of Array.from(this.bindings.values())) {
       if (binding.windowId <= 0) {
         continue;
@@ -333,7 +337,7 @@ export class NavigationPlugin extends AsyncPluginBase {
     callContext: BridgeCallContext,
   ): Promise<WindowNavigationBinding> {
     this.assertCallActive(callContext);
-    this.pruneClosedSubWindows();
+    this.pruneClosedManagedWindows();
     if (Number.isSafeInteger(windowId) && windowId > 0) {
       for (const binding of this.bindings.values()) {
         if (binding.store.ownsLogicalWindow(windowId)) {
@@ -351,7 +355,7 @@ export class NavigationPlugin extends AsyncPluginBase {
         await wm.waitForWindowCreation(windowId);
         this.assertCallActive(callContext);
       }
-      this.pruneClosedSubWindows();
+      this.pruneClosedManagedWindows();
       const mainWindow = pluginContext.getWindow();
       const subWindow = this.tryGetManagedWindow(windowId);
       if (subWindow !== undefined && subWindow !== mainWindow) {
@@ -511,7 +515,7 @@ export class NavigationPlugin extends AsyncPluginBase {
         action,
         POP_WINDOW_REQUEST_TYPE,
       ) as PopWindowRequestPayload;
-      this.pruneClosedSubWindows();
+      this.pruneClosedManagedWindows();
       for (const binding of this.bindings.values()) {
         if (binding.store.popWindow(payload.windowId)) {
           return this.ack(true);
