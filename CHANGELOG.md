@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the paired native-only `ohos.huks` plugin for HUKS key lifecycle operations
+  (exists, generate, delete, export public key) through `ohos-huks-binding`, and
+  demo PLATFORM-25. Key import, signing, sessions, attestation, UKey, and user
+  auth remain out of scope.
 - Add a shared ascending/descending card sort toggle to the Demo search bar, applying to
   Bridge, Platform, and WebView card lists.
 - Add `get-battery-status` to the system-state plugin, exposing battery percent, raw charging

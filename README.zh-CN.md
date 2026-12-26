@@ -47,6 +47,7 @@ OpenHarmony 应用以中央 `app.run_loop(|event| ...)` 事件循环为核心驱
 | `crates/plugin-audio` | `plugins/audio` | `ohos.audio` | 可复用 `AVPlayer` 播放与借用 FD 复制 |
 | `crates/plugin-autostart` | `plugins/autostart` | `ohos.autostart` | PC/2in1 开机自启动查询与设置页跳转（API 21+） |
 | `crates/plugin-clipboard` | `plugins/clipboard` | `ohos.clipboard` | 原生 `OH_Pasteboard` + UDMF 剪贴板读写 |
+| `crates/plugin-huks` | `plugins/huks` | `ohos.huks` | 通过 `ohos-huks-binding` 调用原生 HUKS 密钥生命周期；无 bridge 传输 |
 | `crates/plugin-deep-link` | `plugins/deep-link` | `ohos.deep-link` | 会话级初始与最新 `want.uri` 查询 |
 | `crates/plugin-fault-injection` | `plugins/fault-injection` | `ohos.fault-injection` | 基于 `registerDispatchHook` 的故障注入测试 |
 | `crates/plugin-files` | `plugins/files` | `ohos.files` | 文件对话框、回收站、PNG `Uint8Array` 图标、打开与定位 |

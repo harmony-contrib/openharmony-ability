@@ -132,6 +132,10 @@ name = "openharmony-ability-plugin-system-state"
 changelog_path = "crates/plugin-system-state/CHANGELOG.md"
 
 [[package]]
+name = "openharmony-ability-plugin-huks"
+changelog_path = "crates/plugin-huks/CHANGELOG.md"
+
+[[package]]
 name = "openharmony-ability-plugin-updater"
 changelog_path = "crates/plugin-updater/CHANGELOG.md"
 
