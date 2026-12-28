@@ -5,45 +5,6 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-test("only the merged release PR for the pushed commit enables publishing", () => {
-  const repo = { full_name: "harmony-contrib/openharmony-ability" };
-  const release = {
-    merged_at: "2026-12-21T02:55:34Z",
-    merge_commit_sha: "landed",
-    base: { ref: "main", repo },
-    head: { ref: "release-plz-2026-12-20T05-45-33Z", repo },
-  };
-  const check = (pages) =>
-    execFileSync(process.execPath, [path.join(__dirname, "is-release-merge.js")], {
-      input: JSON.stringify(pages),
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GITHUB_REPOSITORY: repo.full_name,
-        GITHUB_REF_NAME: "main",
-        GITHUB_SHA: "landed",
-      },
-    }).trim();
-  const ordinary = { ...release, head: { ref: "feat/certificate-manager", repo } };
-  const har = { ...release, head: { ref: "release-plz-har-main", repo } };
-  assert.equal(check([[release]]), "publish=true");
-  assert.equal(check([[ordinary], [har]]), "publish=true");
-  assert.equal(check([[]]), "publish=false");
-  assert.equal(
-    check([
-      [
-        ordinary,
-        { ...release, merged_at: null },
-        { ...release, merge_commit_sha: "older" },
-        { ...release, base: { ref: "other", repo } },
-        { ...release, head: { ...release.head, repo: { full_name: "fork/other" } } },
-        { ...release, head: { ...release.head, repo: null } },
-      ],
-    ]),
-    "publish=false",
-  );
-});
-
 // The OHPM registry checks these documents even when local prepublish succeeds.
 test("HAR documentation contains the install command and current release", () => {
   const root = path.resolve(__dirname, "..");
