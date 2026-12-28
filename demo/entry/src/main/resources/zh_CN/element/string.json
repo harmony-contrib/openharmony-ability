@@ -897,6 +897,22 @@
       "value": "刷新电池"
     },
     {
+      "name": "demo_p24_title",
+      "value": "用户受信任 CA 证书"
+    },
+    {
+      "name": "demo_p24_description",
+      "value": "通过 DeviceCertificateKit 只读查询用户已安装的受信任 CA 证书。需要 ACCESS_CERT_MANAGER；系统根 CA、证书内容和证书管理 UI 不在本版本范围。"
+    },
+    {
+      "name": "demo_p24_verify",
+      "value": "点击列出受信任 CA。没有用户 CA 时 count=0 是有效结果；非空时只显示别名和 subject。不显示证书二进制或私钥。"
+    },
+    {
+      "name": "demo_p24_action_list",
+      "value": "列出受信任 CA"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ 升序"
     },

@@ -60,6 +60,7 @@ Rust plugin facades (BridgePlugin) + application business code (run_loop)
 | `crates/plugin-audio` | `ohos.audio` — reusable `AVPlayer` media-file playback with borrowed descriptor duplication |
 | `crates/plugin-autostart` | `ohos.autostart` — PC/2in1 auto-startup query and settings entry (API 21+) |
 | `crates/plugin-clipboard` | `ohos.clipboard` — native `OH_Pasteboard` + UDMF read/write with paired registration identity |
+| `crates/plugin-certificate-manager` | `ohos.certificate-manager` — read-only user trusted CA certificate listing (API 12; `ACCESS_CERT_MANAGER`; no system roots, details, or management) |
 | `crates/plugin-deep-link` | `ohos.deep-link` — session-scoped initial/latest `want.uri` queries |
 | `crates/plugin-fault-injection` | `ohos.fault-injection` — per-session coverage-testing fault injection through `registerDispatchHook` |
 | `crates/plugin-files` | `ohos.files` — file dialogs (open/save/folder/mixed), `trash-item`, `get-file-icon` (raw `Uint8Array` PNG), `open-file`, `reveal-in-dir` |

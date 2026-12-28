@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Expose session and window objects to Rust callbacks on the N-API thread, support awaiting
   UI Promises and render surfaces, and scope node handles to the owning window.
+- Add the paired read-only `ohos.certificate-manager` plugin with a user trusted CA
+  certificate listing action (API 12, `ACCESS_CERT_MANAGER`), and demo PLATFORM-24.
+  Certificate details, management, system certificate manager UI, UKey, and `cert`
+  parsing are out of scope for this first version.
 - Add a shared ascending/descending card sort toggle to the Demo search bar, applying to
   Bridge, Platform, and WebView card lists.
 - Add `get-battery-status` to the system-state plugin, exposing battery percent, raw charging
