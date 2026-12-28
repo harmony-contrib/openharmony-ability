@@ -3,6 +3,7 @@ name = "openharmony-ability-plugin-certificate-manager"
 version = "1.0.0-beta.12"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Read-only certificate-manager bridge plugin for openharmony-ability"
 
 [dependencies]

@@ -6,6 +6,12 @@
 `certificateManager.getAllUserTrustedCertificates` 处理只读的
 `list-user-trusted-certificates` action。
 
+## 安装
+
+```bash
+ohpm install @ohos-rs/ability-plugin-certificate-manager
+```
+
 ## 契约
 
 | 项 | 值 |
