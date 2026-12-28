@@ -20,10 +20,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Keep this job successful on ordinary pushes so release-plz-pr can still run.
+      # A HAR-only release has no crates.io upload to use as a signal.
+      - name: Identify a merged release PR
+        id: release-merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            node scripts/is-release-merge.js >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
+        if: steps.release-merge.outputs.publish == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run release-plz release
+        if: steps.release-merge.outputs.publish == 'true'
         uses: MarcoIeni/release-plz-action@v0.5
         with:
           command: release
@@ -32,9 +45,11 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
       - name: Install ohpm-rs
+        if: steps.release-merge.outputs.publish == 'true'
         run: node scripts/ensure-ohpm.js
 
       - name: Publish HAR packages with ohpm-rs
+        if: steps.release-merge.outputs.publish == 'true'
         env:
           OHPM_PUBLISH_REGISTRY: https://ohpm.openharmony.cn/ohpm/
           OHPM_PUBLISH_ID: ${{ secrets.OHPM_PUBLISH_ID }}
