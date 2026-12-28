@@ -7,10 +7,15 @@ import {
 import { NODE_SURFACE_PLUGIN_ID } from "./BridgeValidator";
 
 export interface NodeSurfaceOperations {
-  createContainerNode(): number;
+  createContainerNode(windowId?: number): number;
+  rootHandleFor(windowId: number): number;
   appendChildByHandle(parentHandle: number, childHandle: number): void;
   mountIntoRoot(handle: number): void;
   disposeNode(handle: number): void;
+}
+
+interface NodeWindowRequest {
+  windowId: number;
 }
 
 interface NodeAppendChildPayload {
@@ -70,6 +75,21 @@ export class NodeSurfacePlugin implements AsyncBridgePlugin {
         typeName: "ohos.node.HandleResponse",
         value: new NodeHandleResponse(this.ops.createContainerNode()),
       };
+    }
+    if (action === "get-root" || action === "create-container-for") {
+      const target = this.expectRequest<NodeWindowRequest>(
+        request,
+        "ohos.node.WindowRequest",
+        action,
+      );
+      if (!Number.isSafeInteger(target.windowId) || target.windowId < 0) {
+        throw new Error("Invalid ohos.node window ID");
+      }
+      const handle =
+        action === "get-root"
+          ? this.ops.rootHandleFor(target.windowId)
+          : this.ops.createContainerNode(target.windowId);
+      return { typeName: "ohos.node.HandleResponse", value: new NodeHandleResponse(handle) };
     }
     if (action === "append-child") {
       const payload = this.expectRequest<NodeAppendChildPayload>(

@@ -66,6 +66,16 @@ interface ComponentWindowBinding {
 }
 
 /** Node & window-observer state for this module's one attached `DefaultXComponent`. */
+interface NodeEntry {
+  node: FrameNode;
+  windowId: number;
+  root: boolean;
+  parent?: FrameNode;
+  parentHandle?: number;
+  children: Set<number>;
+  unregister?: () => void;
+}
+
 interface HostComponentState {
   owner: string;
   uiContext?: UIContext;
@@ -75,8 +85,7 @@ interface HostComponentState {
   mountedUnderlayChildren: Map<string, MountedChild>;
   surfaceHitExclusions: Map<string, BridgeSurfaceRegion[]>;
   onSurfaceHitExclusions?: (regions: BridgeSurfaceRegion[]) => void;
-  nodeHandles: Map<number, FrameNode>;
-  nodeParents: Map<number, FrameNode>;
+  nodeHandles: Map<number, NodeEntry>;
   windowBinding?: ComponentWindowBinding;
 }
 
@@ -90,6 +99,9 @@ export interface ComponentHostOwner {
   readonly moduleName: string;
   assertActive(): void;
   isLive(): boolean;
+  ownsManagedWindowId(windowId: number): boolean;
+  hasRenderedSubWindow?(windowId: number): boolean;
+  isWindowStageReady(): boolean;
   getApplicationLifecycle(): ApplicationLifecycle | undefined;
   requestDetachComponent(owner: string): void;
 }
@@ -101,6 +113,7 @@ export interface ComponentHostOwner {
 export class BridgeComponentHost implements NodeSurfaceOperations {
   private readonly owner: ComponentHostOwner;
   private readonly findWindow: (name: string) => window.Window;
+  private readonly createNode: (context: UIContext) => FrameNode;
   private nextNodeHandle: number = 1;
   private component?: HostComponentState;
   private invalidatedComponent?: HostComponentState;
@@ -110,9 +123,12 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     owner: ComponentHostOwner,
     findWindow: (name: string) => window.Window = (name: string): window.Window =>
       window.findWindow(name),
+    createNode: (context: UIContext) => FrameNode = (context: UIContext): FrameNode =>
+      new FrameNode(context),
   ) {
     this.owner = owner;
     this.findWindow = findWindow;
+    this.createNode = createNode;
   }
 
   hasActiveOrPendingComponent(): boolean {
@@ -137,7 +153,6 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
         surfaceHitExclusions: new Map(),
         onSurfaceHitExclusions,
         nodeHandles: new Map(),
-        nodeParents: new Map(),
       },
       cancelled: false,
     };
@@ -241,63 +256,249 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     }
     this.disposeMountedMap(state.mountedChildren, state.rootFrameNode);
     this.disposeMountedMap(state.mountedUnderlayChildren, state.underlayRootFrameNode);
-    for (const node of Array.from(state.nodeHandles.values())) {
-      try {
-        node.dispose();
-      } catch {}
+    for (const handle of Array.from(state.nodeHandles.keys())) {
+      this.releaseNode(state, handle);
     }
-    state.nodeHandles.clear();
-    state.nodeParents.clear();
   }
 
-  createContainerNode(): number {
-    const state = this.requireComponent();
+  private assertWindowNotDestroying(windowId: number): void {
+    if (windowId !== 0 && WindowManager.tryGetInstance()?.isWindowDestroying(windowId) === true) {
+      throw new Error(`Window ${windowId} is closing`);
+    }
+  }
+
+  private targetRoot(state: HostComponentState, windowId: number): FrameNode {
+    this.owner.assertActive();
+    if (windowId === 0) {
+      return this.requireRootFrameNode(state);
+    }
+    const allowed =
+      this.owner.ownsManagedWindowId(windowId) ||
+      this.owner.hasRenderedSubWindow?.(windowId) === true;
+    if (!this.owner.isWindowStageReady() || !allowed) {
+      throw new Error(`Window ${windowId} does not belong to this component`);
+    }
+    this.assertWindowNotDestroying(windowId);
+    const root = WindowManager.getInstance().getComponentRoot(windowId);
+    if (!root) {
+      throw new Error(`Window ${windowId} has no attached component root`);
+    }
+    return root;
+  }
+
+  private findRootHandle(
+    state: HostComponentState,
+    windowId: number,
+    root: FrameNode,
+  ): number | undefined {
+    for (const handle of state.nodeHandles.keys()) {
+      const entry = state.nodeHandles.get(handle)!;
+      if (entry.root && entry.node === root && entry.windowId === windowId) {
+        return handle;
+      }
+    }
+    return undefined;
+  }
+
+  private registerNode(state: HostComponentState, entry: NodeEntry): number {
     if (this.nextNodeHandle > MAX_NODE_HANDLE) {
       throw new Error(
         `ohos.node handle range (1..=${MAX_NODE_HANDLE}) exhausted for '${this.owner.moduleName}'`,
       );
     }
-    const node = new FrameNode(this.requireUiContext(state));
     const handle = this.nextNodeHandle++;
-    state.nodeHandles.set(handle, node);
+    if (entry.windowId !== 0) {
+      entry.unregister = WindowManager.getInstance().onRootDetached(entry.windowId, () =>
+        this.releaseNode(state, handle),
+      );
+    }
+    state.nodeHandles.set(handle, entry);
     return handle;
+  }
+
+  rootHandleFor(windowId: number): number {
+    const state = this.requireComponent();
+    const root = this.targetRoot(state, windowId);
+    const existing = this.findRootHandle(state, windowId, root);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const children: Set<number> = new Set();
+    const handle = this.registerNode(state, {
+      node: root,
+      windowId: windowId,
+      root: true,
+      children,
+    });
+    for (const pair of state.nodeHandles.entries()) {
+      const childHandle = pair[0];
+      const child = pair[1];
+      if (
+        !child.root &&
+        child.windowId === windowId &&
+        child.parent === root &&
+        child.parentHandle === undefined
+      ) {
+        child.parentHandle = handle;
+        children.add(childHandle);
+      }
+    }
+    return handle;
+  }
+
+  createContainerNode(windowId: number = 0): number {
+    const state = this.requireComponent();
+    if (windowId !== 0) {
+      this.targetRoot(state, windowId);
+    }
+    const context =
+      windowId === 0
+        ? this.requireUiContext(state)
+        : WindowManager.getInstance().getUIContext(windowId);
+    if (!context) {
+      throw new Error(`Window ${windowId} has no UIContext`);
+    }
+    const node = this.createNode(context);
+    try {
+      return this.registerNode(state, {
+        node: node,
+        windowId: windowId,
+        root: false,
+        children: new Set(),
+      });
+    } catch (error) {
+      node.dispose();
+      throw error as Error;
+    }
+  }
+
+  private wouldCreateCycle(
+    state: HostComponentState,
+    parentHandle: number,
+    childHandle: number,
+  ): boolean {
+    let current: number | undefined = parentHandle;
+    const visited: Set<number> = new Set();
+    while (current !== undefined) {
+      if (current === childHandle) {
+        return true;
+      }
+      if (visited.has(current)) {
+        break;
+      }
+      visited.add(current);
+      current = state.nodeHandles.get(current)?.parentHandle;
+    }
+    return false;
+  }
+
+  private untrackParent(state: HostComponentState, handle: number, entry: NodeEntry): void {
+    if (entry.parentHandle !== undefined) {
+      state.nodeHandles.get(entry.parentHandle)?.children.delete(handle);
+      entry.parentHandle = undefined;
+    }
+    entry.parent = undefined;
   }
 
   appendChildByHandle(parentHandle: number, childHandle: number): void {
     const state = this.requireComponent();
     const parent = this.lookupNodeHandle(state, parentHandle, "append-child parent");
     const child = this.lookupNodeHandle(state, childHandle, "append-child child");
-    this.appendFrameNode(parent, child, `append child handle '${childHandle}'`);
-    state.nodeParents.set(childHandle, parent);
+    if (child.root || parent.windowId !== child.windowId) {
+      throw new Error("Cannot reparent a root or move a node across windows");
+    }
+    this.assertWindowNotDestroying(parent.windowId);
+    if (this.wouldCreateCycle(state, parentHandle, childHandle)) {
+      throw new Error("Cannot create a cycle in ohos.node hierarchy");
+    }
+    if (child.parent === parent.node) {
+      if (child.parentHandle !== parentHandle) {
+        if (child.parentHandle !== undefined) {
+          state.nodeHandles.get(child.parentHandle)?.children.delete(childHandle);
+        }
+        child.parentHandle = parentHandle;
+        parent.children.add(childHandle);
+      }
+      return;
+    }
+    if (child.parent !== undefined) {
+      try {
+        child.parent.removeChild(child.node);
+      } catch {}
+      this.untrackParent(state, childHandle, child);
+    }
+    this.appendFrameNode(parent.node, child.node, `append child handle '${childHandle}'`);
+    child.parent = parent.node;
+    child.parentHandle = parentHandle;
+    parent.children.add(childHandle);
   }
 
   mountIntoRoot(handle: number): void {
     const state = this.requireComponent();
-    const node = this.lookupNodeHandle(state, handle, "mount-into-root");
-    const root = this.requireRootFrameNode(state);
-    this.appendFrameNode(root, node, `mount handle '${handle}' into module root`);
-    state.nodeParents.set(handle, root);
+    const entry = this.lookupNodeHandle(state, handle, "mount-into-root");
+    if (entry.root) {
+      throw new Error("Cannot mount a borrowed root as a child");
+    }
+    const root = this.targetRoot(state, entry.windowId);
+    const rootHandle = this.findRootHandle(state, entry.windowId, root);
+    if (entry.parent === root) {
+      if (rootHandle !== undefined && entry.parentHandle !== rootHandle) {
+        if (entry.parentHandle !== undefined) {
+          state.nodeHandles.get(entry.parentHandle)?.children.delete(handle);
+        }
+        entry.parentHandle = rootHandle;
+        state.nodeHandles.get(rootHandle)?.children.add(handle);
+      }
+      return;
+    }
+    if (entry.parent !== undefined) {
+      try {
+        entry.parent.removeChild(entry.node);
+      } catch {}
+      this.untrackParent(state, handle, entry);
+    }
+    this.appendFrameNode(root, entry.node, `mount handle '${handle}' into module root`);
+    entry.parent = root;
+    if (rootHandle !== undefined) {
+      entry.parentHandle = rootHandle;
+      state.nodeHandles.get(rootHandle)?.children.add(handle);
+    }
   }
 
   disposeNode(handle: number): void {
     const state = this.component;
-    if (state === undefined) {
-      return;
+    if (state?.nodeHandles.get(handle)?.root) {
+      throw new Error("Cannot dispose a borrowed root");
     }
-    const node = state.nodeHandles.get(handle);
-    if (!node) {
+    if (state) {
+      this.releaseNode(state, handle);
+    }
+  }
+
+  private releaseNode(state: HostComponentState, handle: number): void {
+    const entry = state.nodeHandles.get(handle);
+    if (!entry) {
       return;
     }
     state.nodeHandles.delete(handle);
-    const parent = state.nodeParents.get(handle);
-    state.nodeParents.delete(handle);
-    if (parent !== undefined) {
-      try {
-        parent.removeChild(node);
-      } catch {}
+    if (entry.parentHandle !== undefined) {
+      state.nodeHandles.get(entry.parentHandle)?.children.delete(handle);
+      entry.parentHandle = undefined;
+    }
+    entry.unregister?.();
+    const children = Array.from(entry.children);
+    entry.children.clear();
+    for (const childHandle of children) {
+      this.releaseNode(state, childHandle);
+    }
+    if (entry.root) {
+      return;
     }
     try {
-      node.dispose();
+      entry.parent?.removeChild(entry.node);
+    } catch {}
+    try {
+      entry.node.dispose();
     } catch {}
   }
 
@@ -317,8 +518,21 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     return this.requireUnderlayRootFrameNode(this.requireComponent());
   }
 
-  getFrameNode(handle: number): FrameNode {
-    return this.lookupNodeHandle(this.requireComponent(), handle, "context");
+  getFrameNode(handle: number, expectedWindowId?: number): FrameNode {
+    const entry = this.lookupNodeHandle(this.requireComponent(), handle, "context");
+    this.assertWindowNotDestroying(entry.windowId);
+    if (expectedWindowId !== undefined && entry.windowId !== expectedWindowId) {
+      throw new Error(
+        `ohos.node handle '${handle}' belongs to window ${entry.windowId}, not window ${expectedWindowId}`,
+      );
+    }
+    return entry.node;
+  }
+
+  getFrameNodeWindowId(handle: number): number {
+    const entry = this.lookupNodeHandle(this.requireComponent(), handle, "context");
+    this.assertWindowNotDestroying(entry.windowId);
+    return entry.windowId;
   }
 
   appendChild(key: string, node: FrameNode, cleanup?: () => void): void {
@@ -446,7 +660,7 @@ export class BridgeComponentHost implements NodeSurfaceOperations {
     return state;
   }
 
-  private lookupNodeHandle(state: HostComponentState, handle: number, role: string): FrameNode {
+  private lookupNodeHandle(state: HostComponentState, handle: number, role: string): NodeEntry {
     const node = state.nodeHandles.get(handle);
     if (!node) {
       throw new Error(`Unknown ohos.node handle '${handle}' for ${role}`);

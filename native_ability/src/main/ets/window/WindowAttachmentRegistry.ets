@@ -20,6 +20,7 @@ interface PendingComponentRootWaiter {
 export class WindowAttachmentRegistry {
   private uiContexts: Map<number, UIContext> = new Map();
   private componentRoots: Map<number, FrameNode> = new Map();
+  private rootCleanups: Map<number, Set<() => void>> = new Map();
   private underlayComponentRoots: Map<number, FrameNode> = new Map();
   private surfaceHitExclusions: Map<number, Map<string, BridgeSurfaceRegion[]>> = new Map();
   private surfaceHitExclusionCallbacks: Map<number, Set<(regions: BridgeSurfaceRegion[]) => void>> =
@@ -49,6 +50,9 @@ export class WindowAttachmentRegistry {
   registerComponentRoot(windowId: number, root: FrameNode): void {
     const wid = Number(windowId);
     hilog.info(DOMAIN, "WindowManager", `Component root registered for window: %{public}d`, wid);
+    if (this.componentRoots.has(wid) && this.componentRoots.get(wid) !== root) {
+      this.unregisterComponentRoot(wid);
+    }
     this.componentRoots.set(wid, root);
     const waiters = this.componentRootWaiters.get(wid);
     if (waiters !== undefined) {
@@ -121,8 +125,39 @@ export class WindowAttachmentRegistry {
     }
   }
 
-  unregisterComponentRoot(windowId: number): void {
-    this.componentRoots.delete(windowId);
+  onRootDetached(windowId: number, cleanup: () => void): () => void {
+    const callbacks = this.rootCleanups.get(windowId) ?? new Set<() => void>();
+    this.rootCleanups.set(windowId, callbacks);
+    callbacks.add(cleanup);
+    return (): void => {
+      callbacks.delete(cleanup);
+      if (callbacks.size === 0 && this.rootCleanups.get(windowId) === callbacks) {
+        this.rootCleanups.delete(windowId);
+      }
+    };
+  }
+
+  unregisterComponentRoot(windowId: number, expectedRoot?: FrameNode): void {
+    const wid = Number(windowId);
+    if (expectedRoot !== undefined && this.componentRoots.get(wid) !== expectedRoot) {
+      return;
+    }
+    this.componentRoots.delete(wid);
+    const callbacks = this.rootCleanups.get(wid);
+    this.rootCleanups.delete(wid);
+    callbacks?.forEach((cleanup: () => void) => {
+      try {
+        cleanup();
+      } catch (error) {
+        hilog.warn(
+          DOMAIN,
+          "WindowManager",
+          "Root cleanup failed for %{public}d: %{public}s",
+          wid,
+          String(error),
+        );
+      }
+    });
   }
 
   // Get component root for a sub-window (called by WebviewSurface.create)
@@ -142,8 +177,12 @@ export class WindowAttachmentRegistry {
     this.underlayComponentRoots.set(Number(windowId), root);
   }
 
-  unregisterUnderlayComponentRoot(windowId: number): void {
-    this.underlayComponentRoots.delete(Number(windowId));
+  unregisterUnderlayComponentRoot(windowId: number, expectedRoot?: FrameNode): void {
+    const wid = Number(windowId);
+    if (expectedRoot !== undefined && this.underlayComponentRoots.get(wid) !== expectedRoot) {
+      return;
+    }
+    this.underlayComponentRoots.delete(wid);
   }
 
   getUnderlayComponentRoot(windowId: number): FrameNode | undefined {
@@ -390,7 +429,7 @@ export class WindowAttachmentRegistry {
       }
     }
     this.uiContexts.delete(wid);
-    this.componentRoots.delete(wid);
+    this.unregisterComponentRoot(wid);
     this.underlayComponentRoots.delete(wid);
     this.surfaceHitExclusions.delete(wid);
     this.surfaceHitExclusionCallbacks.delete(wid);

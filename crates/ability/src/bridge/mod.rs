@@ -8,6 +8,7 @@
 //! worker through the public typed API.
 
 mod contract;
+mod pending;
 mod registry;
 mod runtime;
 mod wire;
@@ -20,4 +21,4 @@ pub use registry::BridgePluginRegistry;
 pub use runtime::{attach_bridge_session, BridgeMainThread, BridgeRuntime, MainThreadScheduler};
 pub use wire::{BridgeCallOptions, BridgeNapiType};
 
-pub(crate) use runtime::MainThreadBridgeEndpoint;
+pub(crate) use runtime::{observe_promise, ContextTarget, MainThreadBridgeEndpoint};

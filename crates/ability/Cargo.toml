@@ -60,6 +60,7 @@ drag = ["dep:ohos-udmf-binding", "ohos-arkui-binding/udmf", "ohos-arkui-binding/
 [dependencies]
 # common dependencies
 futures-channel = { workspace = true }
+raw-window-handle = { workspace = true }
 
 log = { version = "0.4", optional = true }
 

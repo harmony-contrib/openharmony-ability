@@ -297,8 +297,9 @@ pub fn create_lifecycle_handle<'a>(
             float_registered_app
                 .window_creation
                 .settle(window_id, registered);
-            #[cfg(not(feature = "window"))]
-            let _ = (window_id, registered);
+            if !registered {
+                float_registered_app.notify_surface(window_id, false);
+            }
             let native_mouse_tracked = if registered && native_window_id > 0 {
                 float_registered_app.observe_window_mouse(window_id, native_window_id)
             } else {

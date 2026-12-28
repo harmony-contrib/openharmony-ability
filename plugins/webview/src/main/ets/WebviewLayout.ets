@@ -15,6 +15,60 @@ import {
   WebviewViewportRequest,
 } from "./WebviewContracts";
 
+export function resolveParentHandleWindowId(
+  pluginContext: BridgePluginContext,
+  parentHandle: number | null,
+  requestedWindowId: number | null | undefined,
+): number {
+  const explicitWindowId =
+    requestedWindowId !== undefined && requestedWindowId !== null ? requestedWindowId : undefined;
+  if (parentHandle === null) {
+    return explicitWindowId ?? 0;
+  }
+  const handleWindowId = pluginContext.getFrameNodeWindowId?.(parentHandle);
+  if (handleWindowId !== undefined) {
+    if (explicitWindowId !== undefined && explicitWindowId !== handleWindowId) {
+      throw new Error(
+        `WebView parentHandle '${parentHandle}' belongs to window ${handleWindowId}, not window ${explicitWindowId}`,
+      );
+    }
+    return handleWindowId;
+  }
+  const targetWindowId = explicitWindowId ?? 0;
+  pluginContext.getFrameNode(parentHandle, targetWindowId);
+  return targetWindowId;
+}
+
+export function subscribeSubWindowRetirement(
+  wm: WindowManager,
+  windowId: number,
+  onRetire: () => void,
+): () => void {
+  let retired = false;
+  let unsubscribeWindow: () => void = (): void => {};
+  let unsubscribeRoot: () => void = (): void => {};
+  const disposeSubscription = (): void => {
+    unsubscribeWindow();
+    unsubscribeRoot();
+    unsubscribeWindow = (): void => {};
+    unsubscribeRoot = (): void => {};
+  };
+  const trigger = (): void => {
+    if (retired) {
+      return;
+    }
+    retired = true;
+    disposeSubscription();
+    onRetire();
+  };
+  unsubscribeWindow = wm.registerWindowCleanupCallback(windowId, trigger);
+  unsubscribeRoot = wm.onRootDetached(windowId, trigger);
+  return (): void => {
+    retired = true;
+    disposeSubscription();
+  };
+}
+
 export function mountEntryNode(
   pluginContext: BridgePluginContext,
   entry: WebviewEntry,
@@ -43,7 +97,7 @@ export function mountEntryNode(
     return;
   }
   if (parentHandle !== null) {
-    pluginContext.getFrameNode(parentHandle).appendChild(frameNode);
+    pluginContext.getFrameNode(parentHandle, windowId).appendChild(frameNode);
     return;
   }
   const containerNode = new FrameNode(builderUiCtx);
@@ -113,7 +167,7 @@ export function detachEntryNode(
   if (parentHandle !== null) {
     if (frameNode !== null) {
       try {
-        pluginContext.getFrameNode(parentHandle).removeChild(frameNode);
+        pluginContext.getFrameNode(parentHandle, wid).removeChild(frameNode);
       } catch {}
       disposeNodes();
     }

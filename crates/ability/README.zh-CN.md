@@ -12,8 +12,75 @@
 Rust 的 `OpenHarmonyApp` 通过 `init_context()`、`module_name()`、`base_path()`、`cache_path()`、
 `temp_path()`、`pref_path()`、`preferred_locales()` 读取 `moduleName`、`basePath`（`filesDir`）、
 `cachePath`（`cacheDir`）、`tempPath`（`tempDir`）、`prefPath`（`preferencesDir`）、`preferredLocales`。
-Harmony `resourceManager` 属于插件能力：当前 registry 注册的 `ResourceBridgePlugin` 持有 native
+当前 registry 注册的 `ResourceBridgePlugin` 持有原生 `resourceManager`
 指针，应用通过 `OpenHarmonyApp` 上的 `ResourceExt` 访问。
+
+## 在 Rust 中访问 ArkTS 对象
+
+可以从任意线程发起调用并使用 `.await` 等待结果。运行时将同步回调排到 N-API/UI 线程，
+在执行时获取对象。`Env` 和 ArkTS 对象仅供回调内使用。请返回 Rust 自有数据，避免阻塞 UI 线程。
+
+| OpenHarmonyApp 方法 | 回调接收的对象 |
+| --- | --- |
+| `with_ability_context` | 会话所属的 UIAbilityContext，Ability 激活后即可使用 |
+| `with_window_stage` | 当前 Ability 的有效 WindowStage |
+| `with_window`、`with_window_for` | 组件所在窗口或指定托管窗口的 ArkTS Window |
+| `with_ui_context`、`with_ui_context_for` | 组件所在窗口或指定托管窗口的 UIContext |
+
+逻辑 ID `0` 代表当前模块组件所在的窗口，也适用于组件挂在子窗口的情况。
+其他窗口使用 `create_os_window` 返回的逻辑 ID，也可以从 `Event::SubWindowSurfaceCreate(id)`
+获取。宿主不存在、窗口属于其他模块、会话结束或 HAR 缺少对应绑定时，调用会返回错误。
+
+```rust
+use openharmony_ability::{
+    napi_ohos::{bindgen_prelude::{Function, JsObjectValue, Object}, Result},
+    OpenHarmonyApp,
+};
+
+async fn show_saved(app: &OpenHarmonyApp) -> Result<()> {
+    app.with_ui_context(|env, ui| {
+        let get_prompt: Function<'_, (), Object<'_>> = ui.get_named_property("getPromptAction")?;
+        let prompt = get_prompt.apply(ui, ())?;
+        let show: Function<'_, Object<'_>, ()> = prompt.get_named_property("showToast")?;
+        let mut options = Object::new(env)?;
+        options.set_named_property("message", "Saved")?;
+        show.apply(prompt, options)
+    })
+    .await
+}
+```
+
+调用返回 Promise 的接口时，使用 `with_ui_context_promise(callback)` 或
+`with_ui_context_promise_for(id, callback)`。同步回调返回 `Result<PromiseRaw<'_, T>>`，
+等待 Rust Future 得到 `Result<T>`。Promise 拒绝会转换为错误。会话结束时 Rust 停止等待，
+平台已启动的操作仍可能完成。
+
+## 渲染面就绪与节点句柄
+
+窗口创建完成时，渲染面可能尚未就绪。使用 `app.wait_for_surface(id).await?` 等待渲染面激活，
+无需轮询。丢弃 Future 会移除对应的等待者。如果已有 `raw_window_handle::RawWindowHandle`，
+可以用 `app.window_id_for_handle(handle)` 反查该应用当前挂载的逻辑窗口 ID。
+
+组件根节点挂载后，可通过 `with_root_frame_node`（主组件窗口 `0`）或
+`with_root_frame_node_for(id, ...)` 使用当前会话的节点接口和根节点句柄操作子节点。
+这里的 Rust 闭包在调用方的执行器上运行，支持异步等待节点操作。
+
+```rust
+async fn mount(app: &OpenHarmonyApp, id: i64) -> Result<u32> {
+    app.with_root_frame_node_for(id, move |nodes, root| async move {
+        let child = nodes.create_container_for(id).await?;
+        if let Err(error) = nodes.append_child(root, child).await {
+            let _ = nodes.dispose(child).await;
+            return Err(error);
+        }
+        Ok(child)
+    })
+    .await
+}
+```
+
+使用同一会话的 `nodes.dispose(child).await?` 移除容器。借用的根节点不能移动或销毁。
+根节点卸载后，关联句柄失效。
 
 ## XComponent 输入
 

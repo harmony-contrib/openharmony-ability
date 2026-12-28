@@ -47,6 +47,7 @@ export class WindowEventObserver {
   private mainAvoidAreaListener?: (options: window.AvoidAreaOptions) => void;
   private mainKeyboardListener?: (height: number) => void;
   private mainStatusListener?: (statusType: window.WindowStatusType) => void;
+  private wmAttached?: WindowManager;
   private wmCallbackCleanups: (() => void)[] = [];
 
   private readonly stageEventHandler = (event: window.WindowStageEventType): void => {
@@ -65,6 +66,13 @@ export class WindowEventObserver {
   }
 
   attachWindowManagerCallbacks(wm: WindowManager): void {
+    if (this.wmCallbackCleanups.length > 0) {
+      if (this.wmAttached === wm) {
+        return;
+      }
+      this.detachWindowManagerCallbacks();
+    }
+    this.wmAttached = wm;
     const onRect = (wrapped: WindowRectEventWrap): void => {
       if (wrapped.windowId > 0 && !this.host.ownsManagedWindow(wrapped.windowId)) {
         return;
@@ -388,11 +396,20 @@ export class WindowEventObserver {
     }
   }
 
-  detach(): void {
-    const wm = WindowManager.getInstance();
+  private detachWindowManagerCallbacks(): void {
+    this.wmAttached = undefined;
     for (const cleanup of this.wmCallbackCleanups.splice(0)) {
       cleanup();
     }
+  }
+
+  /**
+   * Detaches WindowStage and main-window listeners while keeping WindowManager
+   * managed-window callbacks attached so surviving independent windows still
+   * report close and lifecycle events while the NativeAbility session is alive.
+   */
+  detachStageListeners(): void {
+    const wm = WindowManager.tryGetInstance();
     const sessionId = this.host.getSessionId();
     if (sessionId) {
       clearWindowNativeMouseTracked(sessionId, MAIN_WINDOW_ID);
@@ -420,7 +437,7 @@ export class WindowEventObserver {
         mainWin.off("windowRectChange", this.mainRectListener);
       } catch {}
       this.mainRectListener = undefined;
-      wm.setMainWindowRectSubscribed(mainWin, false);
+      wm?.setMainWindowRectSubscribed(mainWin, false);
     }
     if (this.mainAvoidAreaListener !== undefined) {
       try {
@@ -440,6 +457,11 @@ export class WindowEventObserver {
       } catch {}
       this.mainStatusListener = undefined;
     }
+  }
+
+  detach(): void {
+    this.detachWindowManagerCallbacks();
+    this.detachStageListeners();
   }
 
   private deliverStatus(

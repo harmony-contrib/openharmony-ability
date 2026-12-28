@@ -159,6 +159,10 @@ export interface BridgeBindings {
     value: ESObject,
   ) => ESObject;
   bridgeDispatch: () => void;
+  bridgeGetAbilityContext?: () => common.UIAbilityContext | undefined;
+  bridgeGetWindowStage?: () => window.WindowStage | undefined;
+  bridgeGetWindow?: (windowId: number) => window.Window | undefined;
+  bridgeGetUIContext?: (windowId: number) => UIContext | undefined;
   createSubWindow?: (config: SubWindowOptions) => Promise<number>;
   /**
    * Process-unique base offset for managed window IDs allocated by this native module session.
@@ -370,9 +374,15 @@ export interface BridgePluginContext {
   clearSurfaceHitExclusions: (key: string) => void;
   /**
    * Resolves an opaque node handle issued by the built-in `ohos.node` plugin (for example a
-   * container created from Rust) into its ArkTS FrameNode.
+   * container created from Rust) into its ArkTS FrameNode. Pass `expectedWindowId` to ensure
+   * the handle belongs to the same UIContext/window before mounting children into it.
    */
-  getFrameNode: (handle: number) => FrameNode;
+  getFrameNode: (handle: number, expectedWindowId?: number) => FrameNode;
+  /**
+   * Returns the logical window ID (`0` = component window, `>0` = managed sub-window) that owns
+   * an opaque `ohos.node` handle.
+   */
+  getFrameNodeWindowId?: (handle: number) => number;
   /**
    * Makes an immediate, named N-API request to the matching Rust plugin. It is valid only while
    * the current ArkTS/N-API callback is active; do not retain the input or result.

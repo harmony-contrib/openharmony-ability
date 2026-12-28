@@ -1,6 +1,7 @@
 import { AbilityConstant, Configuration, UIAbility, Want } from "@kit.AbilityKit";
 import common from "@ohos.app.ability.common";
 import window from "@ohos.window";
+import { UIContext } from "@ohos.arkui.UIContext";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import * as Entry from "../components/MainPage";
 import { BridgeHostRegistry, ComponentWindowChannel } from "../bridge/BridgeHost";
@@ -252,6 +253,7 @@ export class NativeAbility extends UIAbility {
         });
         this.notifyRuntimesDestroy(this.moduleRuntimes);
       } finally {
+        this.windowObserver.detach();
         for (const runtime of this.moduleRuntimes) {
           try {
             runtime.module.disposeAllRenders();
@@ -348,8 +350,10 @@ export class NativeAbility extends UIAbility {
         ),
       );
       this.assertInitializationActive(generation);
+      this.windowObserver.attachWindowManagerCallbacks(WindowManager.getInstance());
       this.publishStorage("bridgeSessionId", sessionId);
     } catch (error) {
+      this.windowObserver.detach();
       BridgeHostRegistry.beginClosing(sessionId);
       clearSessionNativeMouseTracked(sessionId);
       if (this.bridgeSessionId === sessionId) {
@@ -451,6 +455,20 @@ export class NativeAbility extends UIAbility {
           value,
         ),
       bridgeDispatch: (): void => {},
+      bridgeGetAbilityContext: (): common.UIAbilityContext | undefined =>
+        BridgeHostRegistry.getAbilityContext(sessionId, moduleName),
+      bridgeGetWindowStage: (): window.WindowStage | undefined =>
+        BridgeHostRegistry.getWindowStage(sessionId, moduleName),
+      bridgeGetWindow: (windowId: number): window.Window | undefined =>
+        BridgeHostRegistry.getWindow(sessionId, moduleName, windowId, (id: number) => {
+          const wm = WindowManager.getInstance();
+          return wm.isWindowDestroying(id) ? undefined : wm.getWindow(id);
+        }),
+      bridgeGetUIContext: (windowId: number): UIContext | undefined =>
+        BridgeHostRegistry.getUIContext(sessionId, moduleName, windowId, (id: number) => {
+          const wm = WindowManager.getInstance();
+          return wm.isWindowDestroying(id) ? undefined : wm.getUIContext(id);
+        }),
       createSubWindow: (config: SubWindowOptions): Promise<number> => {
         if (
           !this.acceptingLifecycle ||
@@ -541,7 +559,7 @@ export class NativeAbility extends UIAbility {
         throw new Error("Bridge session is unavailable during window-stage-create");
       }
 
-      this.windowObserver.detach();
+      this.windowObserver.detachStageListeners();
       this.registeredWindowStage = windowStage;
       for (const r of this.moduleRuntimes) ProcessInitializer.bindStage(r.moduleName, windowStage);
       let mainNativeWindowId = 0;
@@ -633,9 +651,9 @@ export class NativeAbility extends UIAbility {
   onWindowStageDestroy(): void {
     if (!this.acceptingLifecycle) return;
     this.windowStageGeneration += 1;
-    this.windowObserver.detach();
-    this.displayMonitor.unregister();
     this.unregisterOwnedWindowStage();
+    this.windowObserver.detachStageListeners();
+    this.displayMonitor.unregister();
     const sessionId = this.bridgeSessionId;
     if (sessionId) {
       for (const runtime of this.moduleRuntimes) {
@@ -660,8 +678,8 @@ export class NativeAbility extends UIAbility {
   private async destroyWindowStageIfActive(): Promise<void> {
     if (!this.windowStageActive) return;
     this.windowStageActive = false;
-    this.windowObserver.detach();
     this.unregisterOwnedWindowStage();
+    this.windowObserver.detachStageListeners();
     const sessionId = this.bridgeSessionId;
     if (sessionId) {
       await Promise.all(

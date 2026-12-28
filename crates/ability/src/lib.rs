@@ -114,10 +114,11 @@ pub use waker::*;
 #[cfg(feature = "window")]
 pub use window::*;
 
-/// Re-exported for [`impl_bridge_napi_type!`](crate::impl_bridge_napi_type) expansions in
+/// Re-exported for direct N-API callbacks (`OpenHarmonyApp::with_*`) and
+/// [`impl_bridge_napi_type!`](crate::impl_bridge_napi_type) expansions in
 /// application/plugin crates.
-#[doc(hidden)]
 pub use napi_ohos;
+pub use raw_window_handle;
 
 // re-export arkui and avoid the need to import it in the lib.rs
 pub use napi_ohos::Either;

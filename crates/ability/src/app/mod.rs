@@ -1,3 +1,4 @@
+mod context;
 mod geometry;
 mod session;
 mod surfaces;
@@ -26,6 +27,7 @@ use crate::{
     OpenHarmonyWaker, Rect, TouchInputDelivery,
 };
 
+pub(crate) use context::validate_window_id;
 pub(crate) use session::ActiveBridgeSession;
 pub(crate) use surfaces::{RenderSurface, UiRenderSurface};
 

@@ -56,6 +56,11 @@ interface CloseRequestInterceptorEntry {
   sessionId?: string;
 }
 
+interface StageOwnedFloatWindow {
+  id: number;
+  win: window.Window;
+}
+
 function formatCloseError(error: Object | null | undefined): string {
   try {
     return String(error);
@@ -98,6 +103,8 @@ export class WindowManager {
         this.stages.getContext(windowId),
       findStageContext: (stage: window.WindowStage): common.UIAbilityContext | undefined =>
         this.stages.getContextForStage(stage),
+      isStageActive: (stage: window.WindowStage): boolean => this.stages.isStageActive(stage),
+      isStageRetired: (stage: window.WindowStage): boolean => this.stages.isStageRetired(stage),
       hasStage: (windowId: number): boolean => this.stages.hasStage(windowId),
       hasWindow: (windowId: number): boolean => this.windows.has(windowId),
       getWindow: (windowId: number): window.Window | undefined => this.getWindow(windowId),
@@ -348,6 +355,7 @@ export class WindowManager {
 
   unregisterUIAbilityStage(windowId: number, expectedStage?: window.WindowStage): void {
     const wid = Number(windowId);
+    const targetStage = expectedStage ?? this.stages.getStage(wid);
     const result = this.stages.unregisterStage(
       wid,
       expectedStage,
@@ -355,6 +363,9 @@ export class WindowManager {
       (): void => this.creator.cancelUnownedDeferred(),
       (win: window.Window): void => this.clearTrackedWindowIfMatches(win),
     );
+    if (targetStage !== undefined) {
+      this.removeStageOwnedFloatWindows(targetStage);
+    }
     if (!result.removed) {
       if (result.promotedContext !== undefined) {
         this.context = result.promotedContext;
@@ -365,6 +376,20 @@ export class WindowManager {
     this.clearWindowState(wid, result.removedWindow);
     this.creator.cancelPendingWindow(wid);
     hilog.info(DOMAIN, "WindowManager", "UIAbility stage unregistered: id=%{public}d", wid);
+  }
+
+  private removeStageOwnedFloatWindows(stage: window.WindowStage): void {
+    const owned: StageOwnedFloatWindow[] = [];
+    for (const pair of this.windows.entries()) {
+      const subId = pair[0];
+      const entry = pair[1];
+      if (subId > 0 && entry.ownerStage === stage && !this.isUIAbilityMainWindow(subId)) {
+        owned.push({ id: subId, win: entry.window });
+      }
+    }
+    for (const item of owned) {
+      this.removeWindow(item.id, item.win);
+    }
   }
 
   private clearTrackedWindowIfMatches(win: window.Window, fallbackWindowId?: number): void {
@@ -453,6 +478,10 @@ export class WindowManager {
 
   isWindowDestroying(windowId: number): boolean {
     return this.windows.get(Number(windowId))?.destroying === true;
+  }
+
+  getWindowSessionId(windowId: number): string {
+    return this.windows.get(Number(windowId))?.storage?.get<string>("bridgeSessionId") ?? "";
   }
 
   isSessionWindowActive(sessionId: string, windowId: number): boolean {
@@ -1611,8 +1640,13 @@ export class WindowManager {
     this.attachments.registerComponentRoot(windowId, root);
   }
 
-  unregisterComponentRoot(windowId: number): void {
-    this.attachments.unregisterComponentRoot(windowId);
+  /** Runs once when the current managed root is replaced or removed. Returns an unsubscribe function. */
+  onRootDetached(windowId: number, cleanup: () => void): () => void {
+    return this.attachments.onRootDetached(windowId, cleanup);
+  }
+
+  unregisterComponentRoot(windowId: number, expectedRoot?: FrameNode): void {
+    this.attachments.unregisterComponentRoot(windowId, expectedRoot);
   }
 
   waitForComponentRoot(
@@ -1630,8 +1664,8 @@ export class WindowManager {
     this.attachments.registerUnderlayComponentRoot(windowId, root);
   }
 
-  unregisterUnderlayComponentRoot(windowId: number): void {
-    this.attachments.unregisterUnderlayComponentRoot(windowId);
+  unregisterUnderlayComponentRoot(windowId: number, expectedRoot?: FrameNode): void {
+    this.attachments.unregisterUnderlayComponentRoot(windowId, expectedRoot);
   }
 
   getUnderlayComponentRoot(windowId: number): FrameNode | undefined {

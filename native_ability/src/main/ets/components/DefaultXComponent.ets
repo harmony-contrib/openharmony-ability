@@ -75,10 +75,20 @@ export struct DefaultXComponent {
     // Create root FrameNodes for webviews to mount into, register with WindowManager.
     // No bridge host / NativeModule needed — the webview plugin handles rendering.
     if (!moduleName && this.windowId > 0) {
+      const wm = WindowManager.getInstance();
+      const expectedSessionId = this.sessionIdProp || this.bridgeSessionId;
+      const ownerSessionId = wm.getWindowSessionId(this.windowId);
+      if (
+        BridgeHostRegistry.isWindowOwnedByAnotherSession(expectedSessionId, this.windowId) ||
+        (ownerSessionId.length > 0 && ownerSessionId !== expectedSessionId)
+      ) {
+        throw new Error(
+          `Sub-window ${this.windowId} belongs to another NativeAbility bridge session`,
+        );
+      }
       const uiContext = this.getUIContext();
       const root = this.nodeController.makeNode(uiContext);
       const underlayRoot = this.underlayNodeController.makeNode(uiContext);
-      const wm = WindowManager.getInstance();
       wm.registerUIContext(this.windowId, uiContext);
       wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
       wm.registerComponentRoot(this.windowId, root);
@@ -104,6 +114,16 @@ export struct DefaultXComponent {
         throw new Error(`Native module '${moduleName}' does not support sub-window rendering`);
       }
       const sessionId = this.resolveBridgeSessionId(moduleName);
+      const wm = WindowManager.getInstance();
+      const ownerSessionId = wm.getWindowSessionId(this.windowId);
+      if (
+        BridgeHostRegistry.isWindowOwnedByAnotherSession(sessionId, this.windowId) ||
+        (ownerSessionId.length > 0 && ownerSessionId !== sessionId)
+      ) {
+        throw new Error(
+          `Sub-window ${this.windowId} belongs to another NativeAbility bridge session`,
+        );
+      }
       const renderOwner = `${sessionId}:${moduleName}:${nextRenderOwnerId++}`;
       const componentWindow = this.requireComponentWindow();
       let nativeWindowId: number | undefined;
@@ -131,10 +151,17 @@ export struct DefaultXComponent {
         const uiContext = this.getUIContext();
         const root = this.nodeController.makeNode(uiContext);
         const underlayRoot = this.underlayNodeController.makeNode(uiContext);
-        const wm = WindowManager.getInstance();
         wm.registerUIContext(this.windowId, uiContext);
         wm.registerUnderlayComponentRoot(this.windowId, underlayRoot);
         wm.registerComponentRoot(this.windowId, root);
+        const subWindowId = this.windowId;
+        BridgeHostRegistry.attachSubWindowRender(
+          sessionId,
+          moduleName,
+          subWindowId,
+          renderOwner,
+          (detach: () => void): (() => void) => wm.onRootDetached(subWindowId, detach),
+        );
         this.releaseSurfaceHitExclusions?.();
         this.releaseSurfaceHitExclusions = wm.registerSurfaceHitExclusionCallback(
           this.windowId,
@@ -265,8 +292,15 @@ export struct DefaultXComponent {
     this.hasNativeResponseRegions = false;
     // Sub-window mode cleanup: unregister component roots and dispose FrameNodes
     if (!this.moduleName.trim() && this.windowId > 0) {
-      WindowManager.getInstance().unregisterComponentRoot(this.windowId);
-      WindowManager.getInstance().unregisterUnderlayComponentRoot(this.windowId);
+      const ownRoot = this.nodeController.getRoot();
+      const ownUnderlayRoot = this.underlayNodeController.getRoot();
+      const wm = WindowManager.getInstance();
+      if (ownRoot !== undefined) {
+        wm.unregisterComponentRoot(this.windowId, ownRoot);
+      }
+      if (ownUnderlayRoot !== undefined) {
+        wm.unregisterUnderlayComponentRoot(this.windowId, ownUnderlayRoot);
+      }
       this.nodeController.disposeRoot();
       this.underlayNodeController.disposeRoot();
       return;
@@ -295,8 +329,21 @@ export struct DefaultXComponent {
     // still owns a live NodeContent. Host/plugin cleanup may continue asynchronously afterwards.
     attachment.nativeModule.disposeRender(attachment.renderOwner);
     if (attachment.nativeSubWindow) {
-      WindowManager.getInstance().unregisterComponentRoot(this.windowId);
-      WindowManager.getInstance().unregisterUnderlayComponentRoot(this.windowId);
+      BridgeHostRegistry.detachSubWindowRender(
+        attachment.sessionId,
+        attachment.moduleName,
+        this.windowId,
+        attachment.renderOwner,
+      );
+      const ownRoot = this.nodeController.getRoot();
+      const ownUnderlayRoot = this.underlayNodeController.getRoot();
+      const wm = WindowManager.getInstance();
+      if (ownRoot !== undefined) {
+        wm.unregisterComponentRoot(this.windowId, ownRoot);
+      }
+      if (ownUnderlayRoot !== undefined) {
+        wm.unregisterUnderlayComponentRoot(this.windowId, ownUnderlayRoot);
+      }
       this.nodeController.disposeRoot();
       this.underlayNodeController.disposeRoot();
       return Promise.resolve();
@@ -526,6 +573,10 @@ class BridgeRootNodeController extends NodeController {
       this.root.commonAttribute.width("100%").height("100%");
     }
     return this.root;
+  }
+
+  getRoot(): FrameNode | undefined {
+    return this.root ?? undefined;
   }
 
   disposeRoot(): void {
