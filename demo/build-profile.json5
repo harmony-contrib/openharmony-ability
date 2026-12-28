@@ -131,5 +131,9 @@
       "name": "plugin_system_state",
       "srcPath": "../plugins/system-state",
     },
+    {
+      "name": "plugin_certificate_manager",
+      "srcPath": "../plugins/certificate-manager",
+    },
   ],
 }

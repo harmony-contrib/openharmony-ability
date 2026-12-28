@@ -97,6 +97,7 @@ dependencies = [
  "openharmony-ability-plugin-app-control",
  "openharmony-ability-plugin-audio",
  "openharmony-ability-plugin-autostart",
+ "openharmony-ability-plugin-certificate-manager",
  "openharmony-ability-plugin-clipboard",
  "openharmony-ability-plugin-deep-link",
  "openharmony-ability-plugin-fault-injection",
@@ -835,6 +836,15 @@ dependencies = [
 [[package]]
 name = "openharmony-ability-plugin-autostart"
 version = "1.0.0-beta.10"
+dependencies = [
+ "napi-derive-ohos",
+ "napi-ohos",
+ "openharmony-ability",
+]
+
+[[package]]
+name = "openharmony-ability-plugin-certificate-manager"
+version = "1.0.0-beta.12"
 dependencies = [
  "napi-derive-ohos",
  "napi-ohos",

@@ -26,6 +26,7 @@ use openharmony_ability::{
 use openharmony_ability_derive::ability;
 use openharmony_ability_plugin_app_control::AppControlBridgePlugin;
 use openharmony_ability_plugin_autostart::AutostartBridgePlugin;
+use openharmony_ability_plugin_certificate_manager::CertificateManagerBridgePlugin;
 use openharmony_ability_plugin_clipboard::ClipboardBridgePlugin;
 use openharmony_ability_plugin_deep_link::DeepLinkBridgePlugin;
 use openharmony_ability_plugin_fault_injection::{
@@ -530,6 +531,8 @@ fn openharmony_app(app: OpenHarmonyApp) {
         .expect("demo system-state facade must be registered");
     app.register_plugin(ClipboardBridgePlugin)
         .expect("demo clipboard facade must be registered");
+    app.register_plugin(CertificateManagerBridgePlugin)
+        .expect("demo certificate-manager facade must be registered");
     app.register_plugin(NotificationBridgePlugin)
         .expect("demo notification facade must be registered");
     app.register_plugin(NavigationBridgePlugin::new())
