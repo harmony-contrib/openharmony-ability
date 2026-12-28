@@ -5,6 +5,33 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
+// The OHPM registry checks these documents even when local prepublish succeeds.
+test("HAR documentation contains the install command and current release", () => {
+  const root = path.resolve(__dirname, "..");
+  const plugins = fs.readdirSync(path.join(root, "plugins")).map((name) => `plugins/${name}`);
+  const missing = [];
+  for (const dir of ["native_ability", ...plugins]) {
+    const manifest = path.join(root, dir, "oh-package.json5");
+    if (!fs.existsSync(manifest)) continue;
+    const content = fs.readFileSync(manifest, "utf8");
+    // Match top-level fields like sync-release.js, excluding author.name.
+    if (/^  "publish"\s*:\s*false/m.test(content)) continue;
+    const name = content.match(/^  "name"\s*:\s*"([^"]+)"/m)?.[1];
+    const version = content.match(/^  "version"\s*:\s*"([^"]+)"/m)?.[1];
+    assert.ok(name && version, `Missing package name or version in ${dir}`);
+    const readme = fs.readFileSync(path.join(root, dir, "README.md"), "utf8");
+    const commands = readme.matchAll(/\bohpm\s+(?:i|install)\s+([\w@./-]+)/g);
+    if (!Array.from(commands).some((match) => match[1] === name)) {
+      missing.push(`${dir}/README.md needs "ohpm install ${name}"`);
+    }
+    const changelog = fs.readFileSync(path.join(root, dir, "CHANGELOG.md"), "utf8");
+    if (!changelog.split("\n").some((line) => line.startsWith(`## [${version}]`))) {
+      missing.push(`${dir}/CHANGELOG.md needs a release heading for ${version}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
 // Exercise the real release scripts and Git branches against a local bare remote.
 // Only OHPM, formatting and GitHub calls are replaced, so no packages or PRs are published.
 const mockCommands = ["ohpm-rs", "pnpm", "gh"];

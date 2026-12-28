@@ -6,6 +6,12 @@ ArkTS half of the paired `ohos.certificate-manager` plugin. It exports
 `CertificateManagerPlugin`, which handles the read-only
 `list-user-trusted-certificates` action through `certificateManager.getAllUserTrustedCertificates`.
 
+## Install
+
+```bash
+ohpm install @ohos-rs/ability-plugin-certificate-manager
+```
+
 ## Contract
 
 | Field | Value |
