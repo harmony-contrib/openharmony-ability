@@ -1,4 +1,18 @@
 export { StatusbarPlugin } from "./src/main/ets/StatusbarPlugin";
+export { UnsupportedStatusbarPlatformProvider } from "./src/main/ets/StatusBarTypes";
+export type {
+  StatusbarClickEvent,
+  StatusBarGroupMenu,
+  StatusBarIcon,
+  StatusBarItem,
+  StatusBarMenuAction,
+  StatusBarMenuItem,
+  StatusBarMenuItemOptions,
+  StatusbarPlatformProvider,
+  StatusbarPluginOptions,
+  StatusBarQuickOperation,
+  StatusBarSubMenuItem,
+} from "./src/main/ets/StatusBarTypes";
 
 export {
   setAbilityContext,

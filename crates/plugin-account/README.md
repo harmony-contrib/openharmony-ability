@@ -2,14 +2,14 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Use Huawei Account Kit for interactive login, silent login and revoking application authorization.
+Account authentication bridge facade for interactive login, silent login, and revoking application authorization through an injected ArkTS `AccountPlatformProvider`.
 
 ## Contract
 
 | Field | Value |
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-account` |
-| ArkTS HAR | `@ohos-rs/ability-plugin-account` |
+| ArkTS HAR | `@ohos-rs/ability-plugin-account` (optional `@ohos-rs/ability-plugin-account-hms` on HarmonyOS) |
 | Plugin ID | `ohos.account` |
 | Execution | `AsyncBridge` / `invokeAsync` |
 | Required contexts | `["ability"]` |
@@ -40,13 +40,15 @@ Install the matching HAR and merge the factory into the existing `NativeAbility.
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { AccountPlugin } from "@ohos-rs/ability-plugin-account";
+import { HmsAccountProvider } from "@ohos-rs/ability-plugin-account-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new AccountPlugin())];
+  // On pure OpenHarmony, inject a custom AccountPlatformProvider or use new AccountPlugin() (Unsupported default).
+  public bridgePlugins = [new LazyPlugin(() => new AccountPlugin(new HmsAccountProvider()))];
 }
 ```
 
-See the HAR dependencies and platform implementation in [ArkTS README](../../plugins/account/README.md).
+See the HAR dependencies and pure-OpenHarmony / custom provider setup in [ArkTS README](../../plugins/account/README.md).
 
 ## Rust usage
 
@@ -70,7 +72,7 @@ async fn login(app: &OpenHarmonyApp) -> Result<AccountLoginResponse> {
 
 ## Behavior and lifecycle
 
-- The target device and application must support Huawei Account Kit. Configure the application's account service separately.
+- By default (`new AccountPlugin()`), `UnsupportedAccountPlatformProvider` throws an `Unsupported` error. Inject `HmsAccountProvider` from `@ohos-rs/ability-plugin-account-hms` on HarmonyOS devices with Account Kit configured, or pass a custom `AccountPlatformProvider`.
 - Interactive login uses `BridgeCallOptions::for_user_interaction()` (no fixed wall-clock timeout; cancelled if the session closes). Silent login shows no UI and fails when device login or application authorization requirements are not met.
 - `AccountLoginResponse` contains `open_id`, `union_id`, `authorization_code`, and optional `id_token`.
 - `logout` revokes application authorization; it does not sign the device out of its system account.

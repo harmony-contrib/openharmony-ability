@@ -205,6 +205,52 @@ function findHarReleaseBaseCommit(harDir, harName, harVersion, crateName) {
     }
   }
 
+  // Standalone HAR packages without a paired Rust crate (such as `plugins/*-hms`)
+  // do not receive a Rust tag or an initial `--diff-filter=M` bump on their first
+  // release PR. Once a release PR (`chore: release...`) merges into the base
+  // branch after the package was added at `harVersion`, that merged release commit
+  // becomes the baseline for subsequent edits and workspace dependency bumps.
+  const currentBranch = git(["branch", "--show-current"], true);
+  const releaseHistoryTip = currentBranch.startsWith("release-plz-")
+    ? commitExists("origin/main")
+      ? "origin/main"
+      : commitExists("main")
+        ? "main"
+        : "HEAD"
+    : "HEAD";
+
+  for (const dir of harDirCandidates(harDir)) {
+    const addedVersionCommit = git(
+      [
+        "log",
+        "--follow",
+        "--diff-filter=A",
+        "-1",
+        "--format=%H",
+        "-S",
+        `"version": "${harVersion}"`,
+        "--",
+        `${dir}/oh-package.json5`,
+      ],
+      true,
+    );
+    if (addedVersionCommit && commitExists(releaseHistoryTip)) {
+      const releaseCommitAfterAdd = git(
+        [
+          "log",
+          "--grep=^chore: release",
+          "-1",
+          "--format=%H",
+          `${addedVersionCommit}..${releaseHistoryTip}`,
+        ],
+        true,
+      );
+      if (releaseCommitAfterAdd) {
+        return releaseCommitAfterAdd;
+      }
+    }
+  }
+
   // Never released yet at its initial version (e.g. a newly added HAR package).
   return null;
 }

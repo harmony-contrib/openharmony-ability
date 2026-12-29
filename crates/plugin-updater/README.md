@@ -2,14 +2,14 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Query updates through Huawei AppGallery Update Kit and let the system update dialog drive download and installation.
+Application update bridge facade that checks for updates and launches installation through an injected ArkTS `UpdaterPlatformProvider`.
 
 ## Contract
 
 | Field | Value |
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-updater` |
-| ArkTS HAR | `@ohos-rs/ability-plugin-updater` |
+| ArkTS HAR | `@ohos-rs/ability-plugin-updater` (optional `@ohos-rs/ability-plugin-updater-hms` on HarmonyOS) |
 | Plugin ID | `ohos.updater` |
 | Execution | `AsyncBridge` / `invokeAsync` |
 | Required contexts | `["ability"]` |
@@ -40,13 +40,15 @@ Install the matching HAR and merge the factory into the existing `NativeAbility.
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { UpdaterPlugin } from "@ohos-rs/ability-plugin-updater";
+import { HmsUpdaterProvider } from "@ohos-rs/ability-plugin-updater-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new UpdaterPlugin())];
+  // On pure OpenHarmony, inject a custom UpdaterPlatformProvider or use new UpdaterPlugin() (Unsupported default).
+  public bridgePlugins = [new LazyPlugin(() => new UpdaterPlugin(new HmsUpdaterProvider()))];
 }
 ```
 
-See the HAR dependencies and platform implementation in [ArkTS README](../../plugins/updater/README.md).
+See the HAR dependencies and pure-OpenHarmony / custom provider setup in [ArkTS README](../../plugins/updater/README.md).
 
 ## Rust usage
 
@@ -69,7 +71,7 @@ async fn check_update(app: &OpenHarmonyApp) -> Result<UpdaterCheckResponse> {
 
 ## Behavior and lifecycle
 
-- The device must provide AppGallery Kit and satisfy application distribution/update-service requirements. This plugin does not install updates from arbitrary URLs.
+- By default (`new UpdaterPlugin()`), `UnsupportedUpdaterPlatformProvider` throws an `Unsupported` error. Inject `HmsUpdaterProvider` from `@ohos-rs/ability-plugin-updater-hms` on HarmonyOS devices with AppGallery Kit configured, or pass a custom `UpdaterPlatformProvider`.
 - `UpdaterCheckResponse` reports `available: bool` along with optional `version` and `version_code`; platform failures return errors.
 - `download_and_install` uses `BridgeCallOptions::for_user_interaction()`. Success means the system dialog opened, not that installation finished.
 

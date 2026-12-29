@@ -8,7 +8,6 @@ import { wantConstant } from "@kit.AbilityKit";
 import { uniformTypeDescriptor } from "@kit.ArkData";
 import { util } from "@kit.ArkTS";
 import { fileIo, fileUri } from "@kit.CoreFileKit";
-import { fileManagerService } from "@kit.FileManagerServiceKit";
 import { image } from "@kit.ImageKit";
 import {
   AsyncPluginBase,
@@ -31,12 +30,50 @@ const OPEN_FILE_REQUEST_TYPE = "ohos.files.OpenFileRequest";
 const REVEAL_IN_DIR_REQUEST_TYPE = "ohos.files.RevealInDirRequest";
 const ACKNOWLEDGEMENT_TYPE = "ohos.files.Acknowledgement";
 
-const FILE_MANAGER_SERVICE_SYSCAP = "SystemCapability.FileManagement.FileManagerService.Core";
 // This SysCap guards getSelectedIndex(), not opening the folder picker.
 const SELECTED_FILTER_INDEX_SYSCAP =
   "SystemCapability.FileManagement.UserFileService.FolderSelection";
 const MAX_ICON_CACHE_ENTRIES = 64;
 const PARENT_WINDOW_WAIT_TIMEOUT_MS = 5_000;
+
+export type FileIconSource = Resource | string | Uint8Array;
+
+export interface FilesPlatformProvider {
+  moveToTrash(
+    context: common.UIAbilityContext,
+    targetUri: string,
+    rawPath: string,
+  ): Promise<string>;
+  getFileIcon(context: common.UIAbilityContext, utd: string): Promise<FileIconSource>;
+}
+
+export interface FilesPluginOptions {
+  autoCreateEmptyFile?: boolean;
+  provider?: FilesPlatformProvider;
+}
+
+export class UnsupportedFilesPlatformProvider implements FilesPlatformProvider {
+  async moveToTrash(
+    _context: common.UIAbilityContext,
+    _targetUri: string,
+    _rawPath: string,
+  ): Promise<string> {
+    throw new Error(
+      "Unsupported: moving files to trash requires an HMS or custom FilesPlatformProvider",
+    );
+  }
+
+  async getFileIcon(_context: common.UIAbilityContext, _utd: string): Promise<FileIconSource> {
+    throw new Error(
+      "Unsupported: file icon lookup requires an HMS or custom FilesPlatformProvider",
+    );
+  }
+}
+
+function isFilesPlatformProvider(value: FilesPluginOptions | FilesPlatformProvider): boolean {
+  const candidate = value as FilesPlatformProvider;
+  return typeof candidate.moveToTrash === "function" && typeof candidate.getFileIcon === "function";
+}
 
 interface FileDialogFilter {
   name?: string | null;
@@ -337,9 +374,11 @@ async function decodeResourceIconToPng(
 
 async function loadFileIconPng(
   context: BridgeCallContext,
+  provider: FilesPlatformProvider,
   req: FileIconRequest,
   sizePx: number,
   cache: Map<string, Uint8Array>,
+  isDisposed: () => boolean,
 ): Promise<Uint8Array> {
   const utd = resolveUtdForIcon(req);
   const cacheKey = `${utd}@${sizePx}`;
@@ -350,16 +389,21 @@ async function loadFileIconPng(
     return cached;
   }
 
-  const icon = await fileManagerService.getFileIcon(utd);
-  if (!context.isActive() || context.isCancelled()) {
+  const icon = await provider.getFileIcon(context.abilityContext, utd);
+  if (isDisposed() || !context.isActive() || context.isCancelled()) {
     throw new Error("get-file-icon was cancelled or its Ability was destroyed");
   }
 
   let png: Uint8Array | null = null;
   const errors: string[] = [];
 
-  if (typeof icon === "string") {
-    // Platform getFileIcon returns either a Resource or a base64-encoded icon string.
+  if (icon instanceof Uint8Array) {
+    if (icon.byteLength === 0) {
+      throw new Error(`File icon provider returned empty bytes for utd=${utd}`);
+    }
+    png = await decodeBytesToPng(icon, sizePx);
+  } else if (typeof icon === "string") {
+    // Platform getFileIcon returns a Resource, raw bytes, or a base64-encoded icon string.
     const comma = icon.indexOf(",");
     const payload = icon.startsWith("data:") && comma >= 0 ? icon.slice(comma + 1) : icon;
     const rawBytes = new util.Base64Helper().decodeSync(payload);
@@ -373,6 +417,10 @@ async function loadFileIconPng(
     throw new Error(
       `Unable to decode file icon for utd=${utd} resource(id=${res.id}, bundle=${res.bundleName}, module=${res.moduleName}): ${errors.slice(0, 4).join("; ")}`,
     );
+  }
+
+  if (isDisposed() || !context.isActive() || context.isCancelled()) {
+    throw new Error("get-file-icon was cancelled or its Ability was destroyed");
   }
 
   if (cache.size >= MAX_ICON_CACHE_ENTRIES) {
@@ -570,14 +618,38 @@ export class FilesPlugin extends AsyncPluginBase {
   readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
   private readonly autoCreateEmptyFile: boolean;
+  private readonly provider: FilesPlatformProvider;
   private readonly iconCache: Map<string, Uint8Array> = new Map();
+  private disposed: boolean = false;
 
-  constructor(autoCreateEmptyFile: boolean = true) {
+  constructor(
+    optionsOrAutoCreate?: boolean | FilesPluginOptions | FilesPlatformProvider,
+    provider?: FilesPlatformProvider,
+  ) {
     super();
-    this.autoCreateEmptyFile = autoCreateEmptyFile;
+    let autoCreate = true;
+    let resolvedProvider: FilesPlatformProvider | undefined = provider;
+    if (typeof optionsOrAutoCreate === "boolean") {
+      autoCreate = optionsOrAutoCreate;
+    } else if (optionsOrAutoCreate !== undefined) {
+      if (isFilesPlatformProvider(optionsOrAutoCreate)) {
+        resolvedProvider = optionsOrAutoCreate as FilesPlatformProvider;
+      } else {
+        const opts = optionsOrAutoCreate as FilesPluginOptions;
+        if (opts.autoCreateEmptyFile !== undefined) {
+          autoCreate = opts.autoCreateEmptyFile;
+        }
+        if (opts.provider !== undefined) {
+          resolvedProvider = opts.provider;
+        }
+      }
+    }
+    this.autoCreateEmptyFile = autoCreate;
+    this.provider = resolvedProvider ?? new UnsupportedFilesPlatformProvider();
   }
 
   override onDispose(): void {
+    this.disposed = true;
     this.iconCache.clear();
   }
 
@@ -586,7 +658,7 @@ export class FilesPlugin extends AsyncPluginBase {
     payload: BridgeTypedValue,
     context: BridgeCallContext,
   ): Promise<BridgeTypedValue> {
-    if (!context.isActive() || context.isCancelled()) {
+    if (this.disposed || !context.isActive() || context.isCancelled()) {
       throw new Error("Files bridge session is no longer active");
     }
 
@@ -600,11 +672,12 @@ export class FilesPlugin extends AsyncPluginBase {
       if (typeof req.path !== "string" || !req.path.trim()) {
         throw new Error("trash-item.path must not be empty");
       }
-      if (!canIUse(FILE_MANAGER_SERVICE_SYSCAP) || deviceInfo.sdkApiVersion < 17) {
-        throw new Error("Unsupported: FileManagerService trash is unavailable on this device");
-      }
       const targetUri = req.path.includes("://") ? req.path : fileUri.getUriFromPath(req.path);
-      const trashedUri = await fileManagerService.deleteToTrash(targetUri);
+      const trashedUri = await this.provider.moveToTrash(
+        context.abilityContext,
+        targetUri,
+        req.path,
+      );
       if (!context.isActive() || context.isCancelled()) {
         throw new Error("trash-item was cancelled or its Ability was destroyed");
       }
@@ -622,10 +695,14 @@ export class FilesPlugin extends AsyncPluginBase {
       if (!Number.isInteger(sizePx) || sizePx <= 0 || sizePx > 1024) {
         throw new Error("get-file-icon.sizePx must be 1..1024");
       }
-      if (!canIUse(FILE_MANAGER_SERVICE_SYSCAP) || deviceInfo.sdkApiVersion < 17) {
-        throw new Error("Unsupported: FileManagerService file icon is unavailable on this device");
-      }
-      const png = await loadFileIconPng(context, req, sizePx, this.iconCache);
+      const png = await loadFileIconPng(
+        context,
+        this.provider,
+        req,
+        sizePx,
+        this.iconCache,
+        (): boolean => this.disposed,
+      );
       if (!context.isActive() || context.isCancelled()) {
         throw new Error("get-file-icon was cancelled or its Ability was destroyed");
       }

@@ -2,23 +2,83 @@ import common from "@ohos.app.ability.common";
 import display from "@ohos.display";
 import { Want } from "@kit.AbilityKit";
 import { image } from "@kit.ImageKit";
-import { statusBarManager } from "@kit.DeskTopExtensionKit";
 import { emitter, BusinessError } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { BridgePluginContext, DOMAIN } from "@ohos-rs/ability";
+import type {
+  StatusbarClickEvent,
+  StatusBarGroupMenu,
+  StatusBarMenuAction,
+  StatusBarMenuItem,
+  StatusBarMenuItemOptions,
+  StatusbarPlatformProvider,
+  StatusBarSubMenuItem,
+} from "./StatusBarTypes";
 
 let activeOwner: object | null = null;
 let activePluginContext: BridgePluginContext | null = null;
+let activeProvider: StatusbarPlatformProvider | null = null;
+let activeOwnerRetireHook: (() => void) | null = null;
+let activeGeneration: number = 0;
+let activeIconListener: ((event: emitter.EventData) => void) | null = null;
+let activeMenuListener: ((event: emitter.EventData) => void) | null = null;
 
 export function claimStatusBarOwner(
   owner: object,
   pluginContext: BridgePluginContext,
   ctx: common.UIAbilityContext,
+  provider: StatusbarPlatformProvider,
+  onRetire?: () => void,
 ): void {
+  const previousOwner = activeOwner;
+  const previousRetireHook = activeOwnerRetireHook;
+  if (activeProvider !== null) {
+    unregisterStatusBarClickHandlers(activeProvider);
+  }
+  if (previousOwner !== null && previousOwner !== owner && previousRetireHook !== null) {
+    activeOwnerRetireHook = null;
+    try {
+      previousRetireHook();
+    } catch {}
+  }
   activeOwner = owner;
   activePluginContext = pluginContext;
   abilityContext = ctx;
+  activeProvider = provider;
+  activeOwnerRetireHook = onRetire ?? null;
   doRegisterStatusBarClickHandlers("claim-owner");
+}
+
+export async function retireConflictingStatusBarProvider(
+  nextOwner: object,
+  nextProvider: StatusbarPlatformProvider,
+): Promise<void> {
+  if (activeOwner === null || activeOwner === nextOwner) {
+    return;
+  }
+  if (activeProvider === null || activeProvider === nextProvider) {
+    return;
+  }
+  const previousProvider = activeProvider;
+  const previousContext = abilityContext;
+  const previousRetireHook = activeOwnerRetireHook;
+  unregisterStatusBarClickHandlers(previousProvider);
+  activeOwner = null;
+  activePluginContext = null;
+  abilityContext = null;
+  activeProvider = null;
+  activeOwnerRetireHook = null;
+  activeGeneration += 1;
+  if (previousContext !== null) {
+    try {
+      await previousProvider.removeFromStatusBar(previousContext);
+    } catch {}
+  }
+  if (previousRetireHook !== null) {
+    try {
+      previousRetireHook();
+    } catch {}
+  }
 }
 
 export function releaseStatusBarOwner(owner: object): common.UIAbilityContext | null {
@@ -26,10 +86,14 @@ export function releaseStatusBarOwner(owner: object): common.UIAbilityContext | 
     return null;
   }
   const previousContext = abilityContext;
+  const previousProvider = activeProvider;
   activeOwner = null;
   activePluginContext = null;
   abilityContext = null;
-  unregisterStatusBarClickHandlers();
+  activeProvider = null;
+  activeOwnerRetireHook = null;
+  activeGeneration += 1;
+  unregisterStatusBarClickHandlers(previousProvider);
   return previousContext;
 }
 
@@ -39,6 +103,10 @@ export function isStatusBarOwner(owner: object): boolean {
 
 export function hasActiveStatusBarOwner(): boolean {
   return activeOwner !== null;
+}
+
+export function hasActiveStatusBarOwnerForProvider(provider: StatusbarPlatformProvider): boolean {
+  return activeOwner !== null && activeProvider === provider;
 }
 
 let statusBarMutationTail: Promise<void> = Promise.resolve();
@@ -59,12 +127,7 @@ export interface StatusBarIconRgba {
   black?: Uint8Array;
 }
 
-interface StatusBarClickData {
-  iconClickType?: string;
-  menuCode?: string;
-}
-
-interface MenuIconPayload extends statusBarManager.StatusBarMenuItemOptions {
+interface MenuIconPayload extends StatusBarMenuItemOptions {
   iconRgba?: Uint8Array;
   iconWidth?: number;
   iconHeight?: number;
@@ -76,30 +139,26 @@ export function setAbilityContext(ctx: common.UIAbilityContext | null): void {
   abilityContext = ctx;
 }
 
-// ─── PROXY handlers ───
-// Defined once at module level. Re-registered after each addToStatusBar() to
-// bind to the current ScbServerMessageReceiver.
-// (Removed) helperRef / setHelperRef dispatch — `set_helper` is never called
-// after the #[ability] derive refactor, so helperRef was always null and the
-// _onIconClick / _onMenuClick branches were dead (always warned).
-// iconClickHandler: startAbility app restore + bridge forward to Rust
-// (the tray backend → TrayIconEvent::Click → frontend on_tray_icon_click).
-// menuClickHandler forwards menu-click the same way.
-const iconClickHandler = (event: emitter.EventData): void => {
-  // [DIAG-A] unconditional entry log — confirms whether the ScbServerMessageReceiver
-  // dispatches ANY status bar click event to this handler. If icon clicks fire but
-  // menuClickHandler never does, the rightMenuClick path specifically is broken.
+function handleStatusBarIconClick(
+  expectedGeneration: number,
+  boundAbilityCtx: common.UIAbilityContext | null,
+  boundPluginCtx: BridgePluginContext | null,
+  event: emitter.EventData,
+): void {
+  if (expectedGeneration !== activeGeneration) {
+    hilog.warn(DOMAIN, "StatusBar", "iconClickHandler dropped: stale owner generation");
+    return;
+  }
   hilog.info(DOMAIN, "StatusBar", "iconClickHandler fired");
 
-  // Auto-restore app from background when tray icon is clicked
-  // Uses startAbility() to bring the hidden Ability back to front
-  if (abilityContext) {
+  const targetAbilityCtx = boundAbilityCtx ?? abilityContext;
+  if (targetAbilityCtx) {
     try {
-      const bundleName = abilityContext.abilityInfo.bundleName;
-      const abilityName = abilityContext.abilityInfo.name;
-      const moduleName = abilityContext.abilityInfo.moduleName;
+      const bundleName = targetAbilityCtx.abilityInfo.bundleName;
+      const abilityName = targetAbilityCtx.abilityInfo.name;
+      const moduleName = targetAbilityCtx.abilityInfo.moduleName;
       const want: Want = { bundleName, abilityName, moduleName };
-      abilityContext
+      targetAbilityCtx
         .startAbility(want)
         .then(() => {
           hilog.info(DOMAIN, "StatusBar", "startAbility succeeded");
@@ -113,18 +172,19 @@ const iconClickHandler = (event: emitter.EventData): void => {
   }
 
   try {
-    const data = event.data as StatusBarClickData | undefined;
+    const data = event.data as StatusbarClickEvent | undefined;
     let clickType = data?.iconClickType ?? "";
     if (clickType === undefined || clickType === null || clickType === "") {
       clickType = "leftClick";
     }
-    const ctx = activePluginContext;
-    if (!ctx || !ctx.isActive()) {
+    if (!boundPluginCtx || !boundPluginCtx.isActive()) {
       hilog.warn(DOMAIN, "StatusBar", "iconClickHandler dropped: no active plugin context");
       return;
     }
     hilog.info(DOMAIN, "StatusBar", "iconClickHandler forwarding clickType=%{public}s", clickType);
-    ctx.invokeNativeSync("icon-click", "ohos.statusbar.IconClickEvent", "std.bool", { clickType });
+    boundPluginCtx.invokeNativeSync("icon-click", "ohos.statusbar.IconClickEvent", "std.bool", {
+      clickType,
+    });
     hilog.info(
       DOMAIN,
       "StatusBar",
@@ -134,78 +194,91 @@ const iconClickHandler = (event: emitter.EventData): void => {
   } catch (e) {
     hilog.warn(DOMAIN, "StatusBar", "iconClickHandler forward failed: %{public}s", String(e));
   }
-};
+}
 
-const menuClickHandler = (event: emitter.EventData): void => {
+function handleStatusBarMenuClick(
+  expectedGeneration: number,
+  boundPluginCtx: BridgePluginContext | null,
+  event: emitter.EventData,
+): void {
+  if (expectedGeneration !== activeGeneration) {
+    hilog.warn(DOMAIN, "StatusBar", "menuClickHandler dropped: stale owner generation");
+    return;
+  }
   hilog.info(DOMAIN, "StatusBar", "menuClickHandler ENTER");
   try {
-    const data = event.data as StatusBarClickData | undefined;
+    const data = event.data as StatusbarClickEvent | undefined;
     hilog.info(DOMAIN, "StatusBar", "menuClickHandler raw data: %{public}s", String(data));
     const menuCode = data?.menuCode ?? "";
     if (menuCode === undefined || menuCode === null || menuCode === "") {
       hilog.warn(DOMAIN, "StatusBar", "menuClickHandler: no menuCode in event");
       return;
     }
-    const ctx = activePluginContext;
-    if (!ctx || !ctx.isActive()) {
+    if (!boundPluginCtx || !boundPluginCtx.isActive()) {
       hilog.warn(DOMAIN, "StatusBar", "menuClickHandler dropped: no active plugin context");
       return;
     }
     hilog.info(DOMAIN, "StatusBar", "menuClickHandler forwarding menuCode=%{public}s", menuCode);
-    ctx.invokeNativeSync("menu-click", "ohos.statusbar.MenuClickEvent", "std.bool", { menuCode });
+    boundPluginCtx.invokeNativeSync("menu-click", "ohos.statusbar.MenuClickEvent", "std.bool", {
+      menuCode,
+    });
     hilog.info(DOMAIN, "StatusBar", "menuClickHandler forwarded menuCode=%{public}s ok", menuCode);
   } catch (e) {
     hilog.warn(DOMAIN, "StatusBar", "menuClickHandler forward failed: %{public}s", String(e));
   }
-};
+}
 
-// Re-register PROXY handlers on the current ScbServerMessageReceiver.
-// Must be called AFTER addToStatusBar() returns, because addToStatusBar internally
-// calls initScbServerMessageReceiver which creates a new receiver and wipes any
-// previously registered handlers. Calling after addToStatusBar ensures the on()
-// binds to the freshly created receiver.
+// Re-register PROXY handlers on the active provider's receiver.
+// Must be called AFTER addToStatusBar() returns, because platform implementations
+// such as HMS statusBarManager recreate their message receiver during addToStatusBar
+// and clear previously registered handlers.
 export function reRegisterStatusBarClickHandlers(): void {
   doRegisterStatusBarClickHandlers("rebind-to-current-receiver");
 }
 
-export function unregisterStatusBarClickHandlers(): void {
-  try {
-    statusBarManager.off(
-      "statusBarIconClick" as "statusBarIconClick",
-      iconClickHandler as Callback<emitter.EventData>,
-    );
-  } catch {}
-  try {
-    statusBarManager.off(
-      "rightMenuClick" as "rightMenuClick",
-      menuClickHandler as Callback<emitter.EventData>,
-    );
-  } catch {}
+export function unregisterStatusBarClickHandlers(
+  provider: StatusbarPlatformProvider | null = activeProvider,
+): void {
+  const prevIcon = activeIconListener;
+  const prevMenu = activeMenuListener;
+  activeIconListener = null;
+  activeMenuListener = null;
+  if (provider === null) {
+    return;
+  }
+  if (prevIcon !== null) {
+    try {
+      provider.offIconClick(prevIcon);
+    } catch {}
+  }
+  if (prevMenu !== null) {
+    try {
+      provider.offRightMenuClick(prevMenu);
+    } catch {}
+  }
 }
 
 function doRegisterStatusBarClickHandlers(reason: string): void {
+  const provider = activeProvider;
+  if (provider === null) {
+    return;
+  }
   try {
-    // Remove any stale handlers first (safe to call even if none exist).
-    try {
-      statusBarManager.off(
-        "statusBarIconClick" as "statusBarIconClick",
-        iconClickHandler as Callback<emitter.EventData>,
-      );
-    } catch {}
-    try {
-      statusBarManager.off(
-        "rightMenuClick" as "rightMenuClick",
-        menuClickHandler as Callback<emitter.EventData>,
-      );
-    } catch {}
-    statusBarManager.on(
-      "statusBarIconClick" as "statusBarIconClick",
-      iconClickHandler as Callback<emitter.EventData>,
-    );
-    statusBarManager.on(
-      "rightMenuClick" as "rightMenuClick",
-      menuClickHandler as Callback<emitter.EventData>,
-    );
+    unregisterStatusBarClickHandlers(provider);
+    activeGeneration += 1;
+    const generation = activeGeneration;
+    const boundAbilityCtx = abilityContext;
+    const boundPluginCtx = activePluginContext;
+    const iconListener = (event: emitter.EventData): void => {
+      handleStatusBarIconClick(generation, boundAbilityCtx, boundPluginCtx, event);
+    };
+    const menuListener = (event: emitter.EventData): void => {
+      handleStatusBarMenuClick(generation, boundPluginCtx, event);
+    };
+    activeIconListener = iconListener;
+    activeMenuListener = menuListener;
+    provider.onIconClick(iconListener);
+    provider.onRightMenuClick(menuListener);
     // [DIAG-A] hilog (not console.info) — console is stripped in release builds.
     hilog.info(DOMAIN, "StatusBar", "PROXY handlers registered (%{public}s)", reason);
   } catch (e) {
@@ -250,12 +323,9 @@ export function createPixelMapFromRgba(rgbaData: Uint8Array, size: number): imag
     pm.writeBufferToPixelsSync(jsArr.buffer);
 
     // Density-correct the PixelMap to the status-bar icon slot (24vp × display
-    // density, in physical px). statusBarManager rejects a fixed-px PixelMap
-    // ("The size of the pixelmap exceeds the limit." → 401 "check param error").
-    // The OHOS reference authors icons at 24vp and decodes via
-    // createImageSource().createPixelMap() which yields density-corrected px; we
-    // mirror that by scaling here. Density is queried from the display API
-    // (Rust has no access to it). See spec §7.4.
+    // density, in physical px). Platform status bars reject oversized fixed-px
+    // PixelMaps (401 "check param error"). Mirroring 24vp decoding by scaling
+    // here uses the display density API (unavailable directly to Rust).
     let target = size;
     let density = 1;
     let scaled = false;
@@ -339,10 +409,7 @@ export function createPixelMapFromRgbaWH(
   }
 }
 
-export function fillMenuItemAbilityName(
-  groups: statusBarManager.StatusBarGroupMenu[],
-  abilityName: string,
-): void {
+export function fillMenuItemAbilityName(groups: StatusBarGroupMenu[], abilityName: string): void {
   for (const group of groups) {
     for (const item of group) {
       if (item.menuAction && (!item.menuAction.abilityName || item.menuAction.abilityName === "")) {
@@ -367,11 +434,11 @@ export function fillMenuItemAbilityName(
 }
 
 function processMenuIconOptions(
-  options: statusBarManager.StatusBarMenuItemOptions,
+  options: StatusBarMenuItemOptions,
   createdPixelMaps?: image.PixelMap[],
-): statusBarManager.StatusBarMenuItemOptions {
+): StatusBarMenuItemOptions {
   const payload = options as MenuIconPayload;
-  const processed: statusBarManager.StatusBarMenuItemOptions = {};
+  const processed: StatusBarMenuItemOptions = {};
   if (payload.iconRgba !== undefined && payload.iconRgba !== null && payload.iconRgba.length > 0) {
     const width = payload.iconWidth || 24;
     const height = payload.iconHeight || 24;
@@ -395,11 +462,11 @@ function processMenuIconOptions(
 }
 
 function cloneMenuAction(
-  action: statusBarManager.StatusBarMenuAction,
+  action: StatusBarMenuAction,
   defaultAbilityName: string,
   defaultModuleName?: string,
-): statusBarManager.StatusBarMenuAction {
-  const cloned: statusBarManager.StatusBarMenuAction = {
+): StatusBarMenuAction {
+  const cloned: StatusBarMenuAction = {
     abilityName: action.abilityName || defaultAbilityName,
   };
   if (
@@ -421,12 +488,12 @@ function cloneMenuAction(
 }
 
 function cloneSubMenuItem(
-  sub: statusBarManager.StatusBarSubMenuItem,
+  sub: StatusBarSubMenuItem,
   defaultAbilityName: string,
   defaultModuleName?: string,
   createdPixelMaps?: image.PixelMap[],
-): statusBarManager.StatusBarSubMenuItem {
-  const cloned: statusBarManager.StatusBarSubMenuItem = {
+): StatusBarSubMenuItem {
+  const cloned: StatusBarSubMenuItem = {
     subTitle: sub.subTitle,
     menuAction: cloneMenuAction(sub.menuAction, defaultAbilityName, defaultModuleName),
   };
@@ -440,22 +507,22 @@ function cloneSubMenuItem(
 }
 
 /**
- * Shallow-clone N-API menu groups into clean `statusBarManager` objects:
+ * Shallow-clone N-API menu groups into clean status-bar menu objects:
  * fills default `abilityName`/`moduleName`, converts `iconRgba` into `PixelMap` icons,
- * omits absent/null optional fields so `statusBarManager` never sees `null`, and
+ * omits absent/null optional fields so platform tray APIs never see `null`, and
  * records newly allocated `PixelMap`s into `createdPixelMaps` for deterministic release.
  */
 export function prepareStatusBarMenuGroups(
-  groups: statusBarManager.StatusBarGroupMenu[],
+  groups: StatusBarGroupMenu[],
   abilityName: string,
   moduleName?: string,
   createdPixelMaps?: image.PixelMap[],
-): statusBarManager.StatusBarGroupMenu[] {
-  const result: statusBarManager.StatusBarGroupMenu[] = [];
+): StatusBarGroupMenu[] {
+  const result: StatusBarGroupMenu[] = [];
   for (const group of groups) {
-    const clonedGroup: statusBarManager.StatusBarGroupMenu = [];
+    const clonedGroup: StatusBarGroupMenu = [];
     for (const item of group) {
-      const clonedItem: statusBarManager.StatusBarMenuItem = {
+      const clonedItem: StatusBarMenuItem = {
         title: item.title,
       };
       if (item.menuCode !== undefined && item.menuCode !== null) {
@@ -468,7 +535,7 @@ export function prepareStatusBarMenuGroups(
         clonedItem.options = processMenuIconOptions(item.options, createdPixelMaps);
       }
       if (item.subMenu !== undefined && item.subMenu !== null) {
-        clonedItem.subMenu = item.subMenu.map((sub: statusBarManager.StatusBarSubMenuItem) =>
+        clonedItem.subMenu = item.subMenu.map((sub: StatusBarSubMenuItem) =>
           cloneSubMenuItem(sub, abilityName, moduleName, createdPixelMaps),
         );
       }
@@ -479,7 +546,7 @@ export function prepareStatusBarMenuGroups(
   return result;
 }
 
-export function processMenuItemIcons(groups: statusBarManager.StatusBarGroupMenu[]): void {
+export function processMenuItemIcons(groups: StatusBarGroupMenu[]): void {
   for (const group of groups) {
     for (const item of group) {
       if (item.options !== undefined && item.options !== null) {
@@ -495,5 +562,3 @@ export function processMenuItemIcons(groups: statusBarManager.StatusBarGroupMenu
     }
   }
 }
-
-export { statusBarManager, emitter, BusinessError };

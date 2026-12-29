@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Breaking (HMS split)**: Remove `@kit.FileManagerServiceKit` import and `"runtimeOS": "HarmonyOS"`
+  pin so this HAR compiles cleanly on pure OpenHarmony targets (`file-dialog`, `open-file`, and
+  `reveal-in-dir` work out of the box). Export `FileIconSource`, `FilesPlatformProvider`,
+  `FilesPluginOptions`, and `UnsupportedFilesPlatformProvider`, and accept provider/options via
+  `new FilesPlugin(optionsOrAutoCreate?, provider?)`. Inject `HmsFilesProvider` from
+  `@ohos-rs/ability-plugin-files-hms` on HarmonyOS to enable `trash-item` and `get-file-icon`.
+- Support raw `Uint8Array` icon sources in `get-file-icon` alongside `Resource` and base64/data-URL
+  strings.
+
 
 ## [1.0.0-beta.12] - 2026-12-21
 

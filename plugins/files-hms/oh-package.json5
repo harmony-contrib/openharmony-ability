@@ -1,0 +1,21 @@
+{
+  "artifactType": "original",
+  "author": {
+    "name": "richerfu",
+    "email": "southorange0929@foxmail.com",
+  },
+  "compatibleSdkType": "HarmonyOS",
+  "compatibleSdkVersion": 12,
+  "dependencies": {
+    "@ohos-rs/ability-plugin-files": "workspace:*",
+  },
+  "description": "HarmonyOS FileManagerServiceKit provider (trash and file icons) for @ohos-rs/ability-plugin-files",
+  "homepage": "https://github.com/harmony-contrib/openharmony-ability/tree/main/plugins/files-hms",
+  "keywords": ["ohos-rs", "NAPI", "Rust", "node-addon", "harmonyos", "harmonynext", "hms", "files"],
+  "license": "MIT OR Apache-2.0",
+  "main": "index.ets",
+  "name": "@ohos-rs/ability-plugin-files-hms",
+  "obfuscated": false,
+  "repository": "https://github.com/harmony-contrib/openharmony-ability.git",
+  "version": "1.0.0-beta.12",
+}

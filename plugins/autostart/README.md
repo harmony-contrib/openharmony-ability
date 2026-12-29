@@ -34,6 +34,21 @@ export default class EntryAbility extends NativeAbility {
 }
 ```
 
+On non-Huawei OpenHarmony PC distributions, pass a custom `settingsWant` via `AutostartPluginOptions`:
+
+```ts
+new LazyPlugin(
+  () =>
+    new AutostartPlugin({
+      settingsWant: {
+        bundleName: "com.example.settings",
+        abilityName: "com.example.settings.MainAbility",
+        uri: "pc_app_setup_settings",
+      },
+    }),
+);
+```
+
 Merge the factory into the existing Ability and retain native-module/page configuration. Create a fresh instance for each session; do not reuse it across hosts. Register `AutostartBridgePlugin` in the Rust `#[ability]` initializer; see the [Rust facade README](../../crates/plugin-autostart/README.md).
 
 ## Plugin contract
@@ -57,7 +72,7 @@ Call through the Rust facade. The host dispatches named N-API requests/responses
 - Both `enable` and `disable` open settings. Success means the page opened; it does not guarantee the setting changed.
 - The startup-management settings page is only available on 2-in-1 / PC devices. On every other device type the ArkTS plugin declines `enable`/`disable`; the Rust call surfaces the plugin's generic rejection error. Launching the page on a phone would background the app, and the resource scheduler would then freeze the process.
 - Rust returns `false` below API 21. ArkTS also returns `false` when the capability is unsupported or a query fails, so the value cannot distinguish all unavailable states.
-- The current settings route is `pc_app_setup_settings`. Verify that this page is available on the target device.
+- The default settings route targets `com.huawei.hmos.settings` / `pc_app_setup_settings`; pass `new AutostartPlugin({ settingsWant })` to override it for other OpenHarmony PC distributions. Verify that the target page is available on the target device.
 
 See the [plugin source](src/main/ets/AutostartPlugin.ets) and the [plugin development standard](../../docs/plugin-development-standard.md).
 

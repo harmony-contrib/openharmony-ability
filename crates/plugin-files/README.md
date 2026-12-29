@@ -10,7 +10,7 @@ Rust facade, paired with `@ohos-rs/ability-plugin-files` and callable from Rust 
 | Field | Value |
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-files` |
-| ArkTS HAR | `@ohos-rs/ability-plugin-files` |
+| ArkTS HAR | `@ohos-rs/ability-plugin-files` (optional `@ohos-rs/ability-plugin-files-hms` on HarmonyOS for `trash-item` / `get-file-icon`) |
 | Plugin ID | `ohos.files` |
 | Execution | `AsyncBridge` / `invokeAsync` |
 | Required context | `ability` |
@@ -36,14 +36,21 @@ fn configure_ability(app: OpenHarmonyApp) {
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { FilesPlugin } from "@ohos-rs/ability-plugin-files";
+// On HarmonyOS targets that need trash-item / get-file-icon, also install @ohos-rs/ability-plugin-files-hms:
+import { HmsFilesProvider } from "@ohos-rs/ability-plugin-files-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new FilesPlugin())];
+  // Pure OpenHarmony (file-dialog / open-file / reveal-in-dir): new FilesPlugin()
+  // HarmonyOS (adds trash-item / get-file-icon): new FilesPlugin(new HmsFilesProvider())
+  public bridgePlugins = [new LazyPlugin(() => new FilesPlugin(new HmsFilesProvider()))];
 }
 ```
 
-Add `@ohos-rs/ability-plugin-files` to the application's `oh-package.json5`.
-See the [ArkTS README](../../plugins/files/README.md) for HAR dependencies and setup.
+Add `@ohos-rs/ability-plugin-files` (and optionally `@ohos-rs/ability-plugin-files-hms` on
+HarmonyOS) to the application's `oh-package.json5`. Without a provider, `file-dialog`,
+`open-file`, and `reveal-in-dir` work on pure OpenHarmony while `trash-item` and `get-file-icon`
+return deterministic `Unsupported` errors via `UnsupportedFilesPlatformProvider`.
+See the [ArkTS README](../../plugins/files/README.md) for HAR dependencies and custom provider setup.
 
 ## Rust usage
 

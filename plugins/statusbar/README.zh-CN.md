@@ -2,9 +2,9 @@
 
 [English](README.md) | 简体中文
 
-管理桌面系统状态栏（托盘）项、图标、菜单和提示，并转发点击事件。
+管理桌面系统状态栏（托盘）项、图标、菜单、提示和预定义动作，并转发点击事件。
 
-这是 [`openharmony-ability-plugin-statusbar`](../../crates/plugin-statusbar/README.zh-CN.md) 的 ArkTS 平台实现。
+这是 [`openharmony-ability-plugin-statusbar`](../../crates/plugin-statusbar/README.zh-CN.md) 的纯 OpenHarmony ArkTS 实现（零 `@hms.*` 导入）。系统托盘操作委托给注入的 `StatusbarPlatformProvider`（默认 `UnsupportedStatusbarPlatformProvider`；`execute-predefined` 无需 HMS 即可运行）。在 HarmonyOS 上可安装 `@ohos-rs/ability-plugin-statusbar-hms` 并注入 `new HmsStatusbarProvider()`。
 
 ## Install
 
@@ -28,11 +28,14 @@ ohpm install @ohos-rs/ability-plugin-statusbar
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { StatusbarPlugin } from "@ohos-rs/ability-plugin-statusbar";
+import { HmsStatusbarProvider } from "@ohos-rs/ability-plugin-statusbar-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new StatusbarPlugin())];
+  public bridgePlugins = [new LazyPlugin(() => new StatusbarPlugin(new HmsStatusbarProvider()))];
 }
 ```
+
+在纯 OpenHarmony 目标上（不安装 `@ohos-rs/ability-plugin-statusbar-hms`），可直接 `new StatusbarPlugin()` 或注入自定义 `StatusbarPlatformProvider`。未注入 Provider 时，`execute-predefined` 照常可用，托盘增删改操作会返回确定的 `Unsupported` 错误。
 
 将 factory 合入已有 Ability，保留 native module 与页面配置。每个 session 创建新实例，不跨 Host 复用。Rust 侧还需在 `#[ability]` 中注册 `StatusBarBridgePlugin`，完整示例见 [Rust facade README](../../crates/plugin-statusbar/README.zh-CN.md)。
 
@@ -55,7 +58,7 @@ export default class EntryAbility extends NativeAbility {
 ## 运行限制
 
 - 需要先用 `add(StatusBarAddRequest)` 创建状态栏项再更新。图标按正方形 RGBA 像素传入，可分别提供白色和黑色变体。
-- 依赖目标设备提供 `DeskTopExtensionKit.statusBarManager`，主要面向桌面/2-in-1 环境，不保证所有设备支持。
+- 托盘增删改操作需要注入 `StatusbarPlatformProvider`，例如 HarmonyOS 上来自 `@ohos-rs/ability-plugin-statusbar-hms` 的 `HmsStatusbarProvider`（依赖桌面/2in1 设备的 `DeskTopExtensionKit.statusBarManager`）。未注入时默认 `UnsupportedStatusbarPlatformProvider` 返回确定的 `Unsupported` 错误，但 `execute-predefined` 仍可正常工作。
 - 通过 `StatusBarClient::set_event_sender` 或 `StatusBarClient::subscribe_events` 订阅图标与菜单点击事件（`StatusBarEvent`）；sender 归属当前 `StatusBarBridgePlugin` 实例，并在 `AbilityDestroyed` 时清空。
 - Rust crate 和 ArkTS HAR 都依赖 menu 包共享菜单行为；如还要使用独立窗口菜单能力，另行注册 menu 插件。
 - 平台添加、移除和资源处理留在 ArkTS，不能在 Rust 中保存状态栏平台对象。

@@ -9,7 +9,7 @@ Manage desktop status-bar (tray) items, icons, menus and tooltips, and forward c
 | Field | Value |
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-statusbar` |
-| ArkTS HAR | `@ohos-rs/ability-plugin-statusbar` |
+| ArkTS HAR | `@ohos-rs/ability-plugin-statusbar` (optional `@ohos-rs/ability-plugin-statusbar-hms` on HarmonyOS) |
 | Plugin ID | `ohos.statusbar` |
 | Execution | `AsyncBridge` / `invokeAsync` |
 | Required contexts | `["ability"]` |
@@ -40,13 +40,15 @@ Install the matching HAR and merge the factory into the existing `NativeAbility.
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { StatusbarPlugin } from "@ohos-rs/ability-plugin-statusbar";
+import { HmsStatusbarProvider } from "@ohos-rs/ability-plugin-statusbar-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new StatusbarPlugin())];
+  // On pure OpenHarmony, use new StatusbarPlugin() or inject a custom StatusbarPlatformProvider.
+  public bridgePlugins = [new LazyPlugin(() => new StatusbarPlugin(new HmsStatusbarProvider()))];
 }
 ```
 
-See the HAR dependencies and platform implementation in [ArkTS README](../../plugins/statusbar/README.md).
+See the HAR dependencies and pure-OpenHarmony / custom provider implementation in [ArkTS README](../../plugins/statusbar/README.md).
 
 ## Rust usage
 
@@ -73,7 +75,7 @@ async fn update_tooltip(app: &OpenHarmonyApp) -> Result<()> {
 ## Behavior and lifecycle
 
 - Call `add(StatusBarAddRequest)` before updates. Icons are square RGBA pixel buffers, with optional white and black variants.
-- The target device must provide `DeskTopExtensionKit.statusBarManager`. This is primarily a desktop/2-in-1 capability and is not guaranteed on every device.
+- Tray add/update/remove calls require injecting a `StatusbarPlatformProvider` (such as `HmsStatusbarProvider` from `@ohos-rs/ability-plugin-statusbar-hms`, backed by `DeskTopExtensionKit.statusBarManager` on HarmonyOS desktop/2-in-1 devices). Without a provider, `UnsupportedStatusbarPlatformProvider` returns deterministic `Unsupported` errors while `execute-predefined` continues to work on pure OpenHarmony.
 - Subscribe to icon and menu click events via `StatusBarClient::set_event_sender` or `StatusBarClient::subscribe_events` (receiving `StatusBarEvent`). Senders are instance-scoped to `StatusBarBridgePlugin` and cleared on `AbilityDestroyed`.
 - Both Rust and ArkTS depend on the menu package for shared behavior. Register the menu plugin separately if the application also uses window menus.
 - Platform item creation/removal and resources stay in ArkTS; do not retain platform status-bar objects in Rust.

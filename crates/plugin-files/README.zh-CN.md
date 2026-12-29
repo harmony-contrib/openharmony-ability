@@ -10,7 +10,7 @@ ArkTS HAR `@ohos-rs/ability-plugin-files` 成对使用，是异步插件，可�
 | 项目 | 值 |
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-files` |
-| ArkTS HAR | `@ohos-rs/ability-plugin-files` |
+| ArkTS HAR | `@ohos-rs/ability-plugin-files`（HarmonyOS 上 `trash-item` / `get-file-icon` 可选配 `@ohos-rs/ability-plugin-files-hms`） |
 | 插件 ID | `ohos.files` |
 | 执行模式 | 异步：`AsyncBridge` / `invokeAsync` |
 | 前置 context | `ability` |
@@ -36,13 +36,20 @@ fn configure_ability(app: OpenHarmonyApp) {
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { FilesPlugin } from "@ohos-rs/ability-plugin-files";
+// 需要回收站或 HMS 文件图标的 HarmonyOS 目标可额外安装 @ohos-rs/ability-plugin-files-hms：
+import { HmsFilesProvider } from "@ohos-rs/ability-plugin-files-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new FilesPlugin())];
+  // 纯 OpenHarmony（file-dialog / open-file / reveal-in-dir）：new FilesPlugin()
+  // HarmonyOS（启用 trash-item / get-file-icon）：new FilesPlugin(new HmsFilesProvider())
+  public bridgePlugins = [new LazyPlugin(() => new FilesPlugin(new HmsFilesProvider()))];
 }
 ```
 
-同时在应用 `oh-package.json5` 添加 `@ohos-rs/ability-plugin-files`。HAR 的具体依赖和 plugin 说明见
+同时在应用 `oh-package.json5` 添加 `@ohos-rs/ability-plugin-files`（HarmonyOS 上按需添加
+`@ohos-rs/ability-plugin-files-hms`）。未注入 Provider 时，`file-dialog`、`open-file` 与
+`reveal-in-dir` 在纯 OpenHarmony 上可直接工作，`trash-item` 与 `get-file-icon` 通过
+`UnsupportedFilesPlatformProvider` 返回确定性 `Unsupported` 错误。详见
 [ArkTS README](../../plugins/files/README.zh-CN.md)。
 
 ## Rust 使用方式

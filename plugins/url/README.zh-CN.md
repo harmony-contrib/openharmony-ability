@@ -2,8 +2,9 @@
 
 [English](README.md) | 简体中文
 
-这是外部 URL 打开能力的 ArkTS HAR，对应 Rust crate `openharmony-ability-plugin-url`。它在
-Ability context 上调用 `context.openLink(url)` 打开外部链接。
+这是纯 OpenHarmony 外部 URL 能力的 ArkTS HAR（零 `@hms.*` 导入，继承宿主 `runtimeOS`），对应
+Rust crate `openharmony-ability-plugin-url`。它在 Ability context 上调用 `context.openLink(url)`
+打开外部链接并校验已声明的 `viewData` scheme。
 
 ## Install
 

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Remove the pinned `"runtimeOS": "HarmonyOS"` entry from `build-profile.json5` so the HAR inherits
+  the host application's `runtimeOS` (pure OpenHarmony or HarmonyOS).
+
 
 
 

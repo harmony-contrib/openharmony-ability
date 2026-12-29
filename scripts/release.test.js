@@ -410,3 +410,72 @@ test("renamed HAR directories resolve their prior release base commit instead of
   );
   assert.equal(f.version("plugins/fault-injection"), "1.0.0-beta.7");
 });
+
+test("standalone companion HARs keep initial version on first release and bump on subsequent edits or dependency updates", (t) => {
+  const f = fixture(t, false);
+  f.write(
+    "plugins/files-hms/oh-package.json5",
+    JSON.stringify(
+      {
+        name: "@ohos-rs/ability-plugin-files-hms",
+        version: "1.0.0-beta.5",
+        dependencies: { "@ohos-rs/ability-plugin-files": "workspace:*" },
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  f.write("plugins/files-hms/oh-package-lock.json5", "1.0.0-beta.5\n");
+  f.write("plugins/files-hms/BuildProfile.ets", 'export const HAR_VERSION = "1.0.0-beta.5";\n');
+  f.write(
+    "plugins/files-hms/CHANGELOG.md",
+    "# Changelog\n\n## [Unreleased]\n\n## [1.0.0-beta.5] - 2026-12-29\n\n- Initial HMS provider.\n",
+  );
+  f.write("plugins/files-hms/src/HmsFilesProvider.ets", "// initial hms provider\n");
+  f.write("plugins/files/src/FilesPlugin.ets", "// decoupled base plugin\n");
+  f.commit("plugins: Decouple HMS providers");
+
+  // 1. First release PR keeps files-hms at its initial version 1.0.0-beta.5 while files bumps to beta.6.
+  f.run();
+  assert.equal(f.version("plugins/files"), "1.0.0-beta.6");
+  assert.equal(f.version("plugins/files-hms"), "1.0.0-beta.5");
+  assert.match(f.state().prs[0].body, /`@ohos-rs\/ability-plugin-files-hms`: 1\.0\.0-beta\.5/);
+
+  // Merge the first release PR into main.
+  f.git("checkout", "main");
+  f.git("merge", "--squash", "release-plz-har-main");
+  f.commit("chore: release (#1)");
+  const state1 = f.state();
+  state1.prs[0].open = false;
+  f.setState(state1);
+
+  // Clean main right after release requires no new release PR.
+  assert.match(f.run(), /No HAR packages require a release PR/);
+
+  // 2. A subsequent edit exclusively in files-hms bumps files-hms from beta.5 -> beta.6.
+  f.write("plugins/files-hms/src/HmsFilesProvider.ets", "// sandbox error detail fix\n");
+  f.commit("files: Improve sandbox trash error detail");
+  f.run();
+  assert.equal(f.state().prs.length, 2);
+  assert.equal(f.version("plugins/files-hms"), "1.0.0-beta.6");
+  assert.match(
+    f.state().prs[1].body,
+    /`@ohos-rs\/ability-plugin-files-hms`: 1\.0\.0-beta\.5 -> 1\.0\.0-beta\.6/,
+  );
+
+  // Merge the second release PR into main.
+  f.git("checkout", "main");
+  f.git("merge", "--squash", "release-plz-har-main");
+  f.commit("chore: release (#2)");
+  const state2 = f.state();
+  state2.prs[1].open = false;
+  f.setState(state2);
+
+  // 3. Updating the base plugin also propagates a version bump to files-hms (beta.6 -> beta.7).
+  f.write("plugins/files/src/FilesPlugin.ets", "// picker filter enhancement\n");
+  f.commit("files: Support additional picker filter");
+  f.run();
+  assert.equal(f.state().prs.length, 3);
+  assert.equal(f.version("plugins/files"), "1.0.0-beta.7");
+  assert.equal(f.version("plugins/files-hms"), "1.0.0-beta.7");
+});
