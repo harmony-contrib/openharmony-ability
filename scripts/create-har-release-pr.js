@@ -26,14 +26,15 @@ if (run("git", ["branch", "--show-current"]) !== baseBranch) {
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "har-release-pr-"));
 const bodyFile = path.join(tmpDir, "body.md");
 try {
-  fs.writeFileSync(
-    bodyFile,
+  const initialBody =
     "This release updates the following HAR packages.\n\n" +
-      "<details><summary><i><b>Changelog</b></i></summary><p>\n\n</p></details>\n",
-  );
+    "<details><summary><i><b>Changelog</b></i></summary><p>\n\n</p></details>\n";
+  fs.writeFileSync(bodyFile, initialBody);
   // Always calculate from main, so reruns update the same proposed versions.
   run(process.execPath, ["scripts/sync-release.js", "--pr-body-file", bodyFile], true);
-  if (!run("git", ["status", "--porcelain"])) {
+  const hasWorktreeChanges = Boolean(run("git", ["status", "--porcelain"]));
+  const hasReleaseEntries = hasWorktreeChanges || fs.readFileSync(bodyFile, "utf8") !== initialBody;
+  if (!hasReleaseEntries) {
     console.log("No HAR packages require a release PR.");
   } else {
     const prs = JSON.parse(
@@ -57,7 +58,11 @@ try {
     run("git", ["config", "user.name", "github-actions[bot]"]);
     run("git", ["config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"]);
     run("git", ["add", "-A"]);
-    run("git", ["commit", "-m", "chore: release"], true);
+    run(
+      "git",
+      ["commit", ...(hasWorktreeChanges ? [] : ["--allow-empty"]), "-m", "chore: release"],
+      true,
+    );
     run(
       "git",
       ["push", `--force-with-lease=${remoteRef}:${remoteSha}`, "origin", `HEAD:${remoteRef}`],

@@ -16,6 +16,12 @@ const HISTORICAL_HAR_DIRS = {
   "plugins/fault-injection": ["plugins/faultinjection"],
 };
 
+// Out-of-band initial HAR releases published before #197 gated publishing on release PRs.
+const HISTORICAL_HAR_RELEASE_COMMITS = {
+  "@ohos-rs/ability-plugin-certificate-manager@1.0.0-beta.12":
+    "2d315f8fac144415d53d5ca36f381a8f3245eb6e",
+};
+
 function harDirCandidates(harDir) {
   return [harDir, ...(HISTORICAL_HAR_DIRS[harDir] ?? [])];
 }
@@ -40,6 +46,29 @@ function commitExists(rev) {
     return false;
   }
   return git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], true) !== "";
+}
+
+function isAncestor(ancestor, descendant = "HEAD") {
+  if (!commitExists(ancestor) || !commitExists(descendant)) {
+    return false;
+  }
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
+      cwd: rootDir,
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function manifestMatchesHarName(rev, dir, harName) {
+  const content = git(["show", `${rev}:${dir}/oh-package.json5`], true);
+  if (!content) {
+    return false;
+  }
+  return content.match(/^  "name"\s*:\s*"([^"]+)"/m)?.[1] === harName;
 }
 
 function extractManifestDependencies(content) {
@@ -180,16 +209,24 @@ function findHarReleaseBaseCommit(harDir, harName, harVersion, crateName) {
 
   for (const tag of candidateTags) {
     const rev = git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`], true);
-    if (rev) {
+    if (
+      rev &&
+      (tag !== `v${harVersion}` ||
+        harDirCandidates(harDir).some((dir) => manifestMatchesHarName(rev, dir, harName)))
+    ) {
       return rev;
     }
   }
 
+  // Do not pass `--follow` here: `oh-package.json5` manifests share enough
+  // boilerplate fields to exceed Git's 50% copy-similarity threshold, causing
+  // `--follow` on a brand-new package to jump into an older sibling HAR's
+  // release history. Historical directory renames are resolved explicitly via
+  // `HISTORICAL_HAR_DIRS` / `harDirCandidates(harDir)`.
   for (const dir of harDirCandidates(harDir)) {
     const modifiedVersionCommit = git(
       [
         "log",
-        "--follow",
         "--diff-filter=M",
         "-1",
         "--format=%H",
@@ -200,7 +237,7 @@ function findHarReleaseBaseCommit(harDir, harName, harVersion, crateName) {
       ],
       true,
     );
-    if (modifiedVersionCommit) {
+    if (modifiedVersionCommit && manifestMatchesHarName(modifiedVersionCommit, dir, harName)) {
       return modifiedVersionCommit;
     }
   }
@@ -223,7 +260,6 @@ function findHarReleaseBaseCommit(harDir, harName, harVersion, crateName) {
     const addedVersionCommit = git(
       [
         "log",
-        "--follow",
         "--diff-filter=A",
         "-1",
         "--format=%H",
@@ -234,21 +270,32 @@ function findHarReleaseBaseCommit(harDir, harName, harVersion, crateName) {
       ],
       true,
     );
-    if (addedVersionCommit && commitExists(releaseHistoryTip)) {
-      const releaseCommitAfterAdd = git(
+    if (
+      addedVersionCommit &&
+      manifestMatchesHarName(addedVersionCommit, dir, harName) &&
+      commitExists(releaseHistoryTip)
+    ) {
+      const releaseCommitsAfterAdd = git(
         [
           "log",
+          "--ancestry-path",
+          "--reverse",
           "--grep=^chore: release",
-          "-1",
           "--format=%H",
           `${addedVersionCommit}..${releaseHistoryTip}`,
         ],
         true,
       );
-      if (releaseCommitAfterAdd) {
-        return releaseCommitAfterAdd;
+      const firstReleaseCommit = releaseCommitsAfterAdd.split("\n").find(Boolean);
+      if (firstReleaseCommit) {
+        return firstReleaseCommit;
       }
     }
+  }
+
+  const historicalCommit = HISTORICAL_HAR_RELEASE_COMMITS[`${harName}@${harVersion}`];
+  if (historicalCommit && isAncestor(historicalCommit, releaseHistoryTip)) {
+    return historicalCommit;
   }
 
   // Never released yet at its initial version (e.g. a newly added HAR package).
