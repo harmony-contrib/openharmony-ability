@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the PLATFORM-23 demo-local Toast feedback helper using
+  `app.with_ui_context_for(0, ...)` and `UIContext.getPromptAction().showToast`;
+  cover the default and 2000 ms durations without a bridge plugin or HAR.
 - Expose session and window objects to Rust callbacks on the N-API thread, support awaiting
   UI Promises and render surfaces, and scope node handles to the owning window.
 - Add the paired read-only `ohos.certificate-manager` plugin with a user trusted CA

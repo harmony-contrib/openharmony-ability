@@ -1,7 +1,8 @@
 //! Demo-only read paths for registered plugins that do not need a dedicated demo shim yet.
 use napi_derive_ohos::napi;
+use napi_ohos::bindgen_prelude::{Function, JsObjectValue, Object};
 use napi_ohos::{Error, Result};
-use openharmony_ability::AvoidAreaType;
+use openharmony_ability::{AvoidAreaType, OpenHarmonyApp};
 use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
 use openharmony_ability_plugin_certificate_manager::CertificateManagerExt;
@@ -15,6 +16,49 @@ use openharmony_ability_plugin_permission::PermissionExt;
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
+
+/// Shows a plain-string toast in a mounted component/window through its UIContext.
+///
+/// Call after the target component attaches. `window_id = 0` selects the demo's
+/// component; a logical ID from `create_os_window` or `SubWindowSurfaceCreate`
+/// targets another managed window. `Ok(())` means the native call returned.
+async fn show_toast(
+    app: &OpenHarmonyApp,
+    window_id: i64,
+    message: &str,
+    duration_ms: Option<u32>,
+) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err(Error::from_reason("Toast message cannot be blank"));
+    }
+    if let Some(ms) = duration_ms {
+        if !(1500..=10000).contains(&ms) {
+            return Err(Error::from_reason("Expected 1500–10000 ms"));
+        }
+    }
+
+    let message = message.to_owned();
+    app.with_ui_context_for(window_id, move |env, ui| {
+        let get_prompt: Function<'_, (), Object<'_>> = ui.get_named_property("getPromptAction")?;
+        let prompt = get_prompt.apply(ui, ())?;
+        let show: Function<'_, Object<'_>, ()> = prompt.get_named_property("showToast")?;
+
+        let mut options = Object::new(env)?;
+        options.set_named_property("message", message)?;
+        if let Some(ms) = duration_ms {
+            options.set_named_property("duration", ms)?;
+        }
+        show.apply(prompt, options)
+    })
+    .await
+}
+
+/// Demo entry point: shows a toast in this module's component (window_id 0).
+#[napi]
+pub async fn demo_show_toast(message: String, duration_ms: Option<u32>) -> Result<()> {
+    let app = super::current_app()?;
+    show_toast(&app, 0, &message, duration_ms).await
+}
 
 /// Lists user-installed trusted CA certificates; count=0 is a valid successful result.
 #[napi]
