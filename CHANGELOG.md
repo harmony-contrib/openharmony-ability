@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the PLATFORM-25 direct `ohos-huks-binding 0.1.4` key lifecycle demo:
+  RSA-2048 generation, existence checks, public-key export, and deletion. It is
+  a demo-local native call, not a bridge plugin or HAR.
 - Add the PLATFORM-26 read-only LocationKit switch demo through
   `ohos-location-binding 0.1.0` (API 13+, no permission or coordinates). The
   PLATFORM-27 approximate-location subscription and optional PLATFORM-28

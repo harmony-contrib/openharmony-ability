@@ -141,6 +141,7 @@ closing the window.
 | PLATFORM-21 | Battery level and charging | `SystemStateClient::battery_status` from `batteryInfo` | Battery is 0–100; charging state and plugged type report the platform enum values and refresh after a charger change. |
 | PLATFORM-23 | Toast feedback | Demo-local `show_toast` using `app.with_ui_context_for(0, ...)` and `UIContext.getPromptAction().showToast` | Two buttons call with the platform default duration and 2000 ms. Message must be non-blank; explicit duration must be 1500–10000 ms. The card only says the platform call returned; visually confirm the toast. |
 | PLATFORM-24 | User trusted CA certificates | `CertificateManagerClient::list_user_trusted_certificates` through `certificateManager.getAllUserTrustedCertificates` | `count=0` is valid when the user has no trusted CA certificates (`undefined` platform result maps to an empty list); non-empty results show count and each alias/subject. Requires `ACCESS_CERT_MANAGER`; no certificate bodies, management, or system root CA listing. |
+| PLATFORM-25 | HUKS key lifecycle | `ohos-huks-binding 0.1.4` directly from `demo_native`: `HuksAlias::generate`, `exists`, `export_public_key`, `delete` | Generates an RSA-2048 Sign/Verify key with the typed `ParamSet::builder()` setters, checks existence, exports the public key, and deletes the alias. No plugin registration or permission; no private key material is returned. |
 | PLATFORM-26 | Location switch | `ohos-location-binding 0.1.0` directly from `demo_native`: `is_locating_enabled()` | Read-only query of the system location switch; `true` and `false` are both valid results. API 13+; no permission, location coordinates, subscription, or setting change. |
 
 ### Resource
@@ -182,6 +183,9 @@ PLATFORM-23 is implemented by a demo-local `show_toast` helper, not a bridge plu
 or HAR. Call it after the component attaches, using Rust and HAR versions that both
 contain #191. `Ok(())` means `showToast` returned successfully, not that the toast
 was visible.
+
+PLATFORM-25 is a deliberate direct-binding demo: `demo_native` calls
+`ohos-huks-binding` directly and does not register a bridge plugin or HAR.
 
 ### Location demo roadmap
 

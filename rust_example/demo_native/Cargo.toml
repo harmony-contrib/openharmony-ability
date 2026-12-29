@@ -33,6 +33,7 @@ openharmony-ability-plugin-notification = { path = "../../crates/plugin-notifica
 openharmony-ability-plugin-navigation = { path = "../../crates/plugin-navigation" }
 ohos-hilog-binding = { workspace = true }
 ohos-location-binding = { workspace = true }
+ohos-huks-binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-executor = { workspace = true }
 http = { workspace = true }

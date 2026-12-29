@@ -91,6 +91,7 @@ dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
  "ohos-hilog-binding",
+ "ohos-huks-binding",
  "ohos-location-binding",
  "openharmony-ability",
  "openharmony-ability-derive",
@@ -504,6 +505,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "186ff2f4c7c551fdc3497d2e814744e723850651ceba1fdcf988bcf9b29cf7cb"
 
 [[package]]
+name = "ohos-huks-binding"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f237732cfc93e8ea1f83fe0a9f4ed564fbb585839163d8a9012d68ef84e7847"
+dependencies = [
+ "ohos-enum-derive",
+ "ohos-native-huks-sys",
+]
+
+[[package]]
 name = "ohos-image-binding"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -646,6 +657,12 @@ dependencies = [
  "ohos-image-native-sys",
  "ohos-image-sys",
 ]
+
+[[package]]
+name = "ohos-native-huks-sys"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "343df011d2a7d8ef8cbce272bb50eb4ccfc1e1047342979bf32a24c58d1d36b7"
 
 [[package]]
 name = "ohos-native-pasteboard-sys"
