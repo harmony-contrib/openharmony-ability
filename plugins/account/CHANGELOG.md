@@ -7,19 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.13] - 2026-12-29
+
 - **Breaking (HMS split)**: Remove `@kit.AccountKit` from this base HAR so it compiles cleanly on
   pure OpenHarmony targets. Export `AccountCredential`, `AccountPlatformProvider`,
   `AccountPluginOptions`, and `UnsupportedAccountPlatformProvider`, and accept a provider via
   `new AccountPlugin(optionsOrProvider?)`. Inject `HmsAccountProvider` from
   `@ohos-rs/ability-plugin-account-hms` on HarmonyOS to retain HUAWEI ID authentication.
-
-
-
-
-
-
-
-
 
 ## [1.0.0-beta.12] - 2026-12-21
 

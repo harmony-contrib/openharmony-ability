@@ -7,13 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.13] - 2026-12-29
+
 - Export `AutostartPluginOptions` (`{ settingsWant?: Want }`) and allow configuring the startup
   settings page `Want` via `new AutostartPlugin(options?)`, defaulting to the existing PC settings
   `Want`.
-
-
-
-
 
 ## [1.0.0-beta.12] - 2026-12-21
 

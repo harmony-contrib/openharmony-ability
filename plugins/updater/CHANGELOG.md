@@ -7,19 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.13] - 2026-12-29
+
 - **Breaking (HMS split)**: Remove `@kit.AppGalleryKit` from this base HAR so it compiles cleanly
   on pure OpenHarmony targets. Export `UpdateCheckResult`, `UpdaterPlatformProvider`,
   `UpdaterPluginOptions`, and `UnsupportedUpdaterPlatformProvider`, and accept a provider via
   `new UpdaterPlugin(optionsOrProvider?)`. Inject `HmsUpdaterProvider` from
   `@ohos-rs/ability-plugin-updater-hms` on HarmonyOS to retain AppGallery updates.
-
-
-
-
-
-
-
-
 
 ## [1.0.0-beta.12] - 2026-12-21
 

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.11](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-v1.0.0-beta.10...openharmony-ability-v1.0.0-beta.11) - 2026-12-29
+
+### Other
+- Expose session and window capabilities to Rust ([#191](https://github.com/harmony-contrib/openharmony-ability/pull/191))
+
 - Add session and window callbacks for ArkTS objects and UI Promises.
 - Add `wait_for_surface`, `window_id_for_handle` and window-scoped node handles.
 
