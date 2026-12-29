@@ -139,6 +139,7 @@ closing the window.
 | PLATFORM-19 | URL scheme declaration | `UrlClient::check_url_scheme("ohos-ability-demo")` | The viewData scheme declared by EntryAbility resolves; undeclared schemes return an error. |
 | PLATFORM-20 | Permission lifecycle | `PermissionClient::check_status`, `request_permission`, `request_permission_in_settings` | Request the microphone first. After denial or revocation, retry through settings (API 12+). Both actions refresh the status and skip prompts when already granted. |
 | PLATFORM-21 | Battery level and charging | `SystemStateClient::battery_status` from `batteryInfo` | Battery is 0–100; charging state and plugged type report the platform enum values and refresh after a charger change. |
+| PLATFORM-23 | Toast feedback | Demo-local `show_toast` using `app.with_ui_context_for(0, ...)` and `UIContext.getPromptAction().showToast` | Two buttons call with the platform default duration and 2000 ms. Message must be non-blank; explicit duration must be 1500–10000 ms. The card only says the platform call returned; visually confirm the toast. |
 | PLATFORM-24 | User trusted CA certificates | `CertificateManagerClient::list_user_trusted_certificates` through `certificateManager.getAllUserTrustedCertificates` | `count=0` is valid when the user has no trusted CA certificates (`undefined` platform result maps to an empty list); non-empty results show count and each alias/subject. Requires `ACCESS_CERT_MANAGER`; no certificate bodies, management, or system root CA listing. |
 
 ### Resource
@@ -175,6 +176,11 @@ The demo registers these plugins in `EntryAbility.ets`:
 Plugins that are not registered in this unified demo include account, menu, statusbar, and updater.
 PLATFORM-16 gates their device/service prerequisites; they require extra platform, device, or
 account setup and should be added in separate feature-focused PRs.
+
+PLATFORM-23 is implemented by a demo-local `show_toast` helper, not a bridge plugin
+or HAR. Call it after the component attaches, using Rust and HAR versions that both
+contain #191. `Ok(())` means `showToast` returned successfully, not that the toast
+was visible.
 
 ## Run on a device
 
