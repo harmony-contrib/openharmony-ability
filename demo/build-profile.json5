@@ -84,6 +84,10 @@
       "srcPath": "../plugins/files",
     },
     {
+      "name": "plugin_files_hms",
+      "srcPath": "../plugins/files-hms",
+    },
+    {
       "name": "plugin_clipboard",
       "srcPath": "../plugins/clipboard",
     },
@@ -108,8 +112,16 @@
       "srcPath": "../plugins/statusbar",
     },
     {
+      "name": "plugin_statusbar_hms",
+      "srcPath": "../plugins/statusbar-hms",
+    },
+    {
       "name": "plugin_account",
       "srcPath": "../plugins/account",
+    },
+    {
+      "name": "plugin_account_hms",
+      "srcPath": "../plugins/account-hms",
     },
     {
       "name": "plugin_accessibility",
@@ -118,6 +130,10 @@
     {
       "name": "plugin_updater",
       "srcPath": "../plugins/updater",
+    },
+    {
+      "name": "plugin_updater_hms",
+      "srcPath": "../plugins/updater-hms",
     },
     {
       "name": "plugin_navigation",

@@ -15,7 +15,8 @@
 - **ArkTS 宿主层（`native_ability` / `@ohos-rs/ability`）** —— 持有 `UIAbilityContext`、`WindowStage`、`UIContext`、`FrameNode` 与多窗口管理（`WindowManager`）；`BridgeHost` 串行化生命周期并分发插件调用，核心层对插件包零反向依赖。
 - **具名 N-API 桥接层（`napi-ohos`）** —— 所有请求、响应与平台回调均采用 `#[napi(object)]` 具名结构（`impl_bridge_napi_type!`）与 `Uint8Array` 二进制直传，跨边界双向校验 `typeName`。
 - **Rust 核心层（`crates/ability` + `crates/derive`）** —— `#[ability]` 导出模块会话入口；`OpenHarmonyApp` 保证 UI 线程亲和性、归一化 XComponent/ArkUI 原生输入，并由单一 FIFO 队列驱动 `run_loop`。
-- **1:1 成对插件层（`crates/plugin-*` ↔ `plugins/*`）** —— 20 组 Rust 门面与 ArkTS HAR 严格配对，共享一致的 `{ id, Mode, requires }` 声明与会话级隔离状态。
+- **1:1 成对纯 OpenHarmony 插件层（`crates/plugin-*` ↔ `plugins/*`）** —— 21 组 Rust 门面与纯 OpenHarmony ArkTS HAR（零 `@hms.*` 导入）严格配对，共享一致的 `{ id, Mode, requires }` 声明与会话级隔离状态。
+- **可选 HMS 伴生 Provider 包（`plugins/*-hms`）** —— 4 个仅限 HarmonyOS 的伴生 HAR（`files-hms`、`statusbar-hms`、`account-hms`、`updater-hms`），导出 `Hms*Provider` 并通过构造函数注入插件（例如 `new FilesPlugin(new HmsFilesProvider())`），使纯 OpenHarmony 构建零 HMS 依赖。
 
 ## 事件循环执行模型
 
@@ -31,9 +32,9 @@ OpenHarmony 应用以中央 `app.run_loop(|event| ...)` 事件循环为核心驱
 
 - `crates/ability` — Rust 生命周期、输入、多窗口与具名 N-API 桥接运行时
 - `crates/derive` — `#[ability]` 入口宏
-- `crates/plugin-*` — 20 个强类型 Rust 插件门面 crate
+- `crates/plugin-*` — 21 个强类型 Rust 插件门面 crate
 - `native_ability` — `@ohos-rs/ability` 核心 ArkTS 宿主包
-- `plugins/*` — 与 `crates/plugin-*` 1:1 成对的 20 个 `@ohos-rs/ability-plugin-*` ArkTS HAR 包
+- `plugins/*` — 与 `crates/plugin-*` 1:1 成对的 21 个纯 OpenHarmony `@ohos-rs/ability-plugin-*` HAR，外加 4 个可选 HarmonyOS HMS Provider 伴生 HAR（`plugins/{files,statusbar,account,updater}-hms`）
 - [`demo`](demo/README.zh-CN.md) — 统一 HarmonyOS 示例与真机回归工程，附中文真机测试地图与运行说明
 - `rust_example/demo_native` 与 `rust_example/demo_sub_native` — 主窗口与子窗口 native 示例模块
 
@@ -42,23 +43,23 @@ OpenHarmony 应用以中央 `app.run_loop(|event| ...)` 事件循环为核心驱
 | Rust Crate | ArkTS HAR | 插件 ID | 能力简介 |
 | :--- | :--- | :--- | :--- |
 | `crates/plugin-accessibility` | `plugins/accessibility` | `ohos.accessibility` | 无障碍播报、Live Region、字体缩放与读屏状态 |
-| `crates/plugin-account` | `plugins/account` | `ohos.account` | 华为账号一键登录、静默登录与登出 |
+| `crates/plugin-account` | `plugins/account`（可选 `plugins/account-hms`） | `ohos.account` | 账号登录、静默登录与登出（注入 `HmsAccountProvider` 或自定义 Provider） |
 | `crates/plugin-app-control` | `plugins/app-control` | `ohos.app-control` | 主线程同步 `terminate`、`restart`、`set-color-mode`、`hide/show-ability` |
 | `crates/plugin-audio` | `plugins/audio` | `ohos.audio` | 可复用 `AVPlayer` 播放与借用 FD 复制 |
-| `crates/plugin-autostart` | `plugins/autostart` | `ohos.autostart` | PC/2in1 开机自启动查询与设置页跳转（API 21+） |
+| `crates/plugin-autostart` | `plugins/autostart` | `ohos.autostart` | PC/2in1 开机自启动查询与可配置设置页跳转（API 21+） |
 | `crates/plugin-clipboard` | `plugins/clipboard` | `ohos.clipboard` | 原生 `OH_Pasteboard` + UDMF 剪贴板读写 |
 | `crates/plugin-certificate-manager` | `plugins/certificate-manager` | `ohos.certificate-manager` | 只读查询用户受信任 CA 证书列表（API 12；`ACCESS_CERT_MANAGER`） |
 | `crates/plugin-deep-link` | `plugins/deep-link` | `ohos.deep-link` | 会话级初始与最新 `want.uri` 查询 |
 | `crates/plugin-fault-injection` | `plugins/fault-injection` | `ohos.fault-injection` | 基于 `registerDispatchHook` 的故障注入测试 |
-| `crates/plugin-files` | `plugins/files` | `ohos.files` | 文件对话框、回收站、PNG `Uint8Array` 图标、打开与定位 |
+| `crates/plugin-files` | `plugins/files`（可选 `plugins/files-hms`） | `ohos.files` | 文件对话框、打开与定位（纯 OpenHarmony）；回收站与 PNG `Uint8Array` 图标经 `HmsFilesProvider` 或自定义 Provider 提供 |
 | `crates/plugin-menu` | `plugins/menu` | `ohos.menu` | 桌面顶部菜单栏、上下文弹窗菜单与 PNG 图标 |
 | `crates/plugin-navigation` | `plugins/navigation` | `ohos.navigation` | 移动端顶部导航栈与底部 Tab 栏 |
 | `crates/plugin-notification` | `plugins/notification` | `ohos.notification` | 系统通知、`Uint8Array` 图像、角标与点击响应 |
 | `crates/plugin-permission` | `plugins/permission` | `ohos.permission` | 运行时权限申请、状态查询与设置页重申请 |
 | `crates/plugin-resource` | `plugins/resource` | `ohos.resource` | 由 `initContext` 预注入的 `NativeResourceManager` |
-| `crates/plugin-statusbar` | `plugins/statusbar` | `ohos.statusbar` | 桌面状态栏托盘图标与菜单（依赖 `plugin-menu`） |
+| `crates/plugin-statusbar` | `plugins/statusbar`（可选 `plugins/statusbar-hms`） | `ohos.statusbar` | 桌面状态栏托盘图标、菜单与预定义动作（注入 `HmsStatusbarProvider` 或自定义 Provider；依赖 `plugin-menu`） |
 | `crates/plugin-system-state` | `plugins/system-state` | `ohos.system-state` | 温控、休眠、网络、电源/电池、显示器、语言与媒体状态 |
-| `crates/plugin-updater` | `plugins/updater` | `ohos.updater` | 应用市场更新检查与安装 |
+| `crates/plugin-updater` | `plugins/updater`（可选 `plugins/updater-hms`） | `ohos.updater` | 应用更新检查与安装（注入 `HmsUpdaterProvider` 或自定义 Provider） |
 | `crates/plugin-url` | `plugins/url` | `ohos.url` | 外部链接 `open-url` 与 `check-scheme` |
 | `crates/plugin-webview` | `plugins/webview` | `ohos.webview` / `ohos.webview-sync` | ArkWeb 管理、自定义协议、JS Proxy、Cookie 与同步 URL 查询 |
 | `crates/plugin-window` | `plugins/window` | `ohos.window` | 统一 `windowId` 多窗口管理、客户区几何采样、弹窗与光标 |
@@ -108,11 +109,13 @@ fn openharmony_app(app: OpenHarmonyApp) {
 }
 ```
 
-3. 在 ArkTS 中继承 `NativeAbility` 并配置成对的 `LazyPlugin`：
+3. 在 ArkTS 中继承 `NativeAbility` 并配置成对的 `LazyPlugin`（在 HarmonyOS 目标下可按需注入 `@ohos-rs/ability-plugin-*-hms` 中的 HMS Provider）：
 
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
+import { FilesPlugin } from "@ohos-rs/ability-plugin-files";
+import { HmsFilesProvider } from "@ohos-rs/ability-plugin-files-hms";
 import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
 import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
 
@@ -121,6 +124,7 @@ export default class EntryAbility extends NativeAbility {
 
   public bridgePlugins = [
     new LazyPlugin(() => new ClipboardPlugin()),
+    new LazyPlugin(() => new FilesPlugin(new HmsFilesProvider())),
     new LazyPlugin(() => new WindowPlugin()),
     new LazyPlugin(() => new NotificationPlugin({ scheme: "my-app-notification" })),
   ];

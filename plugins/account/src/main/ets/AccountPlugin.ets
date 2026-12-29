@@ -1,29 +1,56 @@
-import { authentication } from "@kit.AccountKit";
-import { util } from "@kit.ArkTS";
-import { hilog } from "@kit.PerformanceAnalysisKit";
 import { common } from "@kit.AbilityKit";
-import { BusinessError } from "@kit.BasicServicesKit";
 import {
   AsyncPluginBase,
   BridgeAcknowledgement,
   BridgeCallContext,
   BridgeContextRequirement,
   BridgeTypedValue,
-  DOMAIN,
   expectBridgeRequestType,
 } from "@ohos-rs/ability";
 
 const PLUGIN_ID = "ohos.account";
-const TAG = "AccountPlugin.ets";
 
 const LOGIN_REQUEST_TYPE = "ohos.account.LoginRequest";
 const LOGIN_RESPONSE_TYPE = "ohos.account.CredentialResponse";
 const LOGOUT_REQUEST_TYPE = "ohos.account.LogoutRequest";
 const LOGOUT_RESPONSE_TYPE = "ohos.account.LogoutResponse";
 
-const CODE_STATE_MISMATCH = 1001502002;
+export interface AccountCredential {
+  openId: string;
+  unionId: string;
+  authorizationCode: string;
+  idToken?: string;
+}
 
-/** Credential fields returned by Account Kit's LoginWithHuaweiIDCredential. */
+export interface AccountPlatformProvider {
+  login(context: common.UIAbilityContext, forceLogin: boolean): Promise<AccountCredential>;
+  logout(context: common.UIAbilityContext): Promise<void>;
+}
+
+export interface AccountPluginOptions {
+  provider?: AccountPlatformProvider;
+}
+
+export class UnsupportedAccountPlatformProvider implements AccountPlatformProvider {
+  async login(_context: common.UIAbilityContext, _forceLogin: boolean): Promise<AccountCredential> {
+    throw new Error(
+      "Unsupported: account authentication requires an HMS or custom AccountPlatformProvider",
+    );
+  }
+
+  async logout(_context: common.UIAbilityContext): Promise<void> {
+    throw new Error(
+      "Unsupported: account authentication requires an HMS or custom AccountPlatformProvider",
+    );
+  }
+}
+
+function isAccountPlatformProvider(value: AccountPlatformProvider | AccountPluginOptions): boolean {
+  const candidate = value as AccountPlatformProvider;
+  return typeof candidate.login === "function" && typeof candidate.logout === "function";
+}
+
+/** Normalized credential payload returned across the N-API bridge. */
 class AccountLoginResponse {
   readonly openId: string;
   readonly unionId: string;
@@ -41,62 +68,32 @@ class AccountLoginResponse {
   }
 }
 
-function logError(op: string, err: ESObject): void {
-  const e = err as BusinessError;
-  const msg =
-    e && e.code !== undefined && e.message !== undefined ? `${e.code}:${e.message}` : String(err);
-  try {
-    hilog.error(DOMAIN, TAG, "%{public}s failed: %{public}s", op, msg);
-  } catch {
-    console.error(`[${TAG}] ${op} failed: ${msg}`);
-  }
-}
-
-function normalizeError(err: ESObject): Error {
-  const e = err as BusinessError;
-  if (e && e.code !== undefined && e.message !== undefined) {
-    return new Error(`${e.code}:${e.message}`);
-  }
-  if (err instanceof Error) {
-    return err as Error;
-  }
-  return new Error(String(err));
-}
-
-async function loginWithHuaweiID(
-  forceLogin: boolean,
-  abilityContext: common.UIAbilityContext,
-): Promise<AccountLoginResponse> {
-  try {
-    const request = new authentication.HuaweiIDProvider().createLoginWithHuaweiIDRequest();
-    request.forceLogin = forceLogin;
-    request.state = util.generateRandomUUID();
-
-    const controller = new authentication.AuthenticationController(abilityContext);
-    const response = (await controller.executeRequest(
-      request,
-    )) as authentication.LoginWithHuaweiIDResponse;
-
-    if (response.state && request.state !== response.state) {
-      throw new Error(`${CODE_STATE_MISMATCH}:state mismatch (possible CSRF)`);
-    }
-
-    const credential = response.data;
-    return new AccountLoginResponse(
-      credential?.openID ?? "",
-      credential?.unionID ?? "",
-      credential?.authorizationCode ?? "",
-      credential?.idToken,
-    );
-  } catch (err) {
-    logError("loginWithHuaweiID", err);
-    throw normalizeError(err);
-  }
+function normalizeCredential(credential: AccountCredential): AccountLoginResponse {
+  return new AccountLoginResponse(
+    credential.openId ?? "",
+    credential.unionId ?? "",
+    credential.authorizationCode ?? "",
+    credential.idToken,
+  );
 }
 
 export class AccountPlugin extends AsyncPluginBase {
   readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
+  private readonly provider: AccountPlatformProvider;
+
+  constructor(optionsOrProvider?: AccountPlatformProvider | AccountPluginOptions) {
+    super();
+    let resolvedProvider: AccountPlatformProvider | undefined = undefined;
+    if (optionsOrProvider !== undefined) {
+      if (isAccountPlatformProvider(optionsOrProvider)) {
+        resolvedProvider = optionsOrProvider as AccountPlatformProvider;
+      } else {
+        resolvedProvider = (optionsOrProvider as AccountPluginOptions).provider;
+      }
+    }
+    this.provider = resolvedProvider ?? new UnsupportedAccountPlatformProvider();
+  }
 
   async invokeAsync(
     action: string,
@@ -109,25 +106,25 @@ export class AccountPlugin extends AsyncPluginBase {
 
     if (action === "login") {
       expectBridgeRequestType(payload, PLUGIN_ID, action, LOGIN_REQUEST_TYPE);
-      const info = await loginWithHuaweiID(true, context.abilityContext);
+      const credential = await this.provider.login(context.abilityContext, true);
       if (!context.isActive()) {
         throw new Error("Account bridge session ended during login");
       }
-      return { typeName: LOGIN_RESPONSE_TYPE, value: info };
+      return { typeName: LOGIN_RESPONSE_TYPE, value: normalizeCredential(credential) };
     }
 
     if (action === "silent-login") {
       expectBridgeRequestType(payload, PLUGIN_ID, action, LOGIN_REQUEST_TYPE);
-      const info = await loginWithHuaweiID(false, context.abilityContext);
+      const credential = await this.provider.login(context.abilityContext, false);
       if (!context.isActive()) {
         throw new Error("Account bridge session ended during silent-login");
       }
-      return { typeName: LOGIN_RESPONSE_TYPE, value: info };
+      return { typeName: LOGIN_RESPONSE_TYPE, value: normalizeCredential(credential) };
     }
 
     if (action === "logout") {
       expectBridgeRequestType(payload, PLUGIN_ID, action, LOGOUT_REQUEST_TYPE);
-      await this.performLogout(context.abilityContext);
+      await this.provider.logout(context.abilityContext);
       if (!context.isActive()) {
         throw new Error("Account bridge session ended during logout");
       }
@@ -135,16 +132,5 @@ export class AccountPlugin extends AsyncPluginBase {
     }
 
     throw new Error(`Unsupported ${PLUGIN_ID} action '${action}'`);
-  }
-
-  private async performLogout(abilityContext: common.UIAbilityContext): Promise<void> {
-    try {
-      const request = new authentication.HuaweiIDProvider().createCancelAuthorizationRequest();
-      const controller = new authentication.AuthenticationController(abilityContext);
-      await controller.executeRequest(request);
-    } catch (err) {
-      logError("logout", err);
-      throw normalizeError(err);
-    }
   }
 }

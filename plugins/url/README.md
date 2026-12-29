@@ -2,7 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-This external-URL HAR pairs with `openharmony-ability-plugin-url`. It uses the Ability context's `context.openLink(url)` to open external links.
+This pure-OpenHarmony external-URL HAR (zero `@hms.*` imports, inheriting the host's `runtimeOS`)
+pairs with `openharmony-ability-plugin-url`. It uses the Ability context's `context.openLink(url)`
+to open external links and checks installed `viewData` URL schemes.
 
 ## Install
 

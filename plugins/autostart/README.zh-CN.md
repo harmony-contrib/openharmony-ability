@@ -34,6 +34,21 @@ export default class EntryAbility extends NativeAbility {
 }
 ```
 
+在非华为 OpenHarmony PC 发行版上，可通过 `AutostartPluginOptions` 传入自定义 `settingsWant`：
+
+```ts
+new LazyPlugin(
+  () =>
+    new AutostartPlugin({
+      settingsWant: {
+        bundleName: "com.example.settings",
+        abilityName: "com.example.settings.MainAbility",
+        uri: "pc_app_setup_settings",
+      },
+    }),
+);
+```
+
 将 factory 合入已有 Ability，保留 native module 与页面配置。每个 session 创建新实例，不跨 Host 复用。Rust 侧还需在 `#[ability]` 中注册 `AutostartBridgePlugin`，完整示例见 [Rust facade README](../../crates/plugin-autostart/README.zh-CN.md)。
 
 ## Plugin 契约
@@ -57,7 +72,7 @@ export default class EntryAbility extends NativeAbility {
 - `enable` 和 `disable` 都是设置入口，成功只表示页面已打开，不保证开关已改变。
 - 启动管理设置页仅在 2in1 / PC 设备上提供：其它设备类型（含手机、平板）上 ArkTS 插件拒绝 `enable`/`disable`，Rust 调用会收到插件的通用拒绝错误。若在手机上打开该页，应用会被置于后台，资源调度器随后冻结进程。
 - 状态查询由 Rust 在 API 21 以下直接返回 `false`；ArkTS 在平台不支持或查询失败时也返回 `false`，不能据此区分所有不可用原因。
-- 设置跳转使用当前实现的 `pc_app_setup_settings` 入口，需在目标设备验证该页面是否可用。
+- 默认设置跳转指向 `com.huawei.hmos.settings` / `pc_app_setup_settings`；其他 OpenHarmony PC 发行版可通过 `new AutostartPlugin({ settingsWant })` 自定义，并在目标设备验证该页面可用。
 
 当前实现见 [插件源码](src/main/ets/AutostartPlugin.ets)，完整规范见 [插件开发规范](../../docs/plugin-development-standard.md)。
 

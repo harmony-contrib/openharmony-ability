@@ -9,7 +9,7 @@
 | 项目 | 值 |
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-statusbar` |
-| ArkTS HAR | `@ohos-rs/ability-plugin-statusbar` |
+| ArkTS HAR | `@ohos-rs/ability-plugin-statusbar`（HarmonyOS 上选配 `@ohos-rs/ability-plugin-statusbar-hms`） |
 | 插件 ID | `ohos.statusbar` |
 | 执行模式 | `AsyncBridge` / `invokeAsync` |
 | 前置 context | `["ability"]` |
@@ -40,13 +40,15 @@ fn configure_ability(app: OpenHarmonyApp) {
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { StatusbarPlugin } from "@ohos-rs/ability-plugin-statusbar";
+import { HmsStatusbarProvider } from "@ohos-rs/ability-plugin-statusbar-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new StatusbarPlugin())];
+  // 纯 OpenHarmony 可使用 new StatusbarPlugin() 或注入自定义 StatusbarPlatformProvider。
+  public bridgePlugins = [new LazyPlugin(() => new StatusbarPlugin(new HmsStatusbarProvider()))];
 }
 ```
 
-HAR 依赖和平台实现见 [ArkTS README](../../plugins/statusbar/README.zh-CN.md)。
+HAR 依赖、纯 OpenHarmony 默认行为与自定义 Provider 说明见 [ArkTS README](../../plugins/statusbar/README.zh-CN.md)。
 
 ## Rust 使用方式
 
@@ -73,7 +75,7 @@ async fn update_tooltip(app: &OpenHarmonyApp) -> Result<()> {
 ## 行为与生命周期
 
 - 需要先用 `add(StatusBarAddRequest)` 创建状态栏项再更新。图标按正方形 RGBA 像素传入，可分别提供白色和黑色变体。
-- 依赖目标设备提供 `DeskTopExtensionKit.statusBarManager`，主要面向桌面/2-in-1 环境，不保证所有设备支持。
+- 托盘增删改操作需要注入 `StatusbarPlatformProvider`（例如 HarmonyOS 上来自 `@ohos-rs/ability-plugin-statusbar-hms` 的 `HmsStatusbarProvider`，依赖桌面/2in1 设备的 `DeskTopExtensionKit.statusBarManager`）。未注入时默认 `UnsupportedStatusbarPlatformProvider` 返回确定性 `Unsupported` 错误，但 `execute-predefined` 仍可在纯 OpenHarmony 上工作。
 - 通过 `StatusBarClient::set_event_sender` 或 `StatusBarClient::subscribe_events` 订阅图标与菜单点击事件（`StatusBarEvent`）；sender 归属当前 `StatusBarBridgePlugin` 实例，并在 `AbilityDestroyed` 时清空。
 - Rust crate 和 ArkTS HAR 都依赖 menu 包共享菜单行为；如还要使用独立窗口菜单能力，另行注册 menu 插件。
 - 平台添加、移除和资源处理留在 ArkTS，不能在 Rust 中保存状态栏平台对象。

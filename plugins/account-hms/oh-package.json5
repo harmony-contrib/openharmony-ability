@@ -1,0 +1,32 @@
+{
+  "artifactType": "original",
+  "author": {
+    "name": "richerfu",
+    "email": "southorange0929@foxmail.com",
+  },
+  "compatibleSdkType": "HarmonyOS",
+  "compatibleSdkVersion": 12,
+  "dependencies": {
+    "@ohos-rs/ability": "workspace:*",
+    "@ohos-rs/ability-plugin-account": "workspace:*",
+  },
+  "description": "HarmonyOS AccountKit (HUAWEI ID) provider for @ohos-rs/ability-plugin-account",
+  "homepage": "https://github.com/harmony-contrib/openharmony-ability/tree/main/plugins/account-hms",
+  "keywords": [
+    "ohos-rs",
+    "NAPI",
+    "Rust",
+    "node-addon",
+    "harmonyos",
+    "harmonynext",
+    "hms",
+    "account",
+    "huawei-id",
+  ],
+  "license": "MIT OR Apache-2.0",
+  "main": "index.ets",
+  "name": "@ohos-rs/ability-plugin-account-hms",
+  "obfuscated": false,
+  "repository": "https://github.com/harmony-contrib/openharmony-ability.git",
+  "version": "1.0.0-beta.12",
+}

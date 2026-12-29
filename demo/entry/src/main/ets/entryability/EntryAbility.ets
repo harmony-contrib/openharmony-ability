@@ -7,6 +7,7 @@ import { DeepLinkPlugin } from "@ohos-rs/ability-plugin-deep-link";
 import { FaultInjectionPlugin } from "@ohos-rs/ability-plugin-fault-injection";
 import { AutostartPlugin } from "@ohos-rs/ability-plugin-autostart";
 import { FilesPlugin } from "@ohos-rs/ability-plugin-files";
+import { HmsFilesProvider } from "@ohos-rs/ability-plugin-files-hms";
 import { PermissionPlugin } from "@ohos-rs/ability-plugin-permission";
 import { ResourcePlugin } from "@ohos-rs/ability-plugin-resource";
 import { UrlPlugin } from "@ohos-rs/ability-plugin-url";
@@ -38,7 +39,7 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new AudioPlugin()),
     new LazyPlugin(() => new PermissionPlugin()),
     new LazyPlugin(() => new AppControlPlugin()),
-    new LazyPlugin(() => new FilesPlugin()),
+    new LazyPlugin(() => new FilesPlugin(new HmsFilesProvider())),
     new LazyPlugin(() => new ResourcePlugin()),
     new LazyPlugin(() => new WindowPlugin()),
     new LazyPlugin(() => new WebviewPlugin()),

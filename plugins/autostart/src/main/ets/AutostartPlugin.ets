@@ -45,9 +45,25 @@ function wrapBusinessError(err: ESObject): Error {
   return new Error(String(err));
 }
 
+const DEFAULT_SETTINGS_WANT: Want = {
+  bundleName: "com.huawei.hmos.settings",
+  abilityName: "com.huawei.hmos.settings.MainAbility",
+  uri: "pc_app_setup_settings",
+};
+
+export interface AutostartPluginOptions {
+  settingsWant?: Want;
+}
+
 export class AutostartPlugin extends AsyncPluginBase {
   readonly id = PLUGIN_ID;
   readonly requires: BridgeContextRequirement[] = ["ability"];
+  private readonly settingsWant: Want;
+
+  constructor(options?: AutostartPluginOptions) {
+    super();
+    this.settingsWant = options?.settingsWant ?? DEFAULT_SETTINGS_WANT;
+  }
 
   async invokeAsync(
     action: string,
@@ -90,14 +106,8 @@ export class AutostartPlugin extends AsyncPluginBase {
       );
       return false;
     }
-    const want: Want = {
-      bundleName: "com.huawei.hmos.settings",
-      abilityName: "com.huawei.hmos.settings.MainAbility",
-      uri: "pc_app_setup_settings",
-    };
-
     try {
-      await context.abilityContext.startAbility(want);
+      await context.abilityContext.startAbility(this.settingsWant);
     } catch (err) {
       const wrapped = wrapBusinessError(err);
       hilog.error(DOMAIN, "Autostart", "startAbility failed: %{public}s", wrapped.message);

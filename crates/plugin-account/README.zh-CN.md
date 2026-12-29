@@ -2,14 +2,14 @@
 
 [English](README.md) | 简体中文
 
-通过 Huawei Account Kit 完成交互式登录、静默登录和取消应用授权。
+账号认证桥接 Rust facade，通过 ArkTS 侧注入的 `AccountPlatformProvider` 完成交互式登录、静默登录和取消应用授权。
 
 ## 契约
 
 | 项目 | 值 |
 | --- | --- |
 | Rust crate | `openharmony-ability-plugin-account` |
-| ArkTS HAR | `@ohos-rs/ability-plugin-account` |
+| ArkTS HAR | `@ohos-rs/ability-plugin-account`（HarmonyOS 上选配 `@ohos-rs/ability-plugin-account-hms`） |
 | 插件 ID | `ohos.account` |
 | 执行模式 | `AsyncBridge` / `invokeAsync` |
 | 前置 context | `["ability"]` |
@@ -40,13 +40,15 @@ fn configure_ability(app: OpenHarmonyApp) {
 ```ts
 import { LazyPlugin, NativeAbility } from "@ohos-rs/ability";
 import { AccountPlugin } from "@ohos-rs/ability-plugin-account";
+import { HmsAccountProvider } from "@ohos-rs/ability-plugin-account-hms";
 
 export default class EntryAbility extends NativeAbility {
-  public bridgePlugins = [new LazyPlugin(() => new AccountPlugin())];
+  // 纯 OpenHarmony 可注入自定义 AccountPlatformProvider 或使用无参默认构造（返回 Unsupported）。
+  public bridgePlugins = [new LazyPlugin(() => new AccountPlugin(new HmsAccountProvider()))];
 }
 ```
 
-HAR 依赖和平台实现见 [ArkTS README](../../plugins/account/README.zh-CN.md)。
+HAR 依赖、纯 OpenHarmony 默认行为与自定义 Provider 说明见 [ArkTS README](../../plugins/account/README.zh-CN.md)。
 
 ## Rust 使用方式
 
@@ -70,7 +72,7 @@ async fn login(app: &OpenHarmonyApp) -> Result<AccountLoginResponse> {
 
 ## 行为与生命周期
 
-- 需要目标设备和应用具备 Huawei Account Kit 的运行条件；插件不代替应用侧的账号服务配置。
+- 无参构造（`new AccountPlugin()`）默认使用 `UnsupportedAccountPlatformProvider` 并抛出 `Unsupported` 错误；HarmonyOS 上请注入 `@ohos-rs/ability-plugin-account-hms` 的 `HmsAccountProvider`（需具备 Huawei Account Kit 与应用侧配置），或传入自定义 `AccountPlatformProvider`。
 - 交互登录使用 `BridgeCallOptions::for_user_interaction()`（不设固定墙钟超时，session 关闭时取消）；静默登录不显示 UI，设备登录或应用授权条件不满足时会失败。
 - `AccountLoginResponse` 包含 `open_id`、`union_id`、`authorization_code` 和可选 `id_token`。
 - `logout` 取消的是应用授权，不代表注销设备上的系统账号。
