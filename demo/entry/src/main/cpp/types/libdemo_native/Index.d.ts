@@ -151,6 +151,11 @@ export declare function demoSystemPowerStatus(): Promise<string>;
 export declare function demoBatteryStatus(): Promise<string>;
 export declare function demoShowToast(message: string, durationMs?: number): Promise<void>;
 export declare function demoLocationSwitchStatus(): Promise<string>;
+export declare function demoLocationPermissionStatus(): Promise<number>;
+export declare function demoLocationRequestPermission(): Promise<number[]>;
+export declare function demoLocationStartSubscription(): Promise<string>;
+export declare function demoLocationLatestSnapshot(): Promise<string>;
+export declare function demoLocationStopSubscription(): Promise<string>;
 export declare function demoHuksKeyLifecycle(): Promise<string>;
 export declare function demoUserTrustedCertificates(): Promise<string>;
 

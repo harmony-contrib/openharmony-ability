@@ -965,6 +965,38 @@
       "value": "Run HUKS lifecycle"
     },
     {
+      "name": "demo_p27_title",
+      "value": "Approximate location subscription"
+    },
+    {
+      "name": "demo_p27_description",
+      "value": "Requests ohos.permission.APPROXIMATELY_LOCATION, checks the location switch, and subscribes at a 2-second interval. Only source type, accuracy, and age are shown; coordinates stay hidden."
+    },
+    {
+      "name": "demo_p27_verify",
+      "value": "Request permission, then Start. If permission is granted and the switch is on, Read latest fix reports source/accuracy/age or waiting for fix. Stop releases the subscription."
+    },
+    {
+      "name": "demo_p27_action_permission",
+      "value": "Request location permission"
+    },
+    {
+      "name": "demo_p27_action_start",
+      "value": "Start subscription"
+    },
+    {
+      "name": "demo_p27_action_snapshot",
+      "value": "Read latest fix"
+    },
+    {
+      "name": "demo_p27_action_stop",
+      "value": "Stop subscription"
+    },
+    {
+      "name": "location_permission_reason",
+      "value": "Allow the demo to request approximate location for the PLATFORM-27 subscription example."
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ Ascending"
     },

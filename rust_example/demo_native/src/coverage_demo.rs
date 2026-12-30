@@ -63,11 +63,161 @@ fn location_error(error: location::LocationError) -> Error {
     Error::from_reason(error.to_string())
 }
 
+const APPROXIMATE_LOCATION_PERMISSION: &str = "ohos.permission.APPROXIMATELY_LOCATION";
+
+struct LocationSnapshot {
+    source: String,
+    accuracy_m: f64,
+    captured_at: std::time::Instant,
+}
+
+#[derive(Default)]
+pub(crate) struct DemoLocationState {
+    subscription: std::sync::Mutex<Option<location::LocationSubscription>>,
+    latest: std::sync::Arc<std::sync::Mutex<Option<LocationSnapshot>>>,
+}
+
 /// Reads the system location switch without changing it or requesting a permission.
 #[napi]
 pub async fn demo_location_switch_status() -> Result<String> {
     let enabled = location::is_locating_enabled().map_err(location_error)?;
     Ok(format!("location_enabled={enabled}"))
+}
+
+async fn approximate_location_permission(app: &OpenHarmonyApp) -> Result<i32> {
+    let status = app
+        .permission()?
+        .check_status(APPROXIMATE_LOCATION_PERMISSION)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::from_reason("location permission status result was empty"))?;
+    Ok(status.code)
+}
+
+/// Requests only approximate location permission for PLATFORM-27.
+#[napi]
+pub async fn demo_location_request_permission() -> Result<Vec<i32>> {
+    let results = super::current_app()?
+        .permission()?
+        .request_permission(APPROXIMATE_LOCATION_PERMISSION)
+        .await?;
+    Ok(results.into_iter().map(|item| item.code).collect())
+}
+
+/// Reports the current approximate-location grant status.
+#[napi]
+pub async fn demo_location_permission_status() -> Result<i32> {
+    approximate_location_permission(&super::current_app()?).await
+}
+
+/// Starts a 2-second LocationKit subscription if permission and the switch allow it.
+#[napi]
+pub async fn demo_location_start_subscription() -> Result<String> {
+    let app = super::current_app()?;
+    let permission = approximate_location_permission(&app).await?;
+    if permission != 0 {
+        return Err(Error::from_reason(format!(
+            "Location permission is not granted (status={permission}); request it first"
+        )));
+    }
+    if !location::is_locating_enabled().map_err(location_error)? {
+        return Err(Error::from_reason(
+            "Location switch is off; enable it in system settings",
+        ));
+    }
+
+    let session = super::current_session()?;
+    let state = &session.location;
+    {
+        let running = state
+            .subscription
+            .lock()
+            .map_err(|_| Error::from_reason("Location subscription state is poisoned"))?;
+        if running.is_some() {
+            return Err(Error::from_reason(
+                "Location subscription is already running",
+            ));
+        }
+    }
+
+    let mut config = location::LocationRequestConfig::new().map_err(location_error)?;
+    config.set_use_scene(location::UseScene::Navigation);
+    config.set_interval(2).map_err(location_error)?;
+    {
+        let mut latest = state
+            .latest
+            .lock()
+            .map_err(|_| Error::from_reason("Location snapshot state is poisoned"))?;
+        *latest = None;
+    }
+    let latest = state.latest.clone();
+    let subscription = config
+        .start(move |info| {
+            let basic = info.basic_info();
+            let snapshot = LocationSnapshot {
+                source: format!("{:?}", basic.source_type),
+                accuracy_m: basic.accuracy,
+                captured_at: std::time::Instant::now(),
+            };
+            if let Ok(mut slot) = latest.lock() {
+                *slot = Some(snapshot);
+            }
+        })
+        .map_err(location_error)?;
+
+    let mut running = state
+        .subscription
+        .lock()
+        .map_err(|_| Error::from_reason("Location subscription state is poisoned"))?;
+    if running.is_some() {
+        return Err(Error::from_reason(
+            "Location subscription is already running",
+        ));
+    }
+    *running = Some(subscription);
+    Ok("subscription started (interval=2s); waiting for fix".into())
+}
+
+/// Returns a sanitized snapshot: source, accuracy, and age only; no coordinates.
+#[napi]
+pub async fn demo_location_latest_snapshot() -> Result<String> {
+    let session = super::current_session()?;
+    let latest = session
+        .location
+        .latest
+        .lock()
+        .map_err(|_| Error::from_reason("Location snapshot state is poisoned"))?;
+    let Some(snapshot) = latest.as_ref() else {
+        return Ok("waiting for fix".into());
+    };
+    Ok(format!(
+        "source={}; accuracy_m={:.0}; age_ms={}; coordinates=redacted",
+        snapshot.source,
+        snapshot.accuracy_m,
+        snapshot.captured_at.elapsed().as_millis()
+    ))
+}
+
+/// Stops and releases the PLATFORM-27 subscription.
+#[napi]
+pub async fn demo_location_stop_subscription() -> Result<String> {
+    let session = super::current_session()?;
+    let subscription = {
+        let mut running = session
+            .location
+            .subscription
+            .lock()
+            .map_err(|_| Error::from_reason("Location subscription state is poisoned"))?;
+        running
+            .take()
+            .ok_or_else(|| Error::from_reason("Location subscription is not running"))?
+    };
+    subscription.stop().map_err(location_error)?;
+    if let Ok(mut latest) = session.location.latest.lock() {
+        *latest = None;
+    }
+    Ok("subscription stopped".into())
 }
 
 /// Shows a plain-string toast in a mounted component/window through its UIContext.

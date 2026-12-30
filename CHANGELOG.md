@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the PLATFORM-27 demo-local approximate location subscription through
+  `ohos-location-binding 0.1.0`: request `APPROXIMATELY_LOCATION`, check the switch,
+  run a 2-second `LocationSubscription` held in `DemoSession`, show a sanitized
+  source/accuracy/age snapshot, and stop explicitly. No plugin/HAR or coordinates.
 - Add the PLATFORM-25 direct `ohos-huks-binding 0.1.4` key lifecycle demo:
   RSA-2048 generation, existence checks, public-key export, and deletion. It is
   a demo-local native call, not a bridge plugin or HAR.

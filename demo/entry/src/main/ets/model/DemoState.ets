@@ -112,6 +112,7 @@ export class PlatformDemoState {
   batteryResult: string = "";
   huksResult: string = "";
   locationResult: string = "";
+  locationSubscriptionResult: string = "";
   toastResult: string = "";
   certificateManagerResult: string = "";
   clipboardResult: string = "";

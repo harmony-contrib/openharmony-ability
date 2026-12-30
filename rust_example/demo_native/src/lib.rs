@@ -52,6 +52,7 @@ struct DemoSession {
     app: OpenHarmonyApp,
     bound_webviews: Mutex<BTreeSet<&'static str>>,
     composed_container: napi_ohos::tokio::sync::Mutex<Option<u32>>,
+    location: coverage_demo::DemoLocationState,
 }
 
 static SESSION: RwLock<Option<Arc<DemoSession>>> = RwLock::new(None);
@@ -561,6 +562,7 @@ fn openharmony_app(app: OpenHarmonyApp) {
                 app: app.clone(),
                 bound_webviews: Mutex::default(),
                 composed_container: Default::default(),
+                location: Default::default(),
             }));
         }
         Event::SurfaceCreate => {
