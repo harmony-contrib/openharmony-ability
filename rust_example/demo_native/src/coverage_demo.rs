@@ -2,6 +2,7 @@
 use napi_derive_ohos::napi;
 use napi_ohos::bindgen_prelude::{Function, JsObjectValue, Object};
 use napi_ohos::{Error, Result};
+use ohos_location_binding as location;
 use openharmony_ability::{AvoidAreaType, OpenHarmonyApp};
 use openharmony_ability_plugin_app_control::AppControlExt;
 use openharmony_ability_plugin_autostart::AutostartExt;
@@ -16,6 +17,17 @@ use openharmony_ability_plugin_permission::PermissionExt;
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
+
+fn location_error(error: location::LocationError) -> Error {
+    Error::from_reason(error.to_string())
+}
+
+/// Reads the system location switch without changing it or requesting a permission.
+#[napi]
+pub async fn demo_location_switch_status() -> Result<String> {
+    let enabled = location::is_locating_enabled().map_err(location_error)?;
+    Ok(format!("location_enabled={enabled}"))
+}
 
 /// Shows a plain-string toast in a mounted component/window through its UIContext.
 ///

@@ -141,6 +141,7 @@ closing the window.
 | PLATFORM-21 | Battery level and charging | `SystemStateClient::battery_status` from `batteryInfo` | Battery is 0–100; charging state and plugged type report the platform enum values and refresh after a charger change. |
 | PLATFORM-23 | Toast feedback | Demo-local `show_toast` using `app.with_ui_context_for(0, ...)` and `UIContext.getPromptAction().showToast` | Two buttons call with the platform default duration and 2000 ms. Message must be non-blank; explicit duration must be 1500–10000 ms. The card only says the platform call returned; visually confirm the toast. |
 | PLATFORM-24 | User trusted CA certificates | `CertificateManagerClient::list_user_trusted_certificates` through `certificateManager.getAllUserTrustedCertificates` | `count=0` is valid when the user has no trusted CA certificates (`undefined` platform result maps to an empty list); non-empty results show count and each alias/subject. Requires `ACCESS_CERT_MANAGER`; no certificate bodies, management, or system root CA listing. |
+| PLATFORM-26 | Location switch | `ohos-location-binding 0.1.0` directly from `demo_native`: `is_locating_enabled()` | Read-only query of the system location switch; `true` and `false` are both valid results. API 13+; no permission, location coordinates, subscription, or setting change. |
 
 ### Resource
 
@@ -181,6 +182,24 @@ PLATFORM-23 is implemented by a demo-local `show_toast` helper, not a bridge plu
 or HAR. Call it after the component attaches, using Rust and HAR versions that both
 contain #191. `Ok(())` means `showToast` returned successfully, not that the toast
 was visible.
+
+### Location demo roadmap
+
+PLATFORM-26 is intentionally the read-only first slice; it is a demo-local direct call,
+not a plugin or HAR. The follow-up plan is tracked in issue #199:
+
+1. **PLATFORM-27 · Approximate location subscription (next PR).** Declare and request
+   only `ohos.permission.APPROXIMATELY_LOCATION` (normal, user_grant). Check the switch
+   before `LocationRequestConfig::start`, choose a use scene and bounded interval, keep
+   `LocationSubscription` alive in `DemoSession`, and expose Start/Stop. Display a
+   sanitized latest snapshot (source type, accuracy, age; no exact coordinates in public
+   screenshots/logs) and handle permission denial, switch off, and no fix.
+2. **PLATFORM-28 · Location lifecycle and failure coverage (optional later PR).** Cover
+   permission revocation, switch off, service unavailable, no fix, stop retry, and
+   session-teardown cleanup without adding another permission.
+
+Precise `ohos.permission.LOCATION`, background locating, geofencing, reverse geocoding,
+and history are not planned here.
 
 ## Run on a device
 
