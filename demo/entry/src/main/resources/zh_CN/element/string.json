@@ -933,6 +933,22 @@
       "value": "显示 2 秒 toast"
     },
     {
+      "name": "demo_p26_title",
+      "value": "定位开关"
+    },
+    {
+      "name": "demo_p26_description",
+      "value": "通过 ohos-location-binding 0.1.0 只读查询系统定位开关状态，不修改设置、不启动定位，也不申请定位权限。需要 API 13+。"
+    },
+    {
+      "name": "demo_p26_verify",
+      "value": "点击检查定位开关。true 或 false 都可能是当前系统设置的有效结果，卡片对两者都应通过；不读取或显示定位坐标。"
+    },
+    {
+      "name": "demo_p26_action_check",
+      "value": "检查定位开关"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ 升序"
     },

@@ -91,6 +91,7 @@ dependencies = [
  "napi-derive-ohos",
  "napi-ohos",
  "ohos-hilog-binding",
+ "ohos-location-binding",
  "openharmony-ability",
  "openharmony-ability-derive",
  "openharmony-ability-plugin-accessibility",
@@ -583,6 +584,22 @@ name = "ohos-input-method-sys"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cf38704ff06be3ca77de9595511c6462dc3c4f3cc02ebe0c0b5fa10aecc3357"
+
+[[package]]
+name = "ohos-location-binding"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc020e44ada406ed6713ca6db4ff5ad7c2da260ca0930fff8ddf7482b0111c40"
+dependencies = [
+ "ohos-enum-derive",
+ "ohos-location-sys",
+]
+
+[[package]]
+name = "ohos-location-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e204083b27232ee898301950ee4e047d4d9c2c8da1a3fbed4716c0e755045c8"
 
 [[package]]
 name = "ohos-multi-modal-input-binding"

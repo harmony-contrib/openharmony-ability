@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the PLATFORM-26 read-only LocationKit switch demo through
+  `ohos-location-binding 0.1.0` (API 13+, no permission or coordinates). The
+  PLATFORM-27 approximate-location subscription and optional PLATFORM-28
+  lifecycle/failure cards are planned in #199.
 - Add the PLATFORM-23 demo-local Toast feedback helper using
   `app.with_ui_context_for(0, ...)` and `UIContext.getPromptAction().showToast`;
   cover the default and 2000 ms durations without a bridge plugin or HAR.

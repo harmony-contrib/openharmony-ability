@@ -35,6 +35,7 @@ import {
   demoSystemPowerStatus,
   demoBatteryStatus,
   demoShowToast,
+  demoLocationSwitchStatus,
   demoUserTrustedCertificates,
   demoClipboardWrite,
   demoClipboardRead,
@@ -327,6 +328,27 @@ export struct PlatformTab {
       this.state.toastResult = "✓ call returned; check the screen";
     } catch (error) {
       this.state.toastResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleLocationSwitch() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "location-switch";
+    this.state.locationResult = "";
+    try {
+      if (deviceInfo.sdkApiVersion < 13) {
+        throw new Error(
+          `LocationKit native binding requires API 13+ (current ${deviceInfo.sdkApiVersion})`,
+        );
+      }
+      const result = await demoLocationSwitchStatus();
+      this.state.locationResult = `✓ ${result}`;
+    } catch (error) {
+      this.state.locationResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1125,6 +1147,22 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p23_action_show_duration"), (): void => {
                 this.handleToast(true);
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-26",
+            reference:
+              "Direct binding: ohos-location-binding 0.1.0 · is_locating_enabled · API 13+ · no permission",
+            eyebrow: "LOCATION · SWITCH",
+            title: $r("app.string.demo_p26_title"),
+            description: $r("app.string.demo_p26_description"),
+            verify: $r("app.string.demo_p26_verify"),
+            statusText: this.state.locationResult,
+            state: this.state.stateOf("location-switch", this.state.locationResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p26_action_check"), (): void => {
+                this.handleLocationSwitch();
               }),
             ],
           })

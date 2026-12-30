@@ -150,6 +150,7 @@ export declare function demoSystemPowerStatus(): Promise<string>;
 
 export declare function demoBatteryStatus(): Promise<string>;
 export declare function demoShowToast(message: string, durationMs?: number): Promise<void>;
+export declare function demoLocationSwitchStatus(): Promise<string>;
 export declare function demoUserTrustedCertificates(): Promise<string>;
 
 export declare function demoClipboardWrite(): Promise<void>;

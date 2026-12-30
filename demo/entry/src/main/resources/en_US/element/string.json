@@ -933,6 +933,22 @@
       "value": "Show 2s toast"
     },
     {
+      "name": "demo_p26_title",
+      "value": "Location switch"
+    },
+    {
+      "name": "demo_p26_description",
+      "value": "Reads the system location switch through ohos-location-binding 0.1.0. It does not change the switch, start locating, or request location permission. Requires API 13+."
+    },
+    {
+      "name": "demo_p26_verify",
+      "value": "Tap Check location switch. Either true or false is a valid result for the current system setting; the card passes for both. No location coordinates are read or shown."
+    },
+    {
+      "name": "demo_p26_action_check",
+      "value": "Check location switch"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ Ascending"
     },
