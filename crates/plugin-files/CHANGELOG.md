@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.12](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-files-v1.0.0-beta.11...openharmony-ability-plugin-files-v1.0.0-beta.12) - 2026-12-29
+
+### Other
+- Decouple HMS providers via constructor injection ([#198](https://github.com/harmony-contrib/openharmony-ability/pull/198))
+
 ## [1.0.0-beta.11](https://github.com/harmony-contrib/openharmony-ability/compare/openharmony-ability-plugin-files-v1.0.0-beta.10...openharmony-ability-plugin-files-v1.0.0-beta.11) - 2026-12-21
 
 ### Fixed

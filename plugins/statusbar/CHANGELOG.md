@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.0.0-beta.13] - 2026-12-29
+
 - **Breaking (HMS split)**: Remove `@kit.DeskTopExtensionKit` imports from `StatusbarPlugin` and
   `StatusBarUtils`, define and export pure-OpenHarmony tray types (`StatusBarIcon`,
   `StatusBarQuickOperation`, `StatusBarMenuAction`, `StatusBarMenuItemOptions`,
@@ -16,10 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `new StatusbarPlugin(optionsOrProvider?)`. Inject `HmsStatusbarProvider` from
   `@ohos-rs/ability-plugin-statusbar-hms` on HarmonyOS; `execute-predefined` continues to work
   without HMS.
-
-
-
-
 
 ## [1.0.0-beta.12] - 2026-12-21
 
