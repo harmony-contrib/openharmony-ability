@@ -137,6 +137,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-24 | 用户受信任 CA 证书 | 通过 `certificateManager.getAllUserTrustedCertificates` 调用 `CertificateManagerClient::list_user_trusted_certificates` | 用户没有受信任 CA 证书时 `count=0` 是有效结果（平台 `undefined` 映射为空列表）；非空时显示数量以及每个 alias/subject。需要 `ACCESS_CERT_MANAGER`；不返回证书内容，不含管理或系统根 CA 列表。 |
 | PLATFORM-25 | HUKS 密钥生命周期 | `demo_native` 直接使用 `ohos-huks-binding 0.1.4`：`HuksAlias::generate`、`exists`、`export_public_key`、`delete` | 用 typed `ParamSet::builder()` 生成 RSA-2048 签名/验签密钥，检查存在性，导出公钥并删除 alias。不注册插件，不需要权限；不返回私钥材料。 |
 | PLATFORM-26 | 定位开关 | `demo_native` 直接使用 `ohos-location-binding 0.1.0`：`is_locating_enabled()` | 只读查询系统定位开关；true 和 false 都是有效结果。需要 API 13+；不申请权限、不读取坐标、不启动订阅、不修改设置。 |
+| PLATFORM-27 | 模糊位置订阅 | `ohos-location-binding 0.1.0`：`LocationRequestConfig`、`UseScene::Navigation`、`LocationSubscription` | 只申请 `APPROXIMATELY_LOCATION`（normal、user_grant），检查开关后以 2 秒间隔订阅，并将订阅保存在 `DemoSession`。只显示来源、精度和年龄（坐标脱敏），提供请求权限/开始/读取快照/停止。不注册 plugin/HAR，不申请精确 `LOCATION`。 |
 
 ### 资源（Resource）
 
@@ -182,17 +183,15 @@ PLATFORM-25 是特意保留的直接绑定示例：`demo_native` 直接调用
 
 ### Location demo 路线图
 
-PLATFORM-26 有意只做只读第一阶段；它是 demo 内的直接调用，不是插件或 HAR。后续计划记录在
-issue #199：
+PLATFORM-26（只读开关）和 PLATFORM-27（模糊位置订阅）都是 demo 内的直接调用，不是插件或
+HAR。PLATFORM-27 只声明并请求 `ohos.permission.APPROXIMATELY_LOCATION`（normal、user_grant），
+在 `LocationRequestConfig::start` 前检查开关，使用 `UseScene::Navigation` 和 2 秒间隔，并把
+`LocationSubscription` 保存在 `DemoSession`。快照只显示来源、精度和年龄，隐藏坐标；Stop 会
+释放订阅。
 
-1. **PLATFORM-27 · 模糊位置订阅（下一个 PR）**：只声明并运行时申请
-   `ohos.permission.APPROXIMATELY_LOCATION`（normal、user_grant）。先检查开关，再通过
-   `LocationRequestConfig::start` 配置 use scene 和有界 interval；把
-   `LocationSubscription` 保存在 `DemoSession` 中，提供 Start/Stop。显示脱敏后的最新快照
-   （source type、精度、时间；公开截图/日志不显示精确坐标），并覆盖权限拒绝、开关关闭和
-   暂无定位结果。
-2. **PLATFORM-28 · 定位生命周期与失败路径（后续可选 PR）**：覆盖权限撤销、定位服务不可用、
-   暂无结果、停止重试和 session 销毁清理，不新增权限。
+**PLATFORM-28 · 定位生命周期与失败路径（后续可选 PR）**：系统化补充权限拒绝/撤销、开关关闭、
+定位服务不可用、暂无结果、停止重试和 session 销毁清理，不新增权限。PLATFORM-27 已报告基础的
+权限拒绝、开关关闭、暂无定位结果和未运行错误。
 
 本路线不计划精确 `ohos.permission.LOCATION`、后台定位、地理围栏、逆地理编码或历史记录。
 

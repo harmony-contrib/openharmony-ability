@@ -56,6 +56,11 @@
       {
         "name": "ohos.permission.ACCESS_CERT_MANAGER",
       },
+      {
+        "name": "ohos.permission.APPROXIMATELY_LOCATION",
+        "reason": "$string:location_permission_reason",
+        "usedScene": {},
+      },
     ],
   },
 }

@@ -965,6 +965,38 @@
       "value": "运行 HUKS 生命周期"
     },
     {
+      "name": "demo_p27_title",
+      "value": "模糊位置订阅"
+    },
+    {
+      "name": "demo_p27_description",
+      "value": "申请 ohos.permission.APPROXIMATELY_LOCATION，检查定位开关后以 2 秒间隔开始订阅。只显示来源、精度和年龄，不显示经纬度。"
+    },
+    {
+      "name": "demo_p27_verify",
+      "value": "先请求权限，再开始订阅。权限已授予且定位开关开启时，读取最新位置会显示来源/精度/年龄，或暂无定位结果。停止订阅会释放订阅。"
+    },
+    {
+      "name": "demo_p27_action_permission",
+      "value": "请求定位权限"
+    },
+    {
+      "name": "demo_p27_action_start",
+      "value": "开始订阅"
+    },
+    {
+      "name": "demo_p27_action_snapshot",
+      "value": "读取最新位置"
+    },
+    {
+      "name": "demo_p27_action_stop",
+      "value": "停止订阅"
+    },
+    {
+      "name": "location_permission_reason",
+      "value": "允许 demo 为 PLATFORM-27 模糊位置订阅示例申请大致位置权限。"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ 升序"
     },

@@ -37,6 +37,11 @@ import {
   demoHuksKeyLifecycle,
   demoShowToast,
   demoLocationSwitchStatus,
+  demoLocationPermissionStatus,
+  demoLocationRequestPermission,
+  demoLocationStartSubscription,
+  demoLocationLatestSnapshot,
+  demoLocationStopSubscription,
   demoUserTrustedCertificates,
   demoClipboardWrite,
   demoClipboardRead,
@@ -366,6 +371,43 @@ export struct PlatformTab {
       this.state.huksResult = `✓ ${result}`;
     } catch (error) {
       this.state.huksResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleLocationSubscription(action: string) {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "location-subscription";
+    this.state.locationSubscriptionResult = "";
+    try {
+      if (deviceInfo.sdkApiVersion < 13) {
+        throw new Error(
+          `LocationKit subscription requires API 13+ (current ${deviceInfo.sdkApiVersion})`,
+        );
+      }
+      if (action === "permission") {
+        const codes = await demoLocationRequestPermission();
+        const status = await demoLocationPermissionStatus();
+        const detail = `permission codes=${codes.join(",")}; status=${status}`;
+        this.state.locationSubscriptionResult = status === 0 ? `✓ ${detail}` : `✗ ${detail}`;
+        return;
+      }
+      let result: string;
+      if (action === "start") {
+        result = await demoLocationStartSubscription();
+      } else if (action === "snapshot") {
+        result = await demoLocationLatestSnapshot();
+      } else if (action === "stop") {
+        result = await demoLocationStopSubscription();
+      } else {
+        throw new Error(`Unsupported location action '${action}'`);
+      }
+      this.state.locationSubscriptionResult = `✓ ${result}`;
+    } catch (error) {
+      this.state.locationSubscriptionResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1196,6 +1238,34 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p25_action_run"), (): void => {
                 this.handleHuksKeyLifecycle();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-27",
+            reference:
+              "Direct binding: ohos-location-binding 0.1.0 · LocationRequestConfig / LocationSubscription · APPROXIMATELY_LOCATION user_grant",
+            eyebrow: "LOCATION · SUBSCRIPTION",
+            title: $r("app.string.demo_p27_title"),
+            description: $r("app.string.demo_p27_description"),
+            verify: $r("app.string.demo_p27_verify"),
+            statusText: this.state.locationSubscriptionResult,
+            state: this.state.stateOf(
+              "location-subscription",
+              this.state.locationSubscriptionResult,
+            ),
+            buttons: [
+              new DemoButton($r("app.string.demo_p27_action_permission"), (): void => {
+                this.handleLocationSubscription("permission");
+              }),
+              new DemoButton($r("app.string.demo_p27_action_start"), (): void => {
+                this.handleLocationSubscription("start");
+              }),
+              new DemoButton($r("app.string.demo_p27_action_snapshot"), (): void => {
+                this.handleLocationSubscription("snapshot");
+              }),
+              new DemoButton($r("app.string.demo_p27_action_stop"), (): void => {
+                this.handleLocationSubscription("stop");
               }),
             ],
           })

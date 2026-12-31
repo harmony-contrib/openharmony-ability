@@ -143,6 +143,7 @@ closing the window.
 | PLATFORM-24 | User trusted CA certificates | `CertificateManagerClient::list_user_trusted_certificates` through `certificateManager.getAllUserTrustedCertificates` | `count=0` is valid when the user has no trusted CA certificates (`undefined` platform result maps to an empty list); non-empty results show count and each alias/subject. Requires `ACCESS_CERT_MANAGER`; no certificate bodies, management, or system root CA listing. |
 | PLATFORM-25 | HUKS key lifecycle | `ohos-huks-binding 0.1.4` directly from `demo_native`: `HuksAlias::generate`, `exists`, `export_public_key`, `delete` | Generates an RSA-2048 Sign/Verify key with the typed `ParamSet::builder()` setters, checks existence, exports the public key, and deletes the alias. No plugin registration or permission; no private key material is returned. |
 | PLATFORM-26 | Location switch | `ohos-location-binding 0.1.0` directly from `demo_native`: `is_locating_enabled()` | Read-only query of the system location switch; `true` and `false` are both valid results. API 13+; no permission, location coordinates, subscription, or setting change. |
+| PLATFORM-27 | Approximate location subscription | `ohos-location-binding 0.1.0`: `LocationRequestConfig`, `UseScene::Navigation`, `LocationSubscription` | Requests only `APPROXIMATELY_LOCATION` (normal, user_grant), checks the switch, uses a 2-second interval, and keeps the subscription in `DemoSession`. Shows source type, accuracy, and age only (coordinates redacted), with permission/start/snapshot/stop actions. No plugin/HAR or precise `LOCATION` permission. |
 
 ### Resource
 
@@ -189,18 +190,17 @@ PLATFORM-25 is a deliberate direct-binding demo: `demo_native` calls
 
 ### Location demo roadmap
 
-PLATFORM-26 is intentionally the read-only first slice; it is a demo-local direct call,
-not a plugin or HAR. The follow-up plan is tracked in issue #199:
+PLATFORM-26 (read-only switch) and PLATFORM-27 (approximate subscription) are demo-local
+direct calls, not plugins or HAR. PLATFORM-27 declares and requests only
+`ohos.permission.APPROXIMATELY_LOCATION` (normal, user_grant), checks the switch before
+`LocationRequestConfig::start`, uses `UseScene::Navigation` and a 2-second interval, and
+keeps `LocationSubscription` in `DemoSession`. Its snapshot shows only source type,
+accuracy, and age; coordinates stay hidden. Stop releases the subscription.
 
-1. **PLATFORM-27 · Approximate location subscription (next PR).** Declare and request
-   only `ohos.permission.APPROXIMATELY_LOCATION` (normal, user_grant). Check the switch
-   before `LocationRequestConfig::start`, choose a use scene and bounded interval, keep
-   `LocationSubscription` alive in `DemoSession`, and expose Start/Stop. Display a
-   sanitized latest snapshot (source type, accuracy, age; no exact coordinates in public
-   screenshots/logs) and handle permission denial, switch off, and no fix.
-2. **PLATFORM-28 · Location lifecycle and failure coverage (optional later PR).** Cover
-   permission revocation, switch off, service unavailable, no fix, stop retry, and
-   session-teardown cleanup without adding another permission.
+**PLATFORM-28 · Location lifecycle and failure coverage (optional later PR).** Planned
+follow-up for systematic permission denial/revocation, switch off, service unavailable,
+no fix, stop retry, and session-teardown cleanup without adding another permission.
+PLATFORM-27 already reports basic denial, switch-off, waiting, and not-running errors.
 
 Precise `ohos.permission.LOCATION`, background locating, geofencing, reverse geocoding,
 and history are not planned here.
