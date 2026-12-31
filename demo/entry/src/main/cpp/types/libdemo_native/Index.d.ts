@@ -156,6 +156,7 @@ export declare function demoLocationRequestPermission(): Promise<number[]>;
 export declare function demoLocationStartSubscription(): Promise<string>;
 export declare function demoLocationLatestSnapshot(): Promise<string>;
 export declare function demoLocationStopSubscription(): Promise<string>;
+export declare function demoLocationLifecycleProbe(): Promise<string>;
 export declare function demoHuksKeyLifecycle(): Promise<string>;
 export declare function demoUserTrustedCertificates(): Promise<string>;
 

@@ -997,6 +997,22 @@
       "value": "Allow the demo to request approximate location for the PLATFORM-27 subscription example."
     },
     {
+      "name": "demo_p28_title",
+      "value": "Location lifecycle probe"
+    },
+    {
+      "name": "demo_p28_description",
+      "value": "Runs a deterministic lifecycle check over the shared demo subscription: idle snapshot, stop/start guards, duplicate start/stop, and an in-flight callback guard after Stop. Requires approximate location permission and the location switch on; stop any active subscription first."
+    },
+    {
+      "name": "demo_p28_verify",
+      "value": "Expect all guards to pass, then after a 2.6-second wait the snapshot is still waiting for fix (no late callback). This does not change system settings; permission denial, switch off, and service-unavailable cases remain manual environment checks."
+    },
+    {
+      "name": "demo_p28_action_run",
+      "value": "Run lifecycle probe"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ Ascending"
     },
