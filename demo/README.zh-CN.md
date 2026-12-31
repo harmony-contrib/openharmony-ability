@@ -135,6 +135,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-21 | 电池电量与充电状态 | 来自 `batteryInfo` 的 `SystemStateClient::battery_status` | 电量在 0–100 之间；充电状态和插电类型报告平台枚举值，插拔充电器后刷新会更新。 |
 | PLATFORM-23 | Toast 反馈 | demo 内的 `show_toast`，使用 `app.with_ui_context_for(0, ...)` 和 `UIContext.getPromptAction().showToast` | 两个按钮分别用平台默认时长和 2000 ms 调用。消息不能为空；显式时长必须在 1500–10000 ms。卡片只说明平台调用已返回，需人工确认 toast 可见。 |
 | PLATFORM-24 | 用户受信任 CA 证书 | 通过 `certificateManager.getAllUserTrustedCertificates` 调用 `CertificateManagerClient::list_user_trusted_certificates` | 用户没有受信任 CA 证书时 `count=0` 是有效结果（平台 `undefined` 映射为空列表）；非空时显示数量以及每个 alias/subject。需要 `ACCESS_CERT_MANAGER`；不返回证书内容，不含管理或系统根 CA 列表。 |
+| PLATFORM-25 | HUKS 密钥生命周期 | `demo_native` 直接使用 `ohos-huks-binding 0.1.4`：`HuksAlias::generate`、`exists`、`export_public_key`、`delete` | 用 typed `ParamSet::builder()` 生成 RSA-2048 签名/验签密钥，检查存在性，导出公钥并删除 alias。不注册插件，不需要权限；不返回私钥材料。 |
 | PLATFORM-26 | 定位开关 | `demo_native` 直接使用 `ohos-location-binding 0.1.0`：`is_locating_enabled()` | 只读查询系统定位开关；true 和 false 都是有效结果。需要 API 13+；不申请权限、不读取坐标、不启动订阅、不修改设置。 |
 
 ### 资源（Resource）
@@ -175,6 +176,9 @@ PR 引入。
 PLATFORM-23 使用 demo 内的 `show_toast` helper，不注册 bridge 插件或 HAR。请在组件挂载后调用，
 并确保 Rust 与 HAR 版本都包含 #191。`Ok(())` 表示 `showToast` 调用已成功返回，不代表 toast
 一定可见。
+
+PLATFORM-25 是特意保留的直接绑定示例：`demo_native` 直接调用
+`ohos-huks-binding`，不注册 bridge 插件或 HAR。
 
 ### Location demo 路线图
 

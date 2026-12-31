@@ -2,6 +2,10 @@
 use napi_derive_ohos::napi;
 use napi_ohos::bindgen_prelude::{Function, JsObjectValue, Object};
 use napi_ohos::{Error, Result};
+use ohos_huks_binding as huks;
+use ohos_huks_binding::{
+    HuksAlias, HuksKeyAlg, HuksKeyDigest, HuksKeyPadding, HuksKeyPurpose, ParamSet,
+};
 use ohos_location_binding as location;
 use openharmony_ability::{AvoidAreaType, OpenHarmonyApp};
 use openharmony_ability_plugin_app_control::AppControlExt;
@@ -17,6 +21,43 @@ use openharmony_ability_plugin_permission::PermissionExt;
 use openharmony_ability_plugin_system_state::SystemStateExt;
 use openharmony_ability_plugin_url::UrlExt;
 use openharmony_ability_plugin_window::{WindowExt, WindowPromptRequest};
+
+const HUKS_DEMO_ALIAS: &str = "ohos-ability-demo-huks-lifecycle";
+
+fn huks_error(error: huks::HuksError) -> Error {
+    Error::from_reason(error.to_string())
+}
+
+/// Generates, exports, and deletes an RSA-2048 sign/verify key directly with ohos-huks-binding.
+#[napi]
+pub async fn demo_huks_key_lifecycle() -> Result<String> {
+    let alias = HuksAlias::new(HUKS_DEMO_ALIAS.as_bytes()).map_err(huks_error)?;
+    let existed_before = alias.exists().map_err(huks_error)?;
+    if existed_before {
+        alias.delete().map_err(huks_error)?;
+    }
+
+    let params = ParamSet::builder()
+        .algorithm(HuksKeyAlg::Rsa)
+        .purposes(&[HuksKeyPurpose::Sign, HuksKeyPurpose::Verify])
+        .key_size(2048)
+        .digest(HuksKeyDigest::Sha256)
+        .padding(HuksKeyPadding::Pss)
+        .build()
+        .map_err(huks_error)?;
+    alias.generate(&params).map_err(huks_error)?;
+    let existed_after_generate = alias.exists().map_err(huks_error)?;
+    let public_key = alias
+        .export_public_key(&ParamSet::empty().map_err(huks_error)?)
+        .map_err(huks_error)?;
+    alias.delete().map_err(huks_error)?;
+    let existed_after_delete = alias.exists().map_err(huks_error)?;
+
+    Ok(format!(
+        "before(existing_cleaned)={existed_before}; after_generate={existed_after_generate}; public_key_bytes={}; after_delete={existed_after_delete}",
+        public_key.len()
+    ))
+}
 
 fn location_error(error: location::LocationError) -> Error {
     Error::from_reason(error.to_string())

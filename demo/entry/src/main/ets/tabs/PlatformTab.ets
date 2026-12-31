@@ -34,6 +34,7 @@ import {
   demoSystemNetworkStatus,
   demoSystemPowerStatus,
   demoBatteryStatus,
+  demoHuksKeyLifecycle,
   demoShowToast,
   demoLocationSwitchStatus,
   demoUserTrustedCertificates,
@@ -349,6 +350,22 @@ export struct PlatformTab {
       this.state.locationResult = `✓ ${result}`;
     } catch (error) {
       this.state.locationResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleHuksKeyLifecycle() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "huks-lifecycle";
+    this.state.huksResult = "";
+    try {
+      const result = await demoHuksKeyLifecycle();
+      this.state.huksResult = `✓ ${result}`;
+    } catch (error) {
+      this.state.huksResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1163,6 +1180,22 @@ export struct PlatformTab {
             buttons: [
               new DemoButton($r("app.string.demo_p26_action_check"), (): void => {
                 this.handleLocationSwitch();
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-25",
+            reference:
+              "Direct binding: ohos-huks-binding 0.1.4 · HuksAlias / ParamSet · demo-local Rust, no bridge plugin",
+            eyebrow: "HUKS · 原生密钥生命周期",
+            title: $r("app.string.demo_p25_title"),
+            description: $r("app.string.demo_p25_description"),
+            verify: $r("app.string.demo_p25_verify"),
+            statusText: this.state.huksResult,
+            state: this.state.stateOf("huks-lifecycle", this.state.huksResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p25_action_run"), (): void => {
+                this.handleHuksKeyLifecycle();
               }),
             ],
           })
