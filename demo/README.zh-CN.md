@@ -138,6 +138,7 @@ WebView 运行时卡片在生命周期卡片成功挂载前保持禁用。`demo_
 | PLATFORM-25 | HUKS 密钥生命周期 | `demo_native` 直接使用 `ohos-huks-binding 0.1.4`：`HuksAlias::generate`、`exists`、`export_public_key`、`delete` | 用 typed `ParamSet::builder()` 生成 RSA-2048 签名/验签密钥，检查存在性，导出公钥并删除 alias。不注册插件，不需要权限；不返回私钥材料。 |
 | PLATFORM-26 | 定位开关 | `demo_native` 直接使用 `ohos-location-binding 0.1.0`：`is_locating_enabled()` | 只读查询系统定位开关；true 和 false 都是有效结果。需要 API 13+；不申请权限、不读取坐标、不启动订阅、不修改设置。 |
 | PLATFORM-27 | 模糊位置订阅 | `ohos-location-binding 0.1.0`：`LocationRequestConfig`、`UseScene::Navigation`、`LocationSubscription` | 只申请 `APPROXIMATELY_LOCATION`（normal、user_grant），检查开关后以 2 秒间隔订阅，并将订阅保存在 `DemoSession`。只显示来源、精度和年龄（坐标脱敏），提供请求权限/开始/读取快照/停止。不注册 plugin/HAR，不申请精确 `LOCATION`。 |
+| PLATFORM-28 | 定位生命周期探测 | demo 内的 `demo_location_lifecycle_probe`，使用 `LocationSubscription::try_stop` 和带 generation 的快照槽 | 需要已授予近似定位权限并打开定位开关。检查空闲快照、空闲 stop、start、重复 start、快照、stop、清空后的快照，以及等待 2.6 秒后的静默检查。`try_stop` 在原生失败时保留订阅；generation 阻止 Stop 后的 in-flight callback 回填。不新增权限/plugin/坐标，也不自动修改系统设置。 |
 
 ### 资源（Resource）
 
@@ -181,17 +182,23 @@ PLATFORM-23 使用 demo 内的 `show_toast` helper，不注册 bridge 插件或 
 PLATFORM-25 是特意保留的直接绑定示例：`demo_native` 直接调用
 `ohos-huks-binding`，不注册 bridge 插件或 HAR。
 
-### Location demo 路线图
+### Location demo 覆盖范围
 
-PLATFORM-26（只读开关）和 PLATFORM-27（模糊位置订阅）都是 demo 内的直接调用，不是插件或
-HAR。PLATFORM-27 只声明并请求 `ohos.permission.APPROXIMATELY_LOCATION`（normal、user_grant），
+PLATFORM-26（只读开关）、PLATFORM-27（模糊位置订阅）和 PLATFORM-28（生命周期探测）都是
+demo 内的直接调用，不是插件或 HAR。PLATFORM-27 只声明并请求
+`ohos.permission.APPROXIMATELY_LOCATION`（normal、user_grant），
 在 `LocationRequestConfig::start` 前检查开关，使用 `UseScene::Navigation` 和 2 秒间隔，并把
 `LocationSubscription` 保存在 `DemoSession`。快照只显示来源、精度和年龄，隐藏坐标；Stop 会
 释放订阅。
 
-**PLATFORM-28 · 定位生命周期与失败路径（后续可选 PR）**：系统化补充权限拒绝/撤销、开关关闭、
-定位服务不可用、暂无结果、停止重试和 session 销毁清理，不新增权限。PLATFORM-27 已报告基础的
-权限拒绝、开关关闭、暂无定位结果和未运行错误。
+PLATFORM-28 对共享的 demo 订阅运行确定性探测。Stop 改为使用 `try_stop`，只在成功后清空槽，
+原生失败时保留订阅以便重试。快照槽包含 generation；旧 generation 的回调无法在 Stop 或新的
+start 后写入。探测检查空闲快照、空闲 stop、start、重复 start、快照、stop、清空后的快照、
+等待 2.6 秒后的静默检查，以及第二次 stop。
+
+权限拒绝/撤销、开关关闭和定位服务不可用需要改变设备状态，不会自动切换。PLATFORM-27 会报告
+权限/开关错误；暂无结果仍显示为 `waiting for fix`。原生停止失败无法确定性注入；`try_stop`
+会保留订阅，供后续 Stop 重试。
 
 本路线不计划精确 `ohos.permission.LOCATION`、后台定位、地理围栏、逆地理编码或历史记录。
 

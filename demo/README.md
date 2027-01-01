@@ -144,6 +144,7 @@ closing the window.
 | PLATFORM-25 | HUKS key lifecycle | `ohos-huks-binding 0.1.4` directly from `demo_native`: `HuksAlias::generate`, `exists`, `export_public_key`, `delete` | Generates an RSA-2048 Sign/Verify key with the typed `ParamSet::builder()` setters, checks existence, exports the public key, and deletes the alias. No plugin registration or permission; no private key material is returned. |
 | PLATFORM-26 | Location switch | `ohos-location-binding 0.1.0` directly from `demo_native`: `is_locating_enabled()` | Read-only query of the system location switch; `true` and `false` are both valid results. API 13+; no permission, location coordinates, subscription, or setting change. |
 | PLATFORM-27 | Approximate location subscription | `ohos-location-binding 0.1.0`: `LocationRequestConfig`, `UseScene::Navigation`, `LocationSubscription` | Requests only `APPROXIMATELY_LOCATION` (normal, user_grant), checks the switch, uses a 2-second interval, and keeps the subscription in `DemoSession`. Shows source type, accuracy, and age only (coordinates redacted), with permission/start/snapshot/stop actions. No plugin/HAR or precise `LOCATION` permission. |
+| PLATFORM-28 | Location lifecycle probe | Demo-local `demo_location_lifecycle_probe` over `LocationSubscription::try_stop` and generated snapshot slots | Requires approximate-location permission and the switch on. Checks idle snapshot, stop while idle, start, duplicate start, snapshot, stop, cleared snapshot, and a 2.6-second delayed quiet check. `try_stop` retains the subscription on native failure; a generation rejects in-flight callbacks after Stop. No new permission/plugin/coordinates; system settings are not changed automatically. |
 
 ### Resource
 
@@ -188,19 +189,26 @@ was visible.
 PLATFORM-25 is a deliberate direct-binding demo: `demo_native` calls
 `ohos-huks-binding` directly and does not register a bridge plugin or HAR.
 
-### Location demo roadmap
+### Location demo coverage
 
-PLATFORM-26 (read-only switch) and PLATFORM-27 (approximate subscription) are demo-local
-direct calls, not plugins or HAR. PLATFORM-27 declares and requests only
+PLATFORM-26 (read-only switch), PLATFORM-27 (approximate subscription), and PLATFORM-28
+(lifecycle probe) are demo-local direct calls, not plugins or HAR. PLATFORM-27 declares and requests only
 `ohos.permission.APPROXIMATELY_LOCATION` (normal, user_grant), checks the switch before
 `LocationRequestConfig::start`, uses `UseScene::Navigation` and a 2-second interval, and
 keeps `LocationSubscription` in `DemoSession`. Its snapshot shows only source type,
 accuracy, and age; coordinates stay hidden. Stop releases the subscription.
 
-**PLATFORM-28 · Location lifecycle and failure coverage (optional later PR).** Planned
-follow-up for systematic permission denial/revocation, switch off, service unavailable,
-no fix, stop retry, and session-teardown cleanup without adding another permission.
-PLATFORM-27 already reports basic denial, switch-off, waiting, and not-running errors.
+PLATFORM-28 runs a deterministic probe over the shared demo subscription. `Stop` now uses
+`try_stop` and clears the slot only after success, so a native failure preserves the
+subscription for retry. The snapshot slot has a generation; callbacks from an older
+generation cannot write before/after Stop or a newer start. The probe checks idle snapshot,
+stop-while-idle, start, duplicate start, snapshot, stop, cleared snapshot, a 2.6-second
+delayed quiet check, and second stop.
+
+Permission denial/revocation, switch off, and service unavailable require changing device
+state and are not toggled automatically. PLATFORM-27 reports permission/switch errors; no
+fix remains the visible `waiting for fix` state. A native stop failure cannot be
+deterministically injected; `try_stop` keeps the subscription alive for a later Stop retry.
 
 Precise `ohos.permission.LOCATION`, background locating, geofencing, reverse geocoding,
 and history are not planned here.

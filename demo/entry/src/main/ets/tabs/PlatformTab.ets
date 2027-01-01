@@ -42,6 +42,7 @@ import {
   demoLocationStartSubscription,
   demoLocationLatestSnapshot,
   demoLocationStopSubscription,
+  demoLocationLifecycleProbe,
   demoUserTrustedCertificates,
   demoClipboardWrite,
   demoClipboardRead,
@@ -408,6 +409,32 @@ export struct PlatformTab {
       this.state.locationSubscriptionResult = `✓ ${result}`;
     } catch (error) {
       this.state.locationSubscriptionResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      this.state.busyKey = "";
+    }
+  }
+
+  async handleLocationLifecycleProbe() {
+    if (this.state.busyKey !== "") {
+      return;
+    }
+    this.state.busyKey = "location-lifecycle";
+    this.state.locationLifecycleResult = "";
+    try {
+      if (deviceInfo.sdkApiVersion < 13) {
+        throw new Error(
+          `LocationKit lifecycle probe requires API 13+ (current ${deviceInfo.sdkApiVersion})`,
+        );
+      }
+      const result = await demoLocationLifecycleProbe();
+      await new Promise<void>((resolve) => setTimeout(resolve, 2600));
+      const afterStop = await demoLocationLatestSnapshot();
+      if (afterStop !== "waiting for fix") {
+        throw new Error(`post-stop snapshot was not cleared after 2.6s: ${afterStop}`);
+      }
+      this.state.locationLifecycleResult = `✓ ${result}; after_stop_wait=waiting`;
+    } catch (error) {
+      this.state.locationLifecycleResult = `✗ ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.state.busyKey = "";
     }
@@ -1266,6 +1293,22 @@ export struct PlatformTab {
               }),
               new DemoButton($r("app.string.demo_p27_action_stop"), (): void => {
                 this.handleLocationSubscription("stop");
+              }),
+            ],
+          })
+          DemoCard({
+            checkId: "PLATFORM-28",
+            reference:
+              "Direct binding: ohos-location-binding 0.1.0 · try_stop + snapshot generation · lifecycle state probe",
+            eyebrow: "LOCATION · LIFECYCLE",
+            title: $r("app.string.demo_p28_title"),
+            description: $r("app.string.demo_p28_description"),
+            verify: $r("app.string.demo_p28_verify"),
+            statusText: this.state.locationLifecycleResult,
+            state: this.state.stateOf("location-lifecycle", this.state.locationLifecycleResult),
+            buttons: [
+              new DemoButton($r("app.string.demo_p28_action_run"), (): void => {
+                this.handleLocationLifecycleProbe();
               }),
             ],
           })

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the PLATFORM-28 Location lifecycle probe and harden PLATFORM-27:
+  use `try_stop` so a native stop failure can be retried, guard snapshots by
+  generation against stale callbacks, and verify idle/start/duplicate/stop
+  transitions. No new permission, plugin, or coordinates.
 - Add the PLATFORM-27 demo-local approximate location subscription through
   `ohos-location-binding 0.1.0`: request `APPROXIMATELY_LOCATION`, check the switch,
   run a 2-second `LocationSubscription` held in `DemoSession`, show a sanitized

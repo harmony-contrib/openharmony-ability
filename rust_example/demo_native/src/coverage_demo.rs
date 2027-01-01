@@ -72,9 +72,15 @@ struct LocationSnapshot {
 }
 
 #[derive(Default)]
+struct LocationSnapshotSlot {
+    generation: u64,
+    snapshot: Option<LocationSnapshot>,
+}
+
+#[derive(Default)]
 pub(crate) struct DemoLocationState {
     subscription: std::sync::Mutex<Option<location::LocationSubscription>>,
-    latest: std::sync::Arc<std::sync::Mutex<Option<LocationSnapshot>>>,
+    latest: std::sync::Arc<std::sync::Mutex<LocationSnapshotSlot>>,
 }
 
 /// Reads the system location switch without changing it or requesting a permission.
@@ -144,13 +150,15 @@ pub async fn demo_location_start_subscription() -> Result<String> {
     let mut config = location::LocationRequestConfig::new().map_err(location_error)?;
     config.set_use_scene(location::UseScene::Navigation);
     config.set_interval(2).map_err(location_error)?;
-    {
+    let generation = {
         let mut latest = state
             .latest
             .lock()
             .map_err(|_| Error::from_reason("Location snapshot state is poisoned"))?;
-        *latest = None;
-    }
+        latest.generation = latest.generation.wrapping_add(1);
+        latest.snapshot = None;
+        latest.generation
+    };
     let latest = state.latest.clone();
     let subscription = config
         .start(move |info| {
@@ -161,7 +169,9 @@ pub async fn demo_location_start_subscription() -> Result<String> {
                 captured_at: std::time::Instant::now(),
             };
             if let Ok(mut slot) = latest.lock() {
-                *slot = Some(snapshot);
+                if slot.generation == generation {
+                    slot.snapshot = Some(snapshot);
+                }
             }
         })
         .map_err(location_error)?;
@@ -188,7 +198,7 @@ pub async fn demo_location_latest_snapshot() -> Result<String> {
         .latest
         .lock()
         .map_err(|_| Error::from_reason("Location snapshot state is poisoned"))?;
-    let Some(snapshot) = latest.as_ref() else {
+    let Some(snapshot) = latest.snapshot.as_ref() else {
         return Ok("waiting for fix".into());
     };
     Ok(format!(
@@ -203,21 +213,127 @@ pub async fn demo_location_latest_snapshot() -> Result<String> {
 #[napi]
 pub async fn demo_location_stop_subscription() -> Result<String> {
     let session = super::current_session()?;
-    let subscription = {
-        let mut running = session
+    let mut running = session
+        .location
+        .subscription
+        .lock()
+        .map_err(|_| Error::from_reason("Location subscription state is poisoned"))?;
+    let subscription = running
+        .as_mut()
+        .ok_or_else(|| Error::from_reason("Location subscription is not running"))?;
+    subscription.try_stop().map_err(location_error)?;
+    *running = None;
+    if let Ok(mut latest) = session.location.latest.lock() {
+        latest.generation = latest.generation.wrapping_add(1);
+        latest.snapshot = None;
+    }
+    Ok("subscription stopped".into())
+}
+
+/// Runs deterministic start/stop/snapshot guards against the shared demo subscription.
+#[napi]
+pub async fn demo_location_lifecycle_probe() -> Result<String> {
+    let app = super::current_app()?;
+    let permission = approximate_location_permission(&app).await?;
+    if permission != 0 {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe requires approximate location permission (status={permission}); request it from PLATFORM-27 first"
+        )));
+    }
+    if !location::is_locating_enabled().map_err(location_error)? {
+        return Err(Error::from_reason(
+            "Lifecycle probe requires the location switch to be on",
+        ));
+    }
+
+    let session = super::current_session()?;
+    {
+        let running = session
             .location
             .subscription
             .lock()
             .map_err(|_| Error::from_reason("Location subscription state is poisoned"))?;
-        running
-            .take()
-            .ok_or_else(|| Error::from_reason("Location subscription is not running"))?
-    };
-    subscription.stop().map_err(location_error)?;
-    if let Ok(mut latest) = session.location.latest.lock() {
-        *latest = None;
+        if running.is_some() {
+            return Err(Error::from_reason(
+                "Location subscription is already running; stop it before running the lifecycle probe",
+            ));
+        }
     }
-    Ok("subscription stopped".into())
+
+    let idle_snapshot = demo_location_latest_snapshot().await?;
+    if idle_snapshot != "waiting for fix" {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe expected an idle snapshot, got: {idle_snapshot}"
+        )));
+    }
+    let stop_idle = match demo_location_stop_subscription().await {
+        Ok(value) => {
+            return Err(Error::from_reason(format!(
+                "Lifecycle probe: stop while idle unexpectedly succeeded: {value}"
+            )));
+        }
+        Err(error) => error.to_string(),
+    };
+    if !stop_idle.contains("not running") {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe expected stop-while-idle rejection, got: {stop_idle}"
+        )));
+    }
+
+    let started = demo_location_start_subscription().await?;
+    if !started.contains("subscription started") {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe expected start success, got: {started}"
+        )));
+    }
+    let duplicate = match demo_location_start_subscription().await {
+        Ok(value) => {
+            return Err(Error::from_reason(format!(
+                "Lifecycle probe: duplicate start unexpectedly succeeded: {value}"
+            )));
+        }
+        Err(error) => error.to_string(),
+    };
+    if !duplicate.contains("already running") {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe expected duplicate-start rejection, got: {duplicate}"
+        )));
+    }
+    let snapshot = demo_location_latest_snapshot().await?;
+    let snapshot_state = if snapshot == "waiting for fix" {
+        "waiting"
+    } else {
+        "sanitized-fix"
+    };
+    let stopped = demo_location_stop_subscription().await?;
+    if stopped != "subscription stopped" {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe expected stop success, got: {stopped}"
+        )));
+    }
+    let after_stop = demo_location_latest_snapshot().await?;
+    if after_stop != "waiting for fix" {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe expected cleared post-stop snapshot, got: {after_stop}"
+        )));
+    }
+    let stop_again = match demo_location_stop_subscription().await {
+        Ok(value) => {
+            return Err(Error::from_reason(format!(
+                "Lifecycle probe: second stop unexpectedly succeeded: {value}"
+            )));
+        }
+        Err(error) => error.to_string(),
+    };
+    if !stop_again.contains("not running") {
+        return Err(Error::from_reason(format!(
+            "Lifecycle probe expected second-stop rejection, got: {stop_again}"
+        )));
+    }
+
+    Ok(format!(
+        "passed: idle_snapshot=waiting; stop_when_idle=not_running; start=ok; duplicate_start=already_running; snapshot={snapshot_state}; stop=ok; after_stop=waiting; second_stop=not_running"
+    ))
 }
 
 /// Shows a plain-string toast in a mounted component/window through its UIContext.

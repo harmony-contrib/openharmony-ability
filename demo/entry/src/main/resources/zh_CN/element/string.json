@@ -997,6 +997,22 @@
       "value": "允许 demo 为 PLATFORM-27 模糊位置订阅示例申请大致位置权限。"
     },
     {
+      "name": "demo_p28_title",
+      "value": "定位生命周期探测"
+    },
+    {
+      "name": "demo_p28_description",
+      "value": "对共享的 demo 订阅运行确定性生命周期检查：空闲快照、空闲 stop、重复 start/stop，以及 Stop 后的 in-flight callback 防护。需要已授予近似定位权限并打开定位开关；请先停止任何活动订阅。"
+    },
+    {
+      "name": "demo_p28_verify",
+      "value": "所有 guard 都应通过，等待 2.6 秒后快照仍为 waiting for fix（没有迟到回调）。本卡片不修改系统设置；权限拒绝、开关关闭和服务不可用仍需手动改变环境验证。"
+    },
+    {
+      "name": "demo_p28_action_run",
+      "value": "运行生命周期探测"
+    },
+    {
       "name": "demo_sort_ascending",
       "value": "↑ 升序"
     },

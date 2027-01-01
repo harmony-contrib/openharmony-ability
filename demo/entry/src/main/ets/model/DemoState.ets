@@ -113,6 +113,7 @@ export class PlatformDemoState {
   huksResult: string = "";
   locationResult: string = "";
   locationSubscriptionResult: string = "";
+  locationLifecycleResult: string = "";
   toastResult: string = "";
   certificateManagerResult: string = "";
   clipboardResult: string = "";
